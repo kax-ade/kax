@@ -996,6 +996,9 @@ function connectedStore() {
   store.remoteMachines.set([{machineId:"a", name:"Alpha", online:true, capabilities:[]}]);
   store.shared.permissions.set({a:"write"});
   const summary = {sessionId:"chat",machineId:"a",state:"alive",vendor:"codex",cwd:"/repo",lastSeq:0};
+  relay.emit({type:"project.list.result",sourceMachineId:"a",projects:[
+    {projectId:"alpha",machineId:"a",name:"Alpha",path:"/repo"},
+  ]});
   const roster = (changes = {}) => relay.emit({type:"session.list.result",sourceMachineId:"a",sessions:[{...summary,...changes}]});
   store.draftMode.set(true);
   roster();
@@ -1172,4 +1175,48 @@ test("confirmation retires only the named send and unknown sessions give actiona
   }
   expect(store.sendFailure()?.text).toBe("lost");
   expect(store.sendFailure()?.reason).toContain("Start a new conversation");
+});
+
+test("draft chooses a project before its folders, clears them independently, and preserves capitalization", async () => {
+  const app = await open("./Controls.fixture.tsx", {platform:"windows",width:600,height:650});
+  expect(app.texts()).toContain("My app");
+  await app.press("id:draft-project-btn");
+  await app.press("id:draft-project-1");
+  expect(app.texts()).toContain("Choose folder");
+  await app.press("id:draft-folder-btn");
+  expect(app.texts()).toContain("C:/assets");
+  expect(app.texts().includes("C:/work/kax")).toBe(false);
+  await app.press("id:draft-folder-1");
+  expect(app.texts()).toContain("C:/assets");
+  await app.press("id:draft-clear-folder");
+  expect(app.texts()).toContain("Design");
+  await app.press("id:draft-clear-project");
+  expect(app.texts()).toContain("Choose project");
+  expect(app.layout("id:draft-folder-btn")).toBeNull();
+});
+
+test("recent folders require a registered exact match on this machine and disambiguate checkouts", () => {
+  const {store, local, summary} = connectedStore();
+  const paths = ["/one/app","/two/app","/unused","/selected"];
+  store.localProjects.set(paths.map((path,i) => ({machineId:"local",path,name:"Project " + i,projectId:String(i)})));
+  local.emit({type:"session.list.result",sessions:["/one/app/sub","/two/app","/one/app","/selected","/one/app"].map((cwd,i) =>
+    ({...summary,machineId:"local",cwd,sessionId:"s"+i,modifiedAt:new Date(1000*i).toISOString()}))});
+  store.openNewChatDraft("/selected","local");
+  expect(store.recentFolders().map(c => c.label)).toEqual(["one/app","two/app"]);
+  store.connectionState.set("disconnected");
+  expect(store.recentFolders()).toEqual([]);
+});
+
+test("an explicit folder from another machine cannot start a chat even after a registry refresh", async () => {
+  const {store, calls, relay} = connectedStore();
+  relay.emit({type:"project.list.result",sourceMachineId:"b",projects:[
+    {projectId:"beta",machineId:"b",name:"Beta",path:"/other"},
+  ]});
+  store.openNewChatDraft("/other","a");
+  expect(store.spawnCwd()).toBe("");
+  await store.spawnNewSession("wrong host");
+  store.openNewChatDraft("/repo","a");
+  relay.emit({type:"project.list.result",sourceMachineId:"a",projects:[]});
+  await store.spawnNewSession("removed");
+  expect(calls.length).toBe(0);
 });

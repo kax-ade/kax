@@ -22,7 +22,7 @@ export function ProjectSettings(props: {store: KaxStore}) {
   const local = () => !!root().projectId && root().machineId === store.daemonInfo()?.machineId;
   const workspace = () => store.shared.workspaces().find(w => w.workspaceId === root().workspaceId);
   const online = () => store.remoteMachines().filter(m => m.online);
-  const chosen = signal(online()[0]?.machineId ?? "");
+  const chosen = signal(route.machine ?? online()[0]?.machineId ?? "");
   const machine = () => online().find(m => m.machineId === chosen()) ?? (!chosen() ? online()[0] : undefined);
   const editor = root().sharedId ? store.shared.edit(root().workspaceId!,root().sharedId!) : undefined;
   if (editor) void editor.load();

@@ -2246,7 +2246,11 @@ confirm the move. The files stay in place.
 For local projects, **Name** is optional and changes only the display name; **Browse…** opens
 the system folder picker.
 
-In NSH, unsent messages and staged files stay with their chat while the app is open.
+In NSH, **New chat** lets you choose the project, then a registered folder on the selected
+machine. Clearing the folder keeps the project selected. Up to four shortcuts below the
+composer show other recently used folders on this machine.
+
+Unsent messages and staged files stay with their chat while the app is open.
 New-chat drafts are separate for each workspace and machine. If the relay disconnects,
 remote conversations become read-only. If starting a chat times out, check the machine's
 chat list before retrying: it may have created the chat without receiving the first message.

@@ -2,7 +2,8 @@ import { batch, computed, effect, openUrl, signal } from "nsh";
 import type { StagedAttachment } from "./attachments";
 import { spawn } from "../../packages/client/src/i18n/catalogs/en/spawn";
 import { session } from "../../packages/client/src/i18n/catalogs/en/session";
-import { registeredProject, projectKey, pathKey, sharedFolders, type ProjectEntry } from "./projects";
+import { recentChips } from "../../packages/client/src/components/draft/recentChips";
+import { projectEntries, registeredProject, projectKey, pathKey, sharedFolders, type ProjectEntry } from "./projects";
 import { sharedProjectStore } from "./sharedProjects";
 import { localWorktrees } from "./worktrees";
 import { isAutomatedSession, isListedRow, partitionAutomated } from "../../packages/client/src/store/automated";
@@ -104,8 +105,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const settingsSection = signal<SettingsSection>("appearance");
   const pluginsOpen = signal<boolean>(false);
   const activeWorkspacePage = signal<WorkspacePageId | null>(null);
-  const projectDialog = signal<{ entry: ProjectEntry; section: "General" | "Folders" | "Permissions" | "add" } | null>(null);
-  const draftProject = signal<ProjectEntry | null>(null);
+  const projectDialog = signal<{ machine?: string; entry: ProjectEntry; section: "General" | "Folders" | "Permissions" | "add" } | null>(null);
+  const draftProjectKey = signal<string | null>(null);
   const machineSettingsTarget = signal<MachineSettingsRequest | null>(null);
   const sidebarHidden = signal<boolean>(false);
   const summaryOpen = signal<boolean>(false);
@@ -421,29 +422,39 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       });
   });
 
-  const recentFolders = computed<string[]>(() => {
-    const entry = draftProject();
-    if (entry) return entry.folders.filter(p => !entry.root.sharedId || p.machineId === spawnMachineId())
-      .map(p => p.path || p.repoRoot || "").filter(Boolean);
-    if (shared.selected()) return projects().filter(p => p.machineId === spawnMachineId() && p.path).map(p => p.path!);
-    const seen = new Set<string>();
-    const out: string[] = [];
-    for (const s of listed()) {
-      if (s.cwd && !seen.has(s.cwd)) {
-        seen.add(s.cwd);
-        out.push(s.cwd);
-      }
-      if (out.length >= 6) break;
-    }
-    for (const p of projects()) {
-      const root = p.path || p.repoRoot || "";
-      if (root && !seen.has(root)) {
-        seen.add(root);
-        out.push(root);
-      }
-      if (out.length >= 6) break;
-    }
-    return out;
+  const draftMachine = () => spawnOrigin() === "local" ? daemonInfo()?.machineId || spawnMachineId() : spawnMachineId();
+  function draftHost(machine?: string) {
+    return spawnOrigin() === "local" && (!machine || machine === "local") ? draftMachine() : machine;
+  }
+  const draftOnline = () => spawnOrigin() === "local" ? connectionState() === "connected" :
+    relayState() === "connected" && remoteMachines().some(m => m.machineId === draftMachine() && m.online);
+  const draftGroups = computed(() => {
+    const machine = draftMachine();
+    const source = shared.selected() ? projects() : spawnOrigin() === "relay" ? relayProjects() :
+      localProjects().map(p => ({...p, name:settingsStore.settings().projectNames[projectKey(p)] || p.name}));
+    return projectEntries(source).flatMap(entry => {
+      const folders = entry.folders.filter(p => draftHost(p.machineId) === machine && (p.path || p.repoRoot));
+      return folders.length || entry.root.sharedId ? [{...entry,folders}] : [];
+    });
+  });
+  const draftProject = computed(() => draftGroups().find(p => p.key === draftProjectKey()) ?? null);
+  const draftFolder = computed(() => draftProject()?.folders.find(p =>
+    !!spawnCwd() && pathKey(p.path || p.repoRoot || "") === pathKey(spawnCwd())));
+  function chooseDraftLocation(entry: ProjectEntry | null, path = "") {
+    if (spawning()) return;
+    batch(() => {
+      draftError.set(null);
+      draftProjectKey.set(entry?.key ?? null);
+      spawnCwd.set(path);
+    });
+  }
+  const recentFolders = computed(() => {
+    const machineId = draftMachine();
+    const recent = listed().filter(s => s.origin === spawnOrigin())
+      .sort((a,b) => (Date.parse(b.modifiedAt || b.startedAt || "") || 0) - (Date.parse(a.modifiedAt || a.startedAt || "") || 0));
+    const folders = draftGroups().flatMap(p => p.folders.map(f => ({path:f.path || f.repoRoot || ""})));
+    return recentChips({groups:[{machineId, online:draftOnline(), folders}],
+      recent: recent.map(s => ({machineId:draftHost(s.machineId) ?? "",cwd:s.cwd})), machineId, selected:spawnCwd() || undefined});
   });
 
   const activeSession = computed<SessionSummary | null>(() => {
@@ -1299,7 +1310,6 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     finishSpawn(null);
     draftError.set(null);
     batch(() => {
-      draftProject.set(entry ?? null);
       activeWorkspacePage.set(null);
       draftWorkspace = shared.selected();
       const filter = machineFilter();
@@ -1313,8 +1323,14 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       const implicitOrigin = remoteFilter ? "relay" : filter === "local" ? "local" : activeOrigin();
       spawnMachineId.set(target || "local");
       spawnOrigin.set(origin ?? (draftWorkspace ? "relay" : explicitMachineId ? (local ? "local" : "relay") : implicitOrigin));
-      spawnCwd.set(explicitCwd || (draftWorkspace ? (checkout && checkout.path) || "" :
-        !remoteFilter && filter !== "local" ? activeCwd() : projects()[0]?.path || ""));
+      const path = explicitCwd || (draftWorkspace ? (checkout && checkout.path) || "" : activeCwd());
+      const groups = draftGroups();
+      const matching = groups.find(p => p.folders.some(f => pathKey(f.path || f.repoRoot || "") === pathKey(path)));
+      const project = entry ? groups.find(group => group.key === entry.key)
+        : matching ?? (!explicitCwd ? groups.find(group => group.folders.length) : undefined);
+      const first = project?.folders[0];
+      chooseDraftLocation(project ?? null, project && matching?.key === project.key ? path :
+        !explicitCwd ? first?.path || first?.repoRoot || "" : "");
       draftMode.set(true);
     });
   }
@@ -1327,7 +1343,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
   async function spawnNewSession(initialPrompt?: string) {
     if (pending) return;
-    const machine = spawnMachineId();
+    const machine = draftMachine();
     const origin = spawnOrigin();
     const cwd = spawnCwd().trim();
     const model = draftModel() && draftModel() !== "default" ? draftModel() : null;
@@ -1341,18 +1357,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       const reason = draftBlock();
       if (reason) throw new Error(reason);
       if (!cwd || cwd === ".") throw new Error("Choose a project folder before starting a chat.");
+      if (!draftFolder()) throw new Error("Choose a current folder in this project.");
       const root = draftProject()?.root;
       if (draftWorkspace !== shared.selected() || (draftWorkspace && !projects().some(p =>
         p.machineId === machine && p.path && pathKey(p.path) === pathKey(cwd) &&
         (!root || root.sharedId === p.sharedId)))) {
         throw new Error("Choose a current checkout in this workspace.");
-      }
-      if (origin === "local" && !registeredProject({ machineId: machine, cwd }, localProjects())) {
-        await changeProject({ path: cwd });
-        if (job !== pending) return;
-        if (job.key !== draftKey()) return finishSpawn(null);
-        const unavailable = machineWriteBlock(origin, machine);
-        if (unavailable) throw new Error(unavailable);
       }
       job.requestId = origin === "relay"
         ? relayClient.spawnSession(machine, vendor, cwd, model, permMode)
@@ -2014,6 +2024,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     shared,
     projectDialog,
     draftProject,
+    draftGroups,
+    draftOnline,
+    draftFolder,
+    chooseDraftLocation,
     importableFolders,
     changeProject,
     previewFolder,
@@ -2090,6 +2104,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     spawnVendor,
     spawnCwd,
     spawnMachineId,
+    spawnOrigin,
     referenceState,
     activeReferenceTab,
     hasReferenceColumn,

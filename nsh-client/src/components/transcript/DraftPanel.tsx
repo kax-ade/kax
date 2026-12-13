@@ -1,5 +1,5 @@
-import { signal, Text, View } from "nsh";
-import { Button, Input, Menu, MenuItem, MenuSeparator, Tooltip } from "nsh/base";
+import { Text, View } from "nsh";
+import { Button, Input, Menu, MenuItem, Tooltip } from "nsh/base";
 import {
   foldAttachmentPaths,
   pickAndStageAttachments,
@@ -17,10 +17,10 @@ import {
   COMPOSER_SEND,
   MENU_ITEM_CLASS,
   MENU_POPUP_CLASS,
-  MENU_SEP_CLASS,
   TOOLTIP_CLASS,
 } from "../../ui/tokens";
-import { basenameOf } from "../../workspace";
+import { spawn } from "../../../../packages/client/src/i18n/catalogs/en/spawn";
+import { pathKey, projectEntries, writable } from "../../projects";
 
 const VENDORS: { id: VendorName; label: string }[] = [
   { id: "claude", label: "Claude" },
@@ -32,20 +32,24 @@ const PERMISSION_MODES: PermissionModeName[] = ["ask", "auto", "plan", "bypass"]
 
 export function DraftPanel(props: { store: KaxStore }) {
   const { store } = props;
-  const customFolderOpen = signal<boolean>(false);
+  const project = store.draftProject;
   const attachments = store.draftFiles;
   const attachError = store.draftAttachError;
 
-  const folderLabel = () => store.spawnCwd().trim() || "Choose folder";
+  const labels = spawn.draft;
+  const clearStyle = "w-6 h-6 items-center justify-center rounded-full hover:bg-accent";
+  const canAdd = () => store.shared.selected()
+    ? store.shared.workspaces().some(w => w.workspaceId === store.shared.selected() && writable(w))
+    : store.spawnOrigin() === "local" && store.draftOnline();
   const models = (vendor: VendorName) => {
     const rows = store.machineModels().filter(m => m.vendor === vendor);
     return rows.some(m => m.id === "default") ? rows : [{ id: "default", label: "Default", vendor }, ...rows];
   };
   const chosenLabel = () => models(store.spawnVendor()).find(m => m.id === store.draftModel())?.label || store.draftModel();
-  const alternatives = () => store.recentFolders().filter(path => path !== store.spawnCwd());
+  const alternatives = store.recentFolders;
   const canSend = () =>
     !store.spawning() && !store.draftBlock() &&
-    store.spawnCwd().trim().length > 0 && (!!store.draftText().trim() || attachments().length > 0);
+    !!store.draftFolder() && (!!store.draftText().trim() || attachments().length > 0);
 
   async function pickAttachments() {
     attachError.set(null);
@@ -82,65 +86,62 @@ export function DraftPanel(props: { store: KaxStore }) {
 
         {/* Single Unified COMPOSER_CARD (`composer-chrome.ts`) */}
         <View testID="draft-card" class={`w-full ${COMPOSER_CARD}`}>
-          <View class="flex-row items-center px-2 pt-2">
-              {/* Folder picker pill (`DraftFolderPicker`) */}
-              <Menu
-                placement="bottom"
-                align="start"
-                offset={4}
-                popupClass={`w-72 ${MENU_POPUP_CLASS}`}
-                trigger={
-                  <Button testID="draft-folder-btn" disabled={store.spawning()} class={COMPOSER_PILL}>
-                    <Icon name="folderOpen" size={13} tone="muted" />
-                    <Text class="text-foreground text-xs truncate max-w-[244px]">
-                      {folderLabel()}
-                    </Text>
-                    {!store.spawnCwd() || store.draftProject() ? <Icon name="chevronDown" size={12} tone="muted" /> : null}
-                  </Button>
-                }
-              >
-                {store.recentFolders().map((folder) => {
-                  const selected = store.spawnCwd() === folder;
-                  return (
-                    <MenuItem
-                      class={MENU_ITEM_CLASS}
-                      onSelect={() => {
-                        store.spawnCwd.set(folder);
-                        customFolderOpen.set(false);
-                      }}
-                    >
-                      <MenuCheck selected={selected} />
-                      <View class="flex-1 flex-col">
-                        <Text class="text-popover-foreground text-xs font-medium truncate">
-                          {basenameOf(folder)}
-                        </Text>
-                        <Text
-                          style={{ fontFamily: FONT_MONO }}
-                          class="text-muted-foreground text-[10px] truncate"
-                        >
-                          {folder}
-                        </Text>
-                      </View>
-                    </MenuItem>
-                  );
-                })}
-                {store.recentFolders().length > 0 ? (
-                  <MenuSeparator class={MENU_SEP_CLASS} />
-                ) : null}
-                <MenuItem
-                  testID="draft-custom-folder-item" disabled={store.spawning()}
-                  class={MENU_ITEM_CLASS}
-                  onSelect={() => customFolderOpen.set(true)}
-                >
-                  <Icon name="pencil" size={13} tone="muted" />
-                  <Text class="text-popover-foreground text-xs">Enter folder path...</Text>
-                </MenuItem>
+          <View class="flex-row flex-wrap items-center gap-1.5 px-2 pt-2">
+            <View class="flex-row items-center max-w-[192px]">
+              <Menu placement="top" align="start" offset={8} popupClass={MENU_POPUP_CLASS + " w-[360px]"}
+                trigger={<Button testID="draft-project-btn" disabled={store.spawning()} class={COMPOSER_PILL + " shrink min-w-0"}
+                  tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{project() ? labels.changeProjectTooltip : labels.chooseProjectTooltip}</Text></Tooltip>}>
+                  <Icon name="folder" size={13} tone="muted" />
+                  <Text class="text-foreground text-xs truncate shrink">{project()?.root.name || labels.chooseProject}</Text>
+                </Button>}>
+                <Text class="px-2 py-1 text-xs text-muted-foreground">{labels.chooseProject}</Text>
+                {store.draftGroups().map((entry,index) => (
+                  <MenuItem testID={"draft-project-"+index} class={MENU_ITEM_CLASS}
+                    onSelect={() => { if (entry.key !== project()?.key) store.chooseDraftLocation(entry); }}>
+                    <MenuCheck selected={project()?.key === entry.key} />
+                    <Text class="text-xs text-popover-foreground flex-1 truncate">{entry.root.name}</Text>
+                  </MenuItem>
+                ))}
+                {!store.draftGroups().length ? <Text class="px-2 py-1 text-xs text-muted-foreground">No projects yet.</Text> : null}
+                {canAdd() ? <MenuItem testID="draft-add-project" class={MENU_ITEM_CLASS} onSelect={() => store.openWorkspacePage("newProject")}>
+                  <Icon name="plus" size={14}/><Text class="text-xs text-popover-foreground">Add project</Text>
+                </MenuItem> : null}
               </Menu>
-              {store.spawnCwd() ? (
-                <Button class="w-5 h-5 items-center justify-center rounded hover:bg-accent" disabled={store.spawning()} accessibilityLabel="Remove folder" onPress={() => store.spawnCwd.set("")}>
-                  <Icon name="x" size={12} tone="muted" />
-                </Button>
-              ) : null}
+              {project() ? <Button testID="draft-clear-project" class={clearStyle} disabled={store.spawning()}
+                accessibilityLabel={labels.clearProject} onPress={() => store.chooseDraftLocation(null)}>
+                <Icon name="x" size={13} tone="muted" />
+              </Button> : null}
+            </View>
+            {project() ? <View class="flex-row items-center max-w-[340px]">
+              <Menu placement="top" align="start" offset={8} popupClass={MENU_POPUP_CLASS + " w-[360px]"}
+                trigger={<Button testID="draft-folder-btn" disabled={store.spawning()} class={COMPOSER_PILL + " min-w-0 shrink"}
+                  tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{store.draftFolder() ? store.spawnCwd() : labels.chooseFolderTooltip}</Text></Tooltip>}>
+                  <Icon name="folderOpen" size={13} tone="muted" />
+                  <Text class="text-foreground text-xs truncate shrink">{store.draftFolder() ? store.spawnCwd() : labels.chooseFolder}</Text>
+                </Button>}>
+                <Text class="px-2 py-1 text-xs text-muted-foreground">{labels.chooseFolder}</Text>
+                {project()?.folders.map((folder,index) => {
+                  const path = folder.path || folder.repoRoot || "";
+                  return <MenuItem testID={"draft-folder-"+index} class={MENU_ITEM_CLASS} disabled={!store.draftOnline()}
+                    onSelect={() => store.chooseDraftLocation(project(), path)}>
+                    <MenuCheck selected={store.draftFolder() === folder}/>
+                    <Text style={{fontFamily:FONT_MONO}} class="text-xs text-popover-foreground flex-1">{path}</Text>
+                  </MenuItem>;
+                })}
+                {!project()?.folders.length ? <Text class="px-2 py-1 text-xs text-muted-foreground">No folders on this machine.</Text> : null}
+                {canAdd() && !store.draftBlock() ? <MenuItem testID="draft-add-folder" class={MENU_ITEM_CLASS}
+                  onSelect={() => {
+                    const entry = projectEntries(store.projects()).find(p => p.key === project()?.key);
+                    if (entry) store.projectDialog.set({entry, machine:store.spawnMachineId(), section:entry.root.sharedId ? "Folders" : "add"});
+                  }}>
+                  <Icon name="plus" size={14}/><Text class="text-xs text-popover-foreground">{labels.addFolder}</Text>
+                </MenuItem> : null}
+              </Menu>
+              {store.draftFolder() ? <Button testID="draft-clear-folder" class={clearStyle} disabled={store.spawning()}
+                accessibilityLabel={labels.clearFolder} onPress={() => store.chooseDraftLocation(project())}>
+                <Icon name="x" size={13} tone="muted" />
+              </Button> : null}
+            </View> : null}
           </View>
           {/* Removable attachment chips (`AttachmentChips` parity) */}
           {attachments().length > 0 ? (
@@ -177,30 +178,6 @@ export function DraftPanel(props: { store: KaxStore }) {
               onSubmit={(e) => submitDraft(e.text)}
             />
           </View>
-
-          {/* Optional custom path entry opened from Folder menu ("Enter folder path...") */}
-          {customFolderOpen() ? (
-            <View class="mx-3 mb-2 px-2.5 py-1.5 rounded-md bg-background flex-row items-center gap-2">
-              <Icon name="folder" size={13} tone="muted" />
-              <Input
-                testID="spawn-cwd-input" disabled={store.spawning()}
-                style={{ fontFamily: FONT_MONO }}
-                class="flex-1 bg-transparent text-foreground text-xs"
-                placeholder="Enter folder path (e.g. D:/project)"
-                value={store.spawnCwd()}
-                onChange={(e) => store.spawnCwd.set(e.value)}
-                onSubmit={() => {
-                  customFolderOpen.set(false);
-                }}
-              />
-              <Button
-                class="px-2 py-0.5 rounded hover:bg-accent"
-                onPress={() => customFolderOpen.set(false)}
-              >
-                <Text class="text-muted-foreground text-xs">Done</Text>
-              </Button>
-            </View>
-          ) : null}
 
           {/* Single Bottom Toolbar Row (`COMPOSER_TOOLBAR`) */}
           <View class="px-2 pb-2 flex-row flex-wrap items-center justify-between gap-1">
@@ -298,22 +275,27 @@ export function DraftPanel(props: { store: KaxStore }) {
           <Text testID="draft-status" class="text-muted-foreground text-xs text-center">
             {store.draftError() || store.draftBlock() || "Starting chat…"}
           </Text>
-        ) : !store.spawnCwd().trim() ? (
+        ) : !store.draftFolder() ? (
           <Text class="text-muted-foreground text-xs text-center">
-            Choose a folder to start a new chat.
+            {project() ? "Choose a folder to start a new chat." : "Choose a project to start a new chat."}
           </Text>
         ) : null}
 
         {/* Centered RecentFolders pill chips (`spawn-draft-recent-folders.png`) */}
         {alternatives().length > 0 ? (
           <View class="flex-row flex-wrap items-center justify-center gap-1.5 pt-1">
-            {alternatives().map((folder) => (
+            {alternatives().map(chip => (
               <Button
-                class="px-3 py-1 rounded-full bg-transparent border border-border hover:bg-accent"
+                class="px-2.5 py-1 rounded-full max-w-[256px] bg-card border border-border hover:bg-accent"
                 disabled={store.spawning()}
-                onPress={() => store.spawnCwd.set(folder)}
+                accessibilityLabel={labels.recentChipAria.replace("{{path}}", () => chip.path)}
+                tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{chip.path}</Text></Tooltip>}
+                onPress={() => {
+                  const entry = store.draftGroups().find(p => p.folders.some(f => pathKey(f.path || f.repoRoot || "") === pathKey(chip.path)));
+                  if (entry) store.chooseDraftLocation(entry, chip.path);
+                }}
               >
-                <Text class="text-foreground text-xs">{basenameOf(folder)}</Text>
+                <Text style={{fontFamily:FONT_MONO}} class="text-foreground text-xs truncate">{chip.label}</Text>
               </Button>
             ))}
           </View>

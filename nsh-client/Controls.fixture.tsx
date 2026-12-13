@@ -5,7 +5,13 @@ import { createKaxStore } from "./src/store";
 
 mount(() => {
   const store = createKaxStore();
-  store.spawnCwd.set("C:/work/kax");
+  store.localProjects.set([
+    {projectId:"a",machineId:"local",name:"My app",path:"C:/work/kax"},
+    {projectId:"b",machineId:"local",name:"Design",path:"C:/design"},
+    {projectId:"c",machineId:"local",parentProjectId:"b",name:"Images",path:"C:/assets"},
+  ]);
+  store.connectionState.set("connected");
+  store.openNewChatDraft("C:/work/kax","local");
   store.machineModels.set([{ vendor: "codex", id: "example", label: "Example" }]);
   return (
     <View class="flex-1">
