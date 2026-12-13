@@ -76,12 +76,13 @@ export function ProjectMachine(props: {
 export function NewProjectPage(props: {store: KaxStore}) {
   const {store} = props;
   const move = moveConfirmation();
+  const draft = store.projectFromDraft();
   const name = signal("");
   const workspaceId = signal(store.shared.selected());
   const workspace = () => store.shared.workspaces().find(w => w.workspaceId === workspaceId());
   const shared = () => !!workspaceId();
   const online = () => store.remoteMachines().filter(m => m.online);
-  const chosen = signal(online()[0]?.machineId ?? "");
+  const chosen = signal(draft?.machine ?? online()[0]?.machineId ?? "");
   const machine = () => shared() ? online().find(m => m.machineId === chosen()) ?? (!chosen() ? online()[0] : undefined)
     : { machineId:store.daemonInfo()?.machineId ?? "local", name:"Local" };
   const remote = () => {
@@ -129,7 +130,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
       if (shared() && !rootId()) rootId.set(await store.shared.create(workspaceId(),name().trim()));
       for (const row of paths) {
         if (added().includes(row.key)) continue;
-        if (store.activeWorkspacePage() !== "newProject") return;
+        if (store.activeWorkspacePage() !== "newProject" || store.projectFromDraft() !== draft) return;
         if (shared()) {
           const completed = await store.shared.add(workspaceId(),rootId()!,row.machineId,row.path,holder => move.ask(row.path,holder));
           if (completed === false) return;
@@ -147,7 +148,9 @@ export function NewProjectPage(props: {store: KaxStore}) {
         }
         added.update(prev => [...prev,row.key]);
       }
-      if (store.activeWorkspacePage() === "newProject") {
+      if (draft && rootId()) {
+        store.finishDraftProject(draft,rootId()!);
+      } else if (store.activeWorkspacePage() === "newProject" && !store.projectFromDraft()) {
         store.switchWorkspace(shared() ? "all" : "local", workspaceId());
         store.openWorkspacePage("projects");
       }
@@ -164,7 +167,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
       {(shared() || store.shared.workspaces().length) ? <View class="gap-1.5">
         <Text class="text-xs text-foreground font-medium">Workspace</Text>
         <Menu placement="bottom" align="start" popupClass={MENU_POPUP_CLASS + " w-64"}
-          trigger={<Button testID="project-workspace" disabled={busy() || !!rootId() || !!staged().length || !!path()} class={field + " flex-row items-center justify-between disabled:opacity-50"}>
+          trigger={<Button testID="project-workspace" disabled={!!draft || busy() || !!rootId() || !!staged().length || !!path()} class={field + " flex-row items-center justify-between disabled:opacity-50"}>
             <Text class="text-xs text-foreground">{workspace()?.name || (shared() ? "Unavailable" : "Local")}</Text><Icon name="chevronDown" size={14}/>
           </Button>}>
           <MenuItem class={MENU_ITEM_CLASS} onSelect={() => workspaceId.set("")}><Text class="text-xs text-popover-foreground">Local</Text></MenuItem>

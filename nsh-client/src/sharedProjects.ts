@@ -274,6 +274,7 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
     if (generation !== epoch) throw new Error("Relay disconnected after registration. Refresh to check the saved checkout.");
     try { client.refreshSessions(); }
     catch (err) { error.set("Checkout saved. Could not refresh chats: " + String(err)); }
+    return result.path;
   }
   return {workspaces,selected,error,clear,refresh,create,add,settle,edit,writableMachine,loadAccess,permissions,accessError};
 }

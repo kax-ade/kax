@@ -1,4 +1,4 @@
-import { Text, View } from "nsh";
+import { signal, Text, View } from "nsh";
 import { Button, Input, Menu, MenuItem, Tooltip } from "nsh/base";
 import {
   foldAttachmentPaths,
@@ -20,7 +20,8 @@ import {
   TOOLTIP_CLASS,
 } from "../../ui/tokens";
 import { spawn } from "../../../../packages/client/src/i18n/catalogs/en/spawn";
-import { pathKey, projectEntries, writable } from "../../projects";
+import { DraftAddFolderDialog } from "./DraftAddFolderDialog";
+import { pathKey, writable } from "../../projects";
 
 const VENDORS: { id: VendorName; label: string }[] = [
   { id: "claude", label: "Claude" },
@@ -37,6 +38,12 @@ export function DraftPanel(props: { store: KaxStore }) {
   const attachError = store.draftAttachError;
 
   const labels = spawn.draft;
+  const menu = store.draftLocationMenu;
+  const adding = signal(false);
+  function toggle(which: "project" | "folder", open: boolean) {
+    if (open) menu.set(which);
+    else if (menu() === which) menu.set(null);
+  }
   const clearStyle = "w-6 h-6 items-center justify-center rounded-full hover:bg-accent";
   const canAdd = () => store.shared.selected()
     ? store.shared.workspaces().some(w => w.workspaceId === store.shared.selected() && writable(w))
@@ -78,6 +85,10 @@ export function DraftPanel(props: { store: KaxStore }) {
 
   return (
     <View testID="draft-session-pane" class="flex-1 items-center justify-center p-6">
+      {adding() ? <DraftAddFolderDialog store={store} close={picked => {
+        adding.set(false);
+        if (!picked) menu.set("folder");
+      }}/> : null}
       <View class="w-full max-w-[672px] items-center gap-5">
         {/* Centered display prompt heading (`spawn-draft-recent-folders.png`) */}
         <Text class="text-foreground text-2xl font-semibold tracking-tight text-center">
@@ -89,6 +100,7 @@ export function DraftPanel(props: { store: KaxStore }) {
           <View class="flex-row flex-wrap items-center gap-1.5 px-2 pt-2">
             <View class="flex-row items-center max-w-[192px]">
               <Menu placement="top" align="start" offset={8} popupClass={MENU_POPUP_CLASS + " w-[360px]"}
+                open={menu() === "project"} onOpenChange={e => toggle("project",e.open)}
                 trigger={<Button testID="draft-project-btn" disabled={store.spawning()} class={COMPOSER_PILL + " shrink min-w-0"}
                   tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{project() ? labels.changeProjectTooltip : labels.chooseProjectTooltip}</Text></Tooltip>}>
                   <Icon name="folder" size={13} tone="muted" />
@@ -103,7 +115,7 @@ export function DraftPanel(props: { store: KaxStore }) {
                   </MenuItem>
                 ))}
                 {!store.draftGroups().length ? <Text class="px-2 py-1 text-xs text-muted-foreground">No projects yet.</Text> : null}
-                {canAdd() ? <MenuItem testID="draft-add-project" class={MENU_ITEM_CLASS} onSelect={() => store.openWorkspacePage("newProject")}>
+                {canAdd() ? <MenuItem testID="draft-add-project" class={MENU_ITEM_CLASS} onSelect={() => store.createProjectForDraft()}>
                   <Icon name="plus" size={14}/><Text class="text-xs text-popover-foreground">Add project</Text>
                 </MenuItem> : null}
               </Menu>
@@ -114,6 +126,7 @@ export function DraftPanel(props: { store: KaxStore }) {
             </View>
             {project() ? <View class="flex-row items-center max-w-[340px]">
               <Menu placement="top" align="start" offset={8} popupClass={MENU_POPUP_CLASS + " w-[360px]"}
+                open={menu() === "folder"} onOpenChange={e => toggle("folder",e.open)}
                 trigger={<Button testID="draft-folder-btn" disabled={store.spawning()} class={COMPOSER_PILL + " min-w-0 shrink"}
                   tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{store.draftFolder() ? store.spawnCwd() : labels.chooseFolderTooltip}</Text></Tooltip>}>
                   <Icon name="folderOpen" size={13} tone="muted" />
@@ -130,10 +143,7 @@ export function DraftPanel(props: { store: KaxStore }) {
                 })}
                 {!project()?.folders.length ? <Text class="px-2 py-1 text-xs text-muted-foreground">No folders on this machine.</Text> : null}
                 {canAdd() && !store.draftBlock() ? <MenuItem testID="draft-add-folder" class={MENU_ITEM_CLASS}
-                  onSelect={() => {
-                    const entry = projectEntries(store.projects()).find(p => p.key === project()?.key);
-                    if (entry) store.projectDialog.set({entry, machine:store.spawnMachineId(), section:entry.root.sharedId ? "Folders" : "add"});
-                  }}>
+                  onSelect={() => adding.set(true)}>
                   <Icon name="plus" size={14}/><Text class="text-xs text-popover-foreground">{labels.addFolder}</Text>
                 </MenuItem> : null}
               </Menu>

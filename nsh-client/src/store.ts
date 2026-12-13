@@ -105,7 +105,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const settingsSection = signal<SettingsSection>("appearance");
   const pluginsOpen = signal<boolean>(false);
   const activeWorkspacePage = signal<WorkspacePageId | null>(null);
-  const projectDialog = signal<{ machine?: string; entry: ProjectEntry; section: "General" | "Folders" | "Permissions" | "add" } | null>(null);
+  const projectDialog = signal<{ entry: ProjectEntry; section: "General" | "Folders" | "Permissions" | "add" } | null>(null);
+  const draftLocationMenu = signal<"folder" | "project" | null>(null);
+  const projectFromDraft = signal<{key: string; machine: string; workspace: string} | null>(null);
   const draftProjectKey = signal<string | null>(null);
   const machineSettingsTarget = signal<MachineSettingsRequest | null>(null);
   const sidebarHidden = signal<boolean>(false);
@@ -1179,8 +1181,26 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }
   }
 
-  function openWorkspacePage(page: WorkspacePageId) {
+  function createProjectForDraft() {
+    openWorkspacePage("newProject", true);
+  }
+
+  function finishDraftProject(route: NonNullable<ReturnType<typeof projectFromDraft>>, id: string) {
+    if (route !== projectFromDraft() || activeWorkspacePage() !== "newProject" || !draftMode() ||
+        route.key !== draftKey() || route.machine !== draftMachine() || route.workspace !== shared.selected()) return;
+    const entry = draftGroups().find(p => (route.workspace ? p.root.sharedId : p.root.projectId) === id);
+    if (!entry) throw new Error("Project saved. Refresh the project list to choose it.");
     batch(() => {
+      chooseDraftLocation(entry);
+      draftLocationMenu.set("folder");
+      closeWorkspacePage();
+    });
+  }
+
+  function openWorkspacePage(page: WorkspacePageId, fromDraft = false) {
+    batch(() => {
+      projectFromDraft.set(fromDraft ? {key:draftKey(),machine:draftMachine(),workspace:shared.selected()} : null);
+      draftLocationMenu.set(null);
       if (page === "plugins") {
         refreshPlugins();
       }
@@ -1190,6 +1210,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
 
   function closeWorkspacePage() {
+    projectFromDraft.set(null);
     activeWorkspacePage.set(null);
   }
 
@@ -1311,6 +1332,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     draftError.set(null);
     batch(() => {
       activeWorkspacePage.set(null);
+      draftLocationMenu.set(null);
+      projectFromDraft.set(null);
       draftWorkspace = shared.selected();
       const filter = machineFilter();
       const checkout = draftWorkspace && projects().find(p => p.path && p.machineId &&
@@ -2025,7 +2048,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     projectDialog,
     draftProject,
     draftGroups,
+    draftLocationMenu,
+    projectFromDraft,
+    createProjectForDraft,
+    finishDraftProject,
     draftOnline,
+    draftMachine,
     draftFolder,
     chooseDraftLocation,
     importableFolders,

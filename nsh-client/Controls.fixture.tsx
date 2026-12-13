@@ -1,10 +1,13 @@
 import { mount, View } from "nsh";
 import { SessionRow } from "./src/components/ChatList";
 import { DraftPanel } from "./src/components/transcript/DraftPanel";
+import { WorkspacePageHost } from "./src/components/pages/WorkspacePageHost";
+import { ProjectSettings } from "./src/components/pages/ProjectSettings";
 import { createKaxStore } from "./src/store";
 
 mount(() => {
   const store = createKaxStore();
+  store.daemonInfo.set({machineId:"local"});
   store.localProjects.set([
     {projectId:"a",machineId:"local",name:"My app",path:"C:/work/kax"},
     {projectId:"b",machineId:"local",name:"Design",path:"C:/design"},
@@ -13,6 +16,17 @@ mount(() => {
   store.connectionState.set("connected");
   store.openNewChatDraft("C:/work/kax","local");
   store.machineModels.set([{ vendor: "codex", id: "example", label: "Example" }]);
+  const fixture: typeof store = {
+    ...store,
+    previewFolder: async path => path.replace(/\/subfolder$/, ""),
+    updateSettings: () => store.settings(),
+    changeProject: async action => {
+      if ("remove" in action) throw new Error("not supported");
+      const project = {projectId:action.path, name:"Fresh", path:action.path, machineId:"local",parentProjectId:action.parent};
+      store.localProjects.update(rows => [...rows,project]);
+      return project;
+    },
+  };
   return (
     <View class="flex-1">
       <View class="w-[308px]">
@@ -21,7 +35,8 @@ mount(() => {
           title: "Example session", cwd: "C:/work/kax", modifiedAt: new Date().toISOString(),
         }} />
       </View>
-      <DraftPanel store={store} />
+      {store.activeWorkspacePage() ? <WorkspacePageHost store={fixture}/> : <DraftPanel store={fixture} />}
+      {store.projectDialog() ? <ProjectSettings store={fixture}/> : null}
     </View>
   );
 });

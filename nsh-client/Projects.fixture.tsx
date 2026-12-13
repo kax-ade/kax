@@ -69,6 +69,7 @@ mount(() => {
           if (machineId === "b" && actions().length === 3) throw new Error("Beta is busy");
           fake.workspaces.update(ws => ws.map(w => ({...w,projects:w.projects.map(p => ({...p,checkouts:[...p.checkouts,
             {checkoutId:machineId,projectId,machineId,path,daemonProjectId:"d-"+machineId,createdAt:stamp}]}))})));
+          return path;
         }},
       browseRemote: async (id,path) => path ? {path,parent:"/"+id,entries:path === "/"+id ? [{name:"code",path:path+"/code",isDir:true}] : []} :
         {home:"/"+id,roots:[{name:"Home",path:"/"+id}]},

@@ -1220,3 +1220,32 @@ test("an explicit folder from another machine cannot start a chat even after a r
   await store.spawnNewSession("removed");
   expect(calls.length).toBe(0);
 });
+
+test("creating a project from a draft returns to that prompt with the new folder picker open", async () => {
+  const app = await open("./Controls.fixture.tsx", {platform:"windows",width:930,height:860});
+  await app.type("id:draft-prompt-input","Keep this prompt");
+  await app.press("id:draft-project-btn");
+  await app.press("id:draft-add-project");
+  await app.type("id:project-path","C:/Fresh");
+  await app.press("id:projects-submit");
+  await app.wait(60);
+  expect(app.layout("id:draft-session-pane") === null).toBe(false);
+  expect(app.texts()).toContain("Fresh");
+  expect(app.texts()).toContain("C:/Fresh");
+  await app.press("id:draft-folder-0");
+  expect(app.value("id:draft-prompt-input")).toBe("Keep this prompt");
+});
+
+test("draft Add folder returns to the same project and selects the confirmed registration", async () => {
+  const app = await open("./Controls.fixture.tsx", {platform:"windows",width:930,height:860});
+  await app.type("id:draft-prompt-input","Keep this prompt");
+  await app.press("id:draft-folder-btn");
+  await app.press("id:draft-add-folder");
+  expect(app.texts()).toContain("Add a folder to My app");
+  await app.type("id:project-path","C:/NewFolder/subfolder");
+  await app.press("id:stage-folder");
+  await app.wait(60);
+  expect(app.texts()).toContain("My app");
+  expect(app.texts()).toContain("C:/NewFolder");
+  expect(app.value("id:draft-prompt-input")).toBe("Keep this prompt");
+});

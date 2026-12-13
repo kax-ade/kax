@@ -2249,6 +2249,9 @@ the system folder picker.
 In NSH, **New chat** lets you choose the project, then a registered folder on the selected
 machine. Clearing the folder keeps the project selected. Up to four shortcuts below the
 composer show other recently used folders on this machine.
+Choose **Add project** from the project menu to create one and return to the draft.
+**Add folder…** in the folder menu registers a folder and selects it for the chat.
+Both actions keep the prompt you typed.
 
 Unsent messages and staged files stay with their chat while the app is open.
 New-chat drafts are separate for each workspace and machine. If the relay disconnects,
