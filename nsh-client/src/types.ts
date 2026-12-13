@@ -140,6 +140,7 @@ export interface MachineModel {
 }
 
 export interface ProjectInfo {
+  parentProjectId?: string;
   id?: string;
   projectId?: string;
   name: string;

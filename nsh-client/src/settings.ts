@@ -12,7 +12,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   editorSoftWrap: false,
   defaultDiffLayout: "split",
   sidebarWidth: 308,
-  autoRegisterFolders: true,
+  autoRegisterFolders: false,
   summaryCardDefaultOpen: false,
   railAutoHide: false,
   pinnedSessions: [],

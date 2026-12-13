@@ -590,6 +590,8 @@ export interface SessionState {
   transportMode?: TransportInfo;
   sessions: Map<string, SessionSummary>;
   projects: Map<string, ProjectInfo>;
+  /** Local only. Absent on older daemons that still send unregistered sessions. */
+  localImportableFolders?: Extract<DaemonEventMsg, { type: "project.list.result" }>["importableFolders"];
   worktrees: Map<string, WorktreeInfo[]>;
   worktreeStatuses: Map<string, WorktreeStatus>;
   worktreeFiles: Map<string, FileStatusEntry[]>;
@@ -5274,12 +5276,18 @@ export function createSessionStore(options: {
           break;
         }
         case "project.list.result": {
+          const local = (contextId ?? get().active.contextId) === LOCAL_CONTEXT_ID;
+          if (local && event.importableFolders) set({ localImportableFolders: event.importableFolders });
           get().patchContext(contextId ?? get().active.contextId, (ctx) => {
             // Merge per machine rather than replacing. `project.list` is broadcast to every pooled
             // client, so under fan-out each machine answers with only its own projects and a
             // wholesale replace left just the last responder's. The incoming batch names the
             // machines it speaks for, so drop only those and insert.
             const machineIds = new Set(event.projects.map((p) => p.machineId));
+            if (local && event.importableFolders) {
+              for (const folder of event.importableFolders) machineIds.add(folder.machineId);
+              if (ctx.machines.size === 1) for (const id of ctx.machines.keys()) machineIds.add(id);
+            }
             for (const [projectId, project] of ctx.projects) {
               if (machineIds.has(project.machineId)) ctx.projects.delete(projectId);
             }

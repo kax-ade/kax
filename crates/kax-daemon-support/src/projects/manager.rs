@@ -163,10 +163,9 @@ impl ProjectManager {
     /// tearing down the connection.
     pub async fn handle(&self, command: ProjectCommand, reply: &Reply) {
         let request_id = match &command {
-            ProjectCommand::WorktreeCreate { request_id, .. }
+            ProjectCommand::ProjectAdd { request_id, .. }
+            | ProjectCommand::WorktreeCreate { request_id, .. }
             | ProjectCommand::WorktreeRemove { request_id, .. } => request_id.clone(),
-            // `project.add` carries one too, but its refusal has always gone out bare and the
-            // client's fallback for that is what it is built around; see `kaxd::projects`.
             _ => None,
         };
         if let Err(error) = self.dispatch(command, reply).await {

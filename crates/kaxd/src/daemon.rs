@@ -522,6 +522,23 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             ),
     ))));
     deps.resolve_target = Some(Arc::new(ProjectTargets(Arc::clone(&projects))));
+    deps.registered_folders = Some(Arc::new({
+        let projects = Arc::clone(&projects);
+        move || {
+            let registered = projects.list_projects();
+            let mut paths: Vec<_> = registered
+                .iter()
+                .map(|p| (p.path.clone(), p.project_id.clone()))
+                .collect();
+            paths.extend(projects.known_worktrees().into_iter().filter_map(|w| {
+                registered
+                    .iter()
+                    .any(|p| p.project_id == w.project_id)
+                    .then_some((w.path, w.project_id))
+            }));
+            paths
+        }
+    }));
     // **One store, shared by `Arc` with every forwarder.** Two stores are two epochs for one
     // archive, and the archive epoch invariant — the key that sealed a chunk must be the key
     // wrapped at `(archiveId, chunk.keyId, recipient)` — then breaks *silently*: the manifest looks

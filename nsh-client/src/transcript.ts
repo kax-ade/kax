@@ -20,6 +20,7 @@ const endPhases = new Set([
 ]);
 
 export interface ToolResultDetail {
+  batch?: "combined" | "shared";
   text: string;
   isError: boolean;
   exitCode?: number;

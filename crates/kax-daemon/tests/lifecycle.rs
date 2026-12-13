@@ -944,6 +944,75 @@ fn process_occupant() -> SessionOccupant {
     }
 }
 
+#[tokio::test]
+async fn only_registered_folders_are_listed() {
+    let roots = Arc::new(Mutex::new(Vec::new()));
+    let registry = roots.clone();
+    let h = Harness::build(HarnessOptions {
+        registered_folders: Some(Arc::new(move || registry.lock().unwrap().clone())),
+        ..HarnessOptions::default()
+    });
+    for (id, cwd) in [
+        ("private", "/work/other"),
+        ("sibling", "/work/repotwo"),
+        ("escape", "/work/repo/../other"),
+        ("root", "/work/repo"),
+        ("child", "/work/repo/src"),
+    ] {
+        h.manager.register_deferred_mirror(
+            id,
+            "local",
+            Vendor::Claude,
+            cwd,
+            factory(h.adapter.clone()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            SessionStatus::Running,
+        );
+    }
+    assert_eq!(h.manager.importable_folders().len(), 4);
+    for (folders, expected) in [
+        (vec![], vec![]),
+        (
+            vec![("/work/repo".to_string(), "p".to_string())],
+            vec!["root", "child"],
+        ),
+        (vec![], vec![]),
+    ] {
+        *roots.lock().unwrap() = folders;
+        let replies = Sink::new();
+        h.manager
+            .handle(
+                ClientCommand::SessionList(kax_protocol::generated::SessionList {
+                    r#type: "session.list".into(),
+                }),
+                &ctx("desktop", None, &replies),
+            )
+            .await;
+        let events = replies.events();
+        let [DaemonEvent::SessionListResult(result)] = events.as_slice() else {
+            panic!("expected session list");
+        };
+        assert_eq!(
+            result
+                .sessions
+                .iter()
+                .map(|s| s.session_id.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(h.manager.search_roster().len(), expected.len());
+        assert!(result
+            .sessions
+            .iter()
+            .all(|s| s.project_id.as_deref() == Some("p")));
+        assert_eq!(h.manager.importable_folders().len(), 4 - expected.len());
+    }
+}
+
 /// A deferred mirror is on the roster immediately and costs no tailer until the first attach.
 #[tokio::test]
 async fn a_deferred_mirror_is_listed_before_it_is_materialised() {

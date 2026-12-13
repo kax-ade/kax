@@ -6,6 +6,7 @@ import {
 } from "../../../../packages/client/src/components/transcript/tool-kind";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import { FONT_MONO } from "../../fonts";
+import { toolSteps } from "../../toolSteps";
 import type { KaxStore } from "../../store";
 import type { ToolResultDetail } from "../../transcript";
 import type { TranscriptEntry } from "../../types";
@@ -142,7 +143,8 @@ function QuietToolCallRow(props: {
           {result ? (
             <View class="pt-2 border-t border-border/60 gap-2">
               <Text class="text-muted-foreground text-[11px] font-medium">{shell && !desc.script ? labels.cliOutput : labels.output}</Text>
-              <CappedText entry={entry} text={outcome.output || labels.noOutput} output />
+              {result.batch === "combined" ? <Text class="text-muted-foreground text-xs italic">{labels.combinedOutput}</Text> : null}
+              <CappedText entry={entry} text={result.batch === "shared" ? labels.sharedOutput : outcome.output || labels.noOutput} output />
             </View>
           ) : null}
           {duration || verdict || running() ? (
@@ -202,8 +204,8 @@ export function ToolRunBlock(props: {
           </View>
         </Button>
       ) : null}
-      {!grouped() || expanded() ? calls().map(c => (
-        <QuietToolCallRow store={store} entry={c} result={results()[c.toolCallId || c.id]} active={active}
+      {!grouped() || expanded() ? calls().flatMap(call => toolSteps(call, results()[call.toolCallId || call.id])).map(({entry: c, result}) => (
+        <QuietToolCallRow store={store} entry={c} result={result} active={active}
           expanded={disclosureFor(c).details}
           toggle={() => disclosureFor(c).details.update(prev => !prev)} />
       )) : null}

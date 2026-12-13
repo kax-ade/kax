@@ -1723,18 +1723,26 @@ impl State {
         out
     }
 
-    pub fn publishable_for_binding(&mut self, binding_id: &str) -> Vec<SessionSummary> {
+    pub fn listed_summaries(&mut self, binding_id: Option<&str>) -> Vec<SessionSummary> {
+        let scope = self.deps.roster_scope();
         let keys: Vec<String> = self
             .summaries
             .values()
             .filter(|s| {
-                self.session_bindings.get(&s.session_id).map(String::as_str) == Some(binding_id)
+                binding_id.is_none_or(|id| {
+                    self.session_bindings.get(&s.session_id).map(String::as_str) == Some(id)
+                }) && scope.contains(&s.cwd)
             })
             .map(|s| s.session_id.clone())
             .collect();
         let mut out = Vec::with_capacity(keys.len());
         for session_id in keys {
-            if let Some(row) = self.publishable(&session_id) {
+            if let Some(mut row) = self.publishable(&session_id) {
+                // Discovery doesn't know the project id of a sibling worktree. Only the
+                // public copy gets its current registration; never persist it on the mirror.
+                if let Some(id) = scope.project(&row.cwd) {
+                    row.project_id = Some(id.to_owned());
+                }
                 out.push(row);
             }
         }
@@ -1785,6 +1793,20 @@ impl State {
         change: SessionLifecycleChange,
         request_id: Option<String>,
     ) {
+        // Discovery can race the first list. Don't leak an unlisted mirror as a one-row
+        // update. Explicit spawn acknowledgements and running CLI jobs still need their events.
+        if request_id.is_none()
+            && !self.closing.contains_key(session_id)
+            && (self.deferred_mirrors.contains_key(session_id)
+                || self.live_mirrors.contains_key(session_id)
+                || !self.sessions.contains_key(session_id))
+            && self
+                .summaries
+                .get(session_id)
+                .is_some_and(|s| !self.deps.roster_scope().contains(&s.cwd))
+        {
+            return;
+        }
         let Some(summary) = self.publishable(session_id) else {
             return;
         };

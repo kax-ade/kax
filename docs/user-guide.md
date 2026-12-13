@@ -2271,10 +2271,10 @@ workspace the machine is shared with, which is why you may want Auto register of
 machine: then none is added until you ask. A chat you start in
 KAX registers its folder as a project, so it is always listed.
 
-If you used KAX before this change, your local workspace keeps listing every folder a conversation
-had run in before you updated, including older ones the engine finds after it starts. Each is listed
-as a project of its own in the sidebar. A folder whose
-first conversation comes after the update is not added until you import it or add it.
+The engine lists sessions only in registered folders and their known worktrees. With no projects
+registered, the chat list and `kax ps` are empty. **Import projects** can still show local folder
+paths, session counts and last activity without loading the sessions. Removing a folder from the
+registry hides its chats without deleting the conversations or files. Import it again to see them.
 
 In a shared workspace, the editor area shows a **Start** page when nothing is open, with **Create
 project** and **Search all chats**.

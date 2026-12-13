@@ -249,12 +249,22 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
  */
 export function SessionColumn(props: { store: KaxStore }) {
   const { store } = props;
-  const activeRoundIndex = signal<number>(0);
+  const visibleRows = signal<number[]>([]);
+  const visibleRounds = computed(() => {
+    const { items, roundDisplayIndices } = store.activeTranscriptDisplay();
+    const current = new Set<number>();
+    let round = -1;
+    for (const i of visibleRows()) {
+      while (roundDisplayIndices[round + 1] <= i) round++;
+      if (round >= 0 && items[i] && items[i].kind !== "time_divider") current.add(round);
+    }
+    return current;
+  });
   const firstVisible = signal(0);
   effect(() => {
     store.selectedSessionId();
     firstVisible.set(0);
-    activeRoundIndex.set(0);
+    visibleRows.set([]);
   });
   const pinnedResponse = computed(() => {
     const display = store.activeTranscriptDisplay();
@@ -294,7 +304,6 @@ export function SessionColumn(props: { store: KaxStore }) {
   }
 
   function jumpToRound(roundIdx: number) {
-    activeRoundIndex.set(roundIdx);
     const indices = store.activeTranscriptDisplay().roundDisplayIndices;
     const targetItemIndex = indices[roundIdx];
     if (typeof targetItemIndex === "number" && transcriptListRef) {
@@ -738,7 +747,7 @@ export function SessionColumn(props: { store: KaxStore }) {
           <View class="flex-1 flex-row">
             <RoundNav
               rounds={() => store.activeTranscriptDisplay().rounds}
-              activeRoundIndex={() => activeRoundIndex()}
+              visibleRounds={visibleRounds}
               running={() => sessionRunning()}
               onSelectRound={(idx) => jumpToRound(idx)}
             />
@@ -755,19 +764,9 @@ export function SessionColumn(props: { store: KaxStore }) {
                 keyExtractor={(item) => item.id}
                 initialScrollAtEnd
                 onViewableItemsChange={(e) => {
-                  const indices = store.activeTranscriptDisplay().roundDisplayIndices;
-                  if (e.viewableItems.length === 0) {
-                    firstVisible.set(0);
-                    return;
-                  }
-                  const topIdx = e.viewableItems[0].index;
-                  firstVisible.set(topIdx);
-                  let matched = 0;
-                  for (let r = 0; r < indices.length; r++) {
-                    if (indices[r] <= topIdx) matched = r;
-                    else break;
-                  }
-                  activeRoundIndex.set(matched);
+                  const rows = e.viewableItems.map(item => item.index).sort((a, b) => a - b);
+                  firstVisible.set(rows[0] ?? 0);
+                  visibleRows.set(rows);
                 }}
                 empty={
                   <View class="flex-1 items-center justify-center p-10 gap-2">

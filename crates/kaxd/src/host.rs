@@ -734,7 +734,11 @@ pub(crate) fn project_command(command: &ClientCommand) -> Option<ProjectCommand>
 }
 
 /// The three closures `ProjectManager` answers through, over one transport connection.
-fn project_reply(ctx: &Arc<ReplyContext>, now: &Arc<dyn Fn() -> String + Send + Sync>) -> Reply {
+fn project_reply(
+    ctx: &Arc<ReplyContext>,
+    now: &Arc<dyn Fn() -> String + Send + Sync>,
+    manager: SessionManager,
+) -> Reply {
     let for_projects = Arc::clone(ctx);
     let for_worktrees = Arc::clone(ctx);
     let for_error = Arc::clone(ctx);
@@ -742,6 +746,7 @@ fn project_reply(ctx: &Arc<ReplyContext>, now: &Arc<dyn Fn() -> String + Send + 
     Reply {
         projects: Box::new(move |projects| {
             for_projects.reply(&DaemonEvent::ProjectListResult(ProjectListResult {
+                importable_folders: Some(manager.importable_folders()),
                 r#type: ProjectListResult::TYPE.to_string(),
                 projects,
             }));
@@ -1285,7 +1290,7 @@ impl SessionHost for DaemonHost {
         if let (Some(projects), Some(project_command)) = (&self.projects, project_command(&command))
         {
             let projects = Arc::clone(projects);
-            let reply = project_reply(ctx, &self.now);
+            let reply = project_reply(ctx, &self.now, self.manager.clone());
             let attribution = self.attribution.clone();
             tokio::spawn(async move {
                 let changes = crate::projects::OwnerChanges::before(&projects, &project_command);

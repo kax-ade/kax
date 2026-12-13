@@ -311,6 +311,7 @@ impl RelayProjectHost {
         Reply {
             projects: Box::new(move |projects| {
                 for_projects.reply(DaemonEvent::ProjectListResult(ProjectListResult {
+                    importable_folders: None,
                     r#type: ProjectListResult::TYPE.to_string(),
                     projects,
                 }));
@@ -587,6 +588,7 @@ impl ForwarderHost for RelayProjectHost {
                         })
                         .collect();
                     caller.reply(DaemonEvent::ProjectListResult(ProjectListResult {
+                        importable_folders: None,
                         r#type: ProjectListResult::TYPE.to_string(),
                         projects: scoped,
                     }));

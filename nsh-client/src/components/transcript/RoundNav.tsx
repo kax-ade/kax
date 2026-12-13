@@ -10,11 +10,11 @@ import type { TranscriptRound } from "../../transcript";
  */
 export function RoundNav(props: {
   rounds: () => TranscriptRound[];
-  activeRoundIndex: () => number;
+  visibleRounds: () => ReadonlySet<number>;
   running: () => boolean;
   onSelectRound: (index: number) => void;
 }) {
-  const { rounds, activeRoundIndex, running, onSelectRound } = props;
+  const { rounds, visibleRounds, running, onSelectRound } = props;
 
   return (
     <View>
@@ -26,11 +26,13 @@ export function RoundNav(props: {
           <Scroll class="max-h-full w-full" contentClass="items-center gap-1.5 py-3">
             {rounds().map((round, idx) => {
               const isLast = idx === rounds().length - 1;
-              const active = () => activeRoundIndex() === round.index;
+              const active = () => visibleRounds().has(round.index);
               const dotClass = () => {
                 const fill = isLast && running() ? (reduceMotion() ? "bg-muted-foreground" : "bg-muted-foreground animate-pulse")
                   : round.hasError ? "bg-destructive" : active() ? "bg-foreground/70" : "bg-muted-foreground/40";
-                return `${active() ? "w-2 h-2" : "w-1.5 h-1.5"} rounded-full ${fill} group-hover:bg-foreground`;
+                const hover = round.hasError ? "group-hover:bg-destructive/70 group-focus-visible:bg-destructive/70"
+                  : "group-hover:bg-foreground group-focus-visible:bg-foreground";
+                return `${active() ? "w-2 h-2" : "w-1.5 h-1.5"} rounded-full ${fill} ${hover}`;
               };
 
               return (
@@ -53,7 +55,7 @@ export function RoundNav(props: {
                   class="group w-full h-4 rounded-sm items-center justify-center"
                   onPress={() => onSelectRound(round.index)}
                 >
-                  <View class={dotClass()} />
+                  <View testID={`round-mark-${round.index}`} class={dotClass()} />
                 </Button>
               );
             })}

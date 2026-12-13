@@ -72,7 +72,8 @@ export function useChatListModel(): ChatListModel {
   const localProjectNames = useSessionState((s) => s.localProjectNames);
   // Sessions scripts and agents started, hidden unless the setting says otherwise (#977).
   const automated = useAutomatedFilter();
-  return useMemo(
+  const folders = useSessionState((s) => s.localImportableFolders);
+  const model = useMemo(
     () => buildChatListModel({
       machines,
       machineNames,
@@ -92,4 +93,6 @@ export function useChatListModel(): ChatListModel {
     }),
     [machines, machineNames, seededMachines, sessions, projects, worktrees, transcripts, liveEventAt, activeKey, org, workspaceId, contextKind, inferredFolders, automated, localProjectNames],
   );
+  return useMemo(() => contextKind === "local" && folders ? { ...model, discovered: folders } : model,
+    [model, contextKind, folders]);
 }

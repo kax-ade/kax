@@ -40,11 +40,12 @@ export function useDiscoveredLocalFolders(): DiscoveredFolder[] {
   // The list's own filter, so the import never counts — or imports a folder for — sessions the list
   // is hiding (#977). A folder that only agents ever ran in is not offered at all.
   const automated = useAutomatedFilter();
+  const folders = useSessionState((s) => s.localImportableFolders);
   return useMemo(
     () => (local
-      ? buildChatListModel({ machines, sessions, projects, worktrees, transcripts: NO_TRANSCRIPTS, contextKind: "local", automated }).discovered
+      ? folders ?? buildChatListModel({ machines, sessions, projects, worktrees, transcripts: NO_TRANSCRIPTS, contextKind: "local", automated }).discovered
       : []),
-    [local, machines, sessions, projects, worktrees, automated],
+    [local, folders, machines, sessions, projects, worktrees, automated],
   );
 }
 

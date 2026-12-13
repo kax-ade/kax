@@ -10,6 +10,7 @@
 mod git;
 mod plugins;
 mod relay;
+mod tool_batch;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -133,6 +134,13 @@ pub struct LocalDaemon;
 
 #[module]
 impl LocalDaemon {
+    /// Match a code-mode batch to its emitted results without running transcript code.
+    pub fn batch_results(output: String, count: u32, ordered: bool) -> String {
+        tool_batch::decode(&output, count as usize, ordered)
+            .and_then(|rows| serde_json::to_string(&rows).ok())
+            .unwrap_or_else(|| "[]".into())
+    }
+
     /// Returns the resolved local Kax state directory (`KAX_CONFIG_DIR` or `~/.kax`).
     pub fn default_state_dir() -> String {
         resolve_state_dir(None).to_string_lossy().into_owned()
@@ -699,6 +707,36 @@ impl KaxClient {
         if let Some(prev) = prev {
             prev.client.close().await;
         }
+        Ok(())
+    }
+
+    /// Register a local folder with the daemon. The lifecycle reply confirms the add.
+    pub fn add_project(
+        &self,
+        machine_id: String,
+        path: String,
+        request_id: String,
+        parent_project_id: Option<String>,
+    ) -> Result<(), String> {
+        use kax_protocol::generated::ProjectAddCmd;
+        let client = self.active_transport()?;
+        client.send(&ClientCommand::ProjectAddCmd(ProjectAddCmd {
+            machine_id,
+            path,
+            parent_project_id,
+            request_id: Some(request_id),
+            r#type: ProjectAddCmd::TYPE.to_owned(),
+        }));
+        Ok(())
+    }
+
+    /// Unregister a folder without deleting files.
+    pub fn remove_project(&self, project_id: String) -> Result<(), String> {
+        use kax_protocol::generated::ProjectRemoveCmd;
+        self.active_transport()?.send(&ClientCommand::ProjectRemoveCmd(ProjectRemoveCmd {
+            project_id,
+            r#type: ProjectRemoveCmd::TYPE.to_owned(),
+        }));
         Ok(())
     }
 

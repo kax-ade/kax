@@ -430,6 +430,18 @@ test("streaming tool runs preserve full output and stop on an interrupted turn",
   expect(app.texts()).toContain("Show less");
 });
 
+test("Codex commands in one batch open independently with their own output", async () => {
+  const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 1050, height: 1050 });
+  await app.press("id:batch");
+  await app.press("id:tool-run-toggle-tc-3");
+  await app.press("id:tool-toggle-tc-3-0");
+  expect(app.texts()).toContain("* feature");
+  expect(app.texts().includes("v1.2")).toBe(false);
+  await app.press("id:tool-toggle-tc-3-1");
+  expect(app.texts()).toContain("v1.2");
+  expect(app.texts()).toContain("* feature");
+});
+
 test("tool steps replace pending Codex wrappers and keep reused ids separate", () => {
   let state = emptyTranscriptState();
   function push(kind: string, data: Record<string, unknown>) {
@@ -462,6 +474,18 @@ test("agent runs are hidden without hiding interactive chats or takeovers", () =
   ];
   expect(listedSessions(rows, false).map(s => s.sessionId)).toEqual(["owned", "chat"]);
   expect(listedSessions(rows, true).map(s => s.sessionId)).toEqual(["job", "legacy", "owned", "chat"]);
+});
+
+test("history marks every visible round, including a reply with its question above the viewport", async () => {
+  const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 1050, height: 940 });
+  await app.press("id:round");
+  await app.press("id:round");
+  const sizes = () => [0, 1].map(i => app.layout("id:round-mark-" + i)?.width);
+  expect(sizes()).toEqual([8, 8]);
+  await app.press("id:essay");
+  await app.scroll("id:transcript-list", 1050);
+  expect(sizes()).toEqual([6, 6]);
+  expect(app.layout("id:round-mark-2")?.width).toBe(8);
 });
 
 test("response header sticks to the transcript while scrolling a long answer", async () => {
@@ -524,12 +548,45 @@ test("draft controls fit the narrow column and select provider with model", asyn
   expect(app.texts()).toContain("Example");
 });
 
+test("folder discovery offers counts without sessions; create files both folders under one project", async () => {
+  const app = await open("./Projects.fixture.tsx", { platform: "windows", width: 930, height: 850 });
+  await app.press("id:manage");
+  await app.press("id:projects-create");
+  expect(app.texts()).toContain("C:/work/Beta");
+  await app.press("id:folder-0");
+  await app.press("id:folder-1");
+  await app.press("id:projects-submit");
+  await app.wait(40);
+  expect(app.texts()).toContain("Alpha");
+  expect(app.texts()).toContain("2 folders · 0 sessions");
+  expect(app.texts()).not.toContain("Beta");
+});
+
+test("project registration gates the sidebar and more chats reveals a batch at a time", async () => {
+  const app = await open("./Projects.fixture.tsx", { platform: "windows", width: 800, height: 950 });
+  expect(app.texts().includes("Chat 1")).toBe(false);
+  await app.press("id:register");
+  expect(app.texts()).toContain("MyProject");
+  expect(app.texts()).toContain("Chat 10");
+  expect(app.texts().includes("Chat 11")).toBe(false);
+  await app.hover("id:more-chats-p");
+  expect(app.texts()).toContain("11 more chats");
+  await app.press("id:more-chats-p");
+  expect(app.texts()).toContain("Chat 20");
+  expect(app.texts().includes("Chat 21")).toBe(false);
+  await app.press("id:more-chats-p");
+  expect(app.texts()).toContain("Chat 21");
+  expect(app.layout("id:more-chats-p")).toBeNull();
+});
+
 test("sidebar hover swaps status for provider and time for actions", async () => {
   const app = await open("./Controls.fixture.tsx", { platform: "windows", width: 800, height: 600 });
   const opacity = (id: string) => app.viewStyle("id:session-" + id + "-fixture")?.effectiveOpacity;
   const row = () => ["status", "provider", "time", "menu"].map(opacity);
   expect(row()).toEqual([1, 0, 1, 0]);
   await app.hover("id:session-row-fixture");
+  await app.wait(60);
+  expect(app.texts()).toContain("C:/work/kax");
   expect(row()).toEqual([0, 1, 0, 1]);
   expect(opacity("pin")).toBe(1);
   await app.press("id:session-pin-fixture");

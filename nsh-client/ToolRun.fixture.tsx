@@ -16,6 +16,15 @@ mount(() => {
   push("tool_call", { id: "1", name: "Bash", input: { command: "git status" } });
   return (
     <View class="flex-1">
+      <Button testID="batch" onPress={() => {
+        push("user_message", { text: "Check branches" });
+        push("tool_call", { toolCallId: "cell", name: "exec", input:
+          "text(await tools.exec_command({cmd:'git branch'})); text(await tools.exec_command({cmd:'git tag'}))" });
+        push("tool_result", { toolCallId: "cell", output: JSON.stringify([
+          { i: 1, status: "fulfilled", value: { output: "v1.2", exit_code: 0, chunk_id: "b", wall_time_seconds: 0.2 } },
+          { i: 0, status: "fulfilled", value: { output: "* feature", exit_code: 0, chunk_id: "a", wall_time_seconds: 0.1 } },
+        ]) });
+      }}><Text>Batch</Text></Button>
       <Button testID="fragment" onPress={() => push("assistant_text", { text: "Partial answer.\n\n".repeat(28) })}><Text>Fragment</Text></Button>
       <Button testID="essay" onPress={() => {
         push("user_message", { text: "Explain" });

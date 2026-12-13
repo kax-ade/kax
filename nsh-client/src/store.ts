@@ -1,4 +1,5 @@
 import { batch, computed, openUrl, signal } from "nsh";
+import { registeredProject } from "./projects";
 import { isAutomatedSession, isListedRow, partitionAutomated } from "../../packages/client/src/store/automated";
 import {
   KaxClient,
@@ -114,6 +115,40 @@ export function createKaxStore() {
   const sidebarTab = signal<SidebarTab>("sessions");
   const sessionSearch = signal<string>("");
   const localProjects = signal<ProjectInfo[]>([]);
+  const importableFolders = signal<{ name: string; path: string; sessionCount: number; lastActiveAt: string }[]>([]);
+  let registryReady = false;
+  let projectRequest = 0;
+  let pendingProject: {
+    requestId?: string;
+    removing?: string;
+    finish: (project?: ProjectInfo, error?: string) => void;
+  } | null = null;
+
+  function changeProject(action: { path: string; parent?: string } | { remove: string }) {
+    return new Promise<ProjectInfo>((resolve, reject) => {
+      const machine = daemonInfo()?.machineId;
+      if (!machine || connectionState() !== "connected") throw new Error("Connect to the local engine first.");
+      if (pendingProject) throw new Error("Another folder change is in progress.");
+      const requestId = "path" in action ? `project-${Date.now()}-${++projectRequest}` : undefined;
+      const timer = setTimeout(() => pendingProject?.finish(undefined, "Folder change timed out. Refresh to check its status."), 30000);
+      pendingProject = {
+        requestId,
+        removing: "remove" in action ? action.remove : undefined,
+        finish(project, error) {
+          clearTimeout(timer);
+          pendingProject = null;
+          if (project) resolve(project);
+          else reject(new Error(error || "Could not update the project."));
+        },
+      };
+      try {
+        if ("remove" in action) localClient.removeProject(action.remove);
+        else localClient.addProject(machine, action.path, requestId!, action.parent ?? null);
+      } catch (err) {
+        pendingProject.finish(undefined, String(err));
+      }
+    });
+  }
   const relayProjects = signal<ProjectInfo[]>([]);
   const localSessions = signal<SessionSummary[]>([]);
   const relaySessions = signal<SessionSummary[]>([]);
@@ -137,7 +172,7 @@ export function createKaxStore() {
   const draftText = signal<string>("");
   const draftModel = signal<string>("default");
   const draftPermissionMode = signal<PermissionModeName>("ask");
-  const pendingFirstPrompt = signal<{ text: string; origin: "local" | "relay" } | null>(null);
+  const pendingFirstPrompt = signal<{ text: string; origin: "local" | "relay"; requestId: string } | null>(null);
 
   // Unified Session + Reference Workspace (I1–I4)
   const referenceState = signal<ReferenceColumnState>({ tabs: [], activeTabId: null });
@@ -219,7 +254,8 @@ export function createKaxStore() {
     return session.done === true || archivedSessionIds().includes(session.sessionId);
   }
 
-  const listed = computed(() => listedSessions(sessions(), settingsStore.settings().showAutomatedSessions));
+  const listed = computed(() => listedSessions(sessions(), settingsStore.settings().showAutomatedSessions)
+    .filter(s => registeredProject(s, s.origin === "relay" ? relayProjects() : localProjects())));
   const filteredSessions = computed<SessionSummary[]>(() => {
     const filter = machineFilter();
     const q = sessionSearch().trim().toLowerCase();
@@ -463,6 +499,8 @@ export function createKaxStore() {
     switch (type) {
       case "nsh.connection": {
         if (origin === "local" && msg.state === "disconnected") {
+          pendingProject?.finish(undefined, "Daemon disconnected.");
+          registryReady = false;
           batch(() => {
             connectionState.set("disconnected");
             const reason = typeof msg.reason === "string" && msg.reason ? `: ${msg.reason}` : "";
@@ -561,10 +599,34 @@ export function createKaxStore() {
         break;
       }
 
+      case "project.lifecycle": {
+        if (origin !== "local" || msg.change === "health") break;
+        const project = msg.project as ProjectInfo;
+        if (!project?.projectId) break;
+        const removed = msg.change === "removed";
+        localProjects.update(prev => {
+          const others = prev.filter(p => p.projectId !== project.projectId);
+          return removed ? others : [...others, project];
+        });
+        if (pendingProject && (removed
+          ? pendingProject.removing === project.projectId
+          : pendingProject.requestId && pendingProject.requestId === msg.requestId)) {
+          pendingProject.finish(project);
+        }
+        localClient.refresh();
+        break;
+      }
+
       case "project.list.result": {
         const list = Array.isArray(msg.projects) ? (msg.projects as ProjectInfo[]) : [];
         if (origin === "local") {
+          registryReady = true;
+          importableFolders.set(Array.isArray(msg.importableFolders) ? msg.importableFolders : []);
           localProjects.set(list);
+          if (localSessions().length && !draftMode() && !selectedSessionId() && !activeWorkspacePage()) {
+            const first = filteredSessions()[0];
+            if (first) selectSession(first.sessionId);
+          }
           if (!currentDir() && list.length > 0) {
             const root = list[0].path || list[0].repoRoot || "";
             if (root) {
@@ -584,7 +646,12 @@ export function createKaxStore() {
           : [];
         batch(() => {
           if (origin === "local") {
+            const selected = selectedSessionId();
+            if (selected && localSessions().some(s => s.sessionId === selected) && !list.some(s => s.sessionId === selected)) {
+              selectedSessionId.set(null);
+            }
             localSessions.set(list);
+            if (!registryReady && list.length) return;
           } else {
             relaySessions.update((prev) => {
               const next = new Map<string, SessionSummary>();
@@ -594,8 +661,9 @@ export function createKaxStore() {
             });
           }
           const current = selectedSessionId();
+          const registry = origin === "relay" ? relayProjects() : localProjects();
           const activeTopLevel = listedSessions(list, settingsStore.settings().showAutomatedSessions)
-            .filter((s) => !isSessionArchived(s));
+            .filter((s) => !isSessionArchived(s) && registeredProject(s, registry));
           if (
             (!current || !sessions().some((s) => s.sessionId === current)) &&
             !draftMode() &&
@@ -630,6 +698,7 @@ export function createKaxStore() {
           const summary = msg.summary as SessionSummary | undefined;
           if (summary?.parentSessionId || (summary && isAutomatedSession(summary))) break;
           const queued = pendingFirstPrompt();
+          if (!queued || queued.origin !== origin || queued.requestId !== msg.requestId) break;
           batch(() => {
             draftMode.set(false);
             draftText.set("");
@@ -653,6 +722,17 @@ export function createKaxStore() {
 
       case "session.event": {
         const ev = msg as unknown as RawSessionEvent;
+        if (msg.requestId && pendingFirstPrompt()?.requestId === msg.requestId && ev.event.kind === "error") {
+          pendingFirstPrompt.set(null);
+          draftMode.set(true);
+          workspaceNotice.set(String(ev.event.data?.message ?? "Could not start chat."));
+          break;
+        }
+        if (origin === "local" && ev.sessionId === "vcs" && ev.event.kind === "error" &&
+          pendingProject && pendingProject.requestId === msg.requestId) {
+          pendingProject.finish(undefined, String(ev.event.data?.message ?? "Could not update the project."));
+          break;
+        }
         if (!ev.sessionId) break;
         const sessCwd = sessions().find((s) => s.sessionId === ev.sessionId)?.cwd;
         pendingEvents.push({ ev, cwd: sessCwd });
@@ -1006,7 +1086,7 @@ export function createKaxStore() {
     draftMode.set(false);
   }
 
-  function spawnNewSession(initialPrompt?: string) {
+  async function spawnNewSession(initialPrompt?: string) {
     const targetMachine = spawnMachineId() || activeMachineId();
     const isRemote = remoteMachines().some((m) => m.machineId === targetMachine);
     const cwd = spawnCwd().trim() || activeCwd() || ".";
@@ -1015,11 +1095,15 @@ export function createKaxStore() {
     const firstMsg = (initialPrompt ?? draftText()).trim();
     try {
       if (isRemote && relayState() === "connected") {
-        if (firstMsg) pendingFirstPrompt.set({ text: firstMsg, origin: "relay" });
-        relayClient.spawnSession(targetMachine, spawnVendor(), cwd, model, permMode);
-      } else if (connectionState() === "connected") {
-        if (firstMsg) pendingFirstPrompt.set({ text: firstMsg, origin: "local" });
-        localClient.spawnSession(targetMachine, spawnVendor(), cwd, model, permMode);
+        const requestId = relayClient.spawnSession(targetMachine, spawnVendor(), cwd, model, permMode);
+        pendingFirstPrompt.set({ text: firstMsg, origin: "relay", requestId });
+      } else if (!isRemote && connectionState() === "connected") {
+        if (cwd === ".") throw new Error("Choose a project folder before starting a chat.");
+        if (!registeredProject({ machineId: targetMachine, cwd }, localProjects())) {
+          await changeProject({ path: cwd });
+        }
+        const requestId = localClient.spawnSession(targetMachine, spawnVendor(), cwd, model, permMode);
+        pendingFirstPrompt.set({ text: firstMsg, origin: "local", requestId });
       } else {
         return;
       }
@@ -1621,6 +1705,8 @@ export function createKaxStore() {
     sidebarTab,
     sessionSearch,
     projects,
+    importableFolders,
+    changeProject,
     sessions,
     listed,
     filteredSessions,

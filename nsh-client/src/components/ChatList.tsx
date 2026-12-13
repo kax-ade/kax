@@ -1,6 +1,7 @@
 import { signal, Text, View } from "nsh";
 import { Button, Menu, MenuItem, MenuSeparator, Tooltip } from "nsh/base";
 import type { KaxStore } from "../store";
+import { projectRoot, registeredProject } from "../projects";
 import type { SessionSummary } from "../types";
 import { Icon } from "../ui/icons";
 import { ProviderIcon, providerLabel } from "../ui/ProviderIcon";
@@ -35,36 +36,13 @@ function pinKey(session: SessionSummary) {
 
 interface ProjectGroup {
   key: string;
+  id: string;
   label: string;
   cwd: string;
   sessions: SessionSummary[];
 }
 
-function canonicalGroupFor(session: SessionSummary, store: KaxStore): {
-  key: string;
-  label: string;
-  cwd: string;
-} {
-  if (session.projectId) {
-    const proj = store.projects().find((p) => (p.projectId || p.id) === session.projectId);
-    if (proj) {
-      return {
-        key: `proj:${session.projectId}`,
-        label: proj.name || basenameOf(proj.path || proj.repoRoot || session.cwd),
-        cwd: proj.path || proj.repoRoot || session.cwd,
-      };
-    }
-  }
-  if (session.cwd) {
-    const norm = session.cwd.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-    return {
-      key: `cwd:${norm}`,
-      label: basenameOf(session.cwd),
-      cwd: session.cwd,
-    };
-  }
-  return { key: "general", label: "General", cwd: "" };
-}
+const PAGE_SIZE = 10;
 
 /**
  * True single-line session row mirrored 1:1 from `packages/client/src/components/ChatList.tsx`:
@@ -107,7 +85,7 @@ export function SessionRow(props: {
         testID={`session-row-${session.sessionId}`}
         class="flex-1 flex-row items-center gap-2 py-1.5 pl-2 pr-1"
         tooltip={
-          <Tooltip placement="right" align="start" offset={8} disabled={menuOpen()} class="w-64 rounded-md border border-border bg-popover shadow-md p-3 gap-1.5">
+          <Tooltip delay={0} placement="right" align="start" offset={8} disabled={menuOpen()} class="w-64 rounded-md border border-border bg-popover shadow-md p-3 gap-1.5">
             <View selectable class="gap-1.5">
               <View class="flex-row items-start gap-2">
                 <Text class="text-sm font-medium flex-1 max-h-[60px] overflow-hidden text-popover-foreground">{sessionDisplayTitle(session)}</Text>
@@ -224,18 +202,21 @@ export function ChatList(props: { store: KaxStore }) {
   const collapsed = signal<Record<string, boolean>>({});
 
   const isPinned = (s: SessionSummary) => store.settings().pinnedSessions.includes(pinKey(s));
-  const pinned = () => store.filteredSessions().filter(isPinned);
+  const batches = signal<Record<string, number>>({});
+  const pinned = () => store.filteredSessions().filter(s => isPinned(s) && registeredProject(s, store.projects()));
   const groups = (): ProjectGroup[] => {
     const map = new Map<string, ProjectGroup>();
     // Seed registered projects first so empty projects still appear like Tauri
     for (const proj of store.projects()) {
+      if (projectRoot(proj, store.projects()) !== proj) continue;
       const pid = proj.projectId || proj.id || "";
       const root = proj.path || proj.repoRoot || "";
       if (!pid && !root) continue;
-      const key = pid ? `proj:${pid}` : `cwd:${root.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()}`;
+      const key = JSON.stringify([proj.machineId, pid || root]);
       if (!map.has(key)) {
         map.set(key, {
           key,
+          id: pid || root,
           label: proj.name || basenameOf(root) || "Project",
           cwd: root,
           sessions: [],
@@ -244,18 +225,10 @@ export function ChatList(props: { store: KaxStore }) {
     }
     for (const s of store.filteredSessions()) {
       if (isPinned(s)) continue;
-      const info = canonicalGroupFor(s, store);
-      const existing = map.get(info.key);
-      if (existing) {
-        existing.sessions.push(s);
-      } else {
-        map.set(info.key, {
-          key: info.key,
-          label: info.label,
-          cwd: info.cwd,
-          sessions: [s],
-        });
-      }
+      const project = registeredProject(s, store.projects());
+      if (!project) continue;
+      const key = JSON.stringify([project.machineId, project.projectId || project.id || project.path || project.repoRoot]);
+      map.get(key)?.sessions.push(s);
     }
     return [...map.values()];
   };
@@ -282,7 +255,11 @@ export function ChatList(props: { store: KaxStore }) {
       ) : (
         groups().map((group) => {
           const isCollapsed = () => collapsed()[group.key] === true;
-          const folders = [...new Set([group.cwd, ...group.sessions.map(s => s.cwd)].filter(Boolean))];
+          const shown = () => (batches()[group.key] ?? 1) * PAGE_SIZE;
+          const remaining = () => group.sessions.length - shown();
+          const more = () => remaining() === 1 ? "1 more chat" : `${remaining()} more chats`;
+          const folders = [...new Set([group.cwd, ...store.projects()
+            .filter(p => p.parentProjectId === group.id).map(p => p.path)].filter(Boolean))];
           return (
             <View>
               <View class="group px-2 py-1 flex-row items-center gap-1">
@@ -335,10 +312,22 @@ export function ChatList(props: { store: KaxStore }) {
               </View>
 
               {!isCollapsed()
-                ? group.sessions.map((session) => (
+                ? group.sessions.slice(0, shown()).map((session) => (
                     <SessionRow store={store} session={session} />
                   ))
                 : null}
+              {!isCollapsed() && remaining() > 0 ? (
+                <Button testID={`more-chats-${group.id}`} accessibilityLabel={`Show ${more()} in ${group.label}`}
+                  class="group h-7 flex-row items-center pl-[30px] pr-2 rounded-md hover:bg-accent"
+                  onPress={() => batches.update(prev => ({ ...prev, [group.key]: (prev[group.key] ?? 1) + 1 }))}>
+                  <View class="relative flex-1 justify-center">
+                    <View class="absolute opacity-60 group-hover:opacity-0 group-focus-visible:opacity-0">
+                      <Icon name="moreHorizontal" size={18} tone="muted" />
+                    </View>
+                    <Text class="text-xs text-muted-foreground opacity-0 group-hover:opacity-60 group-focus-visible:opacity-60">{more()}</Text>
+                  </View>
+                </Button>
+              ) : null}
             </View>
           );
         })
