@@ -879,7 +879,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         if (origin === "local") {
           registryReady = true;
           localProjects.set(list);
-          if (activeWorkspacePage() === "home") worktrees.list();
+          if (activeWorkspacePage() === "home" && !shared.selected()) worktrees.list();
           if (pendingProject?.removed && !list.some(p => p.projectId === pendingProject?.removing)) {
             pendingProject.finish(pendingProject.removed);
           }
@@ -1290,13 +1290,13 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         refreshPlugins();
       }
       activeWorkspacePage.set(page);
-      if (page === "home") worktrees.list();
+      if (page === "home" && !shared.selected()) worktrees.list();
     });
   }
 
   function closeWorkspacePage() {
     projectFromDraft.set(null);
-    activeWorkspacePage.set(null);
+    activeWorkspacePage.set(shared.selected() && !selectedSessionId() && !draftMode() ? "home" : null);
   }
 
   function openSettings(section: SettingsSection = "appearance") {
@@ -1409,6 +1409,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       projectDialog.set(null);
       selectedSessionId.set(null);
       openNewChatDraft();
+      if (workspace) {
+        draftMode.set(false);
+        openWorkspacePage("home");
+      }
     });
   }
 
@@ -1447,6 +1451,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     finishSpawn(null);
     draftError.set(null);
     draftMode.set(false);
+    if (shared.selected() && !selectedSessionId() && !activeWorkspacePage()) openWorkspacePage("home");
   }
 
   async function attachFiles(origin: "local" | "relay", machine: string, cwd: string, files: PendingAttachment[],

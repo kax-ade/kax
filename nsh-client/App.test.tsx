@@ -821,6 +821,28 @@ test("remote Browse stages the selected folder on its machine without registerin
   expect(app.texts()).toContain("create:Example,b:/b/code");
 });
 
+test("shared Start offers role-aware creation and empty search without local machine actions", async () => {
+  const app = await open("./Projects.fixture.tsx",{platform:"windows",width:1000,height:920});
+  await app.press("id:start");
+  expect(app.texts()).toContain("Open a chat from the sidebar, or start something new here.");
+  expect(app.layout("id:home-auto-register-switch")).toBeNull();
+  expect(app.layout("id:workspace-page-close-btn")).toBeNull();
+  await app.press("id:start-create-project");
+  expect(app.layout("id:new-project-name")!.hidden).toBe(false);
+  await app.press("id:workspace-page-close-btn");
+  await app.press("id:viewer");
+  expect(app.layout("id:start-create-project")).toBeNull();
+  expect(app.texts()).toContain("Your role in this workspace can't create projects.");
+  await app.press("id:start-search");
+  expect(app.value("id:global-search-input")).toBe("");
+  expect(app.texts().includes("No matching conversations")).toBe(false);
+  expect(app.texts().some(t=>t.includes("matching sessions"))).toBe(false);
+  await app.type("id:global-search-input","app");
+  expect(app.texts().some(t=>t.toLowerCase()==="2 matching sessions")).toBe(true);
+  await app.press("id:workspace-page-close-btn");
+  expect(app.layout("id:start-search")!.hidden).toBe(false);
+});
+
 test("a peer rename updates an untouched project name but preserves an edit in progress", async () => {
   const app = await open("./Projects.fixture.tsx", {platform:"windows",width:1000,height:900,clock:{}});
   await app.press("id:existing-projects");

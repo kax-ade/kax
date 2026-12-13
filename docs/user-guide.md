@@ -2234,8 +2234,10 @@ daemon's access checks.
   project. The **Projects** section lists only projects created in that workspace. Registering a
   folder locally does not make it a shared project or list its chats under a project there.
 
-In the **NSH client**, choose a shared workspace in the sidebar or on **New project** after
-connecting a saved relay account. Select an online machine, then type a path or use **Browse…**
+In the **NSH client**, choose a shared workspace in the sidebar after connecting a saved
+relay account. **Start** offers **Search all chats** and, if your role allows it,
+**Create project**. You can also choose a workspace on **New project**.
+Select an online machine, then type a path or use **Browse…**
 to choose a folder on that machine. To add a checkout later, open **Projects → Edit → Folders**.
 Each machine has its own folder input. Use **Add to list** before switching machines to
 include a folder in the new project. For local projects, select a suggested folder again

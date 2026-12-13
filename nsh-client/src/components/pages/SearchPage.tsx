@@ -64,6 +64,7 @@ export function SearchPage(props: { store: KaxStore }) {
   }
 
   const results = computed<{ session: SessionSummary; snippet: string; score: number }[]>(() => {
+    if (!query().trim()) return [];
     const parsed = parseSearchQuery(query());
     const matches: { session: SessionSummary; snippet: string; score: number }[] = [];
 
@@ -230,7 +231,7 @@ export function SearchPage(props: { store: KaxStore }) {
         ) : null}
 
         {/* Results */}
-        <View class="gap-1.5">
+        {query().trim() ? <View class="gap-1.5">
           <Text class={EYEBROW}>{`${results().length} matching sessions`}</Text>
 
           {results().length === 0 ? (
@@ -270,7 +271,7 @@ export function SearchPage(props: { store: KaxStore }) {
               </Button>
             ))
           )}
-        </View>
+        </View> : null}
       </View>
     </Scroll>
   );

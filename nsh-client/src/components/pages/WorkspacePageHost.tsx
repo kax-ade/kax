@@ -7,13 +7,15 @@ import { ICON_BTN_24 } from "../../ui/tokens";
 import { WindowControls } from "../chrome/WindowControls";
 import { ArchivedPage } from "./ArchivedPage";
 import { LocalHomePage } from "./LocalHomePage";
+import { WorkspaceHomePage } from "./WorkspaceHomePage";
+import { workspace } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
 import { PluginStorePage } from "./PluginStorePage";
 import { ProjectsPage } from "./ProjectsPage";
 import { NewProjectPage, ImportProjectsPage } from "./NewProjectPage";
 import { SearchPage } from "./SearchPage";
 
 const PAGE_LABELS: Record<WorkspacePageId, string> = {
-  home: "Workspace settings",
+  home: workspace.page.homeTitle,
   search: "Search",
   projects: "Projects",
   newProject: "New project",
@@ -49,9 +51,10 @@ export function WorkspacePageHost(props: { store: KaxStore }) {
                 <Icon name="panelLeft" size={15} tone="muted" />
               </Button>
             ) : null}
-            <Text class="text-foreground text-sm font-medium">{PAGE_LABELS[page()!]}</Text>
+            <Text class="text-foreground text-sm font-medium">{page() === "home" && store.shared.selected()
+              ? workspace.page.startTitle : PAGE_LABELS[page()!]}</Text>
             <View class="flex-1 h-full" desktop={{ windowDrag: true }} />
-            <View class="pr-2">
+            {page() !== "home" || store.selectedSessionId() || store.draftMode() ? <View class="pr-2">
               <Button
                 testID="workspace-page-close-btn"
                 accessibilityLabel="Close page"
@@ -60,13 +63,13 @@ export function WorkspacePageHost(props: { store: KaxStore }) {
               >
                 <Icon name="x" size={14} tone="muted" />
               </Button>
-            </View>
+            </View> : null}
             <WindowControls />
           </View>
 
           <View class="flex-1">
             {page() === "home" ? (
-              <LocalHomePage store={store} />
+              store.shared.selected() ? <WorkspaceHomePage store={store}/> : <LocalHomePage store={store} />
             ) : page() === "search" ? (
               <SearchPage store={store} />
             ) : page() === "newProject" ? (

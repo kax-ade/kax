@@ -2,6 +2,7 @@ import { platform, Scroll, Text, View } from "nsh";
 import { Button, Menu, MenuItem, MenuSeparator, Tooltip } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import type { KaxStore } from "../store";
+import { workspace } from "../../../packages/client/src/i18n/catalogs/en/workspace";
 import { Icon, KaxLogo, MenuCheck } from "../ui/icons";
 import {
   EYEBROW,
@@ -177,9 +178,9 @@ export function Sidebar(props: { store: KaxStore }) {
             class={MENU_ITEM_CLASS}
             onSelect={() => store.openWorkspacePage("home")}
           >
-            <Icon name="settings" size={14} tone="muted" />
+            <Icon name="home" size={14} tone="muted" />
             <Text class="text-popover-foreground text-sm flex-1">
-              Workspace settings
+              {store.shared.selected() ? workspace.page.startTitle : workspace.page.homeTitle}
             </Text>
           </MenuItem>
 

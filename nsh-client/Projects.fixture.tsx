@@ -107,6 +107,12 @@ mount(() => {
       },
     };
   return <View class="flex-1">
+    <Button testID="start" onPress={()=>{
+      manage.set(true);
+      existing.set(true);
+      fake.workspaces.set([workspace]);
+      managed.switchWorkspace("all","studio");
+    }}><Text>Open shared workspace</Text></Button>
     <Button testID="disconnect-alpha" onPress={()=>store.remoteMachines.update(ms=>ms.filter(m=>m.machineId!=="a"))}>
       <Text>Disconnect Alpha</Text>
     </Button>
