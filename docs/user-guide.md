@@ -2234,6 +2234,11 @@ daemon's access checks.
   project. The **Projects** section lists only projects created in that workspace. Registering a
   folder locally does not make it a shared project or list its chats under a project there.
 
+In the **NSH client**, choose a shared workspace in the sidebar or on **New project** after
+connecting a saved relay account. Select an online machine and type the path for each checkout.
+To add a checkout later, open **Projects → Edit → Folders**. For local projects, **Name** is
+optional and changes only the display name; **Browse…** opens the system folder picker.
+
 If a folder cannot be added, the panel stops at that folder and shows why. The folders added before
 it stay added. Press **Create** again to add the rest to the same project.
 

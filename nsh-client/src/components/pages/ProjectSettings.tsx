@@ -2,10 +2,10 @@ import { Scroll, signal, Text, View } from "nsh";
 import { Button, Dialog, Input, Menu, MenuItem, Tooltip } from "nsh/base";
 import type { KaxStore } from "../../store";
 import type { ProjectInfo } from "../../types";
-import { pathKey, projectEntries, projectKey, registeredProject } from "../../projects";
+import { pathKey, projectEntries, projectKey, registeredProject, writable } from "../../projects";
 import { Icon } from "../../ui/icons";
 import { formatRelativeTime, ICON_BTN_24, MENU_ITEM_CLASS, MENU_POPUP_CLASS, SECTION_LABEL, SETTINGS_DIALOG_SIZE, TOOLTIP_CLASS } from "../../ui/tokens";
-import { field, FolderAdder, smallButton } from "./NewProjectPage";
+import { field, FolderAdder, ProjectMachine, smallButton } from "./NewProjectPage";
 
 const sections = ["General", "Folders", "Permissions"] as const;
 
@@ -18,6 +18,10 @@ export function ProjectSettings(props: {store: KaxStore}) {
   const entry = () => current() ?? held();
   const root = () => entry().root;
   const local = () => !!root().projectId && root().machineId === store.daemonInfo()?.machineId;
+  const workspace = () => store.shared.workspaces().find(w => w.workspaceId === root().workspaceId);
+  const online = () => store.remoteMachines().filter(m => m.online);
+  const chosen = signal(online()[0]?.machineId ?? "");
+  const machine = () => online().find(m => m.machineId === chosen()) ?? (!chosen() ? online()[0] : undefined);
   const path = signal("");
   const name = signal(root().name);
   const query = signal("");
@@ -52,7 +56,18 @@ export function ProjectSettings(props: {store: KaxStore}) {
     notice.set("Saved");
   }
   function add(folder: string) {
-    if (!local() || !current() || !folder) return;
+    if (!current() || !folder) return;
+    const {sharedId,workspaceId} = root();
+    const target = machine();
+    if (sharedId && workspaceId && target) {
+      void run(async () => {
+        await store.shared.add(workspaceId,sharedId,target.machineId,folder);
+        path.set("");
+        notice.set("Added " + folder);
+      });
+      return;
+    }
+    if (!local()) return;
     void run(async () => {
       const registeredPath = await store.previewFolder(folder);
       await fileFolder(folder, registeredPath);
@@ -209,9 +224,13 @@ export function ProjectSettings(props: {store: KaxStore}) {
                   <Icon name="folderOpen" size={14} /><Text class="text-xs text-foreground font-medium">Choose from detected folders…</Text>
                 </Button>
               </> : null}
-              <Text class="text-foreground text-xs font-medium">On other machines</Text>
+              {root().sharedId && workspace() && writable(workspace()!) ? <View class="gap-2">
+                <ProjectMachine store={store} shared machine={machine()} disabled={busy() || (!!machine() && !!path().trim())} choose={id => chosen.set(id)} />
+                <FolderAdder remote value={path()} change={p => { if (!chosen() && machine()) chosen.set(machine()!.machineId); path.set(p); }} add={add} busy={busy() || !machine()} />
+              </View> : null}
+              <Text class="text-foreground text-xs font-medium">{root().sharedId ? "Project folders" : "On other machines"}</Text>
               {local() ? <Text class="text-muted-foreground text-xs">This project has no folders on any other machine.</Text>
-                : entry().folders.map(f => <Text class="text-muted-foreground text-xs">{store.machineDisplayName(f.machineId || "") + " · " + f.path}</Text>)}
+                : entry().folders.map(f => <Text class="text-muted-foreground text-xs">{store.machineDisplayName(f.machineId || "", "relay") + " · " + f.path}</Text>)}
             </>}
             {notice() ? <Text class="text-xs text-muted-foreground">{notice()}</Text> : null}
           </View>

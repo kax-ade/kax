@@ -1,5 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import { listedSessions } from "./src/store";
+import { sharedProjectStore } from "./src/sharedProjects";
 import { KaxClient, LocalDaemon, LocalGit, NativePlugins, RelayAccounts } from "kax-native";
 import { bytesToBase64, foldAttachmentPaths } from "./src/attachments";
 import { parseSearchQuery } from "./src/components/pages/SearchPage";
@@ -550,6 +551,71 @@ test("draft controls fit the narrow column and select provider with model", asyn
   await app.press("id:draft-model-btn");
   await app.press("id:draft-model-codex-example");
   expect(app.texts()).toContain("Example");
+});
+
+test("checkout waits for the targeted daemon, deduplicates retries and cancels on disconnect", async () => {
+  const calls: string[] = [];
+  let requestId = "";
+  const workspace = { workspaceId:"w", name:"Team", role:"member", projects:[] };
+  const shared = sharedProjectStore({
+    orgTree: async () => JSON.stringify({workspaces:[workspace]}),
+    createOrgProject: async (workspaceId, name) => JSON.stringify({workspaceId,name,projectId:"p"}),
+    registerFolder: (machine, path, id) => { requestId = id; calls.push(machine + path); },
+    createCheckout: async (projectId, machineId, path, daemonProjectId) => {
+      calls.push(daemonProjectId);
+      return JSON.stringify({projectId,machineId,path,daemonProjectId,checkoutId:"c"});
+    },
+    refreshSessions: () => { throw new Error("disconnected after save"); },
+  }, () => [{machineId:"a",name:"Alpha",online:true,capabilities:[]}]);
+  await shared.refresh();
+  const id = await shared.create("w","My App");
+  const first = shared.add("w",id,"a","/app");
+  const ack = (machineId:string) => shared.settle({requestId,sourceMachineId:machineId,type:"project.lifecycle",change:"added",
+    project:{machineId,path:"/app",projectId:"daemon-" + machineId}});
+  shared.settle({requestId,sourceMachineId:"b",type:"session.event",event:{kind:"error"}});
+  ack("b");
+  ack("a");
+  await first;
+  const retry = shared.add("w",id,"a","/app");
+  ack("a");
+  await retry;
+  const cancelled = shared.add("w",id,"a","/other").catch(err => String(err));
+  shared.clear();
+  ack("a");
+  expect(await cancelled).toContain("disconnected");
+  expect(calls.join(",")).toBe("a/app,daemon-a,a/other");
+});
+
+test("a shared project created without folders accepts a checkout from Edit", async () => {
+  const app = await open("./Projects.fixture.tsx", { platform: "windows", width: 1000, height: 900 });
+  await app.press("id:shared");
+  await app.type("id:new-project-name", "Night Shift");
+  await app.press("id:projects-submit");
+  await app.wait(50);
+  await app.press("id:edit-p");
+  await app.type("id:project-path", "/app");
+  await app.press("id:stage-folder");
+  await app.wait(50);
+  expect(app.texts()).toContain("Alpha · /app");
+});
+
+test("a named workspace project keeps same-path checkouts on two machines through a partial retry", async () => {
+  const app = await open("./Projects.fixture.tsx", { platform: "windows", width: 1000, height: 900 });
+  await app.press("id:shared");
+  await app.type("id:new-project-name", "Night Shift");
+  await app.type("id:project-path", "/work/app");
+  await app.press("id:stage-folder");
+  await app.press("id:project-machine");
+  await app.press("id:project-machine-b");
+  await app.type("id:project-path", "/work/app");
+  await app.press("id:projects-submit");
+  await app.wait(50);
+  expect(app.texts()).toContain("Beta is busy");
+  await app.press("id:projects-submit");
+  await app.wait(50);
+  expect(app.texts()).toContain("Night Shift");
+  expect(app.texts()).toContain("2 folders · 0 sessions");
+  expect(app.texts()).toContain("create:Night Shift,a:/work/app,b:/work/app,b:/work/app");
 });
 
 test("folder discovery offers counts without sessions; create files both folders under one project", async () => {

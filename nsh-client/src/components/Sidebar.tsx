@@ -88,9 +88,9 @@ export function Sidebar(props: { store: KaxStore }) {
                 }
               />
               <Text class="text-foreground text-sm font-medium truncate flex-1">
-                {activeMachineName()}
+                {store.shared.workspaces().find(w => w.workspaceId === store.shared.selected())?.name ?? activeMachineName()}
               </Text>
-              {isThisMachineSelected() ? (
+              {!store.shared.selected() && isThisMachineSelected() ? (
                 <View class="px-1.5 py-0.5 rounded bg-accent">
                   <Text class="text-muted-foreground text-[10px] font-medium">
                     This machine
@@ -105,11 +105,11 @@ export function Sidebar(props: { store: KaxStore }) {
           <MenuItem
             testID="switcher-machine-local"
             role="menuitemradio"
-            checked={isThisMachineSelected()}
+            checked={!store.shared.selected() && isThisMachineSelected()}
             class={MENU_ITEM_CLASS}
-            onSelect={() => store.machineFilter.set("local")}
+            onSelect={() => { store.switchWorkspace("local"); }}
           >
-            <MenuCheck selected={isThisMachineSelected()} tone="foreground" />
+            <MenuCheck selected={!store.shared.selected() && isThisMachineSelected()} tone="foreground" />
             <View class="flex-1 flex-col">
               <Text class="text-popover-foreground text-sm font-medium truncate">
                 {store.machineDisplayName(localMachineId(), "local")}
@@ -124,6 +124,11 @@ export function Sidebar(props: { store: KaxStore }) {
             </View>
           </MenuItem>
 
+          {store.shared.workspaces().map(w => <MenuItem role="menuitemradio" checked={w.workspaceId === store.shared.selected()} class={MENU_ITEM_CLASS}
+            onSelect={() => { store.switchWorkspace("all", w.workspaceId); }}>
+            <MenuCheck selected={w.workspaceId === store.shared.selected()} tone="foreground"/>
+            <Text class="text-popover-foreground text-sm">{w.name}</Text>
+          </MenuItem>)}
           {store.remoteMachines().map((m) => {
             const active = store.machineFilter() === m.machineId;
             return (
@@ -132,7 +137,7 @@ export function Sidebar(props: { store: KaxStore }) {
                 role="menuitemradio"
                 checked={active}
                 class={MENU_ITEM_CLASS}
-                onSelect={() => store.machineFilter.set(m.machineId)}
+                onSelect={() => { store.switchWorkspace(m.machineId); }}
               >
                 <MenuCheck selected={active} tone="foreground" />
                 <View class="flex-1 flex-col">

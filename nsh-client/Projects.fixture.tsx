@@ -5,12 +5,17 @@ import { WorkspacePageHost } from "./src/components/pages/WorkspacePageHost";
 import { ProjectSettings } from "./src/components/pages/ProjectSettings";
 import type { ProjectInfo } from "./src/types";
 import { createKaxStore } from "./src/store";
+import { sharedFolders } from "./src/projects";
 
 mount(() => {
   const store = createKaxStore();
   const registered = signal(false);
   const manage = signal(false);
   const projects = signal<ProjectInfo[]>([]);
+  const actions = signal<string[]>([]);
+  const fake = store.shared;
+  const workspace = {name:"Studio", workspaceId:"studio", role:"owner" as const, projects:[]};
+  const stamp = "2026-12-01T00:00:00Z";
   const detected = ["Alpha", "Beta"].map(name => ({
     name, path: "C:/work/" + name, sessionCount: 3, lastActiveAt: "",
   }));
@@ -19,7 +24,20 @@ mount(() => {
     machineId: "m", lastSeq: 1,
   }));
   store.daemonInfo.set({machineId:"m"});
-  const managed: typeof store = { ...store, projects,
+  const managed: typeof store = { ...store, localProjects:projects,
+      projects: () => fake.selected() ? sharedFolders(fake.workspaces()[0]) : projects(),
+      shared:{...fake,
+        create: async (id,name) => {
+          actions.update(a => [...a,"create:"+name]);
+          fake.workspaces.set([{...workspace,projects:[{workspaceId:id,projectId:"p",name,checkouts:[],createdAt:stamp}]}]);
+          return "p";
+        },
+        add:async (_,projectId,machineId,path) => {
+          actions.update(a => [...a,machineId+":"+path]);
+          if (machineId === "b" && actions().length === 3) throw new Error("Beta is busy");
+          fake.workspaces.update(ws => ws.map(w => ({...w,projects:w.projects.map(p => ({...p,checkouts:[...p.checkouts,
+            {checkoutId:machineId,projectId,machineId,path,daemonProjectId:"d-"+machineId,createdAt:stamp}]}))})));
+        }},
       previewFolder: async path => path,
       importableFolders: signal(detected),
       changeProject: async action => {
@@ -37,6 +55,14 @@ mount(() => {
       },
     };
   return <View class="flex-1">
+    <Button testID="shared" onPress={() => {
+      store.remoteMachines.set(["a","b"].map(machineId => ({machineId,name:machineId==="a"?"Alpha":"Beta",online:true,capabilities:[]})));
+      fake.workspaces.set([workspace]);
+      fake.selected.set("studio");
+      manage.set(true);
+      store.openWorkspacePage("newProject");
+    }}><Text>Shared</Text></Button>
+    <Text>{actions().join(",")}</Text>
     <Button testID="manage" onPress={() => { manage.set(true); store.openWorkspacePage("projects"); }}><Text>Manage</Text></Button>
     {manage() ? <WorkspacePageHost store={managed} /> : <View class="w-[308px]">
     <Button testID="register" onPress={() => registered.set(true)}><Text>Register</Text></Button>

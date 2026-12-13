@@ -1,5 +1,7 @@
 # Kax — Native Shell (`nsh`) Client
 
+See the [Tauri → NSH feature inventory](PARITY.md) for component-level checks, test coverage and remaining migration gaps.
+
 Ground-up reconstruction of Kax on [Native Shell (`nsh.dev`)](https://nsh.dev/), dropping all legacy web/TS UI libraries (React, Monaco, `@vscode/diff`, `@xterm/xterm`, Zustand, `react-markdown`) in favor of `nsh/base` native primitives (`Editor`, `DiffView`, `TextView`, `Terminal`, `Command`, `Dialog`, `Switch`, `ResizablePanelGroup`, `Input`, `Button`) and Kax's existing Rust workspace (`crates/`).
 
 ## Unified Workspace Layout

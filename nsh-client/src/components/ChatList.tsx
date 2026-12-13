@@ -253,14 +253,15 @@ export function ChatList(props: { store: KaxStore }) {
           const remaining = () => group.sessions.length - shown();
           const more = () => remaining() === 1 ? "1 more chat" : `${remaining()} more chats`;
           const {entry} = group;
-          const folders = entry.folders.map(p => p.path || p.repoRoot || "");
+          const folders = entry.folders.map(p => ({path:p.path || p.repoRoot || "", machine:p.machineId,
+            label:(p.sharedId && p.machineId ? store.machineDisplayName(p.machineId,"relay") + " · " : "") + (p.path || p.repoRoot || "")}));
           const edit = () => store.projectDialog.set({entry,section:"General"});
-          const local = entry.root.machineId === store.daemonInfo()?.machineId;
-          const newChat = (folder: string) => store.openNewChatDraft(folder, entry.root.machineId, entry);
+          const local = !entry.root.sharedId && !!entry.root.machineId && entry.root.machineId === store.daemonInfo()?.machineId;
+          const newChat = (folder: typeof folders[number]) => store.openNewChatDraft(folder.path, folder.machine, entry);
           const newChatButton = <Button testID={`group-new-chat-${group.key}`} accessibilityLabel={`New chat in ${group.label}`}
             class={`${ICON_BTN_24} opacity-0 group-hover:opacity-100 focus:opacity-100`}
-            onPress={folders.length > 1 ? undefined : () => newChat(group.cwd)}>
-            <Icon name="squarePen" size={14} />
+            onPress={folders.length > 1 ? undefined : () => folders.length ? newChat(folders[0]) : store.projectDialog.set({entry,section:"Folders"})}>
+            <Icon name={folders.length ? "squarePen" : "settings"} size={14} />
           </Button>;
           return (
             <View>
@@ -281,7 +282,7 @@ export function ChatList(props: { store: KaxStore }) {
                         {folders.map(folder => (
                           <View class="border-t border-border pt-1.5 flex-row items-center gap-2">
                             <Icon name="folderOpen" size={14} />
-                            <Text class="text-muted-foreground text-xs flex-1">{folder}</Text>
+                            <Text class="text-muted-foreground text-xs flex-1">{folder.label}</Text>
                           </View>
                         ))}
                         <Button class="border-t border-divider pt-2 flex-row items-center gap-2" onPress={edit}>
@@ -327,7 +328,7 @@ export function ChatList(props: { store: KaxStore }) {
                 </Menu>
                 {folders.length > 1 ? <Menu placement="bottom" align="end" popupClass={MENU_POPUP_CLASS + " w-72"} trigger={newChatButton}>
                   {folders.map(folder => <MenuItem class={MENU_ITEM_CLASS} onSelect={() => newChat(folder)}>
-                    <Icon name="folder" size={14} /><Text class="text-xs text-popover-foreground font-mono truncate flex-1">{folder}</Text>
+                    <Icon name="folder" size={14} /><Text class="text-xs text-popover-foreground font-mono truncate flex-1">{folder.label}</Text>
                   </MenuItem>)}
                 </Menu> : newChatButton}
               </View>

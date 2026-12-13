@@ -31,7 +31,7 @@ export function WorkspaceRail(props: { store: KaxStore }) {
   const inboxOpen = signal<boolean>(false);
 
   const isLocalSelected = () =>
-    store.machineFilter() === "all" || store.machineFilter() === "local";
+    !store.shared.selected() && (store.machineFilter() === "all" || store.machineFilter() === "local");
 
   const hasRemote = () =>
     store.remoteMachines().length > 0 || store.relayState() === "connected";
@@ -75,7 +75,7 @@ export function WorkspaceRail(props: { store: KaxStore }) {
                 : "w-10 h-10 rounded-full bg-background hover:bg-accent items-center justify-center"
             }
             onPress={() => {
-              store.machineFilter.set("all");
+              store.switchWorkspace("local");
               store.closeWorkspacePage();
             }}
           >
@@ -108,7 +108,7 @@ export function WorkspaceRail(props: { store: KaxStore }) {
                           : "w-10 h-10 rounded-full bg-background hover:bg-accent items-center justify-center"
                       }
                       onPress={() => {
-                        store.machineFilter.set(machine.machineId);
+                        store.switchWorkspace(machine.machineId);
                         store.closeWorkspacePage();
                       }}
                     >

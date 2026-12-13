@@ -147,6 +147,40 @@ impl RelayFleetClient {
             .map(|a| (Arc::clone(&a.pool), a.user_id.clone()))
             .ok_or_else(|| "not connected to a Kax relay".to_owned())
     }
+
+    async fn org_request(
+        this: Instance<Self>,
+        route: String,
+        body: Option<serde_json::Value>,
+    ) -> Result<String, String> {
+        let (http, rest, url) = this.with(|c| {
+            let fleet = c.active.as_ref().ok_or("Relay disconnected")?;
+            Ok::<_, String>((Arc::clone(&fleet.http), fleet.rest.clone(), fleet.relay_url.clone()))
+        })?;
+        let bearer = rest.authenticate().await.map_err(|err| err.to_string())?;
+        let response = http.send(HttpRequest {
+            method: if body.is_some() { "POST" } else { "GET" },
+            url: format!("{}{}", url.trim_end_matches('/'), route),
+            headers: vec![
+                ("authorization".into(), format!("Bearer {bearer}")),
+                ("content-type".into(), "application/json".into()),
+            ],
+            body: body.map(|value| value.to_string().into_bytes()),
+        }).await.map_err(|err| err.to_string())?;
+        if !response.ok() {
+            let detail = serde_json::from_slice::<serde_json::Value>(&response.body).unwrap_or_default();
+            return Err(format!("{} (HTTP {})", detail["message"].as_str()
+                .or_else(|| detail["error"].as_str()).unwrap_or("Workspace request failed"), response.status));
+        }
+        Ok(response.text())
+    }
+}
+
+fn route_id(id: &str) -> Result<&str, String> {
+    if id.is_empty() || !id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) {
+        return Err("Invalid workspace or project identifier".to_owned());
+    }
+    Ok(id)
 }
 
 #[class]
@@ -158,6 +192,48 @@ impl RelayFleetClient {
             pending: Arc::new(Mutex::new(PendingRequests::default())),
             on_event_cb: None,
         }
+    }
+
+    /// Read the authenticated account's workspaces, projects and checkouts.
+    pub async fn org_tree(this: Instance<Self>) -> Result<String, String> {
+        Self::org_request(this, "/org".into(), None).await
+    }
+
+    /// Create one named workspace project, even before it has a checkout.
+    pub async fn create_org_project(this: Instance<Self>, workspace_id: String, name: String) -> Result<String, String> {
+        Self::org_request(this, format!("/workspaces/{}/projects", route_id(&workspace_id)?),
+            Some(serde_json::json!({"name":name}))).await
+    }
+
+    /// File a registered daemon folder under the workspace project.
+    pub async fn create_checkout(
+        this: Instance<Self>, project_id: String, machine_id: String, path: String, daemon_project_id: String,
+    ) -> Result<String, String> {
+        Self::org_request(this, format!("/projects/{}/checkouts", route_id(&project_id)?),
+            Some(serde_json::json!({"machineId":machine_id,"path":path,"daemonProjectId":daemon_project_id}))).await
+    }
+
+    /// Send project.add only to the selected machine. Its lifecycle event acknowledges the request.
+    pub fn register_folder(&self, machine_id: String, path: String, request_id: String) -> Result<(), String> {
+        use kax_protocol::generated::ProjectAddCmd;
+        let (pool, _) = self.pool()?;
+        if !pool.connected_machines().contains(&machine_id) {
+            return Err("The selected machine is not connected.".to_owned());
+        }
+        SessionTransport::send(pool.as_ref(), &ClientCommand::ProjectAddCmd(ProjectAddCmd {
+            machine_id, path, request_id: Some(request_id), parent_project_id: None,
+            r#type: ProjectAddCmd::TYPE.to_owned(),
+        }));
+        Ok(())
+    }
+
+    /// Refresh sessions after attaching a folder to a workspace project.
+    pub fn refresh_sessions(&self) -> Result<(), String> {
+        let (pool, _) = self.pool()?;
+        SessionTransport::send(pool.as_ref(), &ClientCommand::SessionList(SessionList {
+            r#type: SessionList::TYPE.to_owned(),
+        }));
+        Ok(())
     }
 
     /// Registers the event callback receiving relay state, machine roster, presence,
@@ -262,9 +338,8 @@ impl RelayFleetClient {
 
         let tx_event = tx.clone();
         let pending_event = Arc::clone(&pending);
-        let event_sub = SessionTransport::on_event(
-            pool.as_ref(),
-            Arc::new(move |event: &DaemonEvent| {
+        let event_sub = pool.on_machine_event(
+            move |source, event| {
                 match event {
                     DaemonEvent::FsListDirResult(res) => {
                         if let Some(waiter) = pending_event
@@ -354,10 +429,19 @@ impl RelayFleetClient {
                     _ => {}
                 }
 
-                if let Ok(json) = serde_json::to_string(event) {
+                // Preserve transport attribution even for an empty list or an error
+                // with no machine identifier in its protocol payload.
+                #[derive(serde::Serialize)]
+                struct Attributed<'a> {
+                    #[serde(rename = "sourceMachineId")]
+                    source: &'a str,
+                    #[serde(flatten)]
+                    event: &'a DaemonEvent,
+                }
+                if let Ok(json) = serde_json::to_string(&Attributed { source, event }) {
                     let _ = tx_event.send(RelaySignal::EventJson(json));
                 }
-            }),
+            },
         );
 
         let pending_bin = Arc::clone(&pending);

@@ -1,5 +1,6 @@
 import { batch, computed, effect, openUrl, signal } from "nsh";
-import { registeredProject, projectKey, pathKey, type ProjectEntry } from "./projects";
+import { registeredProject, projectKey, pathKey, sharedFolders, type ProjectEntry } from "./projects";
+import { sharedProjectStore } from "./sharedProjects";
 import { isAutomatedSession, isListedRow, partitionAutomated } from "../../packages/client/src/store/automated";
 import {
   KaxClient,
@@ -110,6 +111,7 @@ export function createKaxStore() {
   const relayUrl = signal<string | null>(null);
   const relayAccountLabel = signal<string | null>(null);
   const remoteMachines = signal<RemoteMachineInfo[]>([]);
+  const shared = sharedProjectStore(relayClient, remoteMachines);
   const dialFailures = signal<Record<string, MachineDialFailure>>({});
   const machineFilter = signal<string>("all"); // "all" | "local" | <machineId>
 
@@ -212,6 +214,7 @@ export function createKaxStore() {
   const draftMode = signal<boolean>(false);
   const spawnVendor = signal<VendorName>("claude");
   const spawnCwd = signal<string>("");
+  let draftWorkspace = "";
   const spawnMachineId = signal<string>("local");
   const draftText = signal<string>("");
   const draftModel = signal<string>("default");
@@ -304,6 +307,10 @@ export function createKaxStore() {
   }
 
   const projects = computed<ProjectInfo[]>(() => {
+    if (shared.selected()) {
+      const workspace = shared.workspaces().find(w => w.workspaceId === shared.selected());
+      return workspace ? sharedFolders(workspace) : [];
+    }
     const filter = machineFilter();
     const local = localProjects().map(p => {
       const name = settingsStore.settings().projectNames[projectKey(p)];
@@ -330,7 +337,8 @@ export function createKaxStore() {
   }
 
   const listed = computed(() => listedSessions(sessions(), settingsStore.settings().showAutomatedSessions)
-    .filter(s => registeredProject(s, s.origin === "relay" ? relayProjects() : localProjects())));
+    .filter(s => shared.selected() ? s.origin === "relay" && registeredProject(s, projects()) :
+      registeredProject(s, s.origin === "relay" ? relayProjects() : localProjects())));
   const filteredSessions = computed<SessionSummary[]>(() => {
     const filter = machineFilter();
     const q = sessionSearch().trim().toLowerCase();
@@ -362,7 +370,9 @@ export function createKaxStore() {
 
   const recentFolders = computed<string[]>(() => {
     const entry = draftProject();
-    if (entry) return entry.folders.map(p => p.path || p.repoRoot || "").filter(Boolean);
+    if (entry) return entry.folders.filter(p => !entry.root.sharedId || p.machineId === spawnMachineId())
+      .map(p => p.path || p.repoRoot || "").filter(Boolean);
+    if (shared.selected()) return projects().filter(p => p.machineId === spawnMachineId() && p.path).map(p => p.path!);
     const seen = new Set<string>();
     const out: string[] = [];
     for (const s of listed()) {
@@ -490,7 +500,7 @@ export function createKaxStore() {
   });
 
   function machineDisplayName(machineId: string, origin?: "local" | "relay"): string {
-    if (origin === "local" || machineId === "local" || machineId === daemonInfo()?.machineId) {
+    if (origin === "local" || (!origin && (machineId === "local" || machineId === daemonInfo()?.machineId))) {
       return "Local";
     }
     const remote = remoteMachines().find((m) => m.machineId === machineId);
@@ -572,6 +582,7 @@ export function createKaxStore() {
     }
 
     const type = typeof msg.type === "string" ? msg.type : "";
+    if (origin === "relay") shared.settle(msg);
     if (type !== "session.event") publishEvents();
     switch (type) {
       case "nsh.connection": {
@@ -593,6 +604,7 @@ export function createKaxStore() {
 
       case "nsh.relay.state": {
         if (msg.state === "disconnected") {
+          shared.clear();
           batch(() => {
             relayState.set("disconnected");
             const reason = typeof msg.reason === "string" && msg.reason ? `: ${msg.reason}` : "";
@@ -744,7 +756,9 @@ export function createKaxStore() {
             }
           }
         } else {
-          relayProjects.set(list);
+          const ids = new Set(list.map(p => p.machineId));
+          if (typeof msg.sourceMachineId === "string") ids.add(msg.sourceMachineId);
+          relayProjects.update(prev => [...prev.filter(p => !ids.has(p.machineId)), ...list]);
         }
         break;
       }
@@ -764,15 +778,13 @@ export function createKaxStore() {
           } else {
             relaySessions.update((prev) => {
               const next = new Map<string, SessionSummary>();
-              for (const s of prev) next.set(s.sessionId, s);
+              for (const s of prev) if (s.machineId !== msg.sourceMachineId) next.set(s.sessionId, s);
               for (const s of list) next.set(s.sessionId, s);
               return [...next.values()];
             });
           }
           const current = selectedSessionId();
-          const registry = origin === "relay" ? relayProjects() : localProjects();
-          const activeTopLevel = listedSessions(list, settingsStore.settings().showAutomatedSessions)
-            .filter((s) => !isSessionArchived(s) && registeredProject(s, registry));
+          const activeTopLevel = filteredSessions();
           if (
             (!current || !sessions().some((s) => s.sessionId === current)) &&
             !draftMode() &&
@@ -783,10 +795,7 @@ export function createKaxStore() {
             } else {
               // No active chats on this machine: land cleanly on Tauri's DraftPanel
               // ("What are we working on?") instead of opening a done/archived chat.
-              if (!spawnCwd().trim() && activeCwd()) {
-                spawnCwd.set(activeCwd());
-              }
-              draftMode.set(true);
+              openNewChatDraft();
             }
           }
         });
@@ -949,6 +958,9 @@ export function createKaxStore() {
       relayError.set(null);
     });
     try {
+      shared.clear();
+      relayProjects.set([]);
+      relaySessions.set([]);
       const raw = await relayClient.connectAccount(accountId ?? null, null);
       const res = JSON.parse(raw) as {
         relayUrl?: string;
@@ -963,6 +975,7 @@ export function createKaxStore() {
         remoteMachines.set(Array.isArray(res.machines) ? res.machines : []);
         relayError.set(null);
       });
+      await shared.refresh();
     } catch (err) {
       batch(() => {
         relayState.set("error");
@@ -972,6 +985,7 @@ export function createKaxStore() {
   }
 
   async function disconnectRelay() {
+    shared.clear();
     publishEvents();
     try {
       await relayClient.disconnect();
@@ -994,6 +1008,7 @@ export function createKaxStore() {
     if (relayState() !== "connected") return;
     try {
       const raw = await relayClient.refreshMachines();
+      await shared.refresh();
       const res = JSON.parse(raw) as { machines?: RemoteMachineInfo[] };
       if (Array.isArray(res.machines)) {
         remoteMachines.set(res.machines);
@@ -1178,16 +1193,29 @@ export function createKaxStore() {
     }
   }
 
+  function switchWorkspace(filter: string, workspace = "") {
+    batch(() => {
+      shared.selected.set(workspace);
+      machineFilter.set(filter);
+      projectDialog.set(null);
+      selectedSessionId.set(null);
+      openNewChatDraft();
+    });
+  }
+
   function openNewChatDraft(explicitCwd?: string, explicitMachineId?: string, entry?: ProjectEntry) {
     batch(() => {
       draftProject.set(entry ?? null);
       activeWorkspacePage.set(null);
-      if (explicitCwd) {
-        spawnCwd.set(explicitCwd);
-      } else if (!spawnCwd().trim() && activeCwd()) {
-        spawnCwd.set(activeCwd());
-      }
-      spawnMachineId.set(explicitMachineId || activeMachineId());
+      draftWorkspace = shared.selected();
+      const filter = machineFilter();
+      const checkout = draftWorkspace && projects().find(p => p.path && p.machineId &&
+        remoteMachines().some(m => m.online && m.machineId === p.machineId));
+      const target = explicitMachineId || (draftWorkspace ? (checkout && checkout.machineId) :
+        filter === "local" ? daemonInfo()?.machineId : activeMachineId());
+      spawnMachineId.set(target || "local");
+      spawnCwd.set(explicitCwd || (draftWorkspace ? (checkout && checkout.path) || "" :
+        filter === "local" || filter === "all" ? activeCwd() : projects()[0]?.path || ""));
       draftMode.set(true);
     });
   }
@@ -1198,13 +1226,22 @@ export function createKaxStore() {
 
   async function spawnNewSession(initialPrompt?: string) {
     const targetMachine = spawnMachineId() || activeMachineId();
-    const isRemote = remoteMachines().some((m) => m.machineId === targetMachine);
+    const isRemote = !!draftWorkspace || (targetMachine !== "local" && targetMachine !== daemonInfo()?.machineId);
     const cwd = spawnCwd().trim() || activeCwd() || ".";
     const model = draftModel() && draftModel() !== "default" ? draftModel() : null;
     const permMode = draftPermissionMode();
     const firstMsg = (initialPrompt ?? draftText()).trim();
     try {
-      if (isRemote && relayState() === "connected") {
+      const root = draftProject()?.root;
+      if (draftWorkspace !== shared.selected() || (draftWorkspace && !projects().some(p =>
+        p.machineId === targetMachine && p.path && pathKey(p.path) === pathKey(cwd) &&
+        (!root || root.sharedId === p.sharedId)))) {
+        throw new Error("Choose a current checkout in this workspace.");
+      }
+      if (isRemote) {
+        if (relayState() !== "connected" || !remoteMachines().some(m => m.online && m.machineId === targetMachine)) {
+          throw new Error("The selected machine is offline.");
+        }
         const requestId = relayClient.spawnSession(targetMachine, spawnVendor(), cwd, model, permMode);
         pendingFirstPrompt.set({ text: firstMsg, origin: "relay", requestId });
       } else if (!isRemote && connectionState() === "connected") {
@@ -1815,6 +1852,8 @@ export function createKaxStore() {
     sidebarTab,
     sessionSearch,
     projects,
+    localProjects,
+    shared,
     projectDialog,
     draftProject,
     importableFolders,
@@ -1908,6 +1947,7 @@ export function createKaxStore() {
     disconnectRelay,
     refreshRelayMachines,
     selectSession,
+    switchWorkspace,
     openNewChatDraft,
     cancelDraft,
     spawnNewSession,

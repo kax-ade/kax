@@ -144,6 +144,10 @@ export interface MachineModel {
 }
 
 export interface ProjectInfo {
+  workspaceId?: string;
+  sharedId?: string;
+  checkoutId?: string;
+  sharedRoot?: boolean;
   parentProjectId?: string;
   id?: string;
   projectId?: string;
