@@ -8,6 +8,7 @@ import { formatRelativeTime, ICON_BTN_24, MENU_ITEM_CLASS, MENU_POPUP_CLASS, SEC
 import { moveConfirmation, MoveFolderConfirm } from "./MoveFolderConfirm";
 import { OwnerSection, ProjectAccessStatus, ProjectPermissions } from "./ProjectPermissions";
 import { field, FolderAdder, ProjectMachine, smallButton } from "./NewProjectPage";
+import { settingsFrame, SettingsSectionPicker } from "../SettingsSectionPicker";
 
 const sections = ["General", "Folders", "Permissions"] as const;
 
@@ -15,6 +16,7 @@ export function ProjectSettings(props: {store: KaxStore}) {
   const {store} = props;
   const route = store.projectDialog()!;
   const section = signal(route.section);
+  const frame = settingsFrame();
   const held = signal(route.entry);
   const current = () => projectEntries(store.projects()).find(p => p.key === held().key);
   const entry = () => current() ?? held();
@@ -229,15 +231,19 @@ export function ProjectSettings(props: {store: KaxStore}) {
         </View>)}
         {!choices().length ? <Text class="text-muted-foreground text-xs">No matching folders.</Text> : null}
       </Scroll>
-    </View> : <View class="flex-1 flex-row">
-      <View class="w-44 h-full p-2 bg-accent">
+    </View> : <View class="flex-1 flex-row" onLayout={e=>frame.measure(e.bounds.size.width)}>
+      {!frame.compact() ? <View class="w-44 h-full p-2 bg-accent">
         <Text class="text-sm text-foreground font-semibold truncate px-2 pb-2">{root().name}</Text>
         {sections.map(s => <Button testID={"project-nav-" + s} disabled={busy()} class={"h-6 px-2 justify-center rounded-md " + (section() === s ? "bg-background" : "hover:bg-background/60")} onPress={() => switchTo(s)}>
           <Text class="text-foreground text-xs font-medium">{s}</Text>
         </Button>)}
-      </View>
-      <View class="flex-1">
-        <Text class="text-sm text-foreground font-medium px-4 py-2">{section()}</Text>
+      </View> : null}
+      <View class="flex-1 min-w-0">
+        <View class="flex-row items-center px-4 py-2">
+          {frame.compact() ? <SettingsSectionPicker id="project" value={section()} disabled={busy()} label="Project settings"
+            choices={sections.map(id=>({id,label:id,select:()=>switchTo(id)}))}/> :
+            <Text class="text-sm text-foreground font-medium">{section()}</Text>}
+        </View>
         <Scroll class="flex-1" contentClass="p-4">
           <View class="border-t border-divider pt-4 gap-3">
             {section() === "General" ? <>

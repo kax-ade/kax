@@ -11,6 +11,7 @@ import type { KaxStore } from "../store";
 import { KAX_THEME_LIST } from "../theme";
 import type { DiffLayoutPreference, SettingsSection, ThemePreference } from "../types";
 import { Icon, MenuCheck } from "../ui/icons";
+import { settingsFrame, SettingsSectionPicker } from "./SettingsSectionPicker";
 import {
   ICON_BTN_24,
   MENU_ITEM_CLASS, MENU_POPUP_CLASS,
@@ -71,6 +72,7 @@ export function SettingsModal(props: { store: KaxStore }) {
   })();
 
   const activeSection = () => store.settingsSection();
+  const frame = settingsFrame();
   const activeLabel = () =>
     SECTIONS.find((s) => s.id === activeSection())?.label ?? "Appearance";
 
@@ -132,8 +134,8 @@ export function SettingsModal(props: { store: KaxStore }) {
       class={`${SETTINGS_DIALOG_SIZE} rounded-xl bg-background shadow-lg overflow-hidden flex-row`}
       onOpenChange={(e) => store.settingsOpen.set(e.open)}
     >
-      {/* 176px (w-44) Left Settings Rail (`bg-accent`, matching SettingsModal.tsx) */}
-      <View testID="settings-rail" class="w-44 bg-accent p-2 flex-col gap-0.5">
+      <View class="flex-1 flex-row" onLayout={e=>frame.measure(e.bounds.size.width)}>
+      {!frame.compact() ? <View testID="settings-rail" class="w-44 bg-accent p-2 flex-col gap-0.5">
         <View class="px-2 pt-1 pb-2">
           <Text class="text-foreground text-sm font-semibold">Settings</Text>
         </View>
@@ -158,16 +160,18 @@ export function SettingsModal(props: { store: KaxStore }) {
         >
           <Text class="text-muted-foreground text-xs">Reset to Defaults</Text>
         </Button>
-      </View>
+      </View> : null}
 
       {/* Right Content Pane */}
-      <View class="flex-1 flex-col bg-background">
+      <View class="flex-1 min-w-0 flex-col bg-background">
         <View class="h-[52px] px-4 flex-row items-center justify-between gap-2">
+          {frame.compact() ? <SettingsSectionPicker id="settings" label="Settings" value={activeSection()}
+            choices={SECTIONS.map(s=>({...s,select:()=>store.settingsSection.set(s.id)}))}/> :
           <View class="flex-row items-center gap-1.5">
             <Text testID="settings-section-title" class="text-foreground text-sm font-medium">
               {activeLabel()}
             </Text>
-          </View>
+          </View>}
           <Button
             testID="settings-close-btn"
             class={ICON_BTN_24}
@@ -498,7 +502,10 @@ export function SettingsModal(props: { store: KaxStore }) {
               </View>
             </View>
           )}
+          {frame.compact() ? <Button testID="settings-reset-btn" class="self-start px-2 py-1.5 rounded-md hover:bg-row-hover"
+            onPress={()=>store.resetSettings()}><Text class="text-muted-foreground text-xs">Reset to Defaults</Text></Button> : null}
         </Scroll>
+      </View>
       </View>
     </Dialog>
   );

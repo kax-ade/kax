@@ -990,6 +990,35 @@ test("sidebar hover swaps status for provider and time for actions", async () =>
   expect(row()).toEqual([1, 0, 1, 0]);
 });
 
+test("compact settings switch sections without squeezing the project name or losing edits", async () => {
+  const app = await open("./Projects.fixture.tsx",{platform:"windows",width:430,height:800});
+  await app.press("id:existing-projects");
+  await app.press("id:edit-p");
+  expect(app.layout("id:project-name")!.width).toBeGreaterThan(200);
+  await app.type("id:project-name"," Wave");
+  await app.press("id:project-section-picker");
+  await app.press("id:project-nav-Folders");
+  expect(app.texts()).toContain("Project folders");
+  await app.press("id:project-section-picker");
+  await app.press("id:project-nav-General");
+  expect(app.value("id:project-name")).toBe("New Wave");
+});
+
+test("app and machine settings use compact navigation in a 576px or narrower frame", async () => {
+  const app = await open("./App.tsx",{platform:"windows",width:640,height:780});
+  await app.press("id:rail-settings-btn");
+  expect(app.layout("id:settings-rail")).toBeNull();
+  await app.press("id:settings-section-picker");
+  await app.press("id:settings-nav-keybindings");
+  expect(app.texts()).toContain("KEYBOARD SHORTCUTS");
+  await app.press("id:settings-close-btn");
+  await app.press("id:nav-machine-settings-btn");
+  expect(app.layout("id:machine-settings-rail")).toBeNull();
+  await app.press("id:machine-section-picker");
+  await app.press("id:machine-nav-permissions");
+  expect(app.texts()).toContain("Default permission mode for new drafts");
+});
+
 test("desktop panels fit and center in the available window", async () => {
   for (const [width, height] of [[1440, 880], [800, 500]]) {
     const app = await open("./App.tsx", { platform: "windows", width, height });

@@ -4,6 +4,7 @@ import type { KaxStore } from "../store";
 import type { MachineSettingsSection } from "../types";
 import { Icon, type IconName } from "../ui/icons";
 import { ProviderIcon, providerLabel } from "../ui/ProviderIcon";
+import { settingsFrame, SettingsSectionPicker } from "./SettingsSectionPicker";
 import {
   EYEBROW,
   ICON_BTN_24,
@@ -40,6 +41,7 @@ const MACHINE_NAV: {
 export function MachineSettingsDialog(props: { store: KaxStore }) {
   const { store } = props;
   const req = () => store.machineSettingsTarget();
+  const frame = settingsFrame();
 
   function setSection(section: MachineSettingsSection) {
     const cur = req();
@@ -93,8 +95,8 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
       </View>
 
       {/* Dual-Pane Body */}
-      <View class="flex-1 flex-row">
-        <View class="w-44 bg-accent p-2 border-r border-divider gap-3">
+      <View class="flex-1 flex-row" onLayout={e=>frame.measure(e.bounds.size.width)}>
+        {!frame.compact() ? <View testID="machine-settings-rail" class="w-44 bg-accent p-2 border-r border-divider gap-3">
           {MACHINE_NAV.map((group) => (
             <View class="gap-0.5">
               <Text class={`px-2 py-1 ${EYEBROW}`}>{group.group}</Text>
@@ -122,8 +124,13 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
               ))}
             </View>
           ))}
+        </View> : null}
+        <View class="flex-1 min-w-0 bg-background">
+        <View class="flex-row px-4 py-2 items-center">
+          {frame.compact() ? <SettingsSectionPicker id="machine" label="Machine settings" value={req()?.section ?? "general"}
+            choices={MACHINE_NAV.flatMap(g=>g.items.map(i=>({...i,select:()=>setSection(i.id)})))}/> :
+            <Text class="text-sm font-medium text-foreground">{MACHINE_NAV.flatMap(g=>g.items).find(i=>i.id===(req()?.section ?? "general"))?.label}</Text>}
         </View>
-
         <Scroll class="flex-1 bg-background" contentClass="p-4 gap-4">
           {req()?.section === "general" ? (
             <View class="gap-3">
@@ -330,6 +337,7 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
             </View>
           )}
         </Scroll>
+        </View>
       </View>
     </Dialog>
   );
