@@ -316,7 +316,7 @@ export function ChatList(props: { store: KaxStore }) {
                     tone="muted"
                   />
                   <Text class="text-muted-foreground text-xs font-bold truncate min-w-0 shrink">
-                    {group.label.toUpperCase()}
+                    {group.label}
                   </Text>
                   {group.sessions.length > 0 ? (
                     <Text class="text-muted-foreground text-[11px]">
