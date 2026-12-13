@@ -2919,6 +2919,10 @@ Workspace owners and admins configure session durability under **Workspace setti
   from `raw` to `encrypted` is non-retroactive (earlier raw chunks remain plaintext; new turns
   are encrypted). Once a workspace uses encrypted archives, switching back to `raw` is disabled.
 
+In NSH, open **Workspace settings → Archives** to review archive usage and storage mode.
+Owners and admins can change retention and quota there. If the archive list cannot be
+read, refresh it before choosing raw storage. The NSH inventory currently shows summaries.
+
 Owners can permanently delete any of their own archived sessions (including frozen archives) from
 **Workspace settings › Archives** or the archive viewer, and can set per-workspace retention
 (`archiveRetentionDays`) and byte quotas (`archiveQuotaBytes`). Decommissioning a machine seals

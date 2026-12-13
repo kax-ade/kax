@@ -321,6 +321,54 @@ impl RelayFleetClient {
         Self::org_request(this, "GET", "/users".into(), None).await
     }
 
+    /// Read or update the storage policy, retaining unchanged byte quotas and recovery keys.
+    pub async fn workspace_archive_settings(
+        this: Instance<Self>, id: String, patch: Option<String>, expected_url: String, expected_user: String,
+    ) -> Result<String, String> {
+        use kax_protocol::generated::{WorkspaceArchiveSettingsRequest, WorkspaceArchiveSettingsResponse};
+        if !this.with(|c| c.active.as_ref().is_some_and(|fleet|
+            fleet.relay_url == expected_url && fleet.user_id == expected_user)) {
+            return Err("The active relay account changed.".into());
+        }
+        let path = format!("/workspaces/{}/archive-settings", route_id(&id)?);
+        let result = if let Some(raw) = patch {
+            let change: WorkspaceArchiveSettingsRequest = serde_json::from_str(&raw)
+                .map_err(|_| "Invalid archive settings.")?;
+            if change.archive_retention_days.is_none_or(|n| n < 0) ||
+                change.archive_quota_bytes.is_some_and(|n| n < 0) ||
+                change.archive_enabled != Some(change.archive_mode.is_some()) ||
+                change.recovery_mode.is_some() || change.org_recovery_public_key.is_some() {
+                return Err("Invalid archive policy.".into());
+            }
+            Self::org_request(this, "PUT", path, Some(serde_json::json!(change))).await?
+        } else {
+            Self::org_request(this, "GET", path, None).await?
+        };
+        let policy: WorkspaceArchiveSettingsResponse = serde_json::from_str(&result)
+            .map_err(|_| "Invalid workspace archive settings response.")?;
+        if policy.id != id {
+            return Err("Workspace changed.".into());
+        }
+        Ok(result)
+    }
+
+    /// Return the authenticated workspace's archive summaries, never transcript contents.
+    pub async fn workspace_archives(
+        this: Instance<Self>, id: String, expected_url: String, expected_user: String,
+    ) -> Result<String, String> {
+        if !this.with(|c| c.active.as_ref().is_some_and(|fleet|
+            fleet.relay_url == expected_url && fleet.user_id == expected_user)) {
+            return Err("The active relay account changed.".into());
+        }
+        let result = Self::org_request(this, "GET", format!("/workspaces/{}/archives",route_id(&id)?), None).await?;
+        let list: kax_protocol::generated::WorkspaceArchivesResponse = serde_json::from_str(&result)
+            .map_err(|_| "Invalid archive inventory.")?;
+        if list.archives.iter().any(|item| item.workspace_id != id) {
+            return Err("Workspace changed.".into());
+        }
+        Ok(result)
+    }
+
     /// Read effective grants; a null report indicates the owner-only refusal.
     pub async fn machine_permissions(this: Instance<Self>, id: String) -> Result<String, String> {
         Self::org_request(this, "GET", format!("/machines/{}/permissions", route_id(&id)?), None).await

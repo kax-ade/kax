@@ -6,12 +6,23 @@ import { createKaxStore } from "./src/store";
 
 mount(() => {
   const log = signal("");
+  let archive = {id:"studio",name:"North",archiveEnabled:false,archiveMode:"raw",
+    archiveRetentionDays:30,archiveQuotaBytes:1048577,recoveryMode:"none",orgRecoveryPublicKey:null};
   const users = ["Alex","Bao","Cam"].map(displayName=>({displayName,userId:displayName,createdAt:"2026-01-01T00:00:00Z"}));
   let members = [{...users[0],role:"owner"},{...users[1],role:"member"}];
   const workspace = {workspaceId:"studio", name:"North", role:"owner" as const,
     createdAt:"2026-01-01T12:00:00Z", trustMode:"trusted" as const, projects:[]};
   const store = createKaxStore({onEvent:()=>{}} as unknown as KaxClient, {
     onEvent:()=>{},
+    workspaceArchives:async()=>JSON.stringify({archives:[],totalBytes:0,quotaBytes:archive.archiveQuotaBytes}),
+    workspaceArchiveSettings:async(id:string,patch:string|null)=>{
+      if (patch) {
+        const change = JSON.parse(patch);
+        log.set([id,change.archiveMode,change.archiveRetentionDays,change.archiveQuotaBytes ?? "untouched"].join(":"));
+        archive={...archive,...change};
+      }
+      return JSON.stringify(archive);
+    },
     workspaceInvite:async(id:string,raw:string)=>{
       const action = JSON.parse(raw);
       const result = {workspaceId:id,role:action.role,expiresAt:"2099-01-01T00:00:00Z"};

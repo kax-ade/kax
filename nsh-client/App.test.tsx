@@ -3,6 +3,7 @@ import { createKaxStore, listedSessions } from "./src/store";
 import { sessionList } from "./src/sessionView";
 import { memberRoster } from "./src/workspaceMembers";
 import { workspaceInvites } from "./src/workspaceInvites";
+import { workspaceArchives } from "./src/workspaceArchives";
 import { discoveryLocked, resolveWorkspaceTrust } from "./src/workspaceTrust";
 import { sharedProjectStore } from "./src/sharedProjects";
 import { KaxClient, RelayFleetClient, LocalDaemon, LocalGit, NativePlugins, RelayAccounts } from "kax-native";
@@ -871,6 +872,56 @@ test("workspace chat list options keep connection bound to the relay account whe
   expect(app.texts()).toContain("wss://server.test");
   await app.press("id:workspace-toggle-connection");
   expect(app.texts()).toContain("dial alice");
+});
+
+test("workspace archive settings refuse plaintext when archive history is sealed or unreadable", async () => {
+  let offline = true;
+  let writes = 0;
+  const client = {
+    relayUrl:"https://example.invalid",relayUserId:"me",
+    workspaceArchiveSettings:async(id:string,raw:string|null)=>{
+      if (raw) writes++;
+      return JSON.stringify({id,archiveEnabled:false,archiveMode:"raw",archiveQuotaBytes:0,archiveRetentionDays:0});
+    },
+    workspaceArchives:async()=>{
+      if (offline) throw new Error("failed to read history");
+      return JSON.stringify({archives:[{workspaceId:"a",hasSealedChunks:true,totalBytes:512}],totalBytes:0});
+    },
+  };
+  const model = workspaceArchives(client,"a",()=>true,()=>true);
+  await model.load();
+  expect(model.rawBlocked()).toBe(true);
+  model.mode.set("raw");
+  await model.save();
+  expect(model.confirmation()).toBe(null);
+  await model.save(true);
+  offline=false;
+  await model.load();
+  expect(model.total()).toBe(512);
+  expect(model.rawBlocked()).toBe(true);
+  model.mode.set("raw");
+  await model.save();
+  expect(model.confirmation()).toBe(null);
+  await model.save(true);
+  expect(writes).toBe(0);
+});
+
+test("workspace archive settings require raw consent, preserve exact quota and block downgrade", async () => {
+  const app = await open("./Workspace.fixture.tsx",{platform:"windows",width:1020,height:1060});
+  await app.press("id:workspace-nav-archives");
+  await app.press("id:archive-mode-raw");
+  await app.press("id:archive-save");
+  expect(app.texts()).toContain("Enable plaintext relay archiving?");
+  expect(app.texts().includes("studio:raw:30:untouched")).toBe(false);
+  await app.press("id:archive-confirm");
+  expect(app.texts()).toContain("studio:raw:30:untouched");
+  await app.press("id:archive-mode-encrypted");
+  await app.press("id:archive-save");
+  expect(app.texts()).toContain("Switch to end-to-end encrypted archiving?");
+  await app.press("id:archive-confirm");
+  expect(app.texts()).toContain("studio:encrypted:30:untouched");
+  expect(app.texts()).toContain("Switching from encrypted to raw mode is disabled once a workspace uses encrypted archives.");
+  expect(app.texts()).toContain("Recovery posture");
 });
 
 test("workspace invite keeps old and newly issued links when listing finishes last", async () => {
