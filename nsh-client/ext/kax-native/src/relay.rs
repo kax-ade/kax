@@ -200,6 +200,20 @@ fn route_id(id: &str) -> Result<&str, String> {
     Ok(id)
 }
 
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum InviteAction {
+    Pending,
+    Requests,
+    Links,
+    Single { role: String },
+    Reusable { role: String, uses: u32, days: u32 },
+    Email { role: String, email: String },
+    Revoke { link: String },
+    Approve { user: String },
+    Deny { user: String },
+}
+
 #[class]
 impl RelayFleetClient {
     /// Creates a disconnected multi-machine relay client.
@@ -264,6 +278,42 @@ impl RelayFleetClient {
     /// Read the workspace directory for inherited roles.
     pub async fn workspace_members(this: Instance<Self>, id: String) -> Result<String, String> {
         Self::org_request(this, "GET", format!("/workspaces/{}/members", route_id(&id)?), None).await
+    }
+
+    /// Manage invites for one workspace on the account shown in settings.
+    pub async fn workspace_invite(
+        this: Instance<Self>, id: String, raw: String, expected_url: String, expected_user: String,
+    ) -> Result<String, String> {
+        use InviteAction::*;
+        if !this.with(|c| c.active.as_ref().is_some_and(|fleet|
+            fleet.relay_url == expected_url && fleet.user_id == expected_user)) {
+            return Err("The active relay account changed.".into());
+        }
+        let action: InviteAction = serde_json::from_str(&raw).map_err(|_| "Invalid invitation request")?;
+        if let Single { role } | Reusable { role, .. } | Email { role, .. } = &action {
+            if !matches!(role.as_str(), "admin" | "member" | "viewer") {
+                return Err("Invalid invitation role.".into());
+            }
+        }
+        let (method, suffix, body) = match action {
+            Pending => ("GET", "invitations".into(), None),
+            Requests => ("GET", "join-requests".into(), None),
+            Links => ("GET", "invite-links".into(), None),
+            Single { role } => ("POST", "invites".into(), Some(serde_json::json!({"role":role}))),
+            Reusable { role, uses, days } if (1..=30).contains(&days) && uses <= i32::MAX as u32 =>
+                ("POST", "invite-links".into(), Some(serde_json::json!({
+                    "role":role, "maxUses":uses, "ttlSeconds":days*86_400
+                }))),
+            Email { role, email } if !email.trim().is_empty() =>
+                ("POST", "invitations".into(), Some(serde_json::json!({"role":role,"email":email.trim()}))),
+            Revoke { link } => ("DELETE", format!("invite-links/{}",route_id(&link)?), None),
+            Approve { user } => ("PATCH", format!("join-requests/{}",route_id(&user)?),
+                Some(serde_json::json!({"decision":"approve"}))),
+            Deny { user } => ("PATCH", format!("join-requests/{}",route_id(&user)?),
+                Some(serde_json::json!({"decision":"deny"}))),
+            _ => return Err("Invalid invitation settings.".into()),
+        };
+        Self::org_request(this, method, format!("/workspaces/{}/{suffix}",route_id(&id)?), body).await
     }
 
     /// Read users known to the authenticated relay.

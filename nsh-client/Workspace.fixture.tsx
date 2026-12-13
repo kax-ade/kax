@@ -12,6 +12,17 @@ mount(() => {
     createdAt:"2026-01-01T12:00:00Z", trustMode:"trusted" as const, projects:[]};
   const store = createKaxStore({onEvent:()=>{}} as unknown as KaxClient, {
     onEvent:()=>{},
+    workspaceInvite:async(id:string,raw:string)=>{
+      const action = JSON.parse(raw);
+      const result = {workspaceId:id,role:action.role,expiresAt:"2099-01-01T00:00:00Z"};
+      if (action.kind==="requests") return JSON.stringify([{workspaceId:id,id:"j",displayName:"Dee",userId:"dee",message:"Join studio"}]);
+      if (action.kind==="links" || action.kind==="pending") return "[]";
+      log.set([action.kind,action.role,action.email || action.user || action.link || action.days].join(":"));
+      if (action.kind==="single") return JSON.stringify({...result,code:"sample+code"});
+      if (action.kind==="reusable") return JSON.stringify({...result,code:"multi",id:"link",useCount:0,maxUses:action.uses,revokedAt:null,redemptions:[]});
+      if (action.kind==="email") return JSON.stringify({...result,id:"mail",invitedUserDisplayName:"Ellis"});
+      return "";
+    },
     workspaceMembers:async()=>JSON.stringify(members),
     relayDirectory:async()=>JSON.stringify(users),
     machinePermissions:async(machineId:string)=>{

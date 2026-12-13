@@ -2,6 +2,7 @@ import { expect, open, test } from "nsh/test";
 import { createKaxStore, listedSessions } from "./src/store";
 import { sessionList } from "./src/sessionView";
 import { memberRoster } from "./src/workspaceMembers";
+import { workspaceInvites } from "./src/workspaceInvites";
 import { discoveryLocked, resolveWorkspaceTrust } from "./src/workspaceTrust";
 import { sharedProjectStore } from "./src/sharedProjects";
 import { KaxClient, RelayFleetClient, LocalDaemon, LocalGit, NativePlugins, RelayAccounts } from "kax-native";
@@ -870,6 +871,57 @@ test("workspace chat list options keep connection bound to the relay account whe
   expect(app.texts()).toContain("wss://server.test");
   await app.press("id:workspace-toggle-connection");
   expect(app.texts()).toContain("dial alice");
+});
+
+test("workspace invite keeps old and newly issued links when listing finishes last", async () => {
+  let finish!: (s:string)=>void;
+  const old = {id:"old",workspaceId:"studio",code:"one",role:"member",revokedAt:null};
+  const delayed = new Promise<string>(resolve=>{finish=resolve;});
+  const manager = workspaceInvites({
+    relayUrl:"https://test.invalid",relayUserId:"me",
+    workspaceInvite:async(_,raw)=>{
+      const {kind} = JSON.parse(raw);
+      if (kind==="links") return delayed;
+      if (kind==="reusable") return JSON.stringify({...old,id:"new",code:"two"});
+      if (kind==="pending") throw new Error("not available (HTTP 404)");
+      return "[]";
+    },
+  },"studio",()=>true);
+  manager.load();
+  await manager.write({kind:"reusable",role:"member",days:2,uses:1});
+  await manager.write({kind:"revoke",link:"new"});
+  finish(JSON.stringify([old]));
+  await delayed;
+  await Promise.resolve();
+  expect(manager.links().map(l=>l.id)).toEqual(["new","old"]);
+  expect(!!manager.links()[0].revokedAt).toBe(true);
+  expect(manager.loadError()).toBe("");
+  manager.close();
+  expect(manager.links()).toEqual([]);
+});
+
+test("workspace invite generates scoped links, handles invitations and clears codes on revocation", async () => {
+  const app = await open("./Workspace.fixture.tsx",{platform:"windows",width:1000,height:1320});
+  await app.press("id:workspace-nav-invite");
+  await app.press("id:single-role");
+  await app.press("id:single-viewer");
+  await app.press("id:invite-create");
+  expect(app.texts()).toContain("single:viewer:");
+  expect(app.texts()).toContain("kax://join?code=sample%2Bcode&relay=https%3A%2F%2Fworkspace.invalid");
+  expect(app.texts()).toContain("https://workspace.invalid/join?code=sample%2Bcode");
+  await app.press("id:invite-link-create");
+  expect(app.texts()).toContain("reusable:member:7");
+  expect(app.texts()).toContain("https://workspace.invalid/join?code=multi");
+  await app.press("id:invite-revoke-link");
+  expect(app.texts().includes("https://workspace.invalid/join?code=multi")).toBe(false);
+  await app.type("id:invite-email","test@example.invalid");
+  await app.press("id:invite-send");
+  expect(app.texts()).toContain("Ellis");
+  await app.press("id:approve-dee");
+  expect(app.texts()).toContain("approve::dee");
+  expect(app.texts().includes("Join studio")).toBe(false);
+  await app.press("id:revoke");
+  expect(app.texts().includes("sample+code")).toBe(false);
 });
 
 test("workspace members ignore stale rosters and refuse owner and revoked writes", async () => {

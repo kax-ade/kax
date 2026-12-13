@@ -6,6 +6,8 @@ import { recentChips } from "../../packages/client/src/components/draft/recentCh
 import { projectEntries, registeredProject, projectKey, pathKey, sharedFolders, type ProjectEntry } from "./projects";
 import { sharedProjectStore } from "./sharedProjects";
 import { memberRoster } from "./workspaceMembers";
+import { workspaceInvites } from "./workspaceInvites";
+import { canManageWorkspace } from "./workspaceTrust";
 import { takeoverState } from "./takeover";
 import { branchState } from "./branch";
 import { permissionBarState } from "../../packages/client/src/components/permissionBar";
@@ -146,6 +148,14 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }>({remote:false, name:"Local", workspace:"", filter:"local", accountId:null, url:null});
   const remoteMachines = signal<RemoteMachineInfo[]>([]);
   const shared = sharedProjectStore(relayClient, remoteMachines, () => relayProjects());
+  function inviteManager() {
+    const target = workspaceTarget();
+    return workspaceInvites(relayClient,target.workspace,()=>{
+      const w = shared.workspaces().find(w=>w.workspaceId===target.workspace);
+      return !!w && canManageWorkspace(w) && workspaceTarget()===target && target.workspace===shared.selected() &&
+        target.url===relayUrl() && target.accountId===relayAccountId() && relayState()==="connected";
+    });
+  }
   function workspaceMembers() {
     const target = workspaceTarget();
     return memberRoster(relayClient, () => {
@@ -2324,6 +2334,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     relayAccountId,
     workspaceTarget,
     workspaceMembers,
+    inviteManager,
     remoteMachines,
     dialFailures,
     machineFilter,

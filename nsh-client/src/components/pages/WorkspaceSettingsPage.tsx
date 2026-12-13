@@ -9,6 +9,8 @@ import type { KaxStore } from "../../store";
 import { chatView } from "../../sessionView";
 import { WorkspaceGeneral } from "./WorkspaceGeneral";
 import { WorkspaceMembers } from "./WorkspaceMembers";
+import { WorkspaceInvite } from "./WorkspaceInvite";
+import { canManageWorkspace } from "../../workspaceTrust";
 
 const labels = workspace.section;
 const choices = project.machineSwitcher;
@@ -131,11 +133,13 @@ export function WorkspaceSettingsPage(props:{store:KaxStore}) {
         target.accountId !== store.relayAccountId() || target.url !== store.relayUrl()) return;
     return store.shared.workspaces().find(w => w.workspaceId === target.workspace);
   };
-  type Section = "view"|"connection"|"general"|"members";
+  type Section = "view"|"connection"|"general"|"members"|"invite";
   const chosen = signal<Section | null>(null);
   const section = computed(() => !active() && chosen() !== "connection" ? "view" : chosen() ?? "general");
   const generalTarget = computed(() => section() === "general" ? store.workspaceTarget() : null);
   const memberTarget = computed(() => section() === "members" ? store.workspaceTarget() : null);
+  const inviteTarget = computed(() => section() === "invite" ? store.workspaceTarget() : null);
+  const inviting = computed(() => !!active() && canManageWorkspace(active()!));
   function item(id: Section) {
     return <Button testID={"workspace-nav-"+id}
       class={"h-7 px-2 justify-center rounded-md "+(section()===id?"bg-background":"hover:bg-background/60")}
@@ -152,12 +156,17 @@ export function WorkspaceSettingsPage(props:{store:KaxStore}) {
       {active() ? <View class="border-t border-divider pt-2 mt-2 gap-1">
         <Text class="text-xs text-muted-foreground px-2">{labels.remote}</Text>
         {item("general")}
+        {item("invite")}
         {item("members")}
       </View> : null}
     </Scroll>
     <View class="flex-1 min-w-0">
       <Text class="text-sm font-medium text-foreground px-4 py-2">{labels[section()]}</Text>
-      {memberTarget() ? <Scroll class="flex-1" contentClass="p-4">
+      {inviteTarget() ? <Scroll class="flex-1" contentClass="p-4 gap-2">
+        <Text class="text-sm text-foreground font-medium">{"Invite someone to "+(active()?.name ?? "")}</Text>
+        {inviting() ? <WorkspaceInvite store={store}/> :
+          <Text class="text-xs text-muted-foreground">Only the workspace owner and admins can invite people. Ask one of them for a link.</Text>}
+      </Scroll> : memberTarget() ? <Scroll class="flex-1" contentClass="p-4">
         {store.relayState() === "connected" ? <WorkspaceMembers store={store}/> :
           <Text class="text-xs text-muted-foreground">Reconnect to view workspace members.</Text>}
       </Scroll> : generalTarget() ? <Scroll class="flex-1" contentClass="p-4">

@@ -2618,6 +2618,10 @@ There are three ways to bring people into a workspace:
 Only the workspace owner and admins can create invites, send invitations, or review join requests.
 A workspace has one owner, so an invite can never grant ownership.
 
+In NSH, copy a single-use code or link before leaving **Invite**. The page does not keep
+those codes. Reusable links show usage, expiry, and who redeemed them. Choose **Revoke**
+to stop further use.
+
 ### Changing the workspace chat list in NSH
 
 Open the machine switcher and choose **Workspace settings → Chat list**. Choose a machine
