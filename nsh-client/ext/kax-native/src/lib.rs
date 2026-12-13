@@ -1001,6 +1001,14 @@ impl KaxClient {
         Ok(client_msg_id)
     }
 
+    /// Unlock a suspended conversation after confirmation. Does not start a turn.
+    pub fn resume_session(&self, session_id: String) -> Result<String, String> {
+        let client = self.active_transport()?;
+        let (id, command) = resume_command(session_id);
+        client.send(&command);
+        Ok(id)
+    }
+
     /// Export a cut or create a separate branch; never suspend the source.
     pub fn branch_session(&self, options: String, exporting: bool) -> Result<String, String> {
         let client = self.active_transport()?;
@@ -1351,6 +1359,17 @@ impl KaxClient {
         })?;
         crate::upload::attachment(client.as_ref(), &pending, &machine_id, &cwd, &name, &encoded).await
     }
+}
+
+fn resume_command(session_id: String) -> (String, ClientCommand) {
+    use kax_protocol::generated::SessionResume;
+    let id = format!("resume-{}", uuid::Uuid::new_v4());
+    let command = ClientCommand::SessionResume(SessionResume {
+        client_msg_id: id.clone(),
+        session_id,
+        r#type: SessionResume::TYPE.to_owned(),
+    });
+    (id, command)
 }
 
 fn takeover_command(session_id: String, user_id: String, kill: bool) -> (String, ClientCommand) {

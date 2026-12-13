@@ -101,6 +101,35 @@ function ResponseHeader(props: { store: KaxStore; row: Extract<TranscriptDisplay
   );
 }
 
+function BranchOrigin(props:{store:KaxStore}) {
+  const {store} = props;
+  const labels = session.branch;
+  const origin = () => store.activeSession()?.branchedFrom;
+  const title = () => origin()?.title ?? labels.branchedFromUnknown;
+  const label = () => {
+    const from = origin()?.vendor;
+    const to = store.activeSession()?.vendor;
+    return (from === to ? labels.branchedFrom : labels.branchedFromWith)
+      .replace("{{from}}",()=>from ?? "").replace("{{to}}",()=>to ?? "").replace("{{title}}",title);
+  };
+  const source = () => store.listed().find(s => s.sessionId === origin()?.sessionId && s.machineId === origin()?.machineId);
+  const open = () => {
+    const s = source();
+    if (s) store.selectSession(s.sessionId);
+  };
+  return <View testID="session-branched-from" class="flex-row items-center gap-1 shrink min-w-0 max-w-[384px]">
+    <Icon name="split" size={12} tone="muted"/>
+    <Button testID="open-branch-source" class="shrink min-w-0 rounded px-0.5 hover:bg-accent" disabled={!source()} onPress={open}
+      tooltip={<HeaderTooltip label={label()}/>}
+      accessibilityLabel={source() ? labels.branchedFromAria.replace("{{title}}",title) : label()}>
+      <Text class="text-muted-foreground text-xs truncate">{label()}</Text>
+    </Button>
+    {origin()?.truncated ? <View accessibilityLabel={labels.truncated} tooltip={<HeaderTooltip label={labels.truncated}/>}>
+      <Icon name="warning" size={13} tone="warn"/>
+    </View> : null}
+  </View>;
+}
+
 function MessageActions(props:{store:KaxStore;entry:TranscriptEntry}) {
   const labels = session.branch;
   const user = props.entry.kind === "user";
@@ -524,6 +553,13 @@ export function SessionColumn(props: { store: KaxStore }) {
               })}
             </Menu>
           ) : null}
+
+          {!store.draftMode() && store.activeSession()?.suspension ?
+            <View tooltip={<HeaderTooltip label={store.activeSession()?.suspension?.reason === "rewound" ?
+              session.rewind.suspended : session.providerFork.suspended}/>}>
+              <Text class="text-muted-foreground text-xs">{session.providerFork.suspendedLabel}</Text>
+            </View> : null}
+          {!store.draftMode() && store.activeSession()?.branchedFrom ? <BranchOrigin store={store}/> : null}
 
           {/* SummaryToggle (`ListTodo` 24px ghost button) */}
           {!store.draftMode() && store.activeSession() ? (

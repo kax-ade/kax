@@ -980,6 +980,7 @@ function connectedStore() {
       emit(msg: object) { receive(JSON.stringify(msg)); },
       sendInput(_sid: string, text: string) { calls.push(origin + ":" + text); return "input-" + calls.length; },
       setModel() { calls.push(origin + ":model"); },
+      resumeSession(id:string) {calls.push(origin+":resume:"+id); return "resume-1";},
       setPermissionMode() { calls.push(origin + ":mode"); },
       decidePermission() { calls.push(origin + ":decide"); },
       interruptSession() { calls.push(origin + ":interrupt"); },
@@ -1055,6 +1056,61 @@ test("an unresolved message never widens to the whole chat", () => {
   store.branch.submit();
   expect(store.branch.error()).toContain("cannot be branched");
   expect(calls).toEqual([]);
+});
+
+test("the branch header links back to the source chat in a registered folder", async () => {
+  const app = await open("./Occupied.fixture.tsx", {platform:"windows",width:1280,height:720});
+  await app.press("id:origin");
+  expect(app.texts()).toContain("Branched from Original (claude to codex)");
+  await app.press("id:open-branch-source");
+  expect(app.texts()).toContain("Opened original");
+});
+
+test("resuming a switched chat requires confirmation, independent of its continuation", async () => {
+  const app = await open("./Occupied.fixture.tsx", {platform:"windows",width:900,height:720});
+  await app.press("id:suspend");
+  expect(app.texts()).toContain("Suspended");
+  await app.press("id:suspended-composer");
+  await app.press("id:resume-cancel");
+  expect(app.texts()).toContain("Idle");
+  await app.press("id:suspended-composer");
+  await app.press("id:resume-confirm");
+  expect(app.texts()).toContain("Resume requested");
+  expect(app.texts()).toContain("Suspended: provider switched. Click to resume this chat.");
+});
+
+test("a suspended source stays locked until the daemon clears that suspension", async () => {
+  const {store,roster,relay,calls} = connectedStore();
+  const suspension = {reason:"rewound",requestId:"old",targetVendor:"codex",at:"2026-01-01T00:00:00Z"};
+  store.draftMode.set(false);
+  roster({suspension,state:"dead"});
+  store.composerDraft.set("save this");
+  await store.sendMessage();
+  expect(calls).toEqual([]);
+  expect(store.composerDraft()).toBe("save this");
+  const key = store.resumeKey();
+  roster({suspension:{...suspension,requestId:"new"}});
+  store.resumeSession(key);
+  expect(calls).toEqual([]);
+  const next = store.resumeKey();
+  store.resumeSession(next);
+  store.resumeSession(next);
+  expect(calls).toEqual(["relay:resume:chat"]);
+  expect(store.composerBlock()).toContain("rewind");
+  relay.emit({type:"session.event",sessionId:"chat",sourceMachineId:"b",requestId:"resume-1",
+    event:{kind:"error",data:{message:"Different machine"}}});
+  relay.emit({type:"session.event",sessionId:"chat",sourceMachineId:"a",requestId:"other",
+    event:{kind:"error",data:{message:"Different command"}}});
+  expect(store.resuming()).toBe(true);
+  expect(store.resumeError()).toBe("");
+  relay.emit({type:"session.event",sessionId:"chat",sourceMachineId:"a",requestId:"resume-1",
+    event:{kind:"error",data:{message:"Cannot save"}}});
+  expect(store.resumeError()).toBe("Cannot save");
+  roster({suspension:{...suspension,requestId:"changed"}});
+  expect(store.resumeError()).toBe("");
+  roster();
+  expect(store.composerBlock()).toBeNull();
+  expect(store.composerDraft()).toBe("save this");
 });
 
 test("an occupied chat forks once, without takeover or a second copy of the follow-up", () => {

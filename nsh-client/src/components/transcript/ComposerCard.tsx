@@ -1,6 +1,7 @@
 import { computed, Scroll, signal, Text, View } from "nsh";
 import { Button, Input, Menu, MenuItem, Tooltip } from "nsh/base";
 import { OccupiedNotice } from "./OccupiedNotice";
+import { SuspensionNotice } from "./SuspensionNotice";
 import { pickAttachmentsForSend } from "../../attachments";
 import { spawn } from "../../../../packages/client/src/i18n/catalogs/en/spawn";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
@@ -231,7 +232,7 @@ export function ComposerCard(props: { store: KaxStore }) {
               ))}
             </View>
           ) : null}
-          <View class="px-3 pt-3 pb-1">
+          {store.activeSession()?.suspension ? <SuspensionNotice store={store}/> : <View class="px-3 pt-3 pb-1">
             <Input
               testID="composer-input" disabled={store.sending() || !!store.composerBlock()}
               class="w-full bg-transparent text-foreground text-sm"
@@ -250,7 +251,7 @@ export function ComposerCard(props: { store: KaxStore }) {
               }}
               onSubmit={(e) => submitText(e.text)}
             />
-          </View>
+          </View>}
 
           {/* Single Toolbar Row (`COMPOSER_TOOLBAR`: px-2 pb-2, no divider line) */}
           <View class="px-2 pb-2 flex-row items-center justify-between gap-1">
@@ -364,7 +365,7 @@ export function ComposerCard(props: { store: KaxStore }) {
           </>}
         </View>
 
-        {store.composerBlock() && !occupied() ? (
+        {store.composerBlock() && !occupied() && !store.resumeKey() ? (
           <Text testID="composer-read-only" class="text-muted-foreground text-xs pt-1">{store.composerBlock()}</Text>
         ) : null}
         {attachError() ? (

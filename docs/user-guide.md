@@ -2269,6 +2269,11 @@ opens it for editing before sending. Choose the destination machine, provider, m
 and folder. On another machine the new chat receives a transcript, which may be
 shortened to fit. Branching leaves the original chat running.
 
+The new chat’s header links back to the original when it’s available. A warning
+appears if older messages were shortened. If the original was suspended by a
+provider switch or rewind, click the suspension notice and confirm **Resume chat**
+to continue there. Resuming does not send a message or change the other chat.
+
 Unsent messages and staged files stay with their chat while the app is open.
 New-chat drafts are separate for each workspace and machine. If the relay disconnects,
 remote conversations become read-only. If starting a chat times out, check the machine's

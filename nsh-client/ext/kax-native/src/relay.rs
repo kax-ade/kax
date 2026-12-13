@@ -820,6 +820,14 @@ impl RelayFleetClient {
         Ok(client_msg_id)
     }
 
+    /// Unlock a suspended conversation after confirmation. Does not start a turn.
+    pub fn resume_session(&self, session_id: String) -> Result<String, String> {
+        let (pool, _) = self.pool()?;
+        let (id, command) = crate::resume_command(session_id);
+        SessionTransport::send(pool.as_ref(), &command);
+        Ok(id)
+    }
+
     /// Route an export to its source or a branch to its chosen target.
     pub fn branch_session(&self, options: String, exporting: bool) -> Result<String, String> {
         let (pool, _) = self.pool()?;

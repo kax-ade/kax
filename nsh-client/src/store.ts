@@ -953,6 +953,11 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
           const target = sessions().find(s => s.sessionId === ev.sessionId && s.origin === origin &&
             (origin === "local" || s.machineId === msg.sourceMachineId));
           if (target && takeover.refused(target, msg.requestId, ev.event.data ?? undefined)) break;
+          const key = resumeIdentity(target);
+          if (key && resumes().get(key)?.request === msg.requestId) {
+            finishResume(key,String(ev.event.data?.message || "Could not resume this chat."));
+            break;
+          }
         }
         if (ev.event.kind === "error" && handleDelivery(origin, msg)) break;
         if (matchesSpawn(origin, msg) && ev.event.kind === "error") {
@@ -1445,7 +1450,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     return null;
   }
 
-  function writeBlock(sess: SessionSummary | null | undefined) {
+  function writeBlock(sess: SessionSummary | null | undefined, resuming = false) {
     if (!sess?.origin) return session.sessionPanel.composerNotLoaded;
     const userId = sess.origin === "relay" ? relayClient.relayUserId : "local-nsh";
     if (presenceBySession()[sess.sessionId]?.some(v => v.userId === userId && v.role === "observer")) {
@@ -1455,7 +1460,43 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (unavailable) return unavailable;
     if (sess.parentSessionId) return session.subagents.readOnlyAria;
     if (sess.state === "occupied") return session.sessionPanel.composerOccupied;
+    if (!resuming && sess.suspension) return sess.suspension.reason === "rewound"
+      ? session.rewind.suspended : session.providerFork.suspended;
     return sess.state === "alive" || sess.state === "dead" ? null : session.sessionPanel.composerNotLoaded;
+  }
+
+  const resumeIdentity = (s?:SessionSummary|null) => s?.suspension
+    ? JSON.stringify([s.origin,s.machineId,s.sessionId,s.suspension.requestId,s.suspension.at]) : null;
+  const resumeKey = computed(()=>draftMode() || writeBlock(activeSession(),true) ? null : resumeIdentity(activeSession()));
+  type Resume = {request:string; timer:ReturnType<typeof setTimeout>} | {request?:undefined; error:string};
+  const resumes = signal(new Map<string,Resume>());
+  const resumeStatus = computed(()=>resumes().get(resumeIdentity(activeSession()) ?? ""));
+  const resuming = computed(()=>!!resumeStatus()?.request);
+  const resumeError = computed(()=>{
+    const status = resumeStatus();
+    return status && "error" in status ? status.error : "";
+  });
+  function finishResume(key:string,error?:string) {
+    const pending = resumes().get(key);
+    if (pending?.request) clearTimeout(pending.timer);
+    const next = new Map(resumes());
+    if (error) next.set(key,{error});
+    else next.delete(key);
+    resumes.set(next);
+  }
+  effect(()=>{
+    if (!resumes().size) return;
+    const current = new Set(sessions().map(resumeIdentity));
+    for (const key of resumes().keys()) if (!current.has(key)) finishResume(key);
+  });
+  function resumeSession(key:string|null) {
+    const s = activeSession();
+    if (!key || !s?.origin || key !== resumeKey() || resuming()) return;
+    try {
+      const request = (s.origin === "relay" ? relayClient : localClient).resumeSession(s.sessionId);
+      const timer = setTimeout(()=>finishResume(key,"The machine did not answer. Refresh the chat before retrying."),30000);
+      resumes.update(prev=>new Map(prev).set(key,{request,timer}));
+    } catch (e) { finishResume(key,e instanceof Error ? e.message : String(e)); }
   }
 
   const takeover = takeoverState(activeSession, s => writeBlock(s) === session.sessionPanel.composerOccupied,
@@ -2214,6 +2255,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     sending,
     composerBlock,
     takeover,
+    resumeSession, resumeKey, resuming, resumeError,
     branch,
     draftBlock,
     spawning,
