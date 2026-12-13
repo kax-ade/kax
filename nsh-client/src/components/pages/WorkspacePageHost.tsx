@@ -8,6 +8,7 @@ import { WindowControls } from "../chrome/WindowControls";
 import { ArchivedPage } from "./ArchivedPage";
 import { LocalHomePage } from "./LocalHomePage";
 import { WorkspaceHomePage } from "./WorkspaceHomePage";
+import { WorkspaceSettingsPage } from "./WorkspaceSettingsPage";
 import { workspace } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
 import { PluginStorePage } from "./PluginStorePage";
 import { ProjectsPage } from "./ProjectsPage";
@@ -16,6 +17,7 @@ import { SearchPage } from "./SearchPage";
 
 const PAGE_LABELS: Record<WorkspacePageId, string> = {
   home: workspace.page.homeTitle,
+  workspaceSettings: workspace.page.settingsTitle,
   search: "Search",
   projects: "Projects",
   newProject: "New project",
@@ -70,6 +72,8 @@ export function WorkspacePageHost(props: { store: KaxStore }) {
           <View class="flex-1">
             {page() === "home" ? (
               store.shared.selected() ? <WorkspaceHomePage store={store}/> : <LocalHomePage store={store} />
+            ) : page() === "workspaceSettings" ? (
+              <WorkspaceSettingsPage store={store}/>
             ) : page() === "search" ? (
               <SearchPage store={store} />
             ) : page() === "newProject" ? (

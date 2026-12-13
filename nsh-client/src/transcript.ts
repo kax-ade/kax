@@ -31,6 +31,7 @@ export interface ToolResultDetail {
 }
 
 export interface SessionTranscriptState {
+  liveEventAt?: number;
   promptEvents?: WireEvent[];
   history?: EventNode;
   entries: TranscriptEntry[];
@@ -136,6 +137,13 @@ function detectFileOperation(toolName: string): "created" | "edited" | "deleted"
   if (lower.includes("edit") || lower.includes("patch") || lower.includes("replace")) return "edited";
   if (lower.includes("delete") || lower.includes("remove")) return "deleted";
   return null;
+}
+
+// Mirror Tauri's isWitness: replay may assign a new sequence to old records.
+export function liveTimestamp(owner: SessionSummary | undefined, ev: RawSessionEvent) {
+  if (!owner || ev.seq <= owner.lastSeq || !ev.ts) return 0;
+  return owner.state === "alive" || (owner.state === "occupied" && ev.vendorTimestamp === true)
+    ? Date.parse(ev.ts) || 0 : 0;
 }
 
 /**

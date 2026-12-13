@@ -174,7 +174,7 @@ export function Sidebar(props: { store: KaxStore }) {
           </MenuItem>
 
           <MenuItem
-            testID="switcher-workspace-settings-item"
+            testID="switcher-home-item"
             class={MENU_ITEM_CLASS}
             onSelect={() => store.openWorkspacePage("home")}
           >
@@ -184,6 +184,14 @@ export function Sidebar(props: { store: KaxStore }) {
             </Text>
           </MenuItem>
 
+          <MenuItem
+            testID="switcher-workspace-settings-item"
+            class={MENU_ITEM_CLASS}
+            onSelect={()=>store.openWorkspacePage("workspaceSettings")}
+          >
+            <Icon name="settings" size={14} tone="muted"/>
+            <Text class="text-popover-foreground text-sm flex-1">{workspace.page.settingsTitle}</Text>
+          </MenuItem>
           <MenuItem
             testID="switcher-refresh-item"
             class={MENU_ITEM_CLASS}

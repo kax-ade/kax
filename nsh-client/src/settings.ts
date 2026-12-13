@@ -1,6 +1,7 @@
 import { Notifications, setColorScheme, signal, Storage, type NotificationPermission } from "nsh";
 import { applyKaxTheme, isKaxThemeId } from "./theme";
 import type { AppSettings, DiffLayoutPreference, ThemePreference } from "./types";
+import { loadMachineSessionViews } from "../../packages/client/src/store/machineSessionView";
 
 export const SETTINGS_STORAGE_KEY = "kax.settings.v1";
 
@@ -21,6 +22,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   pinnedProjects: [],
   projectNames: {},
   showAutomatedSessions: false,
+  machineSessionViews: {},
 };
 
 function clamp(n: number, min: number, max: number): number {
@@ -79,6 +81,7 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
     projectNames: Object.fromEntries(Object.entries(raw.projectNames ?? {})
       .filter(([, value]) => typeof value === "string" && value.trim())),
     showAutomatedSessions: raw.showAutomatedSessions === true,
+    machineSessionViews: loadMachineSessionViews(raw.machineSessionViews),
     railAutoHide:
       typeof raw.railAutoHide === "boolean"
         ? raw.railAutoHide

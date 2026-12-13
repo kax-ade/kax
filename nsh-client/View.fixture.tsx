@@ -1,0 +1,62 @@
+import { mount, signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
+import { ChatList } from "./src/components/ChatList";
+import { WorkspacePageHost } from "./src/components/pages/WorkspacePageHost";
+import { createKaxStore } from "./src/store";
+import { DEFAULT_SETTINGS, normalizeSettings } from "./src/settings";
+
+mount(()=>{
+  const store = createKaxStore();
+  const settings = signal(DEFAULT_SETTINGS);
+  const wide = signal(true);
+  const log = signal("");
+  const view = {...store,settings,
+    disconnect:async()=>log.set("local disconnect"),
+    connect:async()=>log.set("local connect"),
+    disconnectRelay:async()=>{
+      store.machineFilter.set("all");
+      store.relayState.set("disconnected");
+      log.set("relay disconnect");
+    },
+    connectRelay:async(id?:string)=>log.set("dial "+id),
+    updateSettings: (patch:Partial<typeof DEFAULT_SETTINGS>)=>{
+    const next = normalizeSettings({...settings(),...patch});
+    settings.set(next);
+    return next;
+  }};
+  store.daemonInfo.set({machineId:"m"});
+  store.connectionState.set("connected");
+  store.daemonUrl.set("ws://localhost:9000");
+  store.openWorkspacePage("workspaceSettings");
+  const folders = [
+    {machineId:"m",projectId:"one",name:"Studio",path:"/code/Client"},
+    {machineId:"m",projectId:"two",parentProjectId:"one",name:"Backend",path:"/code/Server"},
+    {machineId:"b",projectId:"three",name:"Remote project",path:"/Remote"},
+  ];
+  const rows = Array.from({length:12},(_,i)=>({
+    sessionId:"id"+i,machineId:"m",vendor:"codex",cwd:i===11?"/code/Server/src":"/code/Client/src",
+    title:"Session "+(i+1),lastSeq:0,startedAt:new Date(Date.now()-i*86400000).toISOString(),
+    modifiedAt:i===8 ? new Date(Date.now()+1000).toISOString() : undefined,
+    titlePending:i===7,
+  }));
+  return <View class="flex-1 flex-row" onLayout={e=>wide.set(e.bounds.size.width>=760)}>
+    {wide() ? <View class="w-[290px]">
+      <Button testID="remote" onPress={()=>{
+        store.machineFilter.set("b");
+        store.relayUrl.set("wss://server.test");
+        store.relayState.set("connected");
+        store.relayAccountId.set("alice");
+        store.relayAccounts.set([{accountId:"alice",displayName:"Alice",userId:"a",relayUrl:"wss://server.test",signedOut:false,hasSecretKey:true}]);
+        store.openWorkspacePage("workspaceSettings");
+      }}><Text>Remote</Text></Button>
+      <Button testID="keep" onPress={()=>{
+        view.updateSettings({pinnedSessions:[JSON.stringify(["m","id7"])]});
+        store.selectedSessionId.set("id11");
+      }}><Text>Keep</Text></Button>
+      <Text>{log()}</Text>
+      <ChatList store={{...view,projects:()=>folders,filteredSessions:()=>[...rows,
+        {...rows[11],machineId:"b",cwd:"/Remote",sessionId:"r",title:"Older remote chat"}]}}/>
+    </View> : null}
+    <WorkspacePageHost store={view}/>
+  </View>;
+});

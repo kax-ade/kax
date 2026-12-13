@@ -1,7 +1,7 @@
-import { signal, Text, View } from "nsh";
+import { computed, signal, Text, View } from "nsh";
 import { Button, Menu, MenuItem, MenuSeparator, Tooltip } from "nsh/base";
 import type { KaxStore } from "../store";
-import { projectEntries, projectKey, registeredProject, type ProjectEntry } from "../projects";
+import { pinKey, sessionList, type ProjectGroup } from "../sessionView";
 import type { SessionSummary } from "../types";
 import { Icon } from "../ui/icons";
 import { ProviderIcon, providerLabel } from "../ui/ProviderIcon";
@@ -29,21 +29,6 @@ function statusDotClass(session: SessionSummary, pendingApprovals: number): stri
   if (st.includes("err") || st.includes("fail")) return "bg-destructive";
   return "bg-muted-foreground/50";
 }
-
-function pinKey(session: SessionSummary) {
-  return JSON.stringify([session.machineId, session.sessionId]);
-}
-
-interface ProjectGroup {
-  entry: ProjectEntry;
-  key: string;
-  id: string;
-  label: string;
-  cwd: string;
-  sessions: SessionSummary[];
-}
-
-const PAGE_SIZE = 10;
 
 /**
  * True single-line session row mirrored 1:1 from `packages/client/src/components/ChatList.tsx`:
@@ -202,30 +187,16 @@ export function ChatList(props: { store: KaxStore }) {
   const { store } = props;
   const collapsed = signal<Record<string, boolean>>({});
 
-  const isPinned = (s: SessionSummary) => store.settings().pinnedSessions.includes(pinKey(s));
   const batches = signal<Record<string, number>>({});
-  const pinned = () => store.filteredSessions().filter(s => isPinned(s) && registeredProject(s, store.projects()));
-  const projectPinned = (group: ProjectGroup) => store.settings().pinnedProjects.includes(group.key);
+  const list = computed(() => sessionList(store, batches()));
+  const pinned = () => list().pinned;
+  const groups = () => list().groups;
+  const projectPinned = (group: ProjectGroup) => store.settings().pinnedProjects.includes(group.entry.key);
   function togglePin(group: ProjectGroup) {
     const ids = store.settings().pinnedProjects;
-    store.updateSettings({pinnedProjects: projectPinned(group) ? ids.filter(id => id !== group.key) : [...ids, group.key]});
+    const key = group.entry.key;
+    store.updateSettings({pinnedProjects: projectPinned(group) ? ids.filter(id => id !== key) : [...ids, key]});
   }
-  const groups = (): ProjectGroup[] => {
-    const map = new Map<string, ProjectGroup>();
-    for (const entry of projectEntries(store.projects())) {
-      const {root, key} = entry;
-      const cwd = root.path || root.repoRoot || "";
-      map.set(key, {entry, key, id: root.projectId || root.id || cwd, label: root.name || basenameOf(cwd), cwd, sessions: []});
-    }
-    for (const s of store.filteredSessions()) {
-      if (isPinned(s)) continue;
-      const project = registeredProject(s, store.projects());
-      if (!project) continue;
-      const key = projectKey(project);
-      map.get(key)?.sessions.push(s);
-    }
-    return [...map.values()].sort((a,b) => Number(projectPinned(b)) - Number(projectPinned(a)));
-  };
 
   return (
     <View class="gap-1">
@@ -249,11 +220,11 @@ export function ChatList(props: { store: KaxStore }) {
       ) : (
         groups().map((group) => {
           const isCollapsed = () => collapsed()[group.key] === true;
-          const shown = () => (batches()[group.key] ?? 1) * PAGE_SIZE;
-          const remaining = () => group.sessions.length - shown();
+          const remaining = () => group.remaining;
+          const total = group.sessions.length + group.remaining;
           const more = () => remaining() === 1 ? "1 more chat" : `${remaining()} more chats`;
           const {entry} = group;
-          const folders = entry.folders.map(p => ({path:p.path || p.repoRoot || "", machine:p.machineId,
+          const folders = group.folders.map(p => ({path:p.path || p.repoRoot || "", machine:p.machineId,
             label:(p.sharedId && p.machineId ? store.machineDisplayName(p.machineId,"relay") + " · " : "") + (p.path || p.repoRoot || "")}));
           const edit = () => store.projectDialog.set({entry,section:"General"});
           const local = !entry.root.sharedId && !!entry.root.machineId && entry.root.machineId === store.daemonInfo()?.machineId;
@@ -278,7 +249,7 @@ export function ChatList(props: { store: KaxStore }) {
                             <Icon name={projectPinned(group) ? "pinOff" : "pin"} size={13} />
                           </Button>
                         </View>
-                        <Text class="text-xs text-muted-foreground">{`${group.sessions.length} session${group.sessions.length === 1 ? "" : "s"}`}</Text>
+                        <Text class="text-xs text-muted-foreground">{`${total} session${total === 1 ? "" : "s"}`}</Text>
                         {folders.map(folder => (
                           <View class="border-t border-border pt-1.5 flex-row items-center gap-2">
                             <Icon name="folderOpen" size={14} />
@@ -308,7 +279,7 @@ export function ChatList(props: { store: KaxStore }) {
                   {projectPinned(group) ? <Icon name="pin" size={10} /> : null}
                   {isCollapsed() && group.sessions.length > 0 ? (
                     <Text class="text-muted-foreground text-[11px]">
-                      {`${group.sessions.length}`}
+                      {`${total}`}
                     </Text>
                   ) : null}
                 </Button>
@@ -334,14 +305,14 @@ export function ChatList(props: { store: KaxStore }) {
               </View>
 
               {!isCollapsed()
-                ? group.sessions.slice(0, shown()).map((session) => (
+                ? group.sessions.map((session) => (
                     <SessionRow store={store} session={session} />
                   ))
                 : null}
               {!isCollapsed() && remaining() > 0 ? (
                 <Button testID={`more-chats-${group.id}`} accessibilityLabel={`Show ${more()} in ${group.label}`}
                   class="group h-7 flex-row items-center pl-[30px] pr-2 rounded-md hover:bg-accent"
-                  onPress={() => batches.update(prev => ({ ...prev, [group.key]: (prev[group.key] ?? 1) + 1 }))}>
+                  onPress={() => batches.update(prev => ({ ...prev, [group.key]: group.pages + 1 }))}>
                   <View class="relative flex-1 justify-center">
                     <View class="absolute opacity-60 group-hover:opacity-0 group-focus-visible:opacity-0">
                       <Icon name="moreHorizontal" size={18} tone="muted" />

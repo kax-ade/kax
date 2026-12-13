@@ -1,5 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import { createKaxStore, listedSessions } from "./src/store";
+import { sessionList } from "./src/sessionView";
 import { sharedProjectStore } from "./src/sharedProjects";
 import { KaxClient, RelayFleetClient, LocalDaemon, LocalGit, NativePlugins, RelayAccounts } from "kax-native";
 import { bytesToBase64, foldAttachmentPaths } from "./src/attachments";
@@ -249,6 +250,7 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
     pinnedProjects: [],
     projectNames: {},
     showAutomatedSessions: false,
+    machineSessionViews: {},
   });
 
   expect(nextThemePreference("system")).toBe("dark");
@@ -821,6 +823,53 @@ test("remote Browse stages the selected folder on its machine without registerin
   expect(app.texts()).toContain("create:Example,b:/b/code");
 });
 
+test("workspace chat list options split checkouts, adjust batch size and preserve settings when switching sections", async () => {
+  const app = await open("./View.fixture.tsx",{platform:"windows",width:1100,height:920});
+  expect(app.texts().includes("Session 12")).toBe(false);
+  await app.press("id:view-pageSize-25");
+  expect(app.texts()).toContain("Session 12");
+  await app.press("id:view-groupBy-folder");
+  expect(app.texts()).toContain("Client");
+  expect(app.texts()).toContain("Server");
+  await app.press("id:view-window-7d");
+  expect(app.texts().includes("Session 11")).toBe(false);
+  expect(app.texts()).toContain("Session 1");
+  await app.press("id:workspace-nav-connection");
+  await app.press("id:workspace-nav-view");
+  await app.press("id:view-window-all");
+  expect(app.texts()).toContain("Session 11");
+  expect(app.texts()).toContain("Server");
+});
+
+test("workspace chat list options keep pinned and selected chats and scope the horizon to their machine", async () => {
+  const app = await open("./View.fixture.tsx",{platform:"windows",width:1100,height:920});
+  expect(app.texts().includes("Session 8")).toBe(false);
+  expect(app.texts().indexOf("Session 9") < app.texts().indexOf("Session 1")).toBe(true);
+  await app.press("id:keep");
+  expect(app.texts()).toContain("Session 12");
+  await app.press("id:view-window-7d");
+  await app.press("id:view-sort-created");
+  expect(app.texts()).toContain("Session 9");
+  expect(app.texts().indexOf("Session 9") > app.texts().indexOf("Session 1")).toBe(true);
+  expect(app.texts()).toContain("Session 8");
+  expect(app.texts()).toContain("Session 12");
+  expect(app.texts()).toContain("Older remote chat");
+});
+
+test("workspace chat list options keep connection bound to the relay account when disconnect clears the filter", async () => {
+  const app = await open("./View.fixture.tsx",{platform:"windows",width:1100,height:920});
+  await app.press("id:remote");
+  await app.press("id:workspace-nav-connection");
+  expect(app.texts()).toContain("wss://server.test");
+  await app.press("id:workspace-toggle-connection");
+  expect(app.texts()).toContain("relay disconnect");
+  await app.press("id:workspace-nav-view");
+  await app.press("id:workspace-nav-connection");
+  expect(app.texts()).toContain("wss://server.test");
+  await app.press("id:workspace-toggle-connection");
+  expect(app.texts()).toContain("dial alice");
+});
+
 test("shared Start offers role-aware creation and empty search without local machine actions", async () => {
   const app = await open("./Projects.fixture.tsx",{platform:"windows",width:1000,height:920});
   await app.press("id:start");
@@ -1250,6 +1299,31 @@ function connectedStore() {
   store.selectedSessionId.set("chat");
   return {store, calls, local, relay, summary, roster, branches};
 }
+
+test("workspace chat list options distinguish live responses from replay on attached and occupied sessions", () => {
+  const {store,relay,roster} = connectedStore();
+  store.selectedSessionId.set(null);
+  store.settings.set({...DEFAULT_SETTINGS,machineSessionViews:{
+    a:{sort:"activity" as const,window:"7d" as const,groupBy:"project" as const,pageSize:10},
+  }});
+  const count = () => sessionList(store,{}).groups[0].sessions.length;
+  const old = {lastSeq:1,modifiedAt:"2022-01-01T00:00:00Z"};
+  const event = (seq:number, vendorTimestamp = false) => {
+    relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",seq,ts:new Date().toISOString(),
+      vendorTimestamp,event:{kind:"text",data:{text:"answer"}}});
+    roster({...old,state:seq>2?"occupied":"alive"});
+  };
+  roster(old);
+  event(1);
+  expect(count()).toBe(0);
+  event(2);
+  expect(count()).toBe(1);
+  roster({...old,state:"occupied"});
+  event(3);
+  expect(count()).toBe(0);
+  event(4,true);
+  expect(count()).toBe(1);
+});
 
 test("vetting keeps refusal reasons out of the importable list, ignores stale answers and orders cautions last", () => {
   const {store,local,calls} = connectedStore();

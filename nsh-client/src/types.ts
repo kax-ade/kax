@@ -12,7 +12,7 @@ export type ThemePreference = "system" | "light" | "dark";
 
 export type DiffLayoutPreference = "split" | "unified";
 
-export type WorkspacePageId = "home" | "search" | "projects" | "newProject" | "importProjects" | "archived" | "plugins";
+export type WorkspacePageId = "home" | "workspaceSettings" | "search" | "projects" | "newProject" | "importProjects" | "archived" | "plugins";
 
 export type SettingsSection =
   | "appearance"
@@ -65,6 +65,7 @@ export interface AppSettings {
   pinnedProjects: string[];
   projectNames: Record<string, string>;
   showAutomatedSessions: boolean;
+  machineSessionViews: Record<string,import("../../packages/client/src/store/machineSessionView").MachineSessionView>;
 }
 
 export interface MachinePluginContribution {
@@ -177,6 +178,7 @@ export interface SessionSummary {
   lastSeq: number;
   startedAt?: string;
   modifiedAt?: string;
+  titlePending?: boolean;
   projectId?: string;
   parentSessionId?: string;
   automated?: boolean;
@@ -293,6 +295,7 @@ export interface ShellInfo {
 
 export interface RawSessionEvent {
   type: "session.event";
+  vendorTimestamp?: boolean;
   sessionId: string;
   seq: number;
   ts?: string;

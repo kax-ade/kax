@@ -22,9 +22,14 @@ export function pathKey(path: string) {
 
 /** A session never registers a folder. Match the daemon's registry on its own machine. */
 export function registeredProject(session: Pick<SessionSummary, "machineId" | "cwd" | "projectId">, projects: readonly ProjectInfo[]) {
+  const folder = registeredFolder(session,projects);
+  return folder && projectRoot(folder,projects);
+}
+
+export function registeredFolder(session: Pick<SessionSummary, "machineId" | "cwd" | "projectId">, projects: readonly ProjectInfo[]) {
   const local = projects.filter(p => !p.machineId || p.machineId === session.machineId);
   const byId = session.projectId && local.find(p => (p.projectId || p.id) === session.projectId);
-  if (byId) return projectRoot(byId, projects);
+  if (byId) return byId;
   const cwd = pathKey(session.cwd || "");
   let match: ProjectInfo | undefined;
   let longest = 0;
@@ -35,7 +40,7 @@ export function registeredProject(session: Pick<SessionSummary, "machineId" | "c
       longest = root.length;
     }
   }
-  return match && projectRoot(match, projects);
+  return match;
 }
 
 export function projectRoot(folder: ProjectInfo, projects: readonly ProjectInfo[]) {

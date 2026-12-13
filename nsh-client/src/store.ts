@@ -26,6 +26,7 @@ import {
   emptyTranscriptState,
   reduceSessionEvent,
   type SessionTranscriptState,
+  liveTimestamp,
 } from "./transcript";
 import type {
   ConnectionState,
@@ -136,6 +137,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const relayError = signal<string | null>(null);
   const relayUrl = signal<string | null>(null);
   const relayAccountLabel = signal<string | null>(null);
+  const relayAccountId = signal<string | null>(null);
+  // Disconnect clears the roster and filter. Keep the open settings page tied
+  // to its original endpoint until the user navigates away.
+  const workspaceTarget = signal<{
+    remote: boolean; name: string; workspace: string; filter: string; accountId: string | null; url: string | null;
+  }>({remote:false, name:"Local", workspace:"", filter:"local", accountId:null, url:null});
   const remoteMachines = signal<RemoteMachineInfo[]>([]);
   const shared = sharedProjectStore(relayClient, remoteMachines, () => relayProjects());
   const dialFailures = signal<Record<string, MachineDialFailure>>({});
@@ -674,7 +681,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   // A replay may deliver hundreds of frames in one native callback. Fold them
   // in wire order, publishing one snapshot per tick instead of rebuilding the
   // sidebar, search results and transcript after each individual event.
-  const pendingEvents: { key: string; ev: RawSessionEvent; cwd?: string }[] = [];
+  const pendingEvents: { key: string; ev: RawSessionEvent; cwd?: string; live: number }[] = [];
   let publishTimer: number | undefined;
   function publishEvents() {
     if (!pendingEvents.length) return;
@@ -682,7 +689,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const events = pendingEvents.splice(0);
     transcriptCache.update(prev => {
       let next = prev;
-      for (const { key, ev, cwd } of events) {
+      for (const { key, ev, cwd, live } of events) {
         const before = next[key] ?? emptyTranscriptState();
         let after: SessionTranscriptState;
         try {
@@ -693,7 +700,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         }
         if (before === after) continue;
         if (next === prev) next = { ...prev };
-        next[key] = after;
+        next[key] = {...after, liveEventAt: Math.max(before.liveEventAt ?? 0, live)};
       }
       return next;
     });
@@ -909,6 +916,19 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
               .map((s) => ({ ...s, origin }))
           : [];
         batch(() => {
+          const previous = new Map((origin === "local" ? localSessions() : relaySessions()).map(s => [transcriptKey(s), s.state]));
+          transcriptCache.update(cache => {
+            let next = cache;
+            for (const row of list) {
+              const key = transcriptKey(row);
+              if (cache[key]?.liveEventAt && (row.state === "dead" ||
+                  (row.state === "occupied" && previous.get(key) === "alive"))) {
+                if (next === cache) next = {...cache};
+                next[key] = {...cache[key],liveEventAt:0};
+              }
+            }
+            return next;
+          });
           if (origin === "local") {
             const selected = selectedSessionId();
             if (selected && localSessions().some(s => s.sessionId === selected) && !list.some(s => s.sessionId === selected)) {
@@ -1038,7 +1058,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         const machineId = origin === "local" ? owner?.machineId ?? daemonInfo()?.machineId : msg.sourceMachineId;
         if (typeof machineId !== "string" || !machineId) break;
         const key = transcriptKey({origin, machineId, sessionId:ev.sessionId});
-        pendingEvents.push({ key, ev, cwd: owner?.cwd });
+        pendingEvents.push({ key, ev, cwd: owner?.cwd, live:liveTimestamp(owner,ev) });
         if (pendingEvents.length === 1) publishTimer = setTimeout(publishEvents, 16);
         break;
       }
@@ -1142,6 +1162,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     batch(() => {
       clearCatalogs("relay");
       relayState.set("connecting");
+      relayAccountId.set(accountId ?? null);
+      relayUrl.set(relayAccounts().find(a => a.accountId === accountId)?.relayUrl ?? null);
       relayError.set(null);
     });
     try {
@@ -1157,6 +1179,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       };
       batch(() => {
         relayState.set("connected");
+        relayAccountId.set(res.accountId ?? accountId ?? null);
         relayUrl.set(res.relayUrl ?? relayClient.relayUrl ?? null);
         relayAccountLabel.set(res.displayName || res.accountId || "Relay");
         remoteMachines.set(Array.isArray(res.machines) ? res.machines : []);
@@ -1284,6 +1307,18 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
   function openWorkspacePage(page: WorkspacePageId, fromDraft = false) {
     batch(() => {
+      if (page === "workspaceSettings") {
+        const filter = machineFilter();
+        const workspace = shared.selected();
+        const remote = !!workspace || (filter !== "all" && filter !== "local");
+        workspaceTarget.set({
+          remote, workspace, filter,
+          name: workspace ? shared.workspaces().find(w => w.workspaceId === workspace)?.name ?? "Workspace"
+            : machineDisplayName(filter, remote ? "relay" : "local"),
+          accountId: remote ? relayAccountId() : null,
+          url: remote ? relayUrl() : daemonUrl(),
+        });
+      }
       projectFromDraft.set(fromDraft ? {key:draftKey(),machine:draftMachine(),workspace:shared.selected()} : null);
       draftLocationMenu.set(null);
       if (page === "plugins") {
@@ -2276,6 +2311,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     relayError,
     relayUrl,
     relayAccountLabel,
+    relayAccountId,
+    workspaceTarget,
     remoteMachines,
     dialFailures,
     machineFilter,

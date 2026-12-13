@@ -2618,6 +2618,18 @@ There are three ways to bring people into a workspace:
 Only the workspace owner and admins can create invites, send invitations, or review join requests.
 A workspace has one owner, so an invite can never grant ownership.
 
+### Changing the workspace chat list in NSH
+
+Open the machine switcher and choose **Workspace settings → Chat list**. Choose a machine
+to group its chats by project or folder, sort by last response or creation date, and load
+10, 25 or 50 chats at a time. The date filter always uses recent activity. Pinned chats
+and the selected chat stay visible even outside that range. The switch for chats started
+by scripts and agents applies across machines.
+
+**Connection** shows the endpoint for the context you opened. If you disconnect from a
+relay, **Connect** uses that same account. If the account is unavailable or another account
+is active, use **Choose account**.
+
 ### Seeing who is in a workspace
 
 Open **Workspace settings…** from the machine switcher. **Local settings** apply only to this
