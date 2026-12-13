@@ -181,7 +181,7 @@ export function SessionRow(props: {
             <MenuSeparator class={MENU_SEP_CLASS} />
             <MenuItem
               class={MENU_ITEM_CLASS}
-              onSelect={() => store.openNewChatDraft(session.cwd, session.machineId)}
+              onSelect={() => store.openNewChatDraft(session.cwd, session.machineId, undefined, session.origin)}
             >
               <Icon name="squarePen" size={13} tone="muted" />
               <Text class="text-popover-foreground text-xs">New chat in folder</Text>

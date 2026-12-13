@@ -1,7 +1,7 @@
 import { expect, open, test } from "nsh/test";
-import { listedSessions } from "./src/store";
+import { createKaxStore, listedSessions } from "./src/store";
 import { sharedProjectStore } from "./src/sharedProjects";
-import { KaxClient, LocalDaemon, LocalGit, NativePlugins, RelayAccounts } from "kax-native";
+import { KaxClient, RelayFleetClient, LocalDaemon, LocalGit, NativePlugins, RelayAccounts } from "kax-native";
 import { bytesToBase64, foldAttachmentPaths } from "./src/attachments";
 import { parseSearchQuery } from "./src/components/pages/SearchPage";
 import { describeToolCall } from "./src/components/transcript/ToolRun";
@@ -510,7 +510,9 @@ test("a replay starting inside a response keeps its header without inventing a p
   expect(app.texts().includes("You")).toBe(false);
   expect(app.layout("id:pinned-round-header-tc-1")!.y - app.layout("id:transcript-list")!.y).toBe(20);
   await app.press("id:essay");
+  expect(app.layout("id:composer-read-only")!.hidden).toBe(false);
   await app.scroll("id:transcript-list", 1800);
+  await app.scroll("id:transcript-list", 600);
   expect(app.layout("id:pinned-round-header-tc-1")).toBeNull();
   expect(app.layout("id:pinned-round-header-u-3")!.y - app.layout("id:transcript-list")!.y).toBe(20);
 });
@@ -964,4 +966,146 @@ test("connects to live local kaxd daemon, reads plugins, and opens/closes a PTY 
 
   await client.disconnect();
   expect(client.isConnected).toBe(false);
+});
+
+function connectedStore() {
+  const calls: string[] = [];
+  function fake(origin: string) {
+    let receive: (raw: string) => void;
+    return {
+      relayUserId: "me",
+      onEvent(handler: typeof receive) { receive = handler; },
+      emit(msg: object) { receive(JSON.stringify(msg)); },
+      sendInput(_sid: string, text: string) { calls.push(origin + ":" + text); return "input"; },
+      setModel() { calls.push(origin + ":model"); },
+      setPermissionMode() { calls.push(origin + ":mode"); },
+      decidePermission() { calls.push(origin + ":decide"); },
+      interruptSession() { calls.push(origin + ":interrupt"); },
+      sendShellInput() { calls.push(origin + ":shell"); },
+      attachSession() { calls.push(origin + ":attach"); },
+      spawnSession() { calls.push(origin + ":spawn"); return "start"; },
+      listDir: async () => "{}",
+      vcsStatus: async () => "{}",
+    };
+  }
+  const local = fake("local");
+  const relay = fake("relay");
+  const store = createKaxStore(local as unknown as KaxClient, relay as unknown as RelayFleetClient);
+  store.connectionState.set("connected");
+  store.relayState.set("connected");
+  store.remoteMachines.set([{machineId:"a", name:"Alpha", online:true, capabilities:[]}]);
+  store.shared.permissions.set({a:"write"});
+  const summary = {sessionId:"chat",machineId:"a",state:"alive",vendor:"codex",cwd:"/repo",lastSeq:0};
+  const roster = (changes = {}) => relay.emit({type:"session.list.result",sourceMachineId:"a",sessions:[{...summary,...changes}]});
+  store.draftMode.set(true);
+  roster();
+  store.selectedSessionId.set("chat");
+  return {store, calls, local, relay, summary, roster};
+}
+
+test("losing the relay cannot send chat actions or terminal input to loopback", () => {
+  const {store, calls, relay} = connectedStore();
+  store.composerDraft.set("private");
+  relay.emit({type:"nsh.relay.state",state:"disconnected"});
+  store.sendMessage();
+  store.setSessionModel("model");
+  store.setSessionPermissionMode("auto");
+  store.interruptActiveSession();
+  for (const sessionId of ["chat","missing"]) {
+    store.decidePermission({sessionId, requestId:"id", toolName:"Read", summary:"", ts:""}, "allow","once");
+  }
+  store.sendTerminalInput("relay","tty","secret");
+  expect(calls.join()).toBe("");
+  expect(store.composerDraft()).toBe("private");
+});
+
+test("observer, occupied, subagent and machine read-only sessions reject writes; dead sessions can resume", () => {
+  const {store, calls, relay, local, roster, summary} = connectedStore();
+  for (const changes of [{state:"occupied"},{parentSessionId:"parent"},{state:"unknown"}]) {
+    roster(changes);
+    store.sendMessage("blocked");
+  }
+  roster({state:"dead"});
+  store.shared.permissions.set({a:"read"});
+  store.sendMessage("blocked");
+  store.shared.permissions.set({a:"write"});
+  const presence = (role: string) => relay.emit({type:"presence", sourceMachineId:"a", sessionId:"chat",viewers:[{userId:"me",role}]});
+  presence("observer");
+  store.sendMessage("blocked");
+  presence("collaborator");
+  store.sendMessage("resume");
+  local.emit({type:"session.list.result", sessions:[{...summary,sessionId:"desk",machineId:"desk"}]});
+  store.selectedSessionId.set("desk");
+  store.sendMessage("local");
+  expect(calls.join()).toBe("relay:resume,local:local");
+});
+
+test("first prompt waits for the selected machine, attaches on relay before roster, and only spawns once", async () => {
+  const {store, calls, relay, summary} = connectedStore();
+  store.openNewChatDraft("/repo","a");
+  store.draftText.set("first");
+  await store.spawnNewSession();
+  await store.spawnNewSession();
+  const created = {type:"session.lifecycle", change:"created", requestId:"start", sessionId:"new",summary:{...summary,sessionId:"new"}};
+  relay.emit({...created,sourceMachineId:"other"});
+  expect(calls.join()).toBe("relay:spawn");
+  relay.emit({...created,sourceMachineId:"a"});
+  expect(calls.join()).toBe("relay:spawn,relay:attach,relay:first");
+  expect(store.activeSession()?.sessionId).toBe("new");
+  expect(store.draftText()).toBe("");
+});
+
+test("failed first prompt keeps the text and staged attachments, and disconnect cancels a pending spawn", async () => {
+  const {store, relay, calls, summary} = connectedStore();
+  store.openNewChatDraft("/repo", "a");
+  store.draftFiles.set([{id:"f",path:"/repo/file",name:"file",bytes:1}]);
+  store.draftText.set("first");
+  await store.spawnNewSession("first /repo/file");
+  relay.emit({type:"session.event",requestId:"start",sourceMachineId:"other",event:{kind:"error"}});
+  expect(store.spawning()).toBe(true);
+  relay.emit({type:"nsh.relay.state",state:"disconnected"});
+  relay.emit({type:"session.lifecycle",change:"created",sourceMachineId:"a",requestId:"start",sessionId:"new",summary:{...summary,sessionId:"new"}});
+  expect(store.spawning()).toBe(false);
+  expect(store.draftMode()).toBe(true);
+  expect(store.draftFiles()[0].name).toBe("file");
+  expect(store.draftText()).toBe("first");
+  expect(calls.join()).toBe("relay:spawn");
+});
+
+test("switching sessions and machines keeps unsent text and staged files with their original target", () => {
+  const {store, local, summary} = connectedStore();
+  local.emit({type:"session.list.result",sessions:[{...summary,sessionId:"desk",machineId:"desk"}]});
+  store.composerDraft.set("private");
+  store.selectedSessionId.set("desk");
+  expect(store.composerDraft()).toBe("");
+  store.selectedSessionId.set("chat");
+  expect(store.composerDraft()).toBe("private");
+  store.openNewChatDraft("/repo","a");
+  store.draftText.set("new remote");
+  store.draftFiles.set([{id:"f",path:"/repo/file",name:"file",bytes:1}]);
+  store.openNewChatDraft("/local","local");
+  expect(store.draftText()).toBe("");
+  expect(store.draftFiles().length).toBe(0);
+  store.openNewChatDraft("/repo","a");
+  expect(store.draftText()).toBe("new remote");
+  expect(store.draftFiles()[0].path).toBe("/repo/file");
+});
+
+test("explicit local draft wins over a remote filter and switching workspaces cannot clear a different draft", async () => {
+  const {store, calls, relay, summary} = connectedStore();
+  store.machineFilter.set("a");
+  store.openNewChatDraft("/local", "local");
+  expect(store.draftBlock()).toBeNull();
+  store.openNewChatDraft("/repo","a");
+  store.draftText.set("remote");
+  await store.spawnNewSession();
+  store.shared.selected.set("another");
+  store.draftText.set("another project");
+  relay.emit({type:"session.lifecycle",change:"created",sourceMachineId:"a",requestId:"start",sessionId:"new",summary:{...summary,sessionId:"new"}});
+  expect(store.draftText()).toBe("another project");
+  expect(calls.join()).toBe("relay:spawn");
+  store.shared.selected.set("");
+  store.openNewChatDraft("/repo","a");
+  expect(store.draftText()).toBe("remote");
+  expect(store.draftError()).toBeNull();
 });

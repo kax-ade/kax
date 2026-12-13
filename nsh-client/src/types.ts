@@ -184,6 +184,7 @@ export interface SessionSummary {
 }
 
 export interface PresenceViewer {
+  role?: string;
   userId: string;
   name: string;
   avatar?: string;

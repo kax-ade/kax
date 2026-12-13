@@ -3,7 +3,6 @@ import { Button, Input, Menu, MenuItem, MenuSeparator, Tooltip } from "nsh/base"
 import {
   foldAttachmentPaths,
   pickAndStageAttachments,
-  type StagedAttachment,
 } from "../../attachments";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import { FONT_MONO } from "../../fonts";
@@ -34,8 +33,8 @@ const PERMISSION_MODES: PermissionModeName[] = ["ask", "auto", "plan", "bypass"]
 export function DraftPanel(props: { store: KaxStore }) {
   const { store } = props;
   const customFolderOpen = signal<boolean>(false);
-  const attachments = signal<StagedAttachment[]>([]);
-  const attachError = signal<string | null>(null);
+  const attachments = store.draftFiles;
+  const attachError = store.draftAttachError;
 
   const folderLabel = () => store.spawnCwd().trim() || "Choose folder";
   const models = (vendor: VendorName) => {
@@ -45,21 +44,22 @@ export function DraftPanel(props: { store: KaxStore }) {
   const chosenLabel = () => models(store.spawnVendor()).find(m => m.id === store.draftModel())?.label || store.draftModel();
   const alternatives = () => store.recentFolders().filter(path => path !== store.spawnCwd());
   const canSend = () =>
-    (store.connectionState() === "connected" || store.relayState() === "connected") &&
+    !store.spawning() && !store.draftBlock() &&
     store.spawnCwd().trim().length > 0 && (!!store.draftText().trim() || attachments().length > 0);
 
   async function pickAttachments() {
     attachError.set(null);
+    const target = attachments.key();
     try {
       const { staged, error } = await pickAndStageAttachments(store.spawnCwd());
       if (staged.length > 0) {
-        attachments.update((prev) => [...prev, ...staged]);
+        attachments.update((prev) => [...prev, ...staged], target);
       }
       if (error) {
-        attachError.set(error);
+        attachError.update(() => error, target);
       }
     } catch (err) {
-      attachError.set(err instanceof Error ? err.message : "Could not attach files");
+      attachError.update(() => err instanceof Error ? err.message : "Could not attach files", target);
     }
   }
 
@@ -68,9 +68,8 @@ export function DraftPanel(props: { store: KaxStore }) {
     const base = (explicitText ?? store.draftText()).trim();
     const files = attachments();
     const combined = foldAttachmentPaths(base, files);
-    attachments.set([]);
     attachError.set(null);
-    store.spawnNewSession(combined || undefined);
+    void store.spawnNewSession(combined || undefined);
   }
 
   return (
@@ -91,7 +90,7 @@ export function DraftPanel(props: { store: KaxStore }) {
                 offset={4}
                 popupClass={`w-72 ${MENU_POPUP_CLASS}`}
                 trigger={
-                  <Button testID="draft-folder-btn" class={COMPOSER_PILL}>
+                  <Button testID="draft-folder-btn" disabled={store.spawning()} class={COMPOSER_PILL}>
                     <Icon name="folderOpen" size={13} tone="muted" />
                     <Text class="text-foreground text-xs truncate max-w-[244px]">
                       {folderLabel()}
@@ -129,7 +128,7 @@ export function DraftPanel(props: { store: KaxStore }) {
                   <MenuSeparator class={MENU_SEP_CLASS} />
                 ) : null}
                 <MenuItem
-                  testID="draft-custom-folder-item"
+                  testID="draft-custom-folder-item" disabled={store.spawning()}
                   class={MENU_ITEM_CLASS}
                   onSelect={() => customFolderOpen.set(true)}
                 >
@@ -138,7 +137,7 @@ export function DraftPanel(props: { store: KaxStore }) {
                 </MenuItem>
               </Menu>
               {store.spawnCwd() ? (
-                <Button class="w-5 h-5 items-center justify-center rounded hover:bg-accent" accessibilityLabel="Remove folder" onPress={() => store.spawnCwd.set("")}>
+                <Button class="w-5 h-5 items-center justify-center rounded hover:bg-accent" disabled={store.spawning()} accessibilityLabel="Remove folder" onPress={() => store.spawnCwd.set("")}>
                   <Icon name="x" size={12} tone="muted" />
                 </Button>
               ) : null}
@@ -151,6 +150,7 @@ export function DraftPanel(props: { store: KaxStore }) {
                   <Icon name="fileCode" size={12} tone="muted" />
                   <Text class="text-foreground text-xs max-w-[180px] truncate">{att.name}</Text>
                   <Button
+                    disabled={store.spawning()}
                     accessibilityLabel={`Remove ${att.name}`}
                     class="w-4 h-4 rounded items-center justify-center hover:bg-row-selected"
                     onPress={() =>
@@ -166,7 +166,7 @@ export function DraftPanel(props: { store: KaxStore }) {
 
           <View class="px-3 pt-3 pb-1">
             <Input
-              testID="draft-prompt-input"
+              testID="draft-prompt-input" disabled={store.spawning()}
               class="w-full bg-transparent text-foreground text-sm"
               style={{ minHeight: 66, maxHeight: 192 }}
               multiline
@@ -183,7 +183,7 @@ export function DraftPanel(props: { store: KaxStore }) {
             <View class="mx-3 mb-2 px-2.5 py-1.5 rounded-md bg-background flex-row items-center gap-2">
               <Icon name="folder" size={13} tone="muted" />
               <Input
-                testID="spawn-cwd-input"
+                testID="spawn-cwd-input" disabled={store.spawning()}
                 style={{ fontFamily: FONT_MONO }}
                 class="flex-1 bg-transparent text-foreground text-xs"
                 placeholder="Enter folder path (e.g. D:/project)"
@@ -206,7 +206,7 @@ export function DraftPanel(props: { store: KaxStore }) {
           <View class="px-2 pb-2 flex-row flex-wrap items-center justify-between gap-1">
             <View class="flex-row flex-wrap items-center gap-1 flex-1">
               <Button
-                testID="draft-attach-btn"
+                testID="draft-attach-btn" disabled={store.spawning()}
                 accessibilityLabel="Attach files"
                 tooltip={
                   <Tooltip placement="top" offset={6} class={TOOLTIP_CLASS}>
@@ -226,7 +226,7 @@ export function DraftPanel(props: { store: KaxStore }) {
                 offset={4}
                 popupClass={`w-40 ${MENU_POPUP_CLASS}`}
                 trigger={
-                  <Button testID="draft-permission-btn" class={COMPOSER_PILL}>
+                  <Button testID="draft-permission-btn" disabled={store.spawning()} class={COMPOSER_PILL}>
                     <Icon name="shield" size={13} tone="muted" />
                     <Text class="text-foreground text-xs">
                       {session.permissions[store.draftPermissionMode()]}
@@ -252,7 +252,7 @@ export function DraftPanel(props: { store: KaxStore }) {
                 offset={4}
                 popupClass={`w-[300px] ${MENU_POPUP_CLASS}`}
                 trigger={
-                  <Button testID="draft-model-btn" class={`${COMPOSER_PILL} shrink min-w-0`}>
+                  <Button testID="draft-model-btn" disabled={store.spawning()} class={`${COMPOSER_PILL} shrink min-w-0`}>
                     <ProviderIcon vendor={store.spawnVendor()} />
                     <Text class="text-foreground text-xs shrink truncate max-w-[140px]">{chosenLabel()}</Text>
                     <Icon name="chevronUp" size={12} tone="muted" />
@@ -294,6 +294,10 @@ export function DraftPanel(props: { store: KaxStore }) {
         {/* Quiet status / attachment hint */}
         {attachError() ? (
           <Text class="text-destructive text-xs text-center">{attachError()}</Text>
+        ) : store.draftError() || store.draftBlock() || store.spawning() ? (
+          <Text testID="draft-status" class="text-muted-foreground text-xs text-center">
+            {store.draftError() || store.draftBlock() || "Starting chat…"}
+          </Text>
         ) : !store.spawnCwd().trim() ? (
           <Text class="text-muted-foreground text-xs text-center">
             Choose a folder to start a new chat.
@@ -306,6 +310,7 @@ export function DraftPanel(props: { store: KaxStore }) {
             {alternatives().map((folder) => (
               <Button
                 class="px-3 py-1 rounded-full bg-transparent border border-border hover:bg-accent"
+                disabled={store.spawning()}
                 onPress={() => store.spawnCwd.set(folder)}
               >
                 <Text class="text-foreground text-xs">{basenameOf(folder)}</Text>

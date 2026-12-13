@@ -1,4 +1,6 @@
 import { batch, computed, effect, openUrl, signal } from "nsh";
+import type { StagedAttachment } from "./attachments";
+import { session } from "../../packages/client/src/i18n/catalogs/en/session";
 import { registeredProject, projectKey, pathKey, sharedFolders, type ProjectEntry } from "./projects";
 import { sharedProjectStore } from "./sharedProjects";
 import { localWorktrees } from "./worktrees";
@@ -75,9 +77,24 @@ export function listedSessions(rows: SessionSummary[], show: boolean) {
   return visible.filter(row => isListedRow(row, roster));
 }
 
-export function createKaxStore() {
-  const localClient = new KaxClient();
-  const relayClient = new RelayFleetClient();
+// A picker can finish after navigation. Capture its key before awaiting it so the
+// returned files always land in the original conversation.
+function draftField<T>(key: () => string, empty: T) {
+  const fields = signal(new Map<string, T>());
+  const read = () => fields().get(key()) ?? empty;
+  const update = (change: (prev: T) => T, target = key()) => {
+    fields.update(previous => {
+      const next = new Map(previous);
+      const value = change(previous.get(target) ?? empty);
+      if (value === empty || (Array.isArray(value) && !value.length)) next.delete(target);
+      else next.set(target, value);
+      return next;
+    });
+  };
+  return Object.assign(read, { key, update, set: (value: T) => update(() => value) });
+}
+
+export function createKaxStore(localClient = new KaxClient(), relayClient = new RelayFleetClient()) {
   const settingsStore = createSettingsStore();
 
   // UI overlays, workspace pages & layout toggles (1:1 Tauri parity)
@@ -209,7 +226,13 @@ export function createKaxStore() {
 
   // Transcripts & composer
   const transcripts = signal<Record<string, SessionTranscriptState>>({});
-  const composerDraft = signal<string>("");
+  const chatKey = () => {
+    const sess = activeSession();
+    return JSON.stringify([sess?.origin, sess?.machineId, selectedSessionId()]);
+  };
+  const composerDraft = draftField(chatKey, "");
+  const composerAttachError = draftField<string | null>(chatKey, null);
+  const composerFiles = draftField<StagedAttachment[]>(chatKey, []);
   const sending = signal<boolean>(false);
 
   // Inline New Chat draft (DraftPanel parity)
@@ -218,10 +241,37 @@ export function createKaxStore() {
   const spawnCwd = signal<string>("");
   let draftWorkspace = "";
   const spawnMachineId = signal<string>("local");
-  const draftText = signal<string>("");
   const draftModel = signal<string>("default");
   const draftPermissionMode = signal<PermissionModeName>("ask");
-  const pendingFirstPrompt = signal<{ text: string; origin: "local" | "relay"; requestId: string } | null>(null);
+  const spawnOrigin = signal<"local" | "relay">("local");
+  const spawning = signal(false);
+  const draftError = signal<string | null>(null);
+  const draftKey = () => JSON.stringify([spawnOrigin(), spawnMachineId(), shared.selected()]);
+  const draftAttachError = draftField<string | null>(draftKey, null);
+  const draftFiles = draftField<StagedAttachment[]>(draftKey, []);
+  const draftText = draftField(draftKey, "");
+  type Spawn = {
+    origin: "relay" | "local";
+    machine: string;
+    key: string;
+    requestId?: string;
+    text: string;
+    timer?: ReturnType<typeof setTimeout>;
+  };
+  let pending: Spawn | null = null;
+
+  function finishSpawn(error: string | null) {
+    if (!pending) return;
+    if (pending.timer) clearTimeout(pending.timer);
+    pending = null;
+    spawning.set(false);
+    draftError.set(error);
+  }
+
+  function matchesSpawn(origin: "local" | "relay", msg: Record<string, unknown>) {
+    return pending?.requestId && pending.requestId === msg.requestId && pending.origin === origin &&
+      (origin === "local" || pending.machine === msg.sourceMachineId) ? pending : null;
+  }
 
   // Unified Session + Reference Workspace (I1–I4)
   const referenceState = signal<ReferenceColumnState>({ tabs: [], activeTabId: null });
@@ -590,6 +640,7 @@ export function createKaxStore() {
     switch (type) {
       case "nsh.connection": {
         if (origin === "local" && msg.state === "disconnected") {
+          if (pending?.origin === "local") finishSpawn("Daemon disconnected.");
           pendingProject?.finish(undefined, "Daemon disconnected.");
           for (const finish of previews.values()) finish(undefined,"Daemon disconnected.");
           failedAuto.clear();
@@ -607,6 +658,7 @@ export function createKaxStore() {
 
       case "nsh.relay.state": {
         if (msg.state === "disconnected") {
+          if (pending?.origin === "relay") finishSpawn("Relay disconnected.");
           shared.clear();
           batch(() => {
             relayState.set("disconnected");
@@ -827,35 +879,54 @@ export function createKaxStore() {
         if (change === "created" && sid) {
           const summary = msg.summary as SessionSummary | undefined;
           if (summary?.parentSessionId || (summary && isAutomatedSession(summary))) break;
-          const queued = pendingFirstPrompt();
-          if (!queued || queued.origin !== origin || queued.requestId !== msg.requestId) break;
-          batch(() => {
-            draftMode.set(false);
-            draftText.set("");
-            pendingFirstPrompt.set(null);
-            selectSession(sid);
-          });
-          if (queued?.text) {
-            try {
-              if (queued.origin === "relay" && relayState() === "connected") {
-                relayClient.sendInput(sid, queued.text);
-              } else if (connectionState() === "connected") {
-                localClient.sendInput(sid, queued.text, null);
-              }
-            } catch {
-              // ignore
-            }
+          const queued = matchesSpawn(origin, msg);
+          if (!queued || !summary || summary.sessionId !== sid ||
+            (queued.machine !== "local" && summary.machineId !== queued.machine)) break;
+
+          if (queued.key !== draftKey()) {
+            finishSpawn(null);
+            break;
           }
+          // The lifecycle event can arrive before the next roster. Never infer loopback
+          // from an unknown session, especially when attaching to a fresh relay chat.
+          const created = { ...summary, origin };
+          const roster = origin === "relay" ? relaySessions : localSessions;
+          const existing = sessions().find(s => s.sessionId === sid);
+          if (existing && (existing.origin !== origin || existing.machineId !== summary.machineId)) {
+            finishSpawn("Another machine reported the same session ID. Your message was not sent.");
+            break;
+          }
+          roster.update(rows => [...rows.filter(s => s.sessionId !== sid), created]);
+          const blocked = writeBlock(created);
+          if (blocked) {
+            finishSpawn(blocked);
+            break;
+          }
+          try {
+            if (origin === "relay") relayClient.attachSession(sid, 0);
+            else localClient.attachSession(sid, 0);
+            if (queued.text) {
+              if (origin === "relay") relayClient.sendInput(sid, queued.text);
+              else localClient.sendInput(sid, queued.text, null);
+            }
+          } catch (err) {
+            finishSpawn(err instanceof Error ? err.message : String(err));
+            break;
+          }
+          batch(() => {
+            finishSpawn(null);
+            draftText.set("");
+            draftFiles.set([]);
+            selectSession(sid, true);
+          });
         }
         break;
       }
 
       case "session.event": {
         const ev = msg as unknown as RawSessionEvent;
-        if (msg.requestId && pendingFirstPrompt()?.requestId === msg.requestId && ev.event.kind === "error") {
-          pendingFirstPrompt.set(null);
-          draftMode.set(true);
-          workspaceNotice.set(String(ev.event.data?.message ?? "Could not start chat."));
+        if (matchesSpawn(origin, msg) && ev.event.kind === "error") {
+          finishSpawn(String(ev.event.data?.message ?? "Could not start chat."));
           break;
         }
         if (origin === "local" && ev.sessionId === "vcs" && ev.event.kind === "error" &&
@@ -883,6 +954,7 @@ export function createKaxStore() {
   // -------------------------------------------------------------------------
 
   async function connect(stateDir?: string) {
+    if (pending?.origin === "local") finishSpawn("Connection changed. Your message was not sent.");
     batch(() => {
       connectionState.set("connecting");
       connectionError.set(null);
@@ -905,6 +977,7 @@ export function createKaxStore() {
   }
 
   async function disconnect() {
+    if (pending?.origin === "local") finishSpawn("Connection changed. Your message was not sent.");
     publishEvents();
     try {
       await localClient.disconnect();
@@ -965,6 +1038,7 @@ export function createKaxStore() {
   }
 
   async function connectRelay(accountId?: string) {
+    if (pending?.origin === "relay") finishSpawn("Connection changed. Your message was not sent.");
     batch(() => {
       relayState.set("connecting");
       relayError.set(null);
@@ -997,6 +1071,7 @@ export function createKaxStore() {
   }
 
   async function disconnectRelay() {
+    if (pending?.origin === "relay") finishSpawn("Connection changed. Your message was not sent.");
     shared.clear();
     publishEvents();
     try {
@@ -1034,7 +1109,8 @@ export function createKaxStore() {
   // Session Column (I1 + I4) & Phase 3 Controls
   // -------------------------------------------------------------------------
 
-  function selectSession(sessionId: string) {
+  function selectSession(sessionId: string, attached = false) {
+    finishSpawn("Chat changed before creation completed. Your message was not sent.");
     publishEvents();
     const prevId = selectedSessionId();
     batch(() => {
@@ -1063,17 +1139,17 @@ export function createKaxStore() {
     });
 
     const sess = sessions().find((s) => s.sessionId === sessionId);
-    const origin = sess?.origin ?? "local";
+    const origin = sess?.origin;
     const existing = transcripts()[sessionId];
     const fromSeq = existing ? existing.lastSeq : 0;
 
-    if (origin === "relay" && relayState() === "connected") {
+    if (!attached && origin === "relay" && relayState() === "connected") {
       try {
         relayClient.attachSession(sessionId, fromSeq);
       } catch (err) {
         relayError.set(err instanceof Error ? err.message : String(err));
       }
-    } else if (origin === "local" && connectionState() === "connected") {
+    } else if (!attached && origin === "local" && connectionState() === "connected") {
       try {
         localClient.attachSession(sessionId, fromSeq);
       } catch (err) {
@@ -1216,7 +1292,9 @@ export function createKaxStore() {
     });
   }
 
-  function openNewChatDraft(explicitCwd?: string, explicitMachineId?: string, entry?: ProjectEntry) {
+  function openNewChatDraft(explicitCwd?: string, explicitMachineId?: string, entry?: ProjectEntry, origin?: "local" | "relay") {
+    finishSpawn(null);
+    draftError.set(null);
     batch(() => {
       draftProject.set(entry ?? null);
       activeWorkspacePage.set(null);
@@ -1224,119 +1302,140 @@ export function createKaxStore() {
       const filter = machineFilter();
       const checkout = draftWorkspace && projects().find(p => p.path && p.machineId &&
         remoteMachines().some(m => m.online && m.machineId === p.machineId));
+      const remoteFilter = filter !== "all" && filter !== "local";
       const target = explicitMachineId || (draftWorkspace ? (checkout && checkout.machineId) :
-        filter === "local" ? daemonInfo()?.machineId : activeMachineId());
+        remoteFilter ? filter : filter === "local" ? daemonInfo()?.machineId : activeMachineId());
+      const local = target === "local" || target === daemonInfo()?.machineId ||
+        localProjects().some(p => p.machineId === target);
+      const implicitOrigin = remoteFilter ? "relay" : filter === "local" ? "local" : activeOrigin();
       spawnMachineId.set(target || "local");
+      spawnOrigin.set(origin ?? (draftWorkspace ? "relay" : explicitMachineId ? (local ? "local" : "relay") : implicitOrigin));
       spawnCwd.set(explicitCwd || (draftWorkspace ? (checkout && checkout.path) || "" :
-        filter === "local" || filter === "all" ? activeCwd() : projects()[0]?.path || ""));
+        !remoteFilter && filter !== "local" ? activeCwd() : projects()[0]?.path || ""));
       draftMode.set(true);
     });
   }
 
   function cancelDraft() {
+    finishSpawn(null);
+    draftError.set(null);
     draftMode.set(false);
   }
 
   async function spawnNewSession(initialPrompt?: string) {
-    const targetMachine = spawnMachineId() || activeMachineId();
-    const isRemote = !!draftWorkspace || (targetMachine !== "local" && targetMachine !== daemonInfo()?.machineId);
-    const cwd = spawnCwd().trim() || activeCwd() || ".";
+    if (pending) return;
+    const machine = spawnMachineId();
+    const origin = spawnOrigin();
+    const cwd = spawnCwd().trim();
     const model = draftModel() && draftModel() !== "default" ? draftModel() : null;
     const permMode = draftPermissionMode();
-    const firstMsg = (initialPrompt ?? draftText()).trim();
+    const vendor = spawnVendor();
+    const job: Spawn = { machine, origin, key: draftKey(), text: (initialPrompt ?? draftText()).trim() };
+    pending = job;
+    spawning.set(true);
+    draftError.set(null);
     try {
+      const reason = draftBlock();
+      if (reason) throw new Error(reason);
+      if (!cwd || cwd === ".") throw new Error("Choose a project folder before starting a chat.");
       const root = draftProject()?.root;
       if (draftWorkspace !== shared.selected() || (draftWorkspace && !projects().some(p =>
-        p.machineId === targetMachine && p.path && pathKey(p.path) === pathKey(cwd) &&
+        p.machineId === machine && p.path && pathKey(p.path) === pathKey(cwd) &&
         (!root || root.sharedId === p.sharedId)))) {
         throw new Error("Choose a current checkout in this workspace.");
       }
-      if (isRemote) {
-        if (relayState() !== "connected" || !remoteMachines().some(m => m.online && m.machineId === targetMachine)) {
-          throw new Error("The selected machine is offline.");
-        }
-        const requestId = relayClient.spawnSession(targetMachine, spawnVendor(), cwd, model, permMode);
-        pendingFirstPrompt.set({ text: firstMsg, origin: "relay", requestId });
-      } else if (!isRemote && connectionState() === "connected") {
-        if (cwd === ".") throw new Error("Choose a project folder before starting a chat.");
-        if (!registeredProject({ machineId: targetMachine, cwd }, localProjects())) {
-          await changeProject({ path: cwd });
-        }
-        const requestId = localClient.spawnSession(targetMachine, spawnVendor(), cwd, model, permMode);
-        pendingFirstPrompt.set({ text: firstMsg, origin: "local", requestId });
-      } else {
-        return;
+      if (origin === "local" && !registeredProject({ machineId: machine, cwd }, localProjects())) {
+        await changeProject({ path: cwd });
+        if (job !== pending) return;
+        if (job.key !== draftKey()) return finishSpawn(null);
+        const unavailable = machineWriteBlock(origin, machine);
+        if (unavailable) throw new Error(unavailable);
       }
-      draftMode.set(false);
+      job.requestId = origin === "relay"
+        ? relayClient.spawnSession(machine, vendor, cwd, model, permMode)
+        : localClient.spawnSession(machine, vendor, cwd, model, permMode);
+      job.timer = setTimeout(() => {
+        if (pending === job) finishSpawn("No reply from the machine. Check your chats before retrying.");
+      }, 30000);
     } catch (err) {
-      pendingFirstPrompt.set(null);
+      if (job === pending) finishSpawn(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  function machineWriteBlock(origin: "local" | "relay", machine: string) {
+    if (origin === "local") {
+      if (connectionState() !== "connected") return "The local daemon is disconnected.";
+      if (machine !== "local" && daemonInfo() && daemonInfo()?.machineId !== machine) return "The local machine has changed.";
+    } else {
+      if (relayState() !== "connected") return session.sessionPanel.composerRelayOffline;
+      if (!remoteMachines().some(m => m.online && m.machineId === machine)) return "The selected machine is offline.";
+      if (!shared.writableMachine(machine)) return "You need write access to this machine.";
+    }
+    return null;
+  }
+
+  function writeBlock(sess: SessionSummary | null | undefined) {
+    if (!sess?.origin) return session.sessionPanel.composerNotLoaded;
+    const userId = sess.origin === "relay" ? relayClient.relayUserId : "local-nsh";
+    if (presenceBySession()[sess.sessionId]?.some(v => v.userId === userId && v.role === "observer")) {
+      return session.sessionPanel.composerObserver;
+    }
+    const unavailable = machineWriteBlock(sess.origin, sess.machineId);
+    if (unavailable) return unavailable;
+    if (sess.parentSessionId) return session.subagents.readOnlyAria;
+    if (sess.state === "occupied") return session.sessionPanel.composerOccupied;
+    return sess.state === "alive" || sess.state === "dead" ? null : session.sessionPanel.composerNotLoaded;
+  }
+
+  const composerBlock = computed(() => writeBlock(activeSession()));
+  const draftBlock = computed(() => machineWriteBlock(spawnOrigin(), spawnMachineId()));
+
+  function writeSession(
+    sess: SessionSummary | null | undefined,
+    dispatch: (id: string, remote: boolean) => void,
+  ) {
+    const reason = writeBlock(sess);
+    if (!sess || reason) {
+      workspaceNotice.set(reason);
+      return false;
+    }
+    try {
+      dispatch(sess.sessionId, sess.origin === "relay");
+      return true;
+    } catch (err) {
       workspaceNotice.set(err instanceof Error ? err.message : String(err));
+      return false;
     }
   }
 
   function sendMessage(explicitText?: string) {
-    const sess = activeSession();
     const text = (explicitText ?? composerDraft()).trim();
-    if (!sess || !text) return;
-
+    if (!text || sending()) return false;
     sending.set(true);
     try {
-      if (sess.origin === "relay" && relayState() === "connected") {
-        relayClient.sendInput(sess.sessionId, text);
-      } else if (connectionState() === "connected") {
-        localClient.sendInput(sess.sessionId, text, null);
-      } else {
-        return;
-      }
-      composerDraft.set("");
-    } catch (err) {
-      workspaceNotice.set(err instanceof Error ? err.message : String(err));
+      const sent = writeSession(activeSession(), (id, remote) =>
+        remote ? relayClient.sendInput(id, text) : localClient.sendInput(id, text, null));
+      if (sent) composerDraft.set("");
+      return sent;
     } finally {
       sending.set(false);
     }
   }
 
   function interruptActiveSession() {
-    const sess = activeSession();
-    if (!sess) return;
-    try {
-      if (sess.origin === "relay" && relayState() === "connected") {
-        relayClient.interruptSession(sess.sessionId);
-      } else if (connectionState() === "connected") {
-        localClient.interruptSession(sess.sessionId, null);
-      }
-    } catch (err) {
-      workspaceNotice.set(err instanceof Error ? err.message : String(err));
-    }
+    writeSession(activeSession(), (id, remote) =>
+      remote ? relayClient.interruptSession(id) : localClient.interruptSession(id, null));
   }
 
   function setSessionModel(modelId: string) {
-    const sess = activeSession();
-    if (!sess) return;
     modelPickerOpen.set(false);
-    try {
-      if (sess.origin === "relay" && relayState() === "connected") {
-        relayClient.setModel(sess.sessionId, modelId);
-      } else if (connectionState() === "connected") {
-        localClient.setModel(sess.sessionId, modelId);
-      }
-    } catch (err) {
-      workspaceNotice.set(err instanceof Error ? err.message : String(err));
-    }
+    writeSession(activeSession(), (id, remote) =>
+      remote ? relayClient.setModel(id, modelId) : localClient.setModel(id, modelId));
   }
 
   function setSessionPermissionMode(mode: PermissionModeName) {
-    const sess = activeSession();
-    if (!sess) return;
-    try {
-      if (sess.origin === "relay" && relayState() === "connected") {
-        relayClient.setPermissionMode(sess.sessionId, mode);
-      } else if (connectionState() === "connected") {
-        localClient.setPermissionMode(sess.sessionId, mode, null);
-      }
-    } catch (err) {
-      workspaceNotice.set(err instanceof Error ? err.message : String(err));
-    }
+    writeSession(activeSession(), (id, remote) =>
+      remote ? relayClient.setPermissionMode(id, mode) : localClient.setPermissionMode(id, mode, null));
   }
 
   function decidePermission(
@@ -1346,28 +1445,20 @@ export function createKaxStore() {
   ) {
     publishEvents();
     const sess = sessions().find((s) => s.sessionId === approval.sessionId);
-    try {
-      if (sess?.origin === "relay" && relayState() === "connected") {
-        relayClient.decidePermission(approval.sessionId, approval.requestId, decision, scope);
-      } else if (connectionState() === "connected") {
-        localClient.decidePermission(approval.sessionId, approval.requestId, decision, scope, null);
-      } else {
-        return;
-      }
-      transcripts.update((prev) => {
-        const cur = prev[approval.sessionId];
-        if (!cur) return prev;
-        return {
-          ...prev,
-          [approval.sessionId]: {
-            ...cur,
-            approvals: cur.approvals.filter((a) => a.requestId !== approval.requestId),
-          },
-        };
-      });
-    } catch (err) {
-      workspaceNotice.set(err instanceof Error ? err.message : String(err));
-    }
+    if (!writeSession(sess, (id, remote) => remote
+      ? relayClient.decidePermission(id, approval.requestId, decision, scope)
+      : localClient.decidePermission(id, approval.requestId, decision, scope, null))) return;
+    transcripts.update((prev) => {
+      const cur = prev[approval.sessionId];
+      if (!cur) return prev;
+      return {
+        ...prev,
+        [approval.sessionId]: {
+          ...cur,
+          approvals: cur.approvals.filter((a) => a.requestId !== approval.requestId),
+        },
+      };
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -1388,7 +1479,7 @@ export function createKaxStore() {
       try {
         if (target.origin === "relay" && relayState() === "connected") {
           relayClient.closeShell(target.terminalId);
-        } else if (connectionState() === "connected") {
+        } else if (target.origin === "local" && connectionState() === "connected") {
           localClient.closeShell(target.terminalId);
         }
       } catch {
@@ -1667,7 +1758,7 @@ export function createKaxStore() {
     try {
       if (origin === "relay" && relayState() === "connected") {
         relayClient.attachSession(sessionId, fromSeq);
-      } else if (connectionState() === "connected") {
+      } else if (origin === "local" && connectionState() === "connected") {
         localClient.attachSession(sessionId, fromSeq);
       }
     } catch {
@@ -1712,7 +1803,7 @@ export function createKaxStore() {
     try {
       if (origin === "relay" && relayState() === "connected") {
         relayClient.sendShellInput(terminalId, data);
-      } else if (connectionState() === "connected") {
+      } else if (origin === "local" && connectionState() === "connected") {
         localClient.sendShellInput(terminalId, data);
       }
     } catch {
@@ -1729,7 +1820,7 @@ export function createKaxStore() {
     try {
       if (origin === "relay" && relayState() === "connected") {
         relayClient.resizeShell(terminalId, cols, rows);
-      } else if (connectionState() === "connected") {
+      } else if (origin === "local" && connectionState() === "connected") {
         localClient.resizeShell(terminalId, cols, rows);
       }
     } catch {
@@ -1796,7 +1887,8 @@ export function createKaxStore() {
     const dir = cwd || activeCwd();
     if (!dir) return;
 
-    if (activeOrigin() === "relay" && relayState() === "connected") {
+    if (activeOrigin() === "relay") {
+      if (relayState() !== "connected") return;
       const mid = activeMachineId();
       void relayClient
         .vcsStatus(mid, dir)
@@ -1930,7 +2022,15 @@ export function createKaxStore() {
     refreshPlugins,
     transcripts,
     composerDraft,
+    composerFiles,
+    composerAttachError,
+    draftAttachError,
     sending,
+    composerBlock,
+    draftBlock,
+    spawning,
+    draftError,
+    draftFiles,
     draftMode,
     draftText,
     draftModel,

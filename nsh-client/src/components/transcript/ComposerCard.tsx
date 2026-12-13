@@ -3,7 +3,6 @@ import { Button, Input, Menu, MenuItem, Tooltip } from "nsh/base";
 import {
   foldAttachmentPaths,
   pickAndStageAttachments,
-  type StagedAttachment,
 } from "../../attachments";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import { FONT_MONO } from "../../fonts";
@@ -54,22 +53,23 @@ const SLASH_COMMANDS: SlashCommandDef[] = [
 export function ComposerCard(props: { store: KaxStore }) {
   const { store } = props;
   const menuDismissed = signal<boolean>(false);
-  const attachments = signal<StagedAttachment[]>([]);
-  const attachError = signal<string | null>(null);
+  const attachments = store.composerFiles;
+  const attachError = store.composerAttachError;
 
   async function pickAttachments() {
     attachError.set(null);
+    const target = attachments.key();
     try {
       const { staged, error } = await pickAndStageAttachments(store.activeCwd());
       if (staged.length > 0) {
-        attachments.update((prev) => [...prev, ...staged]);
+        attachments.update((prev) => [...prev, ...staged], target);
       }
       if (error) {
-        attachError.set(error);
+        attachError.update(() => error, target);
       }
     } catch (err) {
       // Never mutate user draft text on picker cancellation or failure
-      attachError.set(err instanceof Error ? err.message : "Could not attach files");
+      attachError.update(() => err instanceof Error ? err.message : "Could not attach files", target);
     }
   }
 
@@ -112,14 +112,15 @@ export function ComposerCard(props: { store: KaxStore }) {
     }
     if (!store.activeSession() || store.sending()) return;
     const text = foldAttachmentPaths(base, files);
-    attachments.set([]);
-    attachError.set(null);
-    store.sendMessage(text);
+    if (store.sendMessage(text)) {
+      attachments.set([]);
+      attachError.set(null);
+    }
   }
 
   const isRunning = () => store.activeTranscript().activity !== null;
   const canSend = () =>
-    store.activeSession() !== null &&
+    !store.composerBlock() &&
     (store.composerDraft().trim().length > 0 || attachments().length > 0) &&
     !store.sending();
 
@@ -207,7 +208,7 @@ export function ComposerCard(props: { store: KaxStore }) {
           ) : null}
           <View class="px-3 pt-3 pb-1">
             <Input
-              testID="composer-input"
+              testID="composer-input" disabled={!!store.composerBlock()}
               class="w-full bg-transparent text-foreground text-sm"
               style={{ minHeight: 46, maxHeight: 160 }}
               multiline
@@ -230,7 +231,7 @@ export function ComposerCard(props: { store: KaxStore }) {
           <View class="px-2 pb-2 flex-row items-center justify-between gap-1">
             <View class="flex-row items-center gap-1 flex-1">
               <Button
-                testID="composer-attach-btn"
+                testID="composer-attach-btn" disabled={!!store.composerBlock()}
                 accessibilityLabel="Attach files"
                 tooltip={
                   <Tooltip placement="top" offset={6} class={TOOLTIP_CLASS}>
@@ -252,7 +253,7 @@ export function ComposerCard(props: { store: KaxStore }) {
                     offset={4}
                     popupClass={`w-40 ${MENU_POPUP_CLASS}`}
                     trigger={
-                      <Button testID="composer-permission-btn" class={COMPOSER_PILL}>
+                      <Button testID="composer-permission-btn" disabled={!!store.composerBlock()} class={COMPOSER_PILL}>
                         <Icon name="shield" size={13} tone="muted" />
                         <Text class="text-foreground text-xs">
                           {permissionLabel(store.activeSession()?.permissionMode)}
@@ -282,7 +283,7 @@ export function ComposerCard(props: { store: KaxStore }) {
                     offset={4}
                     popupClass={`w-56 ${MENU_POPUP_CLASS}`}
                     trigger={
-                      <Button testID="composer-model-btn" class={`${COMPOSER_PILL} shrink min-w-0`}>
+                      <Button testID="composer-model-btn" disabled={!!store.composerBlock()} class={`${COMPOSER_PILL} shrink min-w-0`}>
                         <ProviderIcon vendor={vendorLabel()} working={isRunning()} />
                         <Text class="text-foreground text-xs shrink truncate max-w-[140px]">
                           {modelLabel()}
@@ -316,7 +317,7 @@ export function ComposerCard(props: { store: KaxStore }) {
             {/* Right end: Circular Stop (when active & both input and attachments are empty) or SendHorizontal */}
             {isRunning() && !store.composerDraft().trim() && attachments().length === 0 ? (
               <Button
-                testID="composer-stop-btn"
+                testID="composer-stop-btn" disabled={!!store.composerBlock()}
                 accessibilityLabel="Stop agent"
                 class="w-7 h-7 rounded-full bg-destructive/20 hover:bg-destructive/30 items-center justify-center"
                 onPress={() => store.interruptActiveSession()}
@@ -337,6 +338,9 @@ export function ComposerCard(props: { store: KaxStore }) {
           </View>
         </View>
 
+        {store.composerBlock() ? (
+          <Text testID="composer-read-only" class="text-muted-foreground text-xs pt-1">{store.composerBlock()}</Text>
+        ) : null}
         {attachError() ? (
           <Text testID="composer-attach-error" class="text-destructive text-xs pt-1 px-1">
             {attachError()}

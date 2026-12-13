@@ -97,7 +97,7 @@ function Cleanup({inventory,close}:{inventory:Inventory;close:()=>void}) {
               <Text class="text-xs text-foreground font-medium truncate">{w.ref}</Text>
               <Text class="text-xs text-muted-foreground truncate">{project.name}</Text>
             </View>
-            <View tooltip={<Tooltip class={TOOLTIP_CLASS}><Text selectable class="text-xs text-popover-foreground">{w.path}</Text></Tooltip>}>
+            <View tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{w.path}</Text></Tooltip>}>
               <Text class="text-[10px] font-mono text-muted-foreground truncate">{w.path}</Text>
             </View>
             <Text class="text-[10px] text-muted-foreground">{w.lastActivityAt?"Last worked in "+formatRelativeTime(w.lastActivityAt):"No chat has run here yet"}</Text>

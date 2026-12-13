@@ -702,6 +702,7 @@ export function SessionColumn(props: { store: KaxStore }) {
               <View class="flex-row items-center gap-2 pt-0.5">
                 <Button
                   testID="approve-once-btn"
+                  disabled={!!store.composerBlock()}
                   class="px-3 py-1 rounded-md bg-ok hover:bg-ok/90"
                   onPress={() =>
                     store.decidePermission(
@@ -715,6 +716,7 @@ export function SessionColumn(props: { store: KaxStore }) {
                 </Button>
                 <Button
                   testID="approve-session-btn"
+                  disabled={!!store.composerBlock()}
                   class="px-3 py-1 rounded-md bg-accent hover:bg-row-selected"
                   onPress={() =>
                     store.decidePermission(
@@ -728,6 +730,7 @@ export function SessionColumn(props: { store: KaxStore }) {
                 </Button>
                 <Button
                   testID="deny-approval-btn"
+                  disabled={!!store.composerBlock()}
                   class="px-3 py-1 rounded-md bg-destructive hover:bg-destructive/90"
                   onPress={() =>
                     store.decidePermission(
