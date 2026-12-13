@@ -1,4 +1,4 @@
-# Kax
+# <img src="packages/client/src-tauri/icons/128x128.png" width="32" height="32" alt=""> Kax
 
 **Kax** is a native Agent Development Environment (ADE) for running Claude Code and
 Codex sessions across several machines, with several people watching and steering them live.

@@ -396,7 +396,7 @@ download it. **Open in Explorer** is available for images backed by a file on th
 
 ### The top of the list
 
-The list's first row holds the Kax logo and, on Windows and Linux, the button that hides the
+The list's first row holds the [split K and KAX lettering](./branding/kax-logo.md) and, on Windows and Linux, the button that hides the
 sidebar. The machine selector is the second row, with a search button on its right that opens **Search all chats** (also
 **Cmd+Shift+F** on macOS / **Ctrl+Shift+F** elsewhere).
 

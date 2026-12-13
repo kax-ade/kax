@@ -6,18 +6,18 @@ for (const mode of ["light", "dark"]) {
     await gotoScenario(page, "workbench-shell", { query: { windowChrome: "right", mode } });
     const logo = page.getByRole("img", { name: "Kax", exact: true });
     await expect(logo).toBeVisible();
-    await expect(logo.locator("[data-kax-orbit], ellipse")).toHaveCount(0);
-    await expect(logo.locator("[data-kax-surface] circle")).toHaveCount(3);
     const dark = mode === "dark";
-    await expect(logo.locator(".kax-logo-mark")).toHaveCSS("color", dark ? "rgb(255, 255, 255)" : "rgb(19, 29, 32)");
-    await expect(logo.locator(".kax-logo-gear")).toHaveCSS("fill", dark ? "rgb(238, 245, 245)" : "rgb(19, 29, 32)");
-    await expect(logo.locator(".kax-logo-kax")).toHaveCSS("fill", dark ? "rgb(128, 234, 255)" : "rgb(10, 115, 144)");
+    await expect(logo.locator(".kax-logo-mark path").first()).toHaveCSS("fill", dark ? "rgb(238, 245, 245)" : "rgb(19, 29, 32)");
+    await expect(logo.locator(".kax-logo-accent")).toHaveCSS("fill", dark ? "rgb(128, 234, 255)" : "rgb(0, 141, 168)");
     const pixels = await logo.locator(".kax-logo-mark").evaluate(async (element) => {
       // Check visible pixels rather than SVG path bounds to catch clipped artwork.
       const svg = element.cloneNode(true) as SVGSVGElement;
+      const paths = element.querySelectorAll("path");
+      svg.querySelectorAll("path").forEach((path, i) => {
+        path.style.fill = getComputedStyle(paths[i]).fill;
+      });
       svg.setAttribute("width", "256");
       svg.setAttribute("height", "256");
-      svg.style.color = getComputedStyle(element).color;
       const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)], { type: "image/svg+xml" }));
       try {
         const image = new Image();

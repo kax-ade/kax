@@ -1,36 +1,31 @@
-# Kax Logo
+# Kax logo
 
-Kax preserves Gear Zero's original nine-tooth gear as the entire icon silhouette. All orbit rings are removed. A three-node coordination hub is engraved into the solid upper face: one shared hub connects two endpoints, representing the control plane linking people, agents, and machines. The engraving is transparent negative space, not a third color.
+![Kax app icon](../../packages/client/src-tauri/icons/128x128.png)
 
-## Source and Geometry
+The rising teal stroke crosses the slate leg of a **K**. The gap beside the stem
+keeps the diagonals distinct at favicon size. The mark sits slightly right of
+center to balance the heavier left side.
 
-Reference: Gear Zero commit `7a2a225c`. The original gear contour comes from `src/renderer/index.html`, `clipPath#app-loader-gear-shape`. Its SHA-256 is `a03daabde5d7cd19566e2e51eeaa80c9b72d070a5506a18cf87724c68bb9cc1a`. The original 47-unit circular counter, solid upper portion, lower outer outline, and inner outline remain. The solid/outline boundary retains the original slope after removing the ring.
-
-The surface pattern connects nodes at (-41, -46), (0, -67), and (41, -46), with rounded 3.5-unit traces and 4-unit node radii. A mask subtracts the pattern from the gear. A 212-unit square lets the gear occupy roughly 94% of the icon instead of reserving space for exterior decoration.
-
-`packages/client/src-tauri/app-icon.svg` is the platform master. `KaxLogo.tsx` uses matching paths and unique SVG IDs.
-
-## Colors
-
-| Ground | Mark | GEAR | KAX (same as ZERO) |
-| --- | --- | --- | --- |
-| Light | `#131d20` | `#131d20` | `#0a7390` |
-| Dark | `#ffffff` | `#eef5f5` | `#80eaff` |
-
-Windows taskbar icons use the light-theme slate mark on a white tile with transparent outer margins, matching Gear Zero's treatment. The rounded square occupies 944/1024 of the canvas with a 212-unit corner radius, enlarged for Windows taskbar sizing; the master artwork occupies 94% of that tile. The center and engraved pattern reveal white. Other platform icons use the light mark on white. The app lockup follows light/dark mode; the engraving reveals its background in either mode.
-
-## Design Provenance
-
-The November 3, 2026 surface-pattern revision directly edits the existing gear vectors. No image model was used for the production artwork.
+[app-icon.svg](../../packages/client/src-tauri/app-icon.svg) is the platform master.
+The app icon uses slate `#131d20` and teal `#008da8` on white.
+[KaxLogo.tsx](../../packages/client/src/components/chrome/KaxLogo.tsx) pairs the
+same paths with custom KAX lettering on a transparent background. In dark mode
+the lettering, stem and lower leg switch to `#eef5f5` and the rising stroke to `#80eaff`.
 
 ## Regeneration
 
-Run `pnpm --filter @kax/client icons` to update Windows, Linux, mobile, favicon, and browser install icons. The maskable PWA asset centers the master at 60% scale inside its safe circle. On macOS the command also runs the Swift Dock renderer, which draws the master at 82% of the 824/1024 Dock body. Windows-generated macOS frames preserve the approved alpha masks and use the same inset in every PNG and ARGB frame.
+Run `pnpm --filter @kax/client icons` for Windows, Linux, mobile, favicon and
+browser install icons. The maskable PWA icon scales the master to 60% to stay
+inside the safe circle. Windows uses a rounded white tile with transparent margins.
 
-## Reference Study
+On macOS the same command also runs the Swift Dock renderer. It centers the master
+at 82% of the 824/1024 Dock body. On other systems the script leaves the committed
+`.icns` alone. For this revision all ten frames were updated on Windows using the
+existing alpha masks and the same inset.
 
-An alternate arrangement preserves the right-hand companion gear and the 24-tooth ring from
-the design study. It is reference artwork and does not replace the packaging master. For example,
+## Historical gear study
+
+The separate study keeps its own copy of the former gear outline. To render it
 from the repository root:
 
 ```sh

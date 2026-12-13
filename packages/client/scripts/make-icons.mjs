@@ -1,16 +1,16 @@
 /**
- * Regenerate every app icon from `src-tauri/app-icon.svg` (Kax's engraved Gear Zero gear in slate
- * on white; see docs/branding/kax-logo.md for the design provenance).
+ * Regenerate every app icon from `src-tauri/app-icon.svg` (Kax's split K in slate and teal
+ * on white; see docs/branding/kax-logo.md for the colors and geometry).
  *
  * - `src-tauri/icons/`: the Windows `.ico` and Store logos, the Linux PNGs, and the iOS and Android
  *   sets, all written by `tauri icon` from the SVG. The Windows ICO places the light-theme mark
- *   on a compact white tile with transparent margins, matching Gear Zero.
+ *   on a compact white tile with transparent margins.
  * - `public/favicon.png`: the page icon for the webview and browser mode.
  * - `src-tauri/icons/icon.icns`: on macOS only, redrawn on Apple's icon grid by
  *   `make-macos-icon.mjs` (#974). Anywhere else the committed `.icns` is left untouched, because
  *   `tauri icon`'s own full-bleed `.icns` is the #974 bug.
  *
- * `src/scripts/macos-icon.test.ts` fails if any of these stops being the white-and-slate Kax art,
+ * `src/scripts/macos-icon.test.ts` fails if any of these stops being the slate-and-teal Kax art,
  * or if the `.icns` loses the grid.
  *
  * Usage (from packages/client): pnpm icons   (or: node scripts/make-icons.mjs)
@@ -51,7 +51,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       recursive: true,
       filter: (src) => !src.endsWith(".icns"),
     });
-    // Keep Gear Zero's white tile treatment, enlarged to fill a Windows taskbar slot.
+    // Inset the white tile slightly to fill a Windows taskbar slot.
     const windowsMaster = join(work, "windows.svg");
     const background = '<rect width="1024" height="1024" fill="#FFFFFF"/>';
     const artwork = readFileSync(MASTER, "utf8");
