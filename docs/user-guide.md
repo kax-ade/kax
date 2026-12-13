@@ -2250,6 +2250,9 @@ In NSH, unsent messages and staged files stay with their chat while the app is o
 New-chat drafts are separate for each workspace and machine. If the relay disconnects,
 remote conversations become read-only. If starting a chat times out, check the machine's
 chat list before retrying: it may have created the chat without receiving the first message.
+If the daemon refuses a message, NSH shows the reason and the original prompt. Choose
+**Send again** after resolving the problem, or **Dismiss**. Retrying leaves newer text
+in the composer untouched.
 
 If a folder cannot be added, the panel stops at that folder and shows why. The folders added before
 it stay added. Press **Create** again to add the rest to the same project.

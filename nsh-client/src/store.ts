@@ -1,5 +1,6 @@
 import { batch, computed, effect, openUrl, signal } from "nsh";
 import type { StagedAttachment } from "./attachments";
+import { spawn } from "../../packages/client/src/i18n/catalogs/en/spawn";
 import { session } from "../../packages/client/src/i18n/catalogs/en/session";
 import { registeredProject, projectKey, pathKey, sharedFolders, type ProjectEntry } from "./projects";
 import { sharedProjectStore } from "./sharedProjects";
@@ -905,10 +906,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
           try {
             if (origin === "relay") relayClient.attachSession(sid, 0);
             else localClient.attachSession(sid, 0);
-            if (queued.text) {
-              if (origin === "relay") relayClient.sendInput(sid, queued.text);
-              else localClient.sendInput(sid, queued.text, null);
-            }
+            if (queued.text) dispatchInput(created, queued.text);
           } catch (err) {
             finishSpawn(err instanceof Error ? err.message : String(err));
             break;
@@ -923,8 +921,13 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         break;
       }
 
+      case "session.inputAccepted":
+        handleDelivery(origin, msg);
+        break;
+
       case "session.event": {
         const ev = msg as unknown as RawSessionEvent;
+        if (ev.event.kind === "error" && handleDelivery(origin, msg)) break;
         if (matchesSpawn(origin, msg) && ev.event.kind === "error") {
           finishSpawn(String(ev.event.data?.message ?? "Could not start chat."));
           break;
@@ -1408,13 +1411,62 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }
   }
 
+  // The native call only confirms dispatch. A later daemon refusal carries
+  // the client message id as requestId. Only recover text this client sent.
+  type Sent = { sessionId: string; machineId: string; origin: "local" | "relay"; text: string };
+  type Refusal = Sent & { reason: string; requestId: string };
+  const sentMessages = new Map<string, Sent>();
+  const refusals = signal<Refusal[]>([]);
+  const sendFailure = computed(() => {
+    const sess = activeSession();
+    return refusals().find(f => sess && f.sessionId === sess.sessionId &&
+      f.origin === sess.origin && f.machineId === sess.machineId) ?? null;
+  });
+
+  function dispatchInput(sess: SessionSummary, text: string) {
+    const { sessionId, machineId, origin } = sess;
+    if (!origin) throw new Error(session.sessionPanel.composerNotLoaded);
+    const id = origin === "relay"
+      ? relayClient.sendInput(sessionId, text)
+      : localClient.sendInput(sessionId, text, null);
+    sentMessages.set(`${origin}:${id}`, { sessionId, machineId, origin, text });
+    if (sentMessages.size > 64) sentMessages.delete(sentMessages.keys().next().value!);
+  }
+
+  function handleDelivery(origin: Sent["origin"], msg: Record<string, unknown>) {
+    const accepted = msg.type === "session.inputAccepted";
+    const id = accepted ? msg.clientMsgId : msg.requestId;
+    if (typeof id !== "string") return;
+    const key = `${origin}:${id}`;
+    const sent = sentMessages.get(key);
+    if (!sent || sent.origin !== origin || sent.sessionId !== msg.sessionId ||
+      (origin === "relay" && msg.sourceMachineId !== sent.machineId)) return;
+    sentMessages.delete(key);
+    if (accepted) return;
+    const message = String((msg as unknown as RawSessionEvent).event.data?.message ?? "").trim();
+    const reason = /^unknown session \S+$/.test(message) ? spawn.sendFailure.unknownSession : message;
+    refusals.update(prev => [...prev, { ...sent, reason, requestId: id }]);
+    return true;
+  }
+
+  function dismissFailure(failure = sendFailure()) {
+    refusals.update(prev => prev.filter(f => f !== failure));
+  }
+
+  function resendFailed() {
+    const failure = sendFailure();
+    const sess = activeSession();
+    if (failure && sess && writeSession(sess, () => dispatchInput(sess, failure.text))) dismissFailure(failure);
+  }
+
   function sendMessage(explicitText?: string) {
     const text = (explicitText ?? composerDraft()).trim();
     if (!text || sending()) return false;
     sending.set(true);
     try {
-      const sent = writeSession(activeSession(), (id, remote) =>
-        remote ? relayClient.sendInput(id, text) : localClient.sendInput(id, text, null));
+      const sess = activeSession();
+      if (!sess) return false;
+      const sent = writeSession(sess, () => dispatchInput(sess, text));
       if (sent) composerDraft.set("");
       return sent;
     } finally {
@@ -2072,6 +2124,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     cancelDraft,
     spawnNewSession,
     sendMessage,
+    sendFailure,
+    resendFailed,
+    dismissFailure,
     interruptActiveSession,
     setSessionModel,
     setSessionPermissionMode,

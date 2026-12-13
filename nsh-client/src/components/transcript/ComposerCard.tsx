@@ -1,9 +1,10 @@
-import { computed, signal, Text, View } from "nsh";
+import { computed, Scroll, signal, Text, View } from "nsh";
 import { Button, Input, Menu, MenuItem, Tooltip } from "nsh/base";
 import {
   foldAttachmentPaths,
   pickAndStageAttachments,
 } from "../../attachments";
+import { spawn } from "../../../../packages/client/src/i18n/catalogs/en/spawn";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import { FONT_MONO } from "../../fonts";
 import type { KaxStore } from "../../store";
@@ -133,6 +134,33 @@ export function ComposerCard(props: { store: KaxStore }) {
   return (
     <View class="relative px-4 pb-2 pt-1.5 bg-background items-center">
       <View class="relative w-full max-w-[800px]">
+        {store.sendFailure() ? (
+          <View testID="send-failure" class="my-2 rounded-md bg-destructive/10 px-3 py-2 gap-1">
+            <View class="flex-row items-start gap-2">
+              <Text class="text-destructive text-sm flex-1">
+                {store.sendFailure()?.reason
+                  ? spawn.sendFailureNotice.withReason.replace("{{what}}", spawn.sendFailure.message)
+                    .replace("{{reason}}", () => store.sendFailure()?.reason ?? "")
+                  : spawn.sendFailure.message}
+              </Text>
+              {!store.composerBlock() ? (
+                <Button testID="resend-message" class="px-2 py-1 border border-border rounded-md hover:bg-accent"
+                  onPress={() => store.resendFailed()}>
+                  <Text class="text-foreground text-xs">{spawn.sendFailureNotice.resend}</Text>
+                </Button>
+              ) : null}
+              <Button testID="dismiss-failure" class="px-2 py-1 rounded-md hover:bg-accent"
+                onPress={() => store.dismissFailure()}>
+                <Text class="text-foreground text-xs">{spawn.sendFailureNotice.dismiss}</Text>
+              </Button>
+            </View>
+            <Scroll class="max-h-[108px] bg-muted rounded-md">
+              <View selectable class="px-2 py-1">
+                <Text class="text-xs text-foreground">{store.sendFailure()?.text}</Text>
+              </View>
+            </Scroll>
+          </View>
+        ) : null}
         {/* Floating Slash Command Menu (`SlashCommandMenu.tsx` parity, does not shift layout) */}
         {slashMatches().length > 0 ? (
           <View

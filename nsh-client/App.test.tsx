@@ -976,7 +976,7 @@ function connectedStore() {
       relayUserId: "me",
       onEvent(handler: typeof receive) { receive = handler; },
       emit(msg: object) { receive(JSON.stringify(msg)); },
-      sendInput(_sid: string, text: string) { calls.push(origin + ":" + text); return "input"; },
+      sendInput(_sid: string, text: string) { calls.push(origin + ":" + text); return "input-" + calls.length; },
       setModel() { calls.push(origin + ":model"); },
       setPermissionMode() { calls.push(origin + ":mode"); },
       decidePermission() { calls.push(origin + ":decide"); },
@@ -1108,4 +1108,68 @@ test("explicit local draft wins over a remote filter and switching workspaces ca
   store.openNewChatDraft("/repo","a");
   expect(store.draftText()).toBe("remote");
   expect(store.draftError()).toBeNull();
+});
+
+test("refusals are tied to a machine, session and message; retry leaves newer text intact", () => {
+  const {store, relay, calls} = connectedStore();
+  store.sendMessage("please review");
+  const refusal = {type:"session.event",sessionId:"chat",requestId:"input-1",sourceMachineId:"a",
+    event:{kind:"error",data:{message:"Busy"}}};
+  relay.emit({...refusal,sourceMachineId:"b"});
+  relay.emit({...refusal,sessionId:"other"});
+  expect(store.sendFailure()).toBeNull();
+  relay.emit(refusal);
+  expect(store.sendFailure()?.text).toBe("please review");
+  expect(store.sendFailure()?.reason).toBe("Busy");
+  store.composerDraft.set("next");
+  store.shared.permissions.set({a:"read"});
+  store.resendFailed();
+  expect(calls.join()).toBe("relay:please review");
+  store.shared.permissions.set({a:"write"});
+  store.resendFailed();
+  store.resendFailed();
+  expect(calls.join()).toBe("relay:please review,relay:please review");
+  expect(store.composerDraft()).toBe("next");
+  relay.emit({...refusal,requestId:"input-2"});
+  store.dismissFailure();
+  expect(store.sendFailure()).toBeNull();
+});
+
+test("a rejected first prompt stays available on the created chat", async () => {
+  const {store, relay, summary} = connectedStore();
+  store.openNewChatDraft("/repo","a");
+  await store.spawnNewSession("review @file");
+  relay.emit({type:"session.lifecycle",change:"created",sourceMachineId:"a",requestId:"start",sessionId:"new",summary:{...summary,sessionId:"new"}});
+  relay.emit({type:"session.event",sessionId:"new",sourceMachineId:"a",requestId:"input-3",event:{kind:"error",data:{message:"Busy"}}});
+  expect(store.sendFailure()?.text).toBe("review @file");
+});
+
+test("refusal notice resends only by hand and dismisses without retrying", async () => {
+  const app = await open("./Refusal.fixture.tsx", {platform:"windows",width:430,height:600});
+  expect(app.texts()).toContain("Your message was not sent: Keyboard in use");
+  expect(app.texts()).toContain("Unsent prompt");
+  expect(app.texts()).toContain("Attempts: 1");
+  await app.press("id:resend-message");
+  expect(app.texts()).toContain("Attempts: 2");
+  expect(app.layout("id:send-failure")).toBeNull();
+  await app.press("id:refuse");
+  await app.press("id:block");
+  expect(app.layout("id:resend-message")).toBeNull();
+  expect(app.texts()).toContain("Unsent prompt");
+  await app.press("id:dismiss-failure");
+  expect(app.texts()).toContain("Attempts: 2");
+  expect(app.layout("id:send-failure")).toBeNull();
+});
+
+test("confirmation retires only the named send and unknown sessions give actionable recovery", () => {
+  const {store, relay} = connectedStore();
+  store.sendMessage("accepted");
+  store.sendMessage("lost");
+  relay.emit({type:"session.inputAccepted",sessionId:"chat",clientMsgId:"input-1",sourceMachineId:"a"});
+  for (const requestId of ["input-1","input-2"]) {
+    relay.emit({type:"session.event",sessionId:"chat",sourceMachineId:"a",requestId,
+      event:{kind:"error",data:{message:"unknown session chat"}}});
+  }
+  expect(store.sendFailure()?.text).toBe("lost");
+  expect(store.sendFailure()?.reason).toContain("Start a new conversation");
 });
