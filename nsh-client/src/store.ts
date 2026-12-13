@@ -1,5 +1,5 @@
 import { batch, computed, effect, openUrl, signal } from "nsh";
-import type { StagedAttachment } from "./attachments";
+import { foldAttachmentPaths, type PendingAttachment } from "./attachments";
 import { spawn } from "../../packages/client/src/i18n/catalogs/en/spawn";
 import { session } from "../../packages/client/src/i18n/catalogs/en/session";
 import { recentChips } from "../../packages/client/src/components/draft/recentChips";
@@ -236,8 +236,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   };
   const composerDraft = draftField(chatKey, "");
   const composerAttachError = draftField<string | null>(chatKey, null);
-  const composerFiles = draftField<StagedAttachment[]>(chatKey, []);
-  const sending = signal<boolean>(false);
+  const composerFiles = draftField<PendingAttachment[]>(chatKey, []);
+  const sending = draftField(chatKey, false);
 
   // Inline New Chat draft (DraftPanel parity)
   const draftMode = signal<boolean>(false);
@@ -252,7 +252,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const draftError = signal<string | null>(null);
   const draftKey = () => JSON.stringify([spawnOrigin(), spawnMachineId(), shared.selected()]);
   const draftAttachError = draftField<string | null>(draftKey, null);
-  const draftFiles = draftField<StagedAttachment[]>(draftKey, []);
+  const draftFiles = draftField<PendingAttachment[]>(draftKey, []);
   const draftText = draftField(draftKey, "");
   type Spawn = {
     origin: "relay" | "local";
@@ -1364,6 +1364,19 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     draftMode.set(false);
   }
 
+  async function attachFiles(origin: "local" | "relay", machine: string, cwd: string, files: PendingAttachment[],
+    text: string, current: () => boolean) {
+    const paths: {path: string}[] = [];
+    for (const file of files) {
+      if (!current()) throw new Error("The chat or attachment destination changed. Review the draft and try again.");
+      const client = origin === "relay" ? relayClient : localClient;
+      const path = await client.uploadAttachment(machine, cwd, file.name, file.payload);
+      paths.push({path});
+    }
+    if (!current()) throw new Error("The chat or attachment destination changed. Review the draft and try again.");
+    return foldAttachmentPaths(text, paths);
+  }
+
   async function spawnNewSession(initialPrompt?: string) {
     if (pending) return;
     const machine = draftMachine();
@@ -1386,6 +1399,14 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         p.machineId === machine && p.path && pathKey(p.path) === pathKey(cwd) &&
         (!root || root.sharedId === p.sharedId)))) {
         throw new Error("Choose a current checkout in this workspace.");
+      }
+      const original = draftText();
+      const files = draftFiles();
+      if (files.length) {
+        job.text = await attachFiles(origin, machine, cwd, files, job.text, () =>
+          pending === job && job.key === draftKey() && machine === draftMachine() && !!draftFolder() &&
+          !draftBlock() && cwd === spawnCwd().trim() && draftFiles() === files && draftText() === original);
+        if (pending !== job) return;
       }
       job.requestId = origin === "relay"
         ? relayClient.spawnSession(machine, vendor, cwd, model, permMode)
@@ -1492,18 +1513,36 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (failure && sess && writeSession(sess, () => dispatchInput(sess, failure.text))) dismissFailure(failure);
   }
 
-  function sendMessage(explicitText?: string) {
-    const text = (explicitText ?? composerDraft()).trim();
-    if (!text || sending()) return false;
+  async function sendMessage(explicitText?: string) {
+    const base = (explicitText ?? composerDraft()).trim();
+    const files = composerFiles();
+    const sess = activeSession();
+    if (!sess?.origin || (!base && !files.length) || sending() || composerBlock()) return false;
+    const target = chatKey();
+    const original = composerDraft();
     sending.set(true);
+    composerAttachError.set(null);
     try {
-      const sess = activeSession();
-      if (!sess) return false;
-      const sent = writeSession(sess, () => dispatchInput(sess, text));
-      if (sent) composerDraft.set("");
+      const text = files.length
+        ? await attachFiles(sess.origin, sess.machineId, sess.cwd, files, base, () =>
+          chatKey() === target && activeSession()?.cwd === sess.cwd && !composerBlock() && composerFiles() === files)
+        : base;
+      const current = activeSession();
+      if (!current || chatKey() !== target || current.cwd !== sess.cwd || files !== composerFiles() || original !== composerDraft()) {
+        throw new Error("The chat or message changed. Review your draft and try again.");
+      }
+      const sent = writeSession(current, () => dispatchInput(current, text));
+      if (sent) {
+        composerDraft.update(() => "",target);
+        composerFiles.update(() => [],target);
+        composerAttachError.update(() => null,target);
+      }
       return sent;
+    } catch (err) {
+      composerAttachError.update(() => err instanceof Error ? err.message : String(err),target);
+      return false;
     } finally {
-      sending.set(false);
+      sending.update(() => false,target);
     }
   }
 

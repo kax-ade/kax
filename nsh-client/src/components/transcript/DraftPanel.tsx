@@ -1,9 +1,6 @@
 import { signal, Text, View } from "nsh";
 import { Button, Input, Menu, MenuItem, Tooltip } from "nsh/base";
-import {
-  foldAttachmentPaths,
-  pickAndStageAttachments,
-} from "../../attachments";
+import { pickAttachmentsForSend } from "../../attachments";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import { FONT_MONO } from "../../fonts";
 import type { KaxStore } from "../../store";
@@ -60,9 +57,13 @@ export function DraftPanel(props: { store: KaxStore }) {
 
   async function pickAttachments() {
     attachError.set(null);
+    if (!store.draftFolder()) {
+      attachError.set(labels.attachNoFolder);
+      return;
+    }
     const target = attachments.key();
     try {
-      const { staged, error } = await pickAndStageAttachments(store.spawnCwd());
+      const { files: staged, error } = await pickAttachmentsForSend();
       if (staged.length > 0) {
         attachments.update((prev) => [...prev, ...staged], target);
       }
@@ -77,10 +78,8 @@ export function DraftPanel(props: { store: KaxStore }) {
   function submitDraft(explicitText?: string) {
     if (!canSend()) return;
     const base = (explicitText ?? store.draftText()).trim();
-    const files = attachments();
-    const combined = foldAttachmentPaths(base, files);
     attachError.set(null);
-    void store.spawnNewSession(combined || undefined);
+    void store.spawnNewSession(base);
   }
 
   return (

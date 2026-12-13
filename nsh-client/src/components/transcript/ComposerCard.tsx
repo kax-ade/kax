@@ -1,9 +1,6 @@
 import { computed, Scroll, signal, Text, View } from "nsh";
 import { Button, Input, Menu, MenuItem, Tooltip } from "nsh/base";
-import {
-  foldAttachmentPaths,
-  pickAndStageAttachments,
-} from "../../attachments";
+import { pickAttachmentsForSend } from "../../attachments";
 import { spawn } from "../../../../packages/client/src/i18n/catalogs/en/spawn";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import { FONT_MONO } from "../../fonts";
@@ -61,7 +58,7 @@ export function ComposerCard(props: { store: KaxStore }) {
     attachError.set(null);
     const target = attachments.key();
     try {
-      const { staged, error } = await pickAndStageAttachments(store.activeCwd());
+      const { files: staged, error } = await pickAttachmentsForSend();
       if (staged.length > 0) {
         attachments.update((prev) => [...prev, ...staged], target);
       }
@@ -112,11 +109,7 @@ export function ComposerCard(props: { store: KaxStore }) {
       }
     }
     if (!store.activeSession() || store.sending()) return;
-    const text = foldAttachmentPaths(base, files);
-    if (store.sendMessage(text)) {
-      attachments.set([]);
-      attachError.set(null);
-    }
+    void store.sendMessage(base);
   }
 
   const isRunning = () => store.activeTranscript().activity !== null;
@@ -236,7 +229,7 @@ export function ComposerCard(props: { store: KaxStore }) {
           ) : null}
           <View class="px-3 pt-3 pb-1">
             <Input
-              testID="composer-input" disabled={!!store.composerBlock()}
+              testID="composer-input" disabled={store.sending() || !!store.composerBlock()}
               class="w-full bg-transparent text-foreground text-sm"
               style={{ minHeight: 46, maxHeight: 160 }}
               multiline
@@ -259,7 +252,7 @@ export function ComposerCard(props: { store: KaxStore }) {
           <View class="px-2 pb-2 flex-row items-center justify-between gap-1">
             <View class="flex-row items-center gap-1 flex-1">
               <Button
-                testID="composer-attach-btn" disabled={!!store.composerBlock()}
+                testID="composer-attach-btn" disabled={store.sending() || !!store.composerBlock()}
                 accessibilityLabel="Attach files"
                 tooltip={
                   <Tooltip placement="top" offset={6} class={TOOLTIP_CLASS}>

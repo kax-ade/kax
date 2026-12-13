@@ -22,8 +22,8 @@ use kax_forwarder::relay_transport::{
 };
 use kax_forwarder::rest::RelayRest;
 use kax_protocol::generated::{
-    BinaryFrameHeader, ClientCommand, ClientHello, DaemonEvent, FsListDirCmd, FsReadFileCmd,
-    FsWriteFileCmd, MachineInfo, MachineModelsReadCmd, MachinePluginsReadCmd, PermissionDecision,
+    ClientCommand, ClientHello, DaemonEvent, FsListDirCmd, FsReadFileCmd,
+    MachineInfo, MachineModelsReadCmd, MachinePluginsReadCmd, PermissionDecision,
     PermissionDecisionDecision, PermissionDecisionScope, ProjectListCmd, SessionAttach,
     SessionInput, SessionInterrupt, SessionList, SessionSetModel, SessionSetPermissionMode,
     SessionSpawn, ShellAttach, ShellClose, ShellInput, ShellOpen, ShellPtyTarget, ShellResize,
@@ -39,8 +39,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     assemble_read_response, parse_permission_mode, parse_vendor, resolve_state_dir,
-    shell_data_event_json, PendingRead, PendingRequests, FS_READ_CHUNK, FS_WRITE_CHUNK,
-    REQUEST_TIMEOUT_SECS, SHELL_OUTPUT_TYPE, SHELL_SNAPSHOT_TYPE, WRITE_CHUNK_BYTES,
+    shell_data_event_json, PendingRead, PendingRequests, FS_READ_CHUNK,
+    REQUEST_TIMEOUT_SECS, SHELL_OUTPUT_TYPE, SHELL_SNAPSHOT_TYPE,
 };
 
 #[derive(Clone, Debug, Serialize)]
@@ -461,7 +461,12 @@ impl RelayFleetClient {
                             }
                         }
                     }
-                    DaemonEvent::FsWriteFileResult(res) => {
+                    DaemonEvent::FsMkdirResult(res) if source == res.machine_id => {
+                        if let Some(waiter) = pending_event.lock().expect("pending lock").mkdir.remove(&res.request_id) {
+                            let _ = waiter.send(res.clone());
+                        }
+                    }
+                    DaemonEvent::FsWriteFileResult(res) if source == res.machine_id => {
                         if let Some(waiter) = pending_event
                             .lock()
                             .expect("pending lock")
@@ -1041,74 +1046,25 @@ impl RelayFleetClient {
         path: String,
         content: String,
     ) -> Result<String, String> {
-        let (pool, pending) = this.with(|c| {
-            let (p, _) = c.pool()?;
-            Ok::<_, String>((p, Arc::clone(&c.pending)))
+        let (client, pending) = this.with(|c| {
+            Ok::<_, String>((c.pool()?.0, Arc::clone(&c.pending)))
         })?;
-        let request_id = format!("rwr-{}", uuid::Uuid::new_v4());
-        let (tx, rx) = oneshot::channel();
-        pending
-            .lock()
-            .expect("pending lock")
-            .write_file
-            .insert(request_id.clone(), tx);
-
-        let bytes = content.as_bytes();
-        SessionTransport::send(
-            pool.as_ref(),
-            &ClientCommand::FsWriteFileCmd(FsWriteFileCmd {
-                bytes: Some(bytes.len() as f64),
-                create: Some(true),
-                machine_id: machine_id.clone(),
-                overwrite: Some(true),
-                path,
-                request_id: request_id.clone(),
-                r#type: FsWriteFileCmd::TYPE.to_owned(),
-            }),
-        );
-
-        let total_chunks = bytes.len().max(1).div_ceil(WRITE_CHUNK_BYTES);
-        for (idx, slice) in bytes
-            .chunks(WRITE_CHUNK_BYTES)
-            .enumerate()
-            .chain(if bytes.is_empty() {
-                vec![(0, &[][..])]
-            } else {
-                Vec::new()
-            })
-        {
-            SessionTransport::send_binary(
-                pool.as_ref(),
-                &BinaryFrameHeader {
-                    cols: None,
-                    content_type: Some("application/octet-stream".to_owned()),
-                    error: None,
-                    r#final: Some(idx + 1 == total_chunks),
-                    machine_id: Some(machine_id.clone()),
-                    request_id: request_id.clone(),
-                    rows: None,
-                    seq: Some(idx as i64),
-                    session_id: None,
-                    truncated: None,
-                    r#type: FS_WRITE_CHUNK.to_owned(),
-                },
-                slice,
-            );
-        }
-
-        let result = tokio::time::timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), rx)
-            .await
-            .map_err(|_| {
-                pending
-                    .lock()
-                    .expect("pending lock")
-                    .write_file
-                    .remove(&request_id);
-                "remote fs.writeFile timed out".to_owned()
-            })?
-            .map_err(|_| "remote fs.writeFile cancelled".to_owned())?;
-
+        let result = crate::upload::write(client.as_ref(), &pending, &machine_id, &path, content.as_bytes(), true).await?;
         serde_json::to_string(&result).map_err(|e| e.to_string())
+    }
+
+    /// Stage a pending file on the chat's machine and return the path after the daemon confirms it.
+    pub async fn upload_attachment(
+        this: Instance<Self>,
+        machine_id: String,
+        cwd: String,
+        name: String,
+        encoded: String,
+    ) -> Result<String, String> {
+        let (client, pending) = this.with(|c| {
+            Ok::<_, String>((c.pool()?.0, Arc::clone(&c.pending)))
+        })?;
+        crate::upload::attachment(client.as_ref(), &pending, &machine_id, &cwd, &name, &encoded).await
     }
 
     /// Opens a remote PTY shell via E2E-encrypted relay frames.

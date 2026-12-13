@@ -2253,6 +2253,11 @@ Choose **Add project** from the project menu to create one and return to the dra
 **Add folder…** in the folder menu registers a folder and selects it for the chat.
 Both actions keep the prompt you typed.
 
+Choose a folder before attaching files. NSH holds the files in memory until you send,
+then uploads them to `.kax/attachments` in the chat's working folder on the selected
+machine. Each file can be up to 32 MB. If a write fails, your message stays in the
+composer. Files already written may remain in that folder.
+
 Unsent messages and staged files stay with their chat while the app is open.
 New-chat drafts are separate for each workspace and machine. If the relay disconnects,
 remote conversations become read-only. If starting a chat times out, check the machine's

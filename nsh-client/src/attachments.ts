@@ -1,10 +1,9 @@
 import { Picker } from "nsh";
-import { LocalDaemon } from "kax-native";
 
-export interface StagedAttachment {
+export interface PendingAttachment {
   id: string;
   name: string;
-  path: string;
+  payload: string;
   bytes: number;
 }
 
@@ -26,42 +25,43 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return out;
 }
 
-/**
- * Mirrors Tauri's `createStagingAttachmentAdapter` + `withAttachments` (`Transcript.tsx:143`):
- * - Opens native `Picker.pickFiles({ multiple: true })`
- * - Reads each picked file's exact bytes (preserving binary images/documents & duplicate basenames)
- * - Stages each file to a unique absolute path on disk via `LocalDaemon.stageAttachment`
- */
-export async function pickAndStageAttachments(
-  targetDir?: string | null,
-): Promise<{ staged: StagedAttachment[]; error: string | null }> {
+/** Keep bytes in the draft. The working folder can still change before Send. */
+export async function pickAttachmentsForSend(): Promise<{ files: PendingAttachment[]; error: string | null }> {
   const picked = await Picker.pickFiles({ multiple: true });
   if (!picked || picked.length === 0) {
-    return { staged: [], error: null };
+    return { files: [], error: null };
   }
 
-  const staged: StagedAttachment[] = [];
+  const files: PendingAttachment[] = [];
   const errors: string[] = [];
 
   for (const item of picked) {
-    if (!item.file) {
-      errors.push("Skipped a file that exceeded the maximum attachment size.");
+    if (!item.file || item.file.size > 32 * 1024 * 1024) {
+      errors.push("Attachments are limited to 32 MB.");
       continue;
     }
     const name = item.file.name || "attachment";
-    const buf = new Uint8Array(await item.file.arrayBuffer());
-    const b64 = bytesToBase64(buf);
-    const path = LocalDaemon.stageAttachment(targetDir?.trim() || null, name, b64);
-    staged.push({
+    let buf: Uint8Array;
+    try {
+      buf = new Uint8Array(await item.file.arrayBuffer());
+    } catch {
+      errors.push("Could not read " + name + ".");
+      continue;
+    }
+    if (buf.byteLength > 32 * 1024 * 1024) {
+      errors.push(name + " exceeds the 32 MB limit.");
+      continue;
+    }
+    files.push({
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       name,
-      path,
+      payload: bytesToBase64(buf),
       bytes: buf.byteLength,
     });
   }
 
   return {
-    staged,
+    files,
     error: errors.length > 0 ? errors.join(" ") : null,
   };
 }
@@ -70,7 +70,7 @@ export async function pickAndStageAttachments(
  * Exact Tauri `withAttachments` contract (`packages/client/src/components/transcript/Transcript.tsx:143`):
  * Typed prompt text, a blank line, then one absolute staged file path per line.
  */
-export function foldAttachmentPaths(text: string, attachments: readonly StagedAttachment[]): string {
+export function foldAttachmentPaths(text: string, attachments: readonly {path: string; id?: string; name?: string; bytes?: number}[]): string {
   const paths = attachments.map((a) => a.path).filter((p) => p.length > 0);
   if (paths.length === 0) return text;
   return text.length > 0 ? `${text}\n\n${paths.join("\n")}` : paths.join("\n");

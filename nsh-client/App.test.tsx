@@ -893,7 +893,8 @@ test("1:1 Visual Parity Headless UI: Sidebar collapse, Workspace Pages, DraftPan
   expect(app.layout("id:draft-card")?.width).toBe(672);
   expect(app.texts()).toContain("What are we working on?");
   await app.press("id:draft-attach-btn");
-  expect(app.texts()).toContain("architecture.md");
+  expect(app.texts().includes("architecture.md")).toBe(false);
+  expect(app.texts()).toContain("Choose a folder first - attached files are saved in it.");
 
   // 2c. Notification Inbox popover from WorkspaceRail bell
   await app.press("id:rail-approvals-btn");
@@ -984,6 +985,10 @@ function connectedStore() {
       sendShellInput() { calls.push(origin + ":shell"); },
       attachSession() { calls.push(origin + ":attach"); },
       spawnSession() { calls.push(origin + ":spawn"); return "start"; },
+      uploadAttachment: async (machine:string, cwd:string, name:string, data:string) => {
+        calls.push([origin,machine,cwd,name,data].join(":"));
+        return cwd + "/.kax/attachments/test-" + name;
+      },
       listDir: async () => "{}",
       vcsStatus: async () => "{}",
     };
@@ -1061,9 +1066,9 @@ test("first prompt waits for the selected machine, attaches on relay before rost
 test("failed first prompt keeps the text and staged attachments, and disconnect cancels a pending spawn", async () => {
   const {store, relay, calls, summary} = connectedStore();
   store.openNewChatDraft("/repo", "a");
-  store.draftFiles.set([{id:"f",path:"/repo/file",name:"file",bytes:1}]);
+  store.draftFiles.set([{id:"f",payload:"AA==",name:"file",bytes:1}]);
   store.draftText.set("first");
-  await store.spawnNewSession("first /repo/file");
+  await store.spawnNewSession();
   relay.emit({type:"session.event",requestId:"start",sourceMachineId:"other",event:{kind:"error"}});
   expect(store.spawning()).toBe(true);
   relay.emit({type:"nsh.relay.state",state:"disconnected"});
@@ -1072,7 +1077,7 @@ test("failed first prompt keeps the text and staged attachments, and disconnect 
   expect(store.draftMode()).toBe(true);
   expect(store.draftFiles()[0].name).toBe("file");
   expect(store.draftText()).toBe("first");
-  expect(calls.join()).toBe("relay:spawn");
+  expect(calls.join()).toBe("relay:a:/repo:file:AA==,relay:spawn");
 });
 
 test("switching sessions and machines keeps unsent text and staged files with their original target", () => {
@@ -1085,13 +1090,13 @@ test("switching sessions and machines keeps unsent text and staged files with th
   expect(store.composerDraft()).toBe("private");
   store.openNewChatDraft("/repo","a");
   store.draftText.set("new remote");
-  store.draftFiles.set([{id:"f",path:"/repo/file",name:"file",bytes:1}]);
+  store.draftFiles.set([{id:"f",payload:"AA==",name:"file",bytes:1}]);
   store.openNewChatDraft("/local","local");
   expect(store.draftText()).toBe("");
   expect(store.draftFiles().length).toBe(0);
   store.openNewChatDraft("/repo","a");
   expect(store.draftText()).toBe("new remote");
-  expect(store.draftFiles()[0].path).toBe("/repo/file");
+  expect(store.draftFiles()[0].name).toBe("file");
 });
 
 test("explicit local draft wins over a remote filter and switching workspaces cannot clear a different draft", async () => {
@@ -1248,4 +1253,46 @@ test("draft Add folder returns to the same project and selects the confirmed reg
   expect(app.texts()).toContain("My app");
   expect(app.texts()).toContain("C:/NewFolder");
   expect(app.value("id:draft-prompt-input")).toBe("Keep this prompt");
+});
+
+test("a draft uploads binary attachments only at send time, on the selected host, before spawning", async () => {
+  const {store, calls, relay, summary} = connectedStore();
+  store.openNewChatDraft("/repo","a");
+  store.draftText.set("read it");
+  store.draftFiles.set([{id:"x",name:"image.png",bytes:3,payload:"AP+A"}]);
+  expect(calls.length).toBe(0);
+  await store.spawnNewSession();
+  expect(calls.join()).toBe("relay:a:/repo:image.png:AP+A,relay:spawn");
+  relay.emit({type:"session.lifecycle",change:"created",sourceMachineId:"a",requestId:"start",sessionId:"new",summary:{...summary,sessionId:"new"}});
+  expect(calls[3]).toBe("relay:read it\n\n/repo/.kax/attachments/test-image.png");
+  expect(store.draftFiles().length).toBe(0);
+});
+
+test("a refused attachment write retains the prompt and files and never spawns", async () => {
+  const {store, relay, calls} = connectedStore();
+  store.openNewChatDraft("/repo","a");
+  relay.uploadAttachment = async () => { throw new Error("Disk full"); };
+  store.draftText.set("read it");
+  store.draftFiles.set([{id:"x",name:"image.png",bytes:3,payload:"AP+A"}]);
+  await store.spawnNewSession();
+  expect(calls.length).toBe(0);
+  expect(store.draftFiles().length).toBe(1);
+  expect(store.draftText()).toBe("read it");
+  expect(store.draftError()).toContain("Disk full");
+});
+
+test("a late attachment upload cannot send to another chat or clear the original prompt", async () => {
+  const {store, relay, calls} = connectedStore();
+  store.composerDraft.set("notes");
+  store.composerFiles.set([{id:"f",name:"notes.txt",payload:"QQ==",bytes:1}]);
+  let finish!: (path:string) => void;
+  relay.uploadAttachment = () => new Promise(resolve => { finish = resolve; });
+  const pending = store.sendMessage();
+  store.selectedSessionId.set("different");
+  finish("/repo/.kax/attachments/notes.txt");
+  expect(await pending).toBe(false);
+  expect(calls.length).toBe(0);
+  store.selectedSessionId.set("chat");
+  expect(store.composerDraft()).toBe("notes");
+  expect(store.composerFiles().length).toBe(1);
 });

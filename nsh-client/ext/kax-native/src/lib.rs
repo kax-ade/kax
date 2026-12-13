@@ -8,6 +8,7 @@
 //! - `LocalGit`: porcelain `-z` git status & unified diffs for `nsh/base` `<DiffView>`.
 
 mod git;
+mod upload;
 mod plugins;
 mod relay;
 mod tool_batch;
@@ -18,8 +19,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kax_protocol::generated::{
-    BinaryFrameHeader, ClientCommand, ClientHello, DaemonEvent, DaemonInfoCmd, FsListDirCmd,
-    FsListDirResult, FsReadFileCmd, FsReadFileResult, FsWriteFileCmd, FsWriteFileResult,
+    ClientCommand, ClientHello, DaemonEvent, DaemonInfoCmd, FsListDirCmd,
+    FsListDirResult, FsReadFileCmd, FsReadFileResult, FsWriteFileResult,
     MachineModelsReadCmd, MachinePluginsReadCmd, PermissionDecision, PermissionDecisionDecision,
     PermissionDecisionScope, PermissionMode, ProjectListCmd, SessionAttach, SessionInput,
     SessionInterrupt, SessionList, SessionRename, SessionSetDone, SessionSetModel,
@@ -341,6 +342,7 @@ pub(crate) struct ReadFileResponse {
 pub(crate) struct PendingRequests {
     pub list_dir: HashMap<String, oneshot::Sender<FsListDirResult>>,
     pub read_file: HashMap<String, PendingRead>,
+    pub mkdir: HashMap<String, oneshot::Sender<kax_protocol::generated::FsMkdirResult>>,
     pub write_file: HashMap<String, oneshot::Sender<FsWriteFileResult>>,
     pub shell_open: HashMap<String, oneshot::Sender<ShellInfo>>,
     pub vcs_status: HashMap<String, oneshot::Sender<VcsStatusResult>>,
@@ -516,6 +518,11 @@ impl KaxClient {
                             let response = assemble_read_response(res, entry.chunks);
                             let _ = waiter.send(Ok(response));
                         }
+                    }
+                }
+                DaemonEvent::FsMkdirResult(res) => {
+                    if let Some(waiter) = pending_event.lock().expect("pending lock").mkdir.remove(&res.request_id) {
+                        let _ = waiter.send(res.clone());
                     }
                 }
                 DaemonEvent::FsWriteFileResult(res) => {
@@ -1309,77 +1316,22 @@ impl KaxClient {
         let (client, pending) = this.with(|c| {
             Ok::<_, String>((c.active_transport()?, Arc::clone(&c.pending)))
         })?;
-        let request_id = format!("wr-{}", uuid::Uuid::new_v4());
-        let (tx, rx) = oneshot::channel();
-        pending
-            .lock()
-            .expect("pending lock")
-            .write_file
-            .insert(request_id.clone(), tx);
-
-        let bytes = content.as_bytes();
-        client.send(&ClientCommand::FsWriteFileCmd(FsWriteFileCmd {
-            bytes: Some(bytes.len() as f64),
-            create: Some(true),
-            machine_id: machine_id.clone(),
-            overwrite: Some(true),
-            path,
-            request_id: request_id.clone(),
-            r#type: FsWriteFileCmd::TYPE.to_owned(),
-        }));
-
-        if bytes.is_empty() {
-            client.send_binary(
-                &BinaryFrameHeader {
-                    cols: None,
-                    content_type: Some("application/octet-stream".to_owned()),
-                    error: None,
-                    r#final: Some(true),
-                    machine_id: Some(machine_id),
-                    request_id: request_id.clone(),
-                    rows: None,
-                    seq: Some(0),
-                    session_id: None,
-                    truncated: None,
-                    r#type: FS_WRITE_CHUNK.to_owned(),
-                },
-                &[],
-            );
-        } else {
-            let total_chunks = bytes.len().div_ceil(WRITE_CHUNK_BYTES);
-            for (idx, slice) in bytes.chunks(WRITE_CHUNK_BYTES).enumerate() {
-                client.send_binary(
-                    &BinaryFrameHeader {
-                        cols: None,
-                        content_type: Some("application/octet-stream".to_owned()),
-                        error: None,
-                        r#final: Some(idx + 1 == total_chunks),
-                        machine_id: Some(machine_id.clone()),
-                        request_id: request_id.clone(),
-                        rows: None,
-                        seq: Some(idx as i64),
-                        session_id: None,
-                        truncated: None,
-                        r#type: FS_WRITE_CHUNK.to_owned(),
-                    },
-                    slice,
-                );
-            }
-        }
-
-        let result = tokio::time::timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), rx)
-            .await
-            .map_err(|_| {
-                pending
-                    .lock()
-                    .expect("pending lock")
-                    .write_file
-                    .remove(&request_id);
-                "fs.writeFile timed out".to_owned()
-            })?
-            .map_err(|_| "fs.writeFile cancelled".to_owned())?;
-
+        let result = crate::upload::write(client.as_ref(), &pending, &machine_id, &path, content.as_bytes(), true).await?;
         serde_json::to_string(&result).map_err(|e| e.to_string())
+    }
+
+    /// Stage a pending file on the chat's machine and return the path after the daemon confirms it.
+    pub async fn upload_attachment(
+        this: Instance<Self>,
+        machine_id: String,
+        cwd: String,
+        name: String,
+        encoded: String,
+    ) -> Result<String, String> {
+        let (client, pending) = this.with(|c| {
+            Ok::<_, String>((c.active_transport()?, Arc::clone(&c.pending)))
+        })?;
+        crate::upload::attachment(client.as_ref(), &pending, &machine_id, &cwd, &name, &encoded).await
     }
 }
 
