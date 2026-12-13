@@ -5,6 +5,7 @@ import { MachineAccessNotice, MachinePermissionIcon } from "../MachineAccess";
 import { RemoteFolderPicker, type RemoteTarget } from "./RemoteFolderPicker";
 import { LocalDaemon } from "kax-native";
 import type { KaxStore } from "../../store";
+import { workspace as workspaceLabels } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
 import { pathKey, projectKey, writable } from "../../projects";
 import { Icon } from "../../ui/icons";
 import { COMPOSER_CARD, MENU_ITEM_CLASS, MENU_POPUP_CLASS, SECTION_LABEL, TOOLTIP_CLASS } from "../../ui/tokens";
@@ -233,7 +234,17 @@ export function NewProjectPage(props: {store: KaxStore}) {
 }
 
 export function ImportProjectsPage(props: {store: KaxStore}) {
+  return <View class="flex-1 bg-background">
+    {props.store.shared.selected()
+      ? <Text class="p-6 text-sm text-muted-foreground">{workspaceLabels.page.importProjectsLocalOnly}</Text>
+      : <LocalImport store={props.store}/>}
+  </View>;
+}
+
+function LocalImport(props: {store: KaxStore}) {
   const {store} = props;
+  let mounted = true;
+  effect(()=>()=>{mounted=false;});
   const selected = signal<string[]>([]);
   const busy = signal(false);
   const error = signal("");
@@ -241,14 +252,19 @@ export function ImportProjectsPage(props: {store: KaxStore}) {
   const chosen = () => paths().filter(p => selected().includes(p));
   const all = () => paths().length > 0 && chosen().length === paths().length;
   async function submit() {
+    if (busy() || store.shared.selected()) return;
+    const machine = store.daemonInfo()?.machineId;
+    const current = () => mounted && !store.shared.selected() && store.activeWorkspacePage() === "importProjects" &&
+      store.daemonInfo()?.machineId === machine;
     busy.set(true);
     error.set("");
     try {
       for (const path of chosen()) {
+        if (!current()) return;
         await store.changeProject({path});
         selected.update(rows => rows.filter(p => p !== path));
       }
-      if (store.activeWorkspacePage() === "importProjects") store.openWorkspacePage("projects");
+      if (current()) store.openWorkspacePage("projects");
     } catch (err) { error.set(String(err)); }
     finally { busy.set(false); }
   }

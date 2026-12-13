@@ -645,10 +645,44 @@ test("a read-only machine blocks edits and a failed relay retraction reports the
   expect(shared.workspaces()[0].projects[0].checkouts.length).toBe(0);
 });
 
+test("reopening import cannot continue an abandoned multi-folder operation", async () => {
+  const app = await open("./Projects.fixture.tsx", {platform:"windows",width:1100,height:900});
+  await app.press("id:manage");
+  await app.press("id:import");
+  await app.press("Select all folders");
+  await app.press("Import selected folders");
+  await app.press("id:manage");
+  await app.press("id:import");
+  await app.press("id:complete");
+  await app.wait(50);
+  expect(app.texts()).toContain("C:/work/Beta");
+  expect(app.texts().includes("Alpha,Beta")).toBe(false);
+});
+
+test("shared workspaces cannot expose the local import list or auto registration switch", async () => {
+  const app = await open("./Projects.fixture.tsx", {platform:"windows",width:1100,height:900});
+  await app.press("id:existing-projects");
+  await app.press("id:import");
+  expect(app.texts().includes("Auto register")).toBe(false);
+  expect(app.texts().includes("C:/work/Alpha")).toBe(false);
+  expect(app.texts()).toContain("Importing local folders is available in your local workspace. A shared workspace keeps its own projects.");
+});
+
+test("viewers can inspect projects across machines but cannot start project creation", async () => {
+  const app = await open("./Projects.fixture.tsx", {platform:"windows",width:1100,height:900});
+  await app.press("id:existing-projects");
+  await app.press("id:viewer");
+  expect(app.texts().includes("Add project")).toBe(false);
+  expect(app.texts()).toContain("2 locations · 2 chats");
+  await app.press("id:project-card-Existing");
+  expect(app.texts()).toContain("Rename");
+});
+
 test("moving a shared folder asks before changing the relay and leaves other machines alone", async () => {
   const app = await open("./Projects.fixture.tsx", {platform:"windows",width:1100,height:900});
   await app.press("id:existing-projects");
   await app.press("id:edit-p");
+  await app.press("id:project-nav-Folders");
   await app.type("id:project-path","/app");
   await app.press("id:stage-folder");
   await app.wait(60);
@@ -666,6 +700,7 @@ test("unfile keeps the registration; removal waits for its machine then retracts
   const app = await open("./Projects.fixture.tsx", {platform:"windows",width:1100,height:900});
   await app.press("id:existing-projects");
   await app.press("id:edit-q");
+  await app.press("id:project-nav-Folders");
   await app.wait(60);
   await app.press("id:unfile-checkout-a");
   await app.wait(60);
@@ -675,7 +710,7 @@ test("unfile keeps the registration; removal waits for its machine then retracts
   await app.press("id:remove-checkout-b");
   await app.wait(60);
   expect(app.texts()).toContain("unfile:a,remove:b:db,unfile:b");
-  expect(app.texts()).toContain("0 folders · 0 sessions");
+  expect(app.texts()).toContain("0 locations · 0 chats");
 });
 
 test("remote Browse stages the selected folder on its machine without registering it until Create", async () => {
@@ -737,10 +772,10 @@ test("shared delete only runs on confirmation and leaves machine registrations a
   await app.press("id:edit-p");
   await app.press("id:project-nav-General");
   await app.press("id:project-delete");
-  expect(app.texts()).toContain("1 project");
+  expect(app.texts()).toContain("1 projects");
   await app.press("id:confirm-project-change");
   await app.wait(50);
-  expect(app.texts()).toContain("No projects yet.");
+  expect(app.texts()).toContain("No projects in this workspace yet.");
   expect(app.texts()).toContain("create:Studio,delete:p");
 });
 
@@ -751,6 +786,7 @@ test("a shared project created without folders accepts a checkout from Edit", as
   await app.press("id:projects-submit");
   await app.wait(50);
   await app.press("id:edit-p");
+  await app.press("id:project-nav-Folders");
   await app.type("id:project-path", "/app");
   await app.press("id:stage-folder");
   await app.wait(50);
@@ -772,7 +808,7 @@ test("a named workspace project keeps same-path checkouts on two machines throug
   await app.press("id:projects-submit");
   await app.wait(50);
   expect(app.texts()).toContain("Night Shift");
-  expect(app.texts()).toContain("2 folders · 0 sessions");
+  expect(app.texts()).toContain("2 locations · 0 chats");
   expect(app.texts()).toContain("create:Night Shift,a:/work/app,b:/work/app,b:/work/app");
 });
 
@@ -788,7 +824,7 @@ test("folder discovery offers counts without sessions; create files both folders
   await app.press("id:projects-submit");
   await app.wait(40);
   expect(app.texts()).toContain("Alpha");
-  expect(app.texts()).toContain("2 folders · 0 sessions");
+  expect(app.texts()).toContain("2 locations · 0 chats");
   expect(app.texts()).not.toContain("Beta");
   await app.press("id:edit-Alpha");
   await app.press("id:project-nav-Folders");
@@ -807,7 +843,7 @@ test("folder discovery offers counts without sessions; create files both folders
   await app.press("id:confirm-project-change");
   await app.wait(40);
   await app.press("id:project-close");
-  expect(app.texts()).toContain("2 folders · 0 sessions");
+  expect(app.texts()).toContain("2 locations · 0 chats");
 });
 
 test("project registration gates the sidebar and more chats reveals a batch at a time", async () => {

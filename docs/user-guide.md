@@ -2246,6 +2246,10 @@ confirm the move. The files stay in place.
 For local projects, **Name** is optional and changes only the display name; **Browse…** opens
 the system folder picker.
 
+Open **Projects** to see location and chat counts. Selecting a project opens **General**.
+Workspace viewers can inspect projects but cannot add one. **Import projects** on
+the local Home page lists folders on this machine; shared workspaces do not show that list.
+
 In NSH, **New chat** lets you choose the project, then a registered folder on the selected
 machine. Clearing the folder keeps the project selected. Up to four shortcuts below the
 composer show other recently used folders on this machine.

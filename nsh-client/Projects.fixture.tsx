@@ -14,6 +14,7 @@ mount(() => {
   const manage = signal(false);
   const projects = signal<ProjectInfo[]>([]);
   const actions = signal<string[]>([]);
+  let complete: (()=>void)|undefined;
   const directory = [{userId:"me",role:"member",displayName:"Avery"},{userId:"other",role:"member",displayName:"Taylor"}];
   let members = [{...directory[0],role:"owner"}];
   const existing = signal(false);
@@ -55,6 +56,7 @@ mount(() => {
   }));
   store.daemonInfo.set({machineId:"m"});
   const managed: typeof store = { ...store, localProjects:projects,
+      listed:()=>existing() ? ["a","b"].map(machineId=>({sessionId:machineId,machineId,vendor:"codex",cwd:"/app",lastSeq:0})) : [],
       switchWorkspace: (filter,id) => { fake.selected.set(id || ""); store.switchWorkspace(filter,id); },
       projects: () => fake.selected() ? sharedFolders(fake.workspaces()[0]) : projects(),
       shared:{...fake,
@@ -83,6 +85,10 @@ mount(() => {
           return folder;
         }
         const name = action.path.split("/").pop()!;
+        if (store.activeWorkspacePage() === "importProjects") {
+          actions.update(prev=>[...prev,name]);
+          if (name === "Alpha") await new Promise<void>(resolve=>{complete=resolve;});
+        }
         const project = { projectId: name, name, machineId:"m", path: action.path, parentProjectId: action.parent };
         projects.update(ps => [...ps.filter(p => p.projectId !== name), project]);
         managed.importableFolders.set(detected.filter(f => !projects().some(p => p.path === f.path)));
@@ -90,6 +96,11 @@ mount(() => {
       },
     };
   return <View class="flex-1">
+    <Button testID="complete" onPress={()=>complete?.()}><Text>Complete</Text></Button>
+    <Button testID="import" onPress={()=>store.openWorkspacePage("importProjects")}><Text>Import</Text></Button>
+    <Button testID="viewer" onPress={()=>fake.workspaces.update(rows=>rows.map(w=>({...w,role:"viewer"})))}>
+      <Text>View only</Text>
+    </Button>
     <Button testID="existing-projects" onPress={() => {
       existing.set(true);
       store.remoteMachines.set(["a","b"].map(machineId=>({machineId,name:machineId==="a"?"Alpha":"Beta",online:true,capabilities:[]})));
