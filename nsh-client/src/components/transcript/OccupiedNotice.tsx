@@ -55,6 +55,11 @@ export function OccupiedNotice(props: {store: KaxStore}) {
         onPress={() => question.set({target:control.target()!, kill:control.canForce()})}>
         <Icon name={control.canForce() ? "stop" : "takeover"} size={16}/>
       </Button>
+      {store.branch.available() ? <Button testID="occupied-fork" class={action} disabled={control.pending()}
+        accessibilityLabel={labels.occupiedFork} onPress={()=>store.branch.open()}
+        tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{labels.occupiedFork}</Text></Tooltip>}>
+        <Icon name="fork" size={16}/>
+      </Button> : null}
     </View> : null}
     {question() && !control.pending() && question()?.target === control.target() && question()?.kill === control.canForce() ?
       <Dialog open accessibilityLabel={control.canForce() ? labels.forceStopDialogTitle : labels.takeOverDialogTitle}

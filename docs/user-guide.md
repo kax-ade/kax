@@ -2263,6 +2263,12 @@ If another program is running the conversation, close it there and choose **Retr
 fails, **Force stop** may be offered for the same process. It can interrupt a write
 and lose the last reply, so it requires a separate confirmation.
 
+To continue independently, choose **Fork** on an occupied chat or **Branch from here**
+in the chat menu. Branching from a reply keeps that turn; branching from a prompt
+opens it for editing before sending. Choose the destination machine, provider, model
+and folder. On another machine the new chat receives a transcript, which may be
+shortened to fit. Branching leaves the original chat running.
+
 Unsent messages and staged files stay with their chat while the app is open.
 New-chat drafts are separate for each workspace and machine. If the relay disconnects,
 remote conversations become read-only. If starting a chat times out, check the machine's

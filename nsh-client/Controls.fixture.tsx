@@ -15,7 +15,7 @@ mount(() => {
   ]);
   store.connectionState.set("connected");
   store.openNewChatDraft("C:/work/kax","local");
-  store.machineModels.set([{ vendor: "codex", id: "example", label: "Example" }]);
+  store.catalogs.set(new Map([["local",[{ vendor: "codex", id: "example", label: "Example" }]]]));
   const fixture: typeof store = {
     ...store,
     previewFolder: async path => path.replace(/\/subfolder$/, ""),

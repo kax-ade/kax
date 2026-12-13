@@ -211,6 +211,7 @@ export function ComposerCard(props: { store: KaxStore }) {
 
         {/* Unified COMPOSER_CARD (`composer-chrome.ts`) */}
         <View class={COMPOSER_CARD}>
+          {occupied() ? <OccupiedNotice store={store} /> : <>
           {attachments().length > 0 ? (
             <View class="px-3 pt-2.5 flex-row flex-wrap gap-1.5">
               {attachments().map((att) => (
@@ -230,7 +231,7 @@ export function ComposerCard(props: { store: KaxStore }) {
               ))}
             </View>
           ) : null}
-          {occupied() ? <OccupiedNotice store={store} /> : <View class="px-3 pt-3 pb-1">
+          <View class="px-3 pt-3 pb-1">
             <Input
               testID="composer-input" disabled={store.sending() || !!store.composerBlock()}
               class="w-full bg-transparent text-foreground text-sm"
@@ -249,7 +250,7 @@ export function ComposerCard(props: { store: KaxStore }) {
               }}
               onSubmit={(e) => submitText(e.text)}
             />
-          </View>}
+          </View>
 
           {/* Single Toolbar Row (`COMPOSER_TOOLBAR`: px-2 pb-2, no divider line) */}
           <View class="px-2 pb-2 flex-row items-center justify-between gap-1">
@@ -360,6 +361,7 @@ export function ComposerCard(props: { store: KaxStore }) {
               </Button>
             )}
           </View>
+          </>}
         </View>
 
         {store.composerBlock() && !occupied() ? (

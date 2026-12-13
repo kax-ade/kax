@@ -2,6 +2,7 @@ import { mount, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { KaxClient, RelayFleetClient } from "kax-native";
 import { ComposerCard } from "./src/components/transcript/ComposerCard";
+import { BranchDialog } from "./src/components/transcript/BranchDialog";
 import { createKaxStore } from "./src/store";
 
 mount(() => {
@@ -10,6 +11,7 @@ mount(() => {
   const store = createKaxStore({
     onEvent(fn:typeof emit) { emit = fn; },
     refresh() { last.set("Checked"); },
+    branchSession() {last.set("Branched"); return "fork";},
     takeoverSession(_id:string, kill:boolean) {
       last.set(kill ? "Forced" : "Asked");
       return "stop";
@@ -24,5 +26,6 @@ mount(() => {
       event:{kind:"error",data:{message:"Failed",takeover:"stopFailed"}}}))}><Text>Refuse</Text></Button>
     <Text>{last()}</Text>
     <ComposerCard store={store} />
+    <BranchDialog store={store}/>
   </View>;
 });

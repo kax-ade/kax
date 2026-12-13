@@ -820,6 +820,14 @@ impl RelayFleetClient {
         Ok(client_msg_id)
     }
 
+    /// Route an export to its source or a branch to its chosen target.
+    pub fn branch_session(&self, options: String, exporting: bool) -> Result<String, String> {
+        let (pool, _) = self.pool()?;
+        let (id, command) = crate::branch::command(&options, exporting)?;
+        SessionTransport::send(pool.as_ref(), &command);
+        Ok(id)
+    }
+
     /// Switches the model for a remote session.
     pub fn set_model(&self, session_id: String, model: String) -> Result<(), String> {
         let (pool, _) = self.pool()?;

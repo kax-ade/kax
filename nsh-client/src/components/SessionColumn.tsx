@@ -1,4 +1,7 @@
-import { computed, effect, List, signal, Text, View, type ListRef } from "nsh";
+import { Clipboard, computed, effect, List, signal, Text, View, type ListRef } from "nsh";
+import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
+import { BranchDialog } from "./transcript/BranchDialog";
+import type { TranscriptEntry } from "../types";
 import { Button, Input, Menu, MenuItem, MenuSeparator, TextView, Tooltip } from "nsh/base";
 import { FONT_MONO } from "../fonts";
 import type { KaxStore } from "../store";
@@ -98,6 +101,38 @@ function ResponseHeader(props: { store: KaxStore; row: Extract<TranscriptDisplay
   );
 }
 
+function MessageActions(props:{store:KaxStore;entry:TranscriptEntry}) {
+  const labels = session.branch;
+  const user = props.entry.kind === "user";
+  const branchLabel = user ? labels.messageActionUser : labels.messageAction;
+  const state = signal<"copied"|"failed"|"idle">("idle");
+  const copyLabel = () => state() === "copied" ? labels.copied : state() === "failed" ? labels.copyFailed : labels.copy;
+  effect(()=>{
+    if (state() === "idle") return;
+    const timer = setTimeout(()=>state.set("idle"),state() === "failed" ? 3000 : 1500);
+    return ()=>clearTimeout(timer);
+  });
+  const copy = async () => {
+    try { state.set(await Clipboard.writeText(props.entry.text) === "failed" ? "failed" : "copied"); }
+    catch { state.set("failed"); }
+  };
+  const sent = new Date(props.entry.ts);
+  return <View class={"flex-row flex-wrap items-center min-h-6 gap-0.5 "+(user ?
+    "self-end opacity-0 group-hover:opacity-100 group-focus-within:opacity-100" : "")}>
+    {user && Number.isFinite(sent.getTime()) ?
+      <Text class="text-xs text-muted-foreground mr-1.5">{sent.toLocaleTimeString(undefined,{hour:"numeric",minute:"2-digit"})}</Text> : null}
+    {props.entry.text ? <Button class={ICON_BTN_24} accessibilityLabel={copyLabel()} onPress={copy}
+      tooltip={<HeaderTooltip label={copyLabel()}/>}>
+      <Icon name={state() === "copied" ? "check" : "copy"} size={14} tone="muted"/>
+    </Button> : null}
+    {state() === "failed" ? <Text class="text-xs text-destructive">{labels.copyFailed}</Text> : null}
+    {props.store.branch.available() ? <Button class={ICON_BTN_24} accessibilityLabel={branchLabel}
+      tooltip={<HeaderTooltip label={branchLabel}/>} onPress={()=>props.store.branch.open(props.entry)}>
+      <Icon name="split" size={14} tone="muted"/>
+    </Button> : null}
+  </View>;
+}
+
 function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem }) {
   const { store, item } = props;
 
@@ -125,7 +160,7 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
           if (entry.kind === "user") {
             const mine = !entry.title || entry.title === "You";
             return (
-              <View class="w-full items-end gap-0.5 py-1">
+              <View class="group w-full items-end gap-0.5 py-1">
                 <Text class="text-primary-ink text-[11px] font-medium pr-1">
                   {entry.title || "You"}
                 </Text>
@@ -147,6 +182,7 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
                     {entry.text}
                   </Text>
                 </View>
+                <MessageActions store={store} entry={entry}/>
               </View>
             );
           }
@@ -161,6 +197,7 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
                   codeBlockActions={[{ id: "copy" }]}
                   onLinkPress={(e) => store.openLinkInReference(e.url)}
                 />
+                <MessageActions store={store} entry={entry}/>
               </View>
             );
           }
@@ -602,6 +639,11 @@ export function SessionColumn(props: { store: KaxStore }) {
             {!store.draftMode() && store.activeSession() ? (
               <>
                 <MenuSeparator class={MENU_SEP_CLASS} />
+                {store.branch.available() ? <MenuItem testID="session-branch" class={MENU_ITEM_CLASS}
+                  onSelect={()=>store.branch.open()}>
+                  <Icon name="split" size={14} tone="muted"/>
+                  <Text class="text-popover-foreground text-xs flex-1">{session.branch.headerFromHere}</Text>
+                </MenuItem> : null}
                 <MenuItem
                   testID="interrupt-btn"
                   destructive
@@ -831,6 +873,7 @@ export function SessionColumn(props: { store: KaxStore }) {
 
         </View>
       )}
+      <BranchDialog store={store}/>
     </View>
   );
 }

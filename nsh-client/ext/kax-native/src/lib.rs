@@ -9,6 +9,7 @@
 
 mod git;
 mod upload;
+mod branch;
 mod plugins;
 mod relay;
 mod tool_batch;
@@ -998,6 +999,14 @@ impl KaxClient {
         let (client_msg_id, command) = crate::takeover_command(session_id, user_id, kill);
         client.send(&command);
         Ok(client_msg_id)
+    }
+
+    /// Export a cut or create a separate branch; never suspend the source.
+    pub fn branch_session(&self, options: String, exporting: bool) -> Result<String, String> {
+        let client = self.active_transport()?;
+        let (id, command) = branch::command(&options, exporting)?;
+        client.send(&command);
+        Ok(id)
     }
 
     /// Switches the model for `session_id`.

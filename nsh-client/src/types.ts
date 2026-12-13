@@ -126,6 +126,7 @@ export interface LockSummary {
 }
 
 export interface DaemonInfo {
+  capabilities?: string[];
   kaxVersion?: string;
   machineId?: string;
   pid?: number;
@@ -228,6 +229,7 @@ export type TranscriptEntryKind =
   | "error";
 
 export interface TranscriptEntry {
+  branchPoint?: import("../../packages/protocol/src/branch").BranchPoint;
   id: string;
   seq: number;
   ts: string;

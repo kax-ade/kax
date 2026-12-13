@@ -20,6 +20,7 @@ export type IconName =
   | "folder"
   | "folderOpen"
   | "gitBranch"
+  | "fork"
   | "terminal"
   | "squareTerminal"
   | "layers"
@@ -72,6 +73,7 @@ export type IconName =
 
 /** Lucide-equivalent 24×24 stroke paths rendered natively via tinted SVG data URIs. */
 const ICON_PATHS: Record<IconName, string> = {
+  fork: '<circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M6 9v1a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V9M12 12v3"/>',
   squareTerminal: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="m7 8 3 3-3 3m6 2h4"/>',
   layers: '<path d="m12 2 10 5-10 5L2 7zM2 12l10 5 10-5M2 17l10 5 10-5"/>',
   loader: '<path d="M21 12a9 9 0 1 1-9-9"/>',

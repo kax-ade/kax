@@ -6,6 +6,7 @@ import { recentChips } from "../../packages/client/src/components/draft/recentCh
 import { projectEntries, registeredProject, projectKey, pathKey, sharedFolders, type ProjectEntry } from "./projects";
 import { sharedProjectStore } from "./sharedProjects";
 import { takeoverState } from "./takeover";
+import { branchState } from "./branch";
 import { localWorktrees } from "./worktrees";
 import { isAutomatedSession, isListedRow, partitionAutomated } from "../../packages/client/src/store/automated";
 import {
@@ -225,7 +226,16 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const selectedSessionId = signal<string | null>(null);
 
   // Models & presence (Phase 3 & 4)
-  const machineModels = signal<MachineModel[]>([]);
+  const catalogs = signal(new Map<string,MachineModel[]>());
+  const catalogKey = (origin:"local"|"relay", id:string) => origin === "local" ? "local" : "relay:"+id;
+  const machineModels = () => catalogs().get(catalogKey(spawnOrigin(),spawnMachineId())) ?? [];
+  function modelsFor(origin:"local"|"relay", id:string, vendor:string) {
+    const rows = (catalogs().get(catalogKey(origin,id)) ?? []).filter(m=>m.vendor === vendor);
+    return rows.some(m=>m.id === "default") ? rows : [{id:"default",label:"Default",vendor},...rows];
+  }
+  function clearCatalogs(origin:"local"|"relay") {
+    catalogs.update(prev => new Map([...prev].filter(([k]) => (k === "local") !== (origin === "local"))));
+  }
   const presenceBySession = signal<Record<string, PresenceViewer[]>>({});
   const modelPickerOpen = signal<boolean>(false);
 
@@ -526,10 +536,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   });
 
   const activeVendorModels = computed<MachineModel[]>(() => {
-    const vendor = activeSession()?.vendor ?? spawnVendor();
-    const list = machineModels().filter((m) => m.vendor === vendor);
-    if (list.some((m) => m.id === "default")) return list;
-    return [{ id: "default", label: "Default", vendor }, ...list];
+    const s = activeSession();
+    return s?.origin ? modelsFor(s.origin,s.machineId,s.vendor) : modelsFor(spawnOrigin(),spawnMachineId(),spawnVendor());
   });
 
   const activeReferenceTab = computed<ReferenceTab | null>(() => {
@@ -652,9 +660,11 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (origin === "relay") shared.settle(msg);
     if (origin === "local" && worktrees.handle(msg)) return;
     if (type !== "session.event") publishEvents();
+    if (branch.receive(origin,msg)) return;
     switch (type) {
       case "nsh.connection": {
         if (origin === "local" && msg.state === "disconnected") {
+          clearCatalogs("local");
           if (pending?.origin === "local") finishSpawn("Daemon disconnected.");
           pendingProject?.finish(undefined, "Daemon disconnected.");
           for (const finish of previews.values()) finish(undefined,"Daemon disconnected.");
@@ -673,6 +683,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
       case "nsh.relay.state": {
         if (msg.state === "disconnected") {
+          clearCatalogs("relay");
           if (pending?.origin === "relay") finishSpawn("Relay disconnected.");
           shared.clear();
           batch(() => {
@@ -730,14 +741,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
       case "machine.models.result": {
         const models = Array.isArray(msg.models) ? (msg.models as MachineModel[]) : [];
-        if (models.length > 0) {
-          machineModels.update((prev) => {
-            const merged = new Map<string, MachineModel>();
-            for (const m of prev) merged.set(`${m.vendor}:${m.id}`, m);
-            for (const m of models) merged.set(`${m.vendor}:${m.id}`, m);
-            return [...merged.values()];
-          });
-        }
+        if (origin === "relay" && !msg.sourceMachineId) break;
+        const key = catalogKey(origin,String(msg.sourceMachineId));
+        catalogs.update(prev => new Map(prev).set(key,models));
         break;
       }
 
@@ -970,14 +976,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }
   }
 
-  localClient.onEvent((raw) => handleIncomingEvent("local", raw));
-  relayClient.onEvent((raw) => handleIncomingEvent("relay", raw));
-
   // -------------------------------------------------------------------------
   // Local daemon lifecycle
   // -------------------------------------------------------------------------
 
   async function connect(stateDir?: string) {
+    clearCatalogs("local");
     if (pending?.origin === "local") finishSpawn("Connection changed. Your message was not sent.");
     batch(() => {
       connectionState.set("connecting");
@@ -1064,6 +1068,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   async function connectRelay(accountId?: string) {
     if (pending?.origin === "relay") finishSpawn("Connection changed. Your message was not sent.");
     batch(() => {
+      clearCatalogs("relay");
       relayState.set("connecting");
       relayError.set(null);
     });
@@ -1390,9 +1395,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const machine = draftMachine();
     const origin = spawnOrigin();
     const cwd = spawnCwd().trim();
-    const model = draftModel() && draftModel() !== "default" ? draftModel() : null;
-    const permMode = draftPermissionMode();
     const vendor = spawnVendor();
+    const model = draftModel() !== "default" && machineModels().some(m => m.vendor === vendor && m.id === draftModel())
+      ? draftModel() : null;
+    const permMode = draftPermissionMode();
     const job: Spawn = { machine, origin, key: draftKey(), text: (initialPrompt ?? draftText()).trim() };
     pending = job;
     spawning.set(true);
@@ -1457,6 +1463,38 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     s => s.origin === "relay" ? relayClient.refreshSessions() : localClient.refresh(),
     message => workspaceNotice.set(message));
   effect(() => takeover.reconcile(sessions()));
+
+  const branch = branchState({
+    active:activeSession, modelsFor,
+    context:() => JSON.stringify([shared.selected(),machineFilter(),draftMode(),activeWorkspacePage()]),
+    online:(origin,id) => origin === "relay" ? relayState() === "connected" &&
+      remoteMachines().some(m=>m.machineId === id && m.online) :
+      connectionState() === "connected" && (!daemonInfo()?.machineId || daemonInfo()?.machineId === id),
+    targets:() => {
+      const source = activeSession();
+      const local = daemonInfo()?.machineId || (source?.origin === "local" ? source.machineId : undefined);
+      const machines = remoteMachines().filter(m => !machineWriteBlock("relay",m.machineId))
+        .map(m => ({...m,origin:"relay" as const}));
+      if (shared.selected()) return machines.filter(m => projects().some(p => p.machineId === m.machineId && p.path));
+      if (!local || machineWriteBlock("local",local) ||
+        (source?.origin === "relay" && source.machineId === local)) return machines;
+      return [{machineId:local,name:machineDisplayName(local,"local"),origin:"local" as const,
+        capabilities:daemonInfo()?.capabilities ?? []},...machines.filter(m=>m.machineId !== local)];
+    },
+    folders:(origin,id) => (shared.selected() ? projects() : origin === "local" ? localProjects() : relayProjects())
+      .filter(p=>origin === "local" || p.machineId === id).map(p=>p.path || p.repoRoot || "").filter(Boolean),
+    send:(origin,args,exporting) => (origin === "relay" ? relayClient : localClient).branchSession(JSON.stringify(args),exporting),
+    created:(origin,s) => {
+      const other = sessions().find(row => row.sessionId === s.sessionId);
+      if (other && (other.origin !== origin || other.machineId !== s.machineId)) return false;
+      const roster = origin === "relay" ? relaySessions : localSessions;
+      roster.update(rows=>[...rows.filter(row=>row.sessionId !== s.sessionId),{...s,origin}]);
+      selectSession(s.sessionId);
+      return true;
+    },
+  });
+  localClient.onEvent((raw) => handleIncomingEvent("local", raw));
+  relayClient.onEvent((raw) => handleIncomingEvent("relay", raw));
 
   const composerBlock = computed(() => writeBlock(activeSession()));
   const draftBlock = computed(() => machineWriteBlock(spawnOrigin(), spawnMachineId()));
@@ -2128,6 +2166,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     totalPendingApprovals,
     activeViewers,
     machineModels,
+    catalogs,
     activeVendorModels,
     activeOrigin,
     activeMachineId,
@@ -2175,6 +2214,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     sending,
     composerBlock,
     takeover,
+    branch,
     draftBlock,
     spawning,
     draftError,

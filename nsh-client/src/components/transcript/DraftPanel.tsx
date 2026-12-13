@@ -49,7 +49,7 @@ export function DraftPanel(props: { store: KaxStore }) {
     const rows = store.machineModels().filter(m => m.vendor === vendor);
     return rows.some(m => m.id === "default") ? rows : [{ id: "default", label: "Default", vendor }, ...rows];
   };
-  const chosenLabel = () => models(store.spawnVendor()).find(m => m.id === store.draftModel())?.label || store.draftModel();
+  const chosenLabel = () => models(store.spawnVendor()).find(m => m.id === store.draftModel())?.label || "Default";
   const alternatives = store.recentFolders;
   const canSend = () =>
     !store.spawning() && !store.draftBlock() &&

@@ -971,6 +971,7 @@ test("connects to live local kaxd daemon, reads plugins, and opens/closes a PTY 
 
 function connectedStore() {
   const calls: string[] = [];
+  const branches: Record<string,unknown>[] = [];
   function fake(origin: string) {
     let receive: (raw: string) => void;
     return {
@@ -986,6 +987,11 @@ function connectedStore() {
       sendShellInput() { calls.push(origin + ":shell"); },
       attachSession() { calls.push(origin + ":attach"); },
       spawnSession() { calls.push(origin + ":spawn"); return "start"; },
+      branchSession(raw:string, exporting:boolean) {
+        calls.push(origin + (exporting ? ":export" : ":branch"));
+        branches.push(JSON.parse(raw));
+        return "branch-" + branches.length;
+      },
       uploadAttachment: async (machine:string, cwd:string, name:string, data:string) => {
         calls.push([origin,machine,cwd,name,data].join(":"));
         return cwd + "/.kax/attachments/test-" + name;
@@ -1009,8 +1015,109 @@ function connectedStore() {
   store.draftMode.set(true);
   roster();
   store.selectedSessionId.set("chat");
-  return {store, calls, local, relay, summary, roster};
+  return {store, calls, local, relay, summary, roster, branches};
 }
+
+test("an unrelated local disconnect keeps the relay follow-up; shared targets require a checkout", () => {
+  const {store,local} = connectedStore();
+  store.shared.selected.set("shared");
+  store.branch.open();
+  expect(store.branch.targets().length).toBe(0);
+  store.shared.selected.set("");
+  store.branch.close();
+  store.branch.open();
+  store.branch.followUp.set("Keep me");
+  local.emit({type:"nsh.connection",state:"disconnected"});
+  expect(store.branch.followUp()).toBe("Keep me");
+  expect(store.branch.valid()).toBe(true);
+});
+
+test("losing target access during export never forwards the transcript or falls back to local", () => {
+  const {store,calls,relay} = connectedStore();
+  store.remoteMachines.update(rows => [...rows,{machineId:"b",name:"Beta",online:true,capabilities:["codex"]}]);
+  store.shared.permissions.set({a:"write",b:"write"});
+  const b = store.branch;
+  b.open();
+  b.pickMachine("b");
+  b.cwd.set("/repo");
+  b.submit();
+  store.shared.permissions.set({a:"write"});
+  relay.emit({type:"session.branchExport.result",machineId:"a",sourceMachineId:"a",sessionId:"chat",
+    requestId:"branch-1",seed:{text:"private"}});
+  expect(calls).toEqual(["relay:export"]);
+  expect(b.busy()).toBe(false);
+  expect(b.valid()).toBe(false);
+});
+
+test("an unresolved message never widens to the whole chat", () => {
+  const {store,calls} = connectedStore();
+  store.branch.open({id:"synthetic",seq:2,kind:"assistant",text:"Unindexed",ts:""});
+  store.branch.submit();
+  expect(store.branch.error()).toContain("cannot be branched");
+  expect(calls).toEqual([]);
+});
+
+test("an occupied chat forks once, without takeover or a second copy of the follow-up", () => {
+  const {store,calls,relay,local,summary,roster,branches} = connectedStore();
+  roster({state:"occupied"});
+  store.draftMode.set(false);
+  const b = store.branch;
+  b.open();
+  b.followUp.set("Continue");
+  b.submit();
+  b.submit();
+  expect(calls).toEqual(["relay:branch"]);
+  expect(branches[0]).toEqual({machineId:"a",sourceSessionId:"chat",vendor:"codex",followUp:"Continue"});
+  const created = {type:"session.lifecycle",change:"created",requestId:"branch-1",sourceMachineId:"a",
+    sessionId:"new",summary:{...summary,sessionId:"new"}};
+  local.emit(created);
+  relay.emit({...created,sourceMachineId:"other"});
+  expect(store.selectedSessionId()).toBe("chat");
+  relay.emit(created);
+  expect(store.selectedSessionId()).toBe("new");
+  expect(calls).toEqual(["relay:branch","relay:attach"]);
+  expect(b.intent()).toBeNull();
+});
+
+test("cross-machine branch pins prompt, model and target; only a matching export may carry history", () => {
+  const {store,calls,relay,branches} = connectedStore();
+  store.draftMode.set(false);
+  store.remoteMachines.update(rows => [...rows,{machineId:"b",name:"Beta",online:true,capabilities:["codex"]}]);
+  store.shared.permissions.set({a:"write",b:"write"});
+  for (const id of ["a","b"]) relay.emit({type:"machine.models.result",sourceMachineId:id,machineId:id,
+    models:[{vendor:"codex",id,label:id}]});
+  expect(store.activeVendorModels().map(m=>m.id)).toEqual(["default","a"]);
+  const b = store.branch;
+  relay.emit({type:"session.event",sessionId:"chat",sourceMachineId:"a",seq:42,event:{kind:"user_message",data:{text:"First"}}});
+  store.selectSession("chat");
+  b.open(store.activeTranscript().entries[0]);
+  expect(b.followUp()).toBe("First");
+  b.pickMachine("b");
+  expect(b.cwd()).toBe("");
+  expect(b.models().map(m=>m.id)).toEqual(["default","b"]);
+  b.submit();
+  expect(branches.length).toBe(0);
+  b.cwd.set("/other");
+  b.model.set("b");
+  b.submit();
+  const at = {space:"live",seq:42,side:"user"};
+  expect(branches[0]).toEqual({machineId:"a",sourceSessionId:"chat",at,vendor:"codex",model:"b"});
+  const seed = {text:"history",sourceVendor:"codex",turns:3,omittedTurns:0,truncated:false};
+  const result = {type:"session.branchExport.result",requestId:"branch-1",sourceMachineId:"a",machineId:"a",sessionId:"chat",seed};
+  relay.emit({...result,sourceMachineId:"b"});
+  relay.emit({...result,sessionId:"other"});
+  expect(branches.length).toBe(1);
+  relay.emit(result);
+  relay.emit(result);
+  expect(branches[1]).toEqual({machineId:"b",sourceMachineId:"a",sourceSessionId:"chat",vendor:"codex",
+    model:"b",at,seed,followUp:"First",cwd:"/other"});
+  expect(calls).toEqual(["relay:attach","relay:export","relay:branch"]);
+  relay.emit({type:"session.event",requestId:"branch-2",sessionId:"spawn",sourceMachineId:"b",
+    event:{kind:"error",data:{message:"Denied"}}});
+  expect(b.busy()).toBe(false);
+  expect(b.error()).toContain("Denied");
+  expect(b.followUp()).toBe("First");
+});
 
 test("losing the relay cannot send chat actions or terminal input to loopback", () => {
   const {store, calls, relay} = connectedStore();
@@ -1335,6 +1442,18 @@ test("an observer cannot take over even with a confirmation opened before access
   relay.emit({type:"presence",sourceMachineId:"a",sessionId:"chat",viewers:[{userId:"me",role:"observer"}]});
   store.takeover.confirm(target,false);
   expect(calls.length).toBe(0);
+});
+
+test("the occupied fork opens a separate chat dialog and cancel leaves the writer alone", async () => {
+  const app = await open("./Occupied.fixture.tsx", {platform:"windows",width:900,height:720});
+  expect(app.texts().includes("Ask for approval")).toBe(false);
+  await app.press("id:occupied-fork");
+  expect(app.texts()).toContain("Branch in new chat");
+  await app.press("id:branch-cancel");
+  expect(app.texts()).toContain("Idle");
+  await app.press("id:occupied-fork");
+  await app.press("id:branch-submit");
+  expect(app.texts()).toContain("Branched");
 });
 
 test("occupied composer names the process before a stop and asks again before escalation", async () => {

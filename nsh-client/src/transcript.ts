@@ -168,6 +168,7 @@ export function reduceSessionEvent(
           ...entries,
           {
             id: `u-${seq}`,
+            branchPoint: ev.seq === undefined ? undefined : {space:"live",seq,side:"user"},
             seq,
             ts,
             kind: "user",
@@ -205,6 +206,7 @@ export function reduceSessionEvent(
             ...entries,
             {
               id: `a-${seq}`,
+              branchPoint: ev.seq === undefined ? undefined : {space:"live",seq,side:"assistant"},
               seq,
               ts,
               kind: "assistant",
