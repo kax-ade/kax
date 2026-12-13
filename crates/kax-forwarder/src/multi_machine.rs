@@ -1048,6 +1048,21 @@ impl SessionTransport for MultiMachineTransport {
 }
 
 impl MultiMachineTransport {
+    /// Remove one registration on a known host. The legacy command has no machine id,
+    /// so using the generic send path would broadcast the removal across the fleet.
+    /// A true result means dispatched; wait for project.lifecycle to confirm removal.
+    pub fn remove_project_on(&self, machine_id: &str, project_id: &str) -> bool {
+        use kax_protocol::generated::ProjectRemoveCmd;
+        let Some(client) = self.member(machine_id) else {
+            return false;
+        };
+        client.send(&ClientCommand::ProjectRemoveCmd(ProjectRemoveCmd {
+            project_id: project_id.to_owned(),
+            r#type: ProjectRemoveCmd::TYPE.to_owned(),
+        }));
+        true
+    }
+
     fn send_to(&self, machine_id: &str, command: &ClientCommand) {
         if let Some(client) = self.member(machine_id) {
             client.send(command);

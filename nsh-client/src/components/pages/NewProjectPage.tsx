@@ -1,5 +1,7 @@
 import { effect, Scroll, signal, Text, View } from "nsh";
 import { Button, Input, Menu, MenuItem, Switch, Tooltip } from "nsh/base";
+import { moveConfirmation, MoveFolderConfirm } from "./MoveFolderConfirm";
+import { MachineAccessNotice, MachinePermissionIcon } from "../MachineAccess";
 import { RemoteFolderPicker, type RemoteTarget } from "./RemoteFolderPicker";
 import { LocalDaemon } from "kax-native";
 import type { KaxStore } from "../../store";
@@ -53,7 +55,7 @@ export function FolderAdder(props: {
 }
 
 export function ProjectMachine(props: {
-  store: KaxStore; shared: boolean; machine?: {name:string}; disabled: boolean; choose: (id:string) => void;
+  store: KaxStore; shared: boolean; machine?: {name:string;machineId:string}; disabled: boolean; choose: (id:string) => void;
 }) {
   return <>
           <Text class="text-xs text-foreground font-medium">Machine</Text>
@@ -63,14 +65,17 @@ export function ProjectMachine(props: {
               <Icon name="chevronDown" size={14} />
             </Button>}>
             {props.store.remoteMachines().filter(m => m.online).map(m => <MenuItem testID={"project-machine-" + m.machineId} class={MENU_ITEM_CLASS} onSelect={() => props.choose(m.machineId)}>
+              <MachinePermissionIcon store={props.store} machineId={m.machineId}/>
               <Text class="text-xs text-popover-foreground">{m.name}</Text>
             </MenuItem>)}
           </Menu>
+          {props.shared && props.machine ? <MachineAccessNotice store={props.store} machineId={props.machine.machineId}/> : null}
   </>;
 }
 
 export function NewProjectPage(props: {store: KaxStore}) {
   const {store} = props;
+  const move = moveConfirmation();
   const name = signal("");
   const workspaceId = signal(store.shared.selected());
   const workspace = () => store.shared.workspaces().find(w => w.workspaceId === workspaceId());
@@ -101,12 +106,13 @@ export function NewProjectPage(props: {store: KaxStore}) {
     const extra = pending(path().trim());
     return extra && !includes(extra.path) ? [...staged(),extra] : staged();
   };
+  const canStage = () => !!machine() && (!shared() || store.shared.writableMachine(machine()!.machineId));
   const blocked = () => busy() || (shared()
-    ? !workspace() || !writable(workspace()!) || !name().trim() || (!!path().trim() && !machine())
+    ? !workspace() || !writable(workspace()!) || !name().trim() || (!!path().trim() && !canStage())
     : !store.daemonInfo()?.machineId || !plan().length);
   function stage(p: string) {
     const row = pending(p);
-    if (!row || busy()) return;
+    if (!row || busy() || !canStage()) return;
     if (includes(p)) { error.set("Already in the list: " + p); return; }
     error.set("");
     staged.update(prev => [...prev, row]);
@@ -125,7 +131,8 @@ export function NewProjectPage(props: {store: KaxStore}) {
         if (added().includes(row.key)) continue;
         if (store.activeWorkspacePage() !== "newProject") return;
         if (shared()) {
-          await store.shared.add(workspaceId(),rootId()!,row.machineId,row.path);
+          const completed = await store.shared.add(workspaceId(),rootId()!,row.machineId,row.path,holder => move.ask(row.path,holder));
+          if (completed === false) return;
         } else {
           if (row.machineId !== "local" && row.machineId !== store.daemonInfo()?.machineId) throw new Error("Local machine changed. Reopen this panel.");
           const root = await store.previewFolder(row.path);
@@ -194,7 +201,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
         </View>
         <View class="gap-1.5">
           <Text class="text-xs text-foreground font-medium">Folder</Text>
-          <FolderAdder stage remote={remote()} value={path()} change={p => { if (!chosen() && shared() && machine()) chosen.set(machine()!.machineId); path.set(p); }} busy={busy() || !machine()} add={stage} />
+          <FolderAdder stage remote={remote()} value={path()} change={p => { if (!chosen() && shared() && machine()) chosen.set(machine()!.machineId); path.set(p); }} busy={busy() || !canStage()} add={stage} />
         </View>
         {!shared() && store.importableFolders().length ? <View class="gap-1">
           <Text class="text-xs text-muted-foreground">Folders sessions have run in</Text>
@@ -218,6 +225,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
         </Button>
       </View>
     </View>
+    {move.pending() ? <MoveFolderConfirm move={move}/> : null}
   </Scroll>;
 }
 

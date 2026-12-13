@@ -2239,6 +2239,10 @@ connecting a saved relay account. Select an online machine, then type a path or 
 to choose a folder on that machine. To add a checkout later, open **Projects → Edit → Folders**.
 Under **General**, managers can rename or delete a shared project and owners can transfer it.
 Under **Permissions**, choose a project role or restore the inherited workspace role.
+In **Folders**, select the machine first. **Take out of the project** removes the shared
+checkout and keeps the folder registered on the machine. **Remove folder** also unregisters
+it there. Adding a folder that belongs to another project in this workspace asks you to
+confirm the move. The files stay in place.
 For local projects, **Name** is optional and changes only the display name; **Browse…** opens
 the system folder picker.
 

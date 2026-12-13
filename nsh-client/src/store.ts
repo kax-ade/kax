@@ -111,7 +111,7 @@ export function createKaxStore() {
   const relayUrl = signal<string | null>(null);
   const relayAccountLabel = signal<string | null>(null);
   const remoteMachines = signal<RemoteMachineInfo[]>([]);
-  const shared = sharedProjectStore(relayClient, remoteMachines);
+  const shared = sharedProjectStore(relayClient, remoteMachines, () => relayProjects());
   const dialFailures = signal<Record<string, MachineDialFailure>>({});
   const machineFilter = signal<string>("all"); // "all" | "local" | <machineId>
 
@@ -693,10 +693,18 @@ export function createKaxStore() {
       }
 
       case "project.lifecycle": {
-        if (origin !== "local" || msg.change === "health") break;
+        if (msg.change === "health") break;
         const project = msg.project as ProjectInfo;
         if (!project?.projectId) break;
         const removed = msg.change === "removed";
+        if (origin === "relay") {
+          if (project.machineId !== msg.sourceMachineId) break;
+          relayProjects.update(rows => {
+            const rest = rows.filter(p => p.machineId !== project.machineId || p.projectId !== project.projectId);
+            return removed ? rest : [...rest, project];
+          });
+          break;
+        }
         if (!removed && project.path) {
           importableFolders.update(rows => rows.filter(f => pathKey(f.path) !== pathKey(project.path!)));
         }
@@ -975,7 +983,7 @@ export function createKaxStore() {
         remoteMachines.set(Array.isArray(res.machines) ? res.machines : []);
         relayError.set(null);
       });
-      await shared.refresh();
+      await Promise.all([shared.refresh(), shared.loadAccess()]);
     } catch (err) {
       batch(() => {
         relayState.set("error");
@@ -1008,7 +1016,7 @@ export function createKaxStore() {
     if (relayState() !== "connected") return;
     try {
       const raw = await relayClient.refreshMachines();
-      await shared.refresh();
+      await Promise.all([shared.refresh(), shared.loadAccess()]);
       const res = JSON.parse(raw) as { machines?: RemoteMachineInfo[] };
       if (Array.isArray(res.machines)) {
         remoteMachines.set(res.machines);

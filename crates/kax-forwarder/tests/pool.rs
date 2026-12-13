@@ -272,6 +272,26 @@ fn binary_frame(header: BinaryFrameHeader, payload: &[u8]) -> BinaryFrameMessage
 
 /// A command that names a machine goes to that machine, and to no other.
 ///
+#[tokio::test]
+async fn removing_a_registration_reaches_only_the_selected_machine() {
+    let a = FakeTransport::new("m-a");
+    let b = FakeTransport::new("m-b");
+    let pool = pool_over(vec![Arc::clone(&a), Arc::clone(&b)]);
+    pool.add_machine("m-a").await;
+    pool.add_machine("m-b").await;
+    let before_a = a.sent().len();
+    let before_b = b.sent().len();
+
+    assert!(pool.remove_project_on("m-b", "project-1"));
+    assert!(!pool.remove_project_on("missing", "project-1"));
+    assert_eq!(a.sent().len(), before_a);
+    assert_eq!(b.sent().len(), before_b + 1);
+    assert!(matches!(
+        b.sent().last(),
+        Some(ClientCommand::ProjectRemoveCmd(cmd)) if cmd.project_id == "project-1"
+    ));
+}
+
 /// The two-member pool is the point: with one member, "routed" and "broadcast" are the same
 /// observation, which is how a routing bug survives a test suite.
 #[tokio::test]

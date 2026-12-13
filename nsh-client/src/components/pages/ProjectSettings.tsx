@@ -5,6 +5,7 @@ import type { ProjectInfo } from "../../types";
 import { pathKey, projectEntries, projectKey, registeredProject } from "../../projects";
 import { Icon } from "../../ui/icons";
 import { formatRelativeTime, ICON_BTN_24, MENU_ITEM_CLASS, MENU_POPUP_CLASS, SECTION_LABEL, SETTINGS_DIALOG_SIZE, TOOLTIP_CLASS } from "../../ui/tokens";
+import { moveConfirmation, MoveFolderConfirm } from "./MoveFolderConfirm";
 import { OwnerSection, ProjectAccessStatus, ProjectPermissions } from "./ProjectPermissions";
 import { field, FolderAdder, ProjectMachine, smallButton } from "./NewProjectPage";
 
@@ -26,6 +27,16 @@ export function ProjectSettings(props: {store: KaxStore}) {
   const editor = root().sharedId ? store.shared.edit(root().workspaceId!,root().sharedId!) : undefined;
   if (editor) void editor.load();
   const canManage = () => local() || editor?.access().canManage;
+  const move = moveConfirmation();
+  const canEditMachine = () => !!machine() && editor?.access().canWrite && store.shared.writableMachine(machine()!.machineId);
+  function detach(folder:ProjectInfo, unregister:boolean) {
+    if (!editor || !canEditMachine() || folder.machineId !== machine()?.machineId || !folder.checkoutId) return;
+    void run(async () => {
+      await editor.detach(folder.checkoutId!,unregister);
+      notice.set(folder.path + " is no longer in " + root().name + "." +
+        (!unregister && folder.projectId ? " It is still registered on this machine." : ""));
+    });
+  }
   const path = signal("");
   const name = signal(root().name);
   const query = signal("");
@@ -71,7 +82,8 @@ export function ProjectSettings(props: {store: KaxStore}) {
     const target = machine();
     if (sharedId && workspaceId && target && editor?.access().canWrite) {
       void run(async () => {
-        await store.shared.add(workspaceId,sharedId,target.machineId,folder);
+        const completed = await store.shared.add(workspaceId,sharedId,target.machineId,folder,holder => move.ask(folder,holder));
+        if (completed === false) return;
         path.set("");
         notice.set("Added " + folder);
       });
@@ -255,17 +267,30 @@ export function ProjectSettings(props: {store: KaxStore}) {
               {editor && !editor.roster() ? <ProjectAccessStatus editor={editor}/> : null}
               {editor?.access().canWrite ? <View class="gap-2">
                 <ProjectMachine store={store} shared machine={machine()} disabled={busy() || (!!machine() && !!path().trim())} choose={id => chosen.set(id)} />
-                <FolderAdder remote={machine() ? {store,machine:machine()!} : null} value={path()} change={p => { if (!chosen() && machine()) chosen.set(machine()!.machineId); path.set(p); }} add={add} busy={busy() || !machine()} />
+                <FolderAdder remote={machine() ? {store,machine:machine()!} : null} value={path()} change={p => { if (!chosen() && machine()) chosen.set(machine()!.machineId); path.set(p); }} add={add} busy={busy() || !canEditMachine()} />
               </View> : null}
               <Text class="text-foreground text-xs font-medium">{root().sharedId ? "Project folders" : "On other machines"}</Text>
               {local() ? <Text class="text-muted-foreground text-xs">This project has no folders on any other machine.</Text>
-                : entry().folders.map(f => <Text class="text-muted-foreground text-xs">{store.machineDisplayName(f.machineId || "", "relay") + " · " + f.path}</Text>)}
+                : entry().folders.map(f => <View class="flex-row items-center gap-2 h-8 bg-accent px-2 rounded-md">
+                  <Icon name="folder" size={14}/>
+                  <Text class="text-foreground text-xs font-mono flex-1 truncate">{store.machineDisplayName(f.machineId || "", "relay") + " · " + f.path}</Text>
+                  {!online().some(m => m.machineId === f.machineId) ? <Text class="text-xs text-muted-foreground">Offline</Text> : null}
+                  {f.checkoutId && canEditMachine() && f.machineId === machine()?.machineId ? <>
+                    <Button class={ICON_BTN_24} testID={"unfile-checkout-" + f.checkoutId} disabled={busy()} accessibilityLabel={"Take " + f.path + " out of the project"}
+                      tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">Take out of the project</Text></Tooltip>}
+                      onPress={() => detach(f,false)}><Icon name="folderOpen" size={13}/></Button>
+                    {f.projectId ? <Button class={ICON_BTN_24} testID={"remove-checkout-" + f.checkoutId} disabled={busy()} accessibilityLabel={"Remove " + f.path}
+                      tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">Remove folder</Text></Tooltip>}
+                      onPress={() => detach(f,true)}><Icon name="x" size={13}/></Button> : null}
+                  </> : null}
+                </View>)}
             </>}
             {notice() ? <Text class="text-xs text-muted-foreground">{notice()}</Text> : null}
           </View>
         </Scroll>
       </View>
     </View>}
+    {move.pending() ? <MoveFolderConfirm move={move}/> : null}
     {confirm() ? <View class="p-3 border-t border-divider gap-2">
       <Text class="text-sm text-foreground">{confirm()?.text}</Text>
       <View class="flex-row gap-2 justify-end">

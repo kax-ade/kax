@@ -558,6 +558,7 @@ test("checkout waits for the targeted daemon, deduplicates retries and cancels o
   let requestId = "";
   const workspace = { workspaceId:"w", name:"Team", role:"member", projects:[] };
   const shared = sharedProjectStore({
+    machineAccess:async () => JSON.stringify([{machineId:"a",permission:"write"}]), deleteCheckout:async () => "", unregisterFolder:async () => {},
     relayUserId:"me",
     workspaceMembers:async () => "[]", projectMembers:async () => "[]", renameOrgProject:async () => "",
     deleteOrgProject:async () => "",setProjectRole:async () => "",transferProjectOwnership:async () => "",
@@ -571,6 +572,7 @@ test("checkout waits for the targeted daemon, deduplicates retries and cancels o
     refreshSessions: () => { throw new Error("disconnected after save"); },
   }, () => [{machineId:"a",name:"Alpha",online:true,capabilities:[]}]);
   await shared.refresh();
+  await shared.loadAccess();
   const id = await shared.create("w","My App");
   const first = shared.add("w",id,"a","/app");
   const ack = (machineId:string) => shared.settle({requestId,sourceMachineId:machineId,type:"project.lifecycle",change:"added",
@@ -587,6 +589,76 @@ test("checkout waits for the targeted daemon, deduplicates retries and cancels o
   ack("a");
   expect(await cancelled).toContain("disconnected");
   expect(calls.join(",")).toBe("a/app,daemon-a,a/other");
+});
+
+test("a read-only machine blocks edits and a failed relay retraction reports the completed daemon change", async () => {
+  const writes:string[] = [];
+  let permission = "read";
+  let currentTree = "";
+  const shared = sharedProjectStore({
+    relayUserId:"owner",
+    workspaceMembers:async () => "[]", projectMembers:async () => "[]",
+    renameOrgProject:async () => "", deleteOrgProject:async () => "",
+    setProjectRole:async () => "", transferProjectOwnership:async () => "",
+    machineAccess:async () => JSON.stringify([{machineId:"m",permission}]),
+    orgTree:async () => currentTree,createOrgProject:async () => "",createCheckout:async () => "",
+    registerFolder:() => {},refreshSessions:() => {},
+    unregisterFolder:async (machine,id) => { writes.push(machine + ":" + id); },
+    deleteCheckout:async id => { writes.push(id); if (writes.length === 2) throw new Error("relay offline"); return ""; },
+  },() => [{machineId:"m",name:"Machine",online:true,capabilities:[]}]);
+  const createdAt = "2026-12-01T00:00:00Z";
+  shared.workspaces.set([{workspaceId:"w",name:"Studio",role:"owner",projects:[
+    {projectId:"p",workspaceId:"w",createdAt,name:"Example",checkouts:[
+      {checkoutId:"c",projectId:"p",machineId:"m",daemonProjectId:"d",path:"/app",createdAt},
+    ]},
+  ]}]);
+  currentTree = JSON.stringify({workspaces:shared.workspaces()});
+  shared.selected.set("w");
+  const editor = shared.edit("w","p");
+  await editor.load();
+  expect(await editor.detach("c",true).catch(String)).toContain("no longer writable");
+  expect(writes.length).toBe(0);
+  permission = "write";
+  await editor.load();
+  expect(await editor.detach("c",true).catch(String)).toContain("Removed from the machine");
+  expect(writes.join(",")).toBe("m:d,c");
+  expect(shared.workspaces()[0].projects[0].checkouts.length).toBe(1);
+  await editor.detach("c",true);
+  expect(writes.join(",")).toBe("m:d,c,c");
+  expect(shared.workspaces()[0].projects[0].checkouts.length).toBe(0);
+});
+
+test("moving a shared folder asks before changing the relay and leaves other machines alone", async () => {
+  const app = await open("./Projects.fixture.tsx", {platform:"windows",width:1100,height:900});
+  await app.press("id:existing-projects");
+  await app.press("id:edit-p");
+  await app.type("id:project-path","/app");
+  await app.press("id:stage-folder");
+  await app.wait(60);
+  expect(app.texts()).toContain("Move this folder?");
+  await app.press("id:decline-move");
+  await app.press("id:stage-folder");
+  await app.wait(60);
+  await app.press("id:accept-move");
+  await app.wait(60);
+  expect(app.texts()).toContain("unfile:a,attach:p:a:da");
+  expect(app.texts()).toContain("Alpha · /app");
+});
+
+test("unfile keeps the registration; removal waits for its machine then retracts only its checkout", async () => {
+  const app = await open("./Projects.fixture.tsx", {platform:"windows",width:1100,height:900});
+  await app.press("id:existing-projects");
+  await app.press("id:edit-q");
+  await app.wait(60);
+  await app.press("id:unfile-checkout-a");
+  await app.wait(60);
+  expect(app.texts()).toContain("unfile:a");
+  await app.press("id:project-machine");
+  await app.press("id:project-machine-b");
+  await app.press("id:remove-checkout-b");
+  await app.wait(60);
+  expect(app.texts()).toContain("unfile:a,remove:b:db,unfile:b");
+  expect(app.texts()).toContain("0 folders · 0 sessions");
 });
 
 test("remote Browse stages the selected folder on its machine without registering it until Create", async () => {

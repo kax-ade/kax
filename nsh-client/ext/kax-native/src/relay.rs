@@ -170,6 +170,11 @@ impl RelayFleetClient {
         }).await.map_err(|err| err.to_string())?;
         if !response.ok() {
             let detail = serde_json::from_slice::<serde_json::Value>(&response.body).unwrap_or_default();
+            // Keep the relay's attributed collision for the shared move dialog.
+            if response.status == 409 && route.ends_with("/checkouts") && method == "POST" {
+                let conflict = detail.as_object().cloned().unwrap_or_default();
+                return Ok(serde_json::json!({ "conflict": conflict }).to_string());
+            }
             return Err(format!("{} (HTTP {})", detail["message"].as_str()
                 .or_else(|| detail["error"].as_str()).unwrap_or("Workspace request failed"), response.status));
         }
@@ -263,6 +268,46 @@ impl RelayFleetClient {
     ) -> Result<String, String> {
         Self::org_request(this, "POST", format!("/projects/{}/transfer-ownership", route_id(&id)?),
             Some(serde_json::json!({ "userId": user_id }))).await
+    }
+
+    /// List machine permissions as resolved for the connected identity.
+    pub async fn machine_access(this: Instance<Self>) -> Result<String, String> {
+        Self::org_request(this, "GET", "/machines/access".into(), None).await
+    }
+
+    /// Retract the relay association, retaining the daemon's registration.
+    pub async fn delete_checkout(this: Instance<Self>, id: String) -> Result<String, String> {
+        Self::org_request(this, "DELETE", format!("/checkouts/{}", route_id(&id)?), None).await
+    }
+
+    /// Remove a registration on one machine. Never retract its checkout on a mere send.
+    pub async fn unregister_folder(
+        this: Instance<Self>,
+        machine_id: String,
+        project_id: String,
+    ) -> Result<(), String> {
+        use kax_protocol::generated::ProjectLifecycleChange;
+        let (pool, _) = this.with(|c| c.pool())?;
+        let (tx, mut rx) = mpsc::channel(1);
+        let target = machine_id.clone();
+        let project = project_id.clone();
+        let _subscription = pool.on_machine_event(move |source, event| {
+            if let DaemonEvent::ProjectLifecycle(event) = event {
+                if source == target
+                    && event.change == ProjectLifecycleChange::Removed
+                    && event.project.project_id == project
+                {
+                    let _ = tx.try_send(());
+                }
+            }
+        });
+        if !pool.remove_project_on(&machine_id, &project_id) {
+            return Err("The selected machine is not connected.".to_owned());
+        }
+        tokio::time::timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), rx.recv())
+            .await
+            .map_err(|_| "The machine did not confirm removal. Refresh before retrying.".to_owned())?
+            .ok_or_else(|| "Folder removal cancelled".to_owned())
     }
 
     /// Send project.add only to the selected machine. Its lifecycle event acknowledges the request.

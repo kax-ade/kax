@@ -1,20 +1,43 @@
 import { signal } from "nsh";
-import type { WorkspaceMemberInfo, RedeemableRole } from "../../packages/protocol/src/relay";
+import type { WorkspaceMemberInfo, RedeemableRole, MachinePermission } from "../../packages/protocol/src/relay";
 import type { RelayFleetClient } from "kax-native";
-import { pathKey, writable, type SharedWorkspace } from "./projects";
+import { addFolder } from "../../packages/client/src/components/addFolder";
+import { RelayOrgError } from "../../packages/client/src/relay/orgError";
+import { writable, type SharedWorkspace } from "./projects";
 import type { ProjectInfo, RemoteMachineInfo } from "./types";
 
+export type ConfirmMove = (holder:string) => Promise<boolean>;
 type Project = SharedWorkspace["projects"][number];
 type Registration = { machineId: string; finish: (p?: ProjectInfo, error?: string) => void };
 
 type Client = Pick<RelayFleetClient, "orgTree" | "createOrgProject" | "registerFolder" | "createCheckout" | "refreshSessions" |
   "relayUserId" | "workspaceMembers" | "projectMembers" | "renameOrgProject" | "deleteOrgProject" |
-  "setProjectRole" | "transferProjectOwnership">;
+  "setProjectRole" | "transferProjectOwnership" | "deleteCheckout" | "unregisterFolder" | "machineAccess">;
 
-export function sharedProjectStore(client: Client, machines: () => RemoteMachineInfo[]) {
+export function sharedProjectStore(client: Client, machines: () => RemoteMachineInfo[], registrations: () => ProjectInfo[] = () => []) {
+  const permissions = signal<Record<string,MachinePermission> | null>(null);
+  const accessError = signal("");
+  let accessRevision = 0;
+  const writableMachine = (machine:string) => machines().some(m => m.machineId === machine && m.online)
+    && permissions()?.[machine] === "write";
+  async function loadAccess() {
+    const epoch = generation;
+    const ticket = ++accessRevision;
+    try {
+      const rows: {machineId:string;permission:MachinePermission}[] = JSON.parse(await client.machineAccess());
+      if (generation !== epoch || ticket !== accessRevision) return;
+      permissions.set(Object.fromEntries(rows.map(row => [row.machineId,row.permission])));
+      accessError.set("");
+    } catch (err) {
+      if (generation !== epoch || ticket !== accessRevision) return;
+      permissions.set({});
+      accessError.set(String(err));
+    }
+  }
   const workspaces = signal<SharedWorkspace[]>([]);
   const selected = signal("");
   const error = signal("");
+  const removedOnHost = new Set<string>();
   const requests = new Map<string, Registration>();
   let generation = 0;
   let request = 0;
@@ -22,6 +45,9 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
 
   function clear() {
     generation++;
+    permissions.set(null);
+    removedOnHost.clear();
+    accessError.set("");
     for (const job of requests.values()) job.finish(undefined, "Relay disconnected.");
     workspaces.set([]);
     selected.set("");
@@ -60,7 +86,7 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
       failure.set("");
       try {
         current();
-        const [directory, members] = await Promise.all([client.workspaceMembers(id),client.projectMembers(projectId)]);
+        const [directory, members] = await Promise.all([client.workspaceMembers(id),client.projectMembers(projectId),loadAccess()]);
         current();
         if (ticket === version) roster.set({directory:JSON.parse(directory),members:JSON.parse(members)});
       } catch (err) {
@@ -117,7 +143,35 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
       await client.transferProjectOwnership(projectId,target);
       await load();
     }
-    return {roster, failure, load, access, rename, remove, setRole, transfer};
+    async function detach(checkoutId:string, unregister:boolean) {
+      const checkout = current().project.checkouts.find(c => c.checkoutId === checkoutId);
+      if (!checkout || !access().canWrite || !writableMachine(checkout.machineId)) throw new Error("This folder is no longer writable.");
+      if (unregister && !removedOnHost.has(checkoutId)) {
+        if (!checkout.daemonProjectId) throw new Error("This folder is not registered on the machine.");
+        // Check the relay's current owner before a destructive daemon write. A move
+        // keeps the registration but replaces the checkout id.
+        const tree: {workspaces:SharedWorkspace[]} = JSON.parse(await client.orgTree());
+        const live = tree.workspaces.find(w => w.workspaceId === id)?.projects
+          .find(p => p.projectId === projectId)?.checkouts.find(c => c.checkoutId === checkoutId);
+        current();
+        if (!live || live.daemonProjectId !== checkout.daemonProjectId || live.machineId !== checkout.machineId) {
+          await refresh();
+          throw new Error("This folder moved or was removed. Check the project and try again.");
+        }
+        if (!access().canWrite || !writableMachine(checkout.machineId)) throw new Error("This folder is no longer writable.");
+        await client.unregisterFolder(checkout.machineId,checkout.daemonProjectId);
+        if (epoch === generation) removedOnHost.add(checkoutId);
+      }
+      try {
+        current();
+        await retract(id,checkoutId,epoch);
+        removedOnHost.delete(checkoutId);
+      } catch (err) {
+        if (unregister) throw new Error("Removed from the machine, but could not remove the checkout: " + String(err), {cause:err});
+        throw err;
+      }
+    }
+    return {roster, failure, load, access, rename, remove, setRole, transfer, detach};
   }
 
   function requireWorkspace(id: string, epoch: number) {
@@ -166,29 +220,60 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
     if (msg.type === "session.event" && event?.kind === "error") job.finish(undefined,event.data?.message);
   }
 
-  async function add(id: string, projectId: string, machineId: string, path: string) {
+  async function retract(id:string, checkoutId:string, epoch:number) {
+    if (generation !== epoch) throw new Error("Relay disconnected.");
+    await client.deleteCheckout(checkoutId);
+    if (epoch !== generation) return;
+    revision++;
+    workspaces.update(rows => rows.map(w => w.workspaceId !== id ? w : {...w,projects:w.projects.map(p =>
+      ({...p,checkouts:p.checkouts.filter(c => c.checkoutId !== checkoutId)}))}));
+  }
+
+  async function add(id: string, projectId: string, machineId: string, path: string, confirm?: ConfirmMove) {
     const epoch = generation;
     const get = () => {
       const w = requireWorkspace(id,epoch);
       const project = w.projects.find(p => p.projectId === projectId);
       if (!project) throw new Error("This project no longer exists.");
+      if (!writableMachine(machineId)) throw new Error("Machine is offline or read-only.");
       return {w,project};
     };
-    if (!machines().some(m => m.machineId === machineId && m.online)) throw new Error("Machine is offline.");
-    const existing = get().w.projects.find(p => p.checkouts.some(c => c.machineId === machineId && pathKey(c.path) === pathKey(path)));
-    if (existing && existing.projectId !== projectId) throw new Error("This folder belongs to " + existing.name + ".");
-    if (existing) return;
-    const registered = await register(machineId,path);
-    const owner = get().w.projects.find(p => p.checkouts.some(c => c.machineId === machineId &&
-      (c.daemonProjectId === registered.projectId || pathKey(c.path) === pathKey(registered.path!))));
-    if (owner && owner.projectId !== projectId) throw new Error("This folder belongs to " + owner.name + ".");
-    if (owner) return;
-    const checkout = JSON.parse(await client.createCheckout(projectId,machineId,registered.path!,registered.projectId!));
-    const current = get();
-    if (!checkout.checkoutId || checkout.projectId !== projectId || checkout.machineId !== machineId) throw new Error("Invalid checkout response.");
-    upsert(current.w,{...current.project,checkouts:[...current.project.checkouts.filter(c => c.checkoutId !== checkout.checkoutId),checkout]});
+    const {w,project} = get();
+    const result = await addFolder({machineId,path,orgProject:project}, {
+      workspaceId:id,org:{workspaces:[{createdAt:"",...w}]},
+      projects:registrations().filter(p => p.machineId === machineId && p.path && p.projectId) as
+        Parameters<typeof addFolder>[1]["projects"],
+    }, {
+      async addDaemonProject(machine,path) {
+        get();
+        const p = await register(machine,path);
+        get();
+        return {projectId:p.projectId!,path:p.path!};
+      },
+      async deleteCheckout(checkoutId) {
+        get();
+        await retract(id,checkoutId,epoch);
+      },
+      async createCheckout(target,body) {
+        get();
+        const checkout = JSON.parse(await client.createCheckout(target,machineId,body.path,body.daemonProjectId!));
+        if (checkout.conflict) throw new RelayOrgError("Create checkout",409,checkout.conflict);
+        const current = get();
+        if (!checkout.checkoutId || checkout.projectId !== projectId || checkout.machineId !== machineId) throw new Error("Invalid checkout response.");
+        upsert(current.w,{...current.project,checkouts:[...current.project.checkouts.filter(c => c.checkoutId !== checkout.checkoutId),checkout]});
+        return checkout;
+      },
+    },async claim => {
+      if (!confirm) throw new Error("This folder already belongs to another project.");
+      const name = claim.kind === "relay" ? claim.projectName : claim.kind === "org" ? claim.project.name : undefined;
+      return confirm(name || "another project");
+    });
+    if (result.kind === "cancelled") return false;
+    if (result.kind === "already") return true;
+    if (!get().project.checkouts.some(c => c.checkoutId === result.checkoutId)) await refresh();
+    if (generation !== epoch) throw new Error("Relay disconnected after registration. Refresh to check the saved checkout.");
     try { client.refreshSessions(); }
     catch (err) { error.set("Checkout saved. Could not refresh chats: " + String(err)); }
   }
-  return {workspaces,selected,error,clear,refresh,create,add,settle,edit};
+  return {workspaces,selected,error,clear,refresh,create,add,settle,edit,writableMachine,loadAccess,permissions,accessError};
 }

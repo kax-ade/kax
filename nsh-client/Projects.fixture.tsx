@@ -16,6 +16,8 @@ mount(() => {
   const actions = signal<string[]>([]);
   const directory = [{userId:"me",role:"member",displayName:"Avery"},{userId:"other",role:"member",displayName:"Taylor"}];
   let members = [{...directory[0],role:"owner"}];
+  const existing = signal(false);
+  const fixtureTree = ():string => JSON.stringify({workspaces:fake.workspaces()});
   const fake = sharedProjectStore({
     relayUserId:"me",
     workspaceMembers:async () => JSON.stringify(directory),
@@ -31,9 +33,17 @@ mount(() => {
       members = [{...directory.find(m => m.userId === id)!,role:"owner"}];
       return "";
     },
-    orgTree: async () => "", createOrgProject:async () => "", createCheckout:async () => "",
+    orgTree: async () => fixtureTree(), createOrgProject:async () => "",
+    machineAccess:async () => JSON.stringify(["a","b"].map(machineId=>({machineId,permission:"write"}))),
+    deleteCheckout:async id => {actions.update(a=>[...a,"unfile:"+id]);return "";},
+    unregisterFolder:async (machine,id) => {actions.update(a=>[...a,"remove:"+machine+":"+id]);},
+    createCheckout:async (projectId,machineId,path,daemonProjectId) => {
+      actions.update(a=>[...a,"attach:"+projectId+":"+machineId+":"+daemonProjectId]);
+      return JSON.stringify({projectId,machineId,path,daemonProjectId,checkoutId:"new",createdAt:stamp});
+    },
     registerFolder:() => {},refreshSessions:() => {},
   }, store.remoteMachines);
+  void fake.loadAccess();
   const workspace = {name:"Studio", workspaceId:"studio", role:"owner" as const, projects:[]};
   const stamp = "2026-12-01T00:00:00Z";
   const detected = ["Alpha", "Beta"].map(name => ({
@@ -53,7 +63,8 @@ mount(() => {
           fake.workspaces.set([{...workspace,projects:[{workspaceId:id,projectId:"p",name,checkouts:[],createdAt:stamp}]}]);
           return "p";
         },
-        add:async (_,projectId,machineId,path) => {
+        add:async (id,projectId,machineId,path,confirm) => {
+          if (existing()) return fake.add(id,projectId,machineId,path,confirm);
           actions.update(a => [...a,machineId+":"+path]);
           if (machineId === "b" && actions().length === 3) throw new Error("Beta is busy");
           fake.workspaces.update(ws => ws.map(w => ({...w,projects:w.projects.map(p => ({...p,checkouts:[...p.checkouts,
@@ -78,6 +89,18 @@ mount(() => {
       },
     };
   return <View class="flex-1">
+    <Button testID="existing-projects" onPress={() => {
+      existing.set(true);
+      store.remoteMachines.set(["a","b"].map(machineId=>({machineId,name:machineId==="a"?"Alpha":"Beta",online:true,capabilities:[]})));
+      fake.workspaces.set([{...workspace,projects:["p","q"].map(projectId=>({
+        workspaceId:"studio",projectId,name:projectId==="p"?"New":"Existing",createdAt:stamp,
+        checkouts:projectId==="p"?[]:["a","b"].map(machineId=>({machineId,projectId,path:"/app",
+          checkoutId:machineId,daemonProjectId:"d"+machineId,createdAt:stamp})),
+      }))}]);
+      fake.selected.set("studio");
+      manage.set(true);
+      store.openWorkspacePage("projects");
+    }}><Text>Existing</Text></Button>
     <Button testID="shared" onPress={() => {
       store.remoteMachines.set(["a","b"].map(machineId => ({machineId,name:machineId==="a"?"Alpha":"Beta",online:true,capabilities:[]})));
       fake.workspaces.set([workspace]);
