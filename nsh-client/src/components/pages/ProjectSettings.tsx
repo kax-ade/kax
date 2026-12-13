@@ -1,4 +1,4 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { Button, Dialog, Input, Menu, MenuItem, Tooltip } from "nsh/base";
 import type { KaxStore } from "../../store";
 import type { ProjectInfo } from "../../types";
@@ -45,6 +45,23 @@ export function ProjectSettings(props: {store: KaxStore}) {
   const busy = signal(false);
   const error = signal("");
   const notice = signal("");
+  // Refresh untouched fields when a teammate renames the project. Compare
+  // with the previous stored value so a refresh never replaces unsaved typing.
+  let seed = {key:entry().key, name:root().name};
+  effect(() => {
+    const next = {key:entry().key, name:root().name};
+    if (next.key === seed.key && next.name === seed.name) return;
+    const switched = next.key !== seed.key;
+    const reset = switched || untracked(name) === seed.name;
+    seed = next;
+    if (reset) {
+      name.set(next.name);
+      if (switched || untracked(section) === "General") {
+        error.set("");
+        notice.set("");
+      }
+    }
+  });
   const confirm = signal<{text: string; label: string; run: () => Promise<void>} | null>(null);
   function close() {
     if (!busy()) store.projectDialog.set(null);

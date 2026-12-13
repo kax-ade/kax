@@ -2247,6 +2247,7 @@ For local projects, **Name** is optional and changes only the display name; **Br
 the system folder picker.
 
 Open **Projects** to see location and chat counts. Selecting a project opens **General**.
+If a teammate renames a project, the name updates here unless you have started editing it.
 Workspace viewers can inspect projects but cannot add one. **Import projects** on
 the local Home page lists folders on this machine; shared workspaces do not show that list.
 

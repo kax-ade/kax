@@ -103,6 +103,12 @@ mount(() => {
       },
     };
   return <View class="flex-1">
+    <Button testID="peer-rename" onPress={()=>{
+      for (const ms of [1000,2000,3000]) setTimeout(()=>fake.workspaces.update(rows=>rows.map(w=>({...w,
+        projects:w.projects.map(p=>({...p,name:p.name+" East"}))}))),ms);
+    }}>
+      <Text>Rename remotely</Text>
+    </Button>
     <Button testID="withdraw" onPress={()=>{withdraw=true;complete?.();}}><Text>Withdraw</Text></Button>
     <Button testID="fail-next" onPress={()=>{failNext=true;}}><Text>Fail next</Text></Button>
     <Button testID="complete" onPress={()=>complete?.()}><Text>Complete</Text></Button>

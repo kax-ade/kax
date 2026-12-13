@@ -821,6 +821,26 @@ test("remote Browse stages the selected folder on its machine without registerin
   expect(app.texts()).toContain("create:Example,b:/b/code");
 });
 
+test("a peer rename updates an untouched project name but preserves an edit in progress", async () => {
+  const app = await open("./Projects.fixture.tsx", {platform:"windows",width:1000,height:900,clock:{}});
+  await app.press("id:existing-projects");
+  await app.press("id:peer-rename");
+  await app.press("id:edit-p");
+  await app.wait(1050);
+  expect(app.value("id:project-name")).toBe("New East");
+  expect(app.enabled("id:project-rename")).toBe(false);
+  await app.type("id:project-name"," West");
+  await app.wait(1000);
+  expect(app.value("id:project-name")).toBe("New East West");
+  await app.press("id:project-rename");
+  await app.wait(50);
+  expect(app.texts()).toContain("Renamed.");
+  await app.wait(1000);
+  expect(app.value("id:project-name")).toBe("New East West East");
+  expect(app.enabled("id:project-rename")).toBe(false);
+  expect(app.texts().includes("Renamed.")).toBe(false);
+});
+
 test("shared settings rename, change and inherit roles, then transfer to a non-owner", async () => {
   const app = await open("./Projects.fixture.tsx", { platform: "windows", width: 1000, height: 900 });
   await app.press("id:shared");
