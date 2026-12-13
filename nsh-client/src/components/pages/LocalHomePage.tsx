@@ -2,6 +2,7 @@ import { Scroll, Text, View } from "nsh";
 import { Button, Switch } from "nsh/base";
 import type { KaxStore } from "../../store";
 import { Icon } from "../../ui/icons";
+import { IdleWorktrees } from "./IdleWorktrees";
 import { EYEBROW, PAGE_TITLE, SECTION_LABEL } from "../../ui/tokens";
 
 /**
@@ -118,6 +119,7 @@ export function LocalHomePage(props: { store: KaxStore }) {
                   : `${store.relayAccounts().length} saved accounts`}
               </Text>
             </View>
+            <IdleWorktrees inventory={store.worktrees}/>
           </View>
         </View>
 

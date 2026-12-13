@@ -760,6 +760,37 @@ impl KaxClient {
         Ok(())
     }
 
+    /// Request a worktree inventory. Disk measurement is opt-in on the cleanup dialog.
+    pub fn list_worktrees(&self, project_id: String, sizes: bool) -> Result<(), String> {
+        use kax_protocol::generated::WorktreeListCmd;
+        self.active_transport()?.send(&ClientCommand::WorktreeListCmd(WorktreeListCmd {
+            project_id,
+            sizes: Some(sizes),
+            r#type: WorktreeListCmd::TYPE.to_owned(),
+        }));
+        Ok(())
+    }
+
+    /// Ask the daemon to recheck idleness and refuse if anything changed.
+    pub fn remove_idle_worktree(
+        &self,
+        worktree_id: String,
+        delete_ref: bool,
+        request_id: String,
+    ) -> Result<(), String> {
+        use kax_protocol::generated::WorktreeRemoveCmd;
+        let cmd = WorktreeRemoveCmd {
+            worktree_id,
+            delete_ref: Some(delete_ref),
+            force: Some(false),
+            only_if_idle: Some(true),
+            request_id: Some(request_id),
+            r#type: WorktreeRemoveCmd::TYPE.to_owned(),
+        };
+        self.active_transport()?.send(&ClientCommand::WorktreeRemoveCmd(cmd));
+        Ok(())
+    }
+
     /// Unregister a folder without deleting files.
     pub fn remove_project(&self, project_id: String) -> Result<(), String> {
         use kax_protocol::generated::ProjectRemoveCmd;

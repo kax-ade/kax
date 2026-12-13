@@ -144,6 +144,7 @@ export interface MachineModel {
 }
 
 export interface ProjectInfo {
+  vcs?: import("../../packages/protocol/src/vcs").ProjectInfo["vcs"];
   workspaceId?: string;
   sharedId?: string;
   checkoutId?: string;
@@ -158,6 +159,7 @@ export interface ProjectInfo {
 }
 
 export interface SessionSummary {
+  worktreeId?: string;
   sessionId: string;
   machineId: string;
   vendor: VendorName | string;

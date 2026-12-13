@@ -1,6 +1,7 @@
 import { batch, computed, effect, openUrl, signal } from "nsh";
 import { registeredProject, projectKey, pathKey, sharedFolders, type ProjectEntry } from "./projects";
 import { sharedProjectStore } from "./sharedProjects";
+import { localWorktrees } from "./worktrees";
 import { isAutomatedSession, isListedRow, partitionAutomated } from "../../packages/client/src/store/automated";
 import {
   KaxClient,
@@ -197,6 +198,7 @@ export function createKaxStore() {
   }
   const relayProjects = signal<ProjectInfo[]>([]);
   const localSessions = signal<SessionSummary[]>([]);
+  const worktrees = localWorktrees(localClient,localProjects,localSessions);
   const relaySessions = signal<SessionSummary[]>([]);
   const selectedSessionId = signal<string | null>(null);
 
@@ -583,6 +585,7 @@ export function createKaxStore() {
 
     const type = typeof msg.type === "string" ? msg.type : "";
     if (origin === "relay") shared.settle(msg);
+    if (origin === "local" && worktrees.handle(msg)) return;
     if (type !== "session.event") publishEvents();
     switch (type) {
       case "nsh.connection": {
@@ -748,6 +751,7 @@ export function createKaxStore() {
         if (origin === "local") {
           registryReady = true;
           localProjects.set(list);
+          if (activeWorkspacePage() === "home") worktrees.list();
           if (pendingProject?.removed && !list.some(p => p.projectId === pendingProject?.removing)) {
             pendingProject.finish(pendingProject.removed);
           }
@@ -1091,6 +1095,7 @@ export function createKaxStore() {
         refreshPlugins();
       }
       activeWorkspacePage.set(page);
+      if (page === "home") worktrees.list();
     });
   }
 
@@ -1861,6 +1866,7 @@ export function createKaxStore() {
     sessionSearch,
     projects,
     localProjects,
+    worktrees,
     shared,
     projectDialog,
     draftProject,

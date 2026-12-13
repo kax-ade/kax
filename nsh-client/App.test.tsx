@@ -591,6 +591,21 @@ test("checkout waits for the targeted daemon, deduplicates retries and cancels o
   expect(calls.join(",")).toBe("a/app,daemon-a,a/other");
 });
 
+test("idle cleanup freezes selection, withdraws dirty rows, skips HEAD deletion and keeps refusals", async () => {
+  const app = await open("./Idle.fixture.tsx", {platform:"windows",width:1100,height:900});
+  await app.press("id:review-idle");
+  expect(app.texts()).toContain("Remove 4 (4.0 MB)…");
+  await app.press("id:idle-keep");
+  await app.press("id:idle-review");
+  expect(app.texts()).toContain("Delete 3");
+  await app.press("id:idle-submit");
+  await app.wait(100);
+  expect(app.texts()).toContain("Removed 1.");
+  expect(app.texts()).toContain("Branch now in use");
+  await app.press("id:idle-close");
+  expect(app.texts()).toContain("head:false,refused:true");
+});
+
 test("a read-only machine blocks edits and a failed relay retraction reports the completed daemon change", async () => {
   const writes:string[] = [];
   let permission = "read";
