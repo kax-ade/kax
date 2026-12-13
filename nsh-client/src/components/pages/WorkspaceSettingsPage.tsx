@@ -11,6 +11,7 @@ import { WorkspaceGeneral } from "./WorkspaceGeneral";
 import { WorkspaceMembers } from "./WorkspaceMembers";
 import { WorkspaceInvite } from "./WorkspaceInvite";
 import { WorkspaceArchives } from "./WorkspaceArchives";
+import { WorkspaceMachines } from "./WorkspaceMachines";
 import { canManageWorkspace } from "../../workspaceTrust";
 
 const labels = workspace.section;
@@ -134,7 +135,7 @@ export function WorkspaceSettingsPage(props:{store:KaxStore}) {
         target.accountId !== store.relayAccountId() || target.url !== store.relayUrl()) return;
     return store.shared.workspaces().find(w => w.workspaceId === target.workspace);
   };
-  type Section = "view"|"connection"|"general"|"members"|"invite"|"archives";
+  type Section = "view"|"connection"|"general"|"members"|"invite"|"archives"|"machines";
   const chosen = signal<Section | null>(null);
   const section = computed(() => !active() && chosen() !== "connection" ? "view" : chosen() ?? "general");
   const generalTarget = computed(() => section() === "general" ? store.workspaceTarget() : null);
@@ -159,13 +160,18 @@ export function WorkspaceSettingsPage(props:{store:KaxStore}) {
         <Text class="text-xs text-muted-foreground px-2">{labels.remote}</Text>
         {item("general")}
         {item("invite")}
+        {item("machines")}
         {item("archives")}
         {item("members")}
       </View> : null}
     </Scroll>
     <View class="flex-1 min-w-0">
       <Text class="text-sm font-medium text-foreground px-4 py-2">{labels[section()]}</Text>
-      {archivesTarget() ? <Scroll class="flex-1" contentClass="p-4">
+      {section()==="machines" ? <Scroll class="flex-1" contentClass="p-4">
+        {store.relayState()==="connected" ? <WorkspaceMachines store={store}/> :
+          <Text class="text-xs text-muted-foreground">Reconnect to view machines.</Text>}
+      </Scroll> :
+      archivesTarget() ? <Scroll class="flex-1" contentClass="p-4">
         {store.relayState()==="connected" ? <WorkspaceArchives store={store}/> :
           <Text class="text-xs text-muted-foreground">Reconnect to view workspace archives.</Text>}
       </Scroll> : inviteTarget() ? <Scroll class="flex-1" contentClass="p-4 gap-2">

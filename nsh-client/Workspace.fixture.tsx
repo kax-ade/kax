@@ -2,6 +2,7 @@ import { mount, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { KaxClient, RelayFleetClient } from "kax-native";
 import { WorkspacePageHost } from "./src/components/pages/WorkspacePageHost";
+import { MachineSettingsDialog } from "./src/components/MachineSettingsDialog";
 import { createKaxStore } from "./src/store";
 
 mount(() => {
@@ -10,6 +11,9 @@ mount(() => {
     archiveRetentionDays:30,archiveQuotaBytes:1048577,recoveryMode:"none",orgRecoveryPublicKey:null};
   const users = ["Alex","Bao","Cam"].map(displayName=>({displayName,userId:displayName,createdAt:"2026-01-01T00:00:00Z"}));
   let members = [{...users[0],role:"owner"},{...users[1],role:"member"}];
+  const permissions = {machineId:"Desktop",workspaceId:"studio",shared:true,trustMode:"trusted",
+    roles:{owner:"write",admin:"write",member:"read",viewer:"none"},
+    users:[{userId:"Bao",displayName:"Bao",workspaceRole:"member",effective:"read",grant:null as string|null}]};
   const workspace = {workspaceId:"studio", name:"North", role:"owner" as const,
     createdAt:"2026-01-01T12:00:00Z", trustMode:"trusted" as const, projects:[]};
   const store = createKaxStore({onEvent:()=>{}} as unknown as KaxClient, {
@@ -39,7 +43,17 @@ mount(() => {
     machinePermissions:async(machineId:string)=>{
       if (machineId === "other") return "null";
       if (machineId === "offline") throw new Error("unavailable");
-      return JSON.stringify({machineId,users:[{userId:"Bao",effective:"read"}]});
+      return JSON.stringify(permissions);
+    },
+    machineAccess:async()=>JSON.stringify([{machineId:"Desktop",permission:"write"}]),
+    setMachinePermissions:async(machine:string,raw:string)=>{
+      const action=JSON.parse(raw);
+      if (action.roles) permissions.roles=action.roles;
+      else if (action.userId) {
+        permissions.users[0].grant=action.permission;
+        permissions.users[0].effective=action.permission;
+      } else permissions.shared=action.shared;
+      log.set([machine,permissions.roles.viewer,permissions.users[0].effective].join(":"));
     },
     changeWorkspaceMember:async(id:string,person:string,role:string|null,adding:boolean)=>{
       log.set([id,person,role || "remove",adding?"add":"existing"].join(":"));
@@ -62,6 +76,7 @@ mount(() => {
   store.openWorkspacePage("workspaceSettings");
   return <View class="flex-1">
     <WorkspacePageHost store={store}/>
+    <MachineSettingsDialog store={store}/>
     <Text>{log()}</Text>
     <Button testID="revoke" onPress={()=>store.shared.workspaces.set([{...workspace,role:"viewer"}])}><Text>Viewer</Text></Button>
     <Button testID="private" onPress={()=>store.shared.workspaces.set([{...workspace,trustMode:"private"}])}><Text>Encrypted</Text></Button>

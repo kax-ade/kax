@@ -2656,6 +2656,10 @@ many were omitted.
 
 Being in a workspace does not, by itself, let somebody use your machines. Sharing is explicit:
 
+In NSH, choose **Workspace settings → Machines → permissions** for the machine you
+own. Private workspaces require an owner-signed share list. NSH shows these permissions
+read-only; use the Tauri desktop client with the account root key to change them.
+
 1. Open the machine's settings and go to **Permissions**.
 2. Turn on **Share this machine**. Until you do, it says **Not shared. Only you can see this
    machine.**

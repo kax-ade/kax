@@ -75,7 +75,7 @@ export function memberRoster(client: Client, current: () => SharedWorkspace | un
       access.set(null);
       const result:Reach = {users:new Map(),readable:0,notOwned:0,unreadable:0};
       const reports = await Promise.allSettled(machines().map(async machine => {
-        const report:MachinePermissionsResponse | null = JSON.parse(await client.machinePermissions(machine.machineId));
+        const report:MachinePermissionsResponse | null = JSON.parse(await client.machinePermissions(machine.machineId,url!,user!));
         if (report !== null && (report.machineId !== machine.machineId || !Array.isArray(report.users) ||
             report.users.some(m=>!m?.userId || !["read","write","none"].includes(m.effective)))) {
           throw new Error("Invalid permissions report.");

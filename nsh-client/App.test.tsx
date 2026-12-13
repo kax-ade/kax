@@ -4,6 +4,7 @@ import { sessionList } from "./src/sessionView";
 import { memberRoster } from "./src/workspaceMembers";
 import { workspaceInvites } from "./src/workspaceInvites";
 import { workspaceArchives } from "./src/workspaceArchives";
+import { machineGrants } from "./src/machineGrants";
 import { discoveryLocked, resolveWorkspaceTrust } from "./src/workspaceTrust";
 import { sharedProjectStore } from "./src/sharedProjects";
 import { KaxClient, RelayFleetClient, LocalDaemon, LocalGit, NativePlugins, RelayAccounts } from "kax-native";
@@ -874,6 +875,42 @@ test("workspace chat list options keep connection bound to the relay account whe
   expect(app.texts()).toContain("dial alice");
 });
 
+test("workspace machines keep refused writes out of the grid and prevent edits after a trust or account change", async () => {
+  let privateMode=false;
+  let writes=0;
+  const client = {
+    relayUserId:"me",relayUrl:"https://test.invalid",
+    machinePermissions:async()=>JSON.stringify({machineId:"host",workspaceId:"studio",roles:{viewer:"none"},users:[],shared:false}),
+    setMachinePermissions:async()=>{writes++;throw new Error("Refused");},
+  };
+  const editor = machineGrants(client,"host",()=>true,()=>privateMode,async()=>{});
+  await editor.load();
+  await editor.write({role:"viewer",value:"write"});
+  expect(editor.failure()).toContain("Refused");
+  expect(editor.report()?.roles.viewer).toBe("none");
+  privateMode=true;
+  await editor.write({shared:true});
+  privateMode=false;
+  client.relayUserId="other";
+  await editor.write({shared:true});
+  expect(writes).toBe(1);
+});
+
+test("workspace machines open the right permission editor and refresh the whole grid and effective grants", async () => {
+  const app = await open("./Workspace.fixture.tsx",{platform:"windows",width:1100,height:1020});
+  await app.press("id:workspace-nav-machines");
+  expect(app.texts()).toContain("Desktop");
+  await app.press("id:machine-permissions-Desktop");
+  expect(app.texts()).toContain("Share this machine");
+  await app.press("id:grant-role-viewer");
+  await app.press("id:grant-role-viewer-read");
+  expect(app.texts()).toContain("Desktop:read:read");
+  await app.press("id:grant-user-Bao");
+  await app.press("id:grant-user-Bao-none");
+  expect(app.texts()).toContain("Desktop:read:none");
+  expect(app.texts()).toContain("→ No access");
+});
+
 test("workspace archive settings refuse plaintext when archive history is sealed or unreadable", async () => {
   let offline = true;
   let writes = 0;
@@ -1344,7 +1381,7 @@ test("app and machine settings use compact navigation in a 576px or narrower fra
   expect(app.layout("id:machine-settings-rail")).toBeNull();
   await app.press("id:machine-section-picker");
   await app.press("id:machine-nav-permissions");
-  expect(app.texts()).toContain("Default permission mode for new drafts");
+  expect(app.texts()).toContain("Full access");
 });
 
 test("desktop panels fit and center in the available window", async () => {

@@ -370,8 +370,47 @@ impl RelayFleetClient {
     }
 
     /// Read effective grants; a null report indicates the owner-only refusal.
-    pub async fn machine_permissions(this: Instance<Self>, id: String) -> Result<String, String> {
-        Self::org_request(this, "GET", format!("/machines/{}/permissions", route_id(&id)?), None).await
+    pub async fn machine_permissions(
+        this: Instance<Self>, id: String, expected_url: String, expected_user: String,
+    ) -> Result<String, String> {
+        if !this.with(|c| c.active.as_ref().is_some_and(|fleet|
+            fleet.relay_url == expected_url && fleet.user_id == expected_user)) {
+            return Err("The active relay account changed.".into());
+        }
+        let result = Self::org_request(this, "GET", format!("/machines/{}/permissions", route_id(&id)?), None).await?;
+        let report: Option<kax_protocol::generated::MachinePermissionsResponse> =
+            serde_json::from_str(&result).map_err(|_| "Invalid machine permission report.")?;
+        if report.as_ref().is_some_and(|row| row.machine_id != id) {
+            return Err("Machine changed.".into());
+        }
+        Ok(result)
+    }
+
+    /// Apply a single sharing, role-grid or individual permission change on the selected relay.
+    pub async fn set_machine_permissions(
+        this: Instance<Self>, id: String, raw: String, expected_url: String, expected_user: String,
+    ) -> Result<String, String> {
+        use kax_protocol::generated::{MachineRoleGrid, MachinePermissionSetting};
+        #[derive(serde::Deserialize)]
+        #[serde(untagged, deny_unknown_fields)]
+        enum Change {
+            Sharing { shared: bool },
+            Grid { roles: MachineRoleGrid },
+            Person { #[serde(rename = "userId")] user: String, permission: MachinePermissionSetting },
+        }
+        if !this.with(|c| c.active.as_ref().is_some_and(|fleet|
+            fleet.relay_url == expected_url && fleet.user_id == expected_user)) {
+            return Err("The active relay account changed.".into());
+        }
+        let path = format!("/machines/{}", route_id(&id)?);
+        let change: Change = serde_json::from_str(&raw).map_err(|_| "Invalid machine permission.")?;
+        let (url, body) = match change {
+            Change::Sharing { shared } => (format!("{path}/sharing"),serde_json::json!({"shared":shared})),
+            Change::Grid { roles } => (format!("{path}/permissions/roles"),serde_json::json!(roles)),
+            Change::Person { user, permission } => (
+                format!("{path}/permissions/users/{}",route_id(&user)?),serde_json::json!({"permission":permission})),
+        };
+        Self::org_request(this, "PUT", url, Some(body)).await
     }
 
     /// Add, change, or remove a non-owner workspace membership.

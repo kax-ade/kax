@@ -247,7 +247,7 @@ export function Sidebar(props: { store: KaxStore }) {
         <Button
           testID="nav-machine-settings-btn"
           class={navRowClass(store.machineSettingsTarget() !== null)}
-          onPress={() => store.openMachineSettings(localMachineId(), "general")}
+          onPress={() => store.openMachineSettings(localMachineId(), "general", "local")}
         >
           <Icon name="settings" size={14} tone="muted" />
           <Text class="text-foreground text-sm">Machine settings</Text>

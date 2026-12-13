@@ -1,3 +1,4 @@
+import { LocalPermissions, MachinePermissions } from "./MachinePermissions";
 import { Scroll, Text, View } from "nsh";
 import { Button, Dialog } from "nsh/base";
 import type { KaxStore } from "../store";
@@ -53,6 +54,7 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
   const isLocal = () => {
     const r = req();
     if (!r) return true;
+    if (r.relay) return false;
     return r.machineId === "local" || r.machineId === store.daemonInfo()?.machineId;
   };
 
@@ -172,14 +174,14 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
                   <Text class="text-muted-foreground text-xs">Connection State</Text>
                   <View
                     class={
-                      store.connectionState() === "connected"
+                      (isLocal() ? store.connectionState() : store.relayState()) === "connected"
                         ? "px-2 py-0.5 rounded bg-ok/15"
                         : "px-2 py-0.5 rounded bg-muted"
                     }
                   >
                     <Text
                       class={
-                        store.connectionState() === "connected"
+                        (isLocal() ? store.connectionState() : store.relayState()) === "connected"
                           ? "text-ok text-[11px] font-medium"
                           : "text-muted-foreground text-[11px]"
                       }
@@ -214,7 +216,7 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
                 <View class="flex-row items-center gap-2 pt-1">
                   <Button
                     class="px-3 py-1.5 rounded-md bg-primary hover:bg-primary/90"
-                    onPress={() => store.refresh()}
+                    onPress={() => isLocal() ? store.refresh() : void store.refreshRelayMachines()}
                   >
                     <Text class="text-primary-foreground text-xs font-medium">Refresh Engine</Text>
                   </Button>
@@ -251,36 +253,8 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
               </View>
             </View>
           ) : req()?.section === "permissions" ? (
-            <View class="gap-3">
-              <Text class={SECTION_LABEL}>DEFAULT PERMISSION POLICY</Text>
-              <View class="p-3.5 rounded-md bg-card border border-border gap-2">
-                <Text class="text-foreground text-xs font-medium">
-                  Default permission mode for new drafts
-                </Text>
-                <View class="flex-row flex-wrap gap-1.5">
-                  {(["ask", "auto", "plan", "bypass"] as const).map((mode) => (
-                    <Button
-                      class={
-                        store.draftPermissionMode() === mode
-                          ? "px-2.5 py-1 rounded-md bg-primary"
-                          : "px-2.5 py-1 rounded-md bg-muted hover:bg-row-hover"
-                      }
-                      onPress={() => store.draftPermissionMode.set(mode)}
-                    >
-                      <Text
-                        class={
-                          store.draftPermissionMode() === mode
-                            ? "text-primary-foreground text-xs font-medium"
-                            : "text-foreground text-xs"
-                        }
-                      >
-                        {mode}
-                      </Text>
-                    </Button>
-                  ))}
-                </View>
-              </View>
-            </View>
+            isLocal() ? <LocalPermissions/> : store.relayState()==="connected" ? <MachinePermissions store={store}/> :
+              <Text class="text-xs text-muted-foreground">Reconnect to the selected server to manage permissions.</Text>
           ) : (
             <View class="gap-3">
               <View class="flex-row items-center justify-between">

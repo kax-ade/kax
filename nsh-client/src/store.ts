@@ -8,6 +8,7 @@ import { sharedProjectStore } from "./sharedProjects";
 import { memberRoster } from "./workspaceMembers";
 import { workspaceInvites } from "./workspaceInvites";
 import { workspaceArchives } from "./workspaceArchives";
+import { machineGrants } from "./machineGrants";
 import { canManageWorkspace } from "./workspaceTrust";
 import { takeoverState } from "./takeover";
 import { branchState } from "./branch";
@@ -1371,18 +1372,32 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     });
   }
 
+  function grantEditor() {
+    const req = machineSettingsTarget()!;
+    const remote = req.relay;
+    return machineGrants(relayClient,req.machineId,()=>!!remote &&
+      machineSettingsTarget()?.relay===remote && remote.accountId===relayAccountId() &&
+      remote.url===relayUrl() && relayState()==="connected",
+      id=>{
+        const w = shared.workspaces().find(row=>row.workspaceId===id);
+        return !w || !!w.pinnedPrivate || !!w.trustUnknown || w.trustMode==="private";
+      },shared.loadAccess);
+  }
   function openMachineSettings(
     machineId?: string,
     section: MachineSettingsSection = "general",
+    origin?: "local"|"relay",
   ) {
     const mid = machineId || activeMachineId() || "local";
-    const mname = machineDisplayName(mid);
+    const remote = origin ? origin==="relay" : mid!=="local" && mid!==daemonInfo()?.machineId;
+    const mname = machineDisplayName(mid,remote?"relay":"local");
     batch(() => {
       settingsOpen.set(false);
       if (section === "plugins") {
         refreshPlugins();
       }
-      machineSettingsTarget.set({ machineId: mid, machineName: mname, section });
+      machineSettingsTarget.set({ machineId: mid, machineName: mname, section,
+        relay:remote ? {accountId:relayAccountId(),url:relayUrl()} : undefined });
     });
   }
 
@@ -2408,6 +2423,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     closeWorkspacePage,
     openSettings,
     openMachineSettings,
+    grantEditor,
     closeMachineSettings,
     toggleSidebar,
     toggleSummary,

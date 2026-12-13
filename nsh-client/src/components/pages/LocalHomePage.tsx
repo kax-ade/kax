@@ -180,7 +180,7 @@ export function LocalHomePage(props: { store: KaxStore }) {
             <Button
               testID="home-open-machine-settings-btn"
               class="px-3 py-1.5 rounded-md bg-card border border-border hover:bg-row-hover flex-row items-center gap-1.5"
-              onPress={() => store.openMachineSettings(store.activeMachineId(), "general")}
+              onPress={() => store.openMachineSettings(store.daemonInfo()?.machineId || "local", "general","local")}
             >
               <Icon name="sliders" size={13} tone="muted" />
               <Text class="text-foreground text-xs font-medium">Machine Settings</Text>

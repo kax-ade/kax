@@ -212,7 +212,7 @@ export function CommandPalette(props: { store: KaxStore }) {
         store.openSettings("appearance");
         break;
       case "action:machine-settings":
-        store.openMachineSettings(store.activeMachineId(), "general");
+        store.openMachineSettings(store.activeMachineId(), "general", store.activeOrigin());
         break;
       case "action:toggle-sidebar":
         store.toggleSidebar();
