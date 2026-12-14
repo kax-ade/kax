@@ -2320,6 +2320,11 @@ was last active. When the agent reports context usage, the composer shows the
 percentage and token counts. At 60% it suggests a new chat. Dismissing the
 suggestion hides it until usage increases by another ten percentage points.
 
+While a background agent works, expand **Waiting for …** in the parent chat
+to see each agent's status. **Open** inspects an available child transcript.
+**Stop** targets just that agent when the provider supports it and you can
+write to the running parent chat.
+
 While the agent works, the current plan and activity appear at the end of the transcript.
 Collapse the plan to see just the current step and completion count. In the NSH
 composer, **Esc** closes an open command or mention menu first. With no menu open,

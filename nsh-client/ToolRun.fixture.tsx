@@ -23,6 +23,13 @@ mount(() => {
   return (
     <View class="flex-1">
       <View class="flex-row gap-2">
+      <Button testID="workers" onPress={()=>{
+        push("subagent",{subagentId:"reader",background:true,status:"running",name:"Read files"});
+        push("subagent",{subagentId:"reader",background:true,status:"completed",name:"Read files",totalTokens:203});
+        push("subagent",{subagentId:"tester",background:true,status:"running",name:"Run suite",canStop:true});
+        push("subagent",{subagentId:"hidden",background:true,status:"running",name:"Ambient",ambient:true});
+      }}><Text>Workers</Text></Button>
+      <Button testID="finish-worker" onPress={()=>push("subagent",{subagentId:"tester",background:true,status:"completed"})}><Text>Done</Text></Button>
       {[60,65,70].map(n=><Button testID={"usage-"+n} onPress={()=>push("usage_update",{used:n*1000,size:100000})}><Text>{String(n)}</Text></Button>)}
       <Button testID="compact" onPress={()=>push("status",{phase:"compacted"})}><Text>Compact</Text></Button>
       <Button testID="edit" onPress={()=>{

@@ -1019,6 +1019,16 @@ impl RelayFleetClient {
         Ok(())
     }
 
+    /// Stop only the named background task on its parent session.
+    pub fn stop_subagent(&self, session_id: String, subagent_id: String) -> Result<(), String> {
+        let (pool, user_id) = self.pool()?;
+        SessionTransport::send(
+            pool.as_ref(),
+            &crate::stop_subagent_command(session_id, user_id, subagent_id),
+        );
+        Ok(())
+    }
+
     /// Request takeover of a confirmed occupied session, without overriding a keyboard lease.
     pub fn takeover_session(&self, session_id: String, kill: bool) -> Result<String, String> {
         let (pool, user_id) = self.pool()?;

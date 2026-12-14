@@ -15,6 +15,8 @@ import { runningPlan } from "../../packages/client/src/components/transcript/boa
 import { isSubagentEvent } from "../../packages/client/src/store/subagents";
 import { sessionEdits, type TurnEdits } from "../../packages/client/src/diff/fileEdits";
 import { contextUsageOf } from "../../packages/client/src/components/transcript/longConversation";
+import { backgroundAgents, type BackgroundAgents } from "../../packages/client/src/components/transcript/waiting-agents";
+import { SubagentData } from "../../packages/protocol/src/events";
 
 type WireEvent = Parameters<typeof eventsToMessages>[0][number];
 interface EventNode { event: WireEvent; previous?: EventNode }
@@ -33,6 +35,8 @@ export interface ToolResultDetail {
 }
 
 export interface SessionTranscriptState {
+  reports?: Map<string,WireEvent>;
+  agents?: BackgroundAgents;
   liveEventAt?: number;
   promptEvents?: WireEvent[];
   history?: EventNode;
@@ -59,6 +63,7 @@ export interface TranscriptRound {
 export type TranscriptDisplayItem =
   | { kind:"activity"; id:string }
   | { kind: "time_divider"; id: string; label: string }
+  | { kind: "waiting"; id: string; agents: BackgroundAgents }
   | { kind: "turn_edits"; id: string; turn: TurnEdits; anchor: TranscriptEntry }
   | { kind: "response"; id: string; anchor: TranscriptEntry; end?: string; latest: boolean; collapsible: boolean; expanded: boolean }
   | { kind: "entry"; id: string; entry: TranscriptEntry; roundIndex?: number }
@@ -167,6 +172,17 @@ export function reduceSessionEvent(
 
   const ts = ev.ts ?? "";
   const wire = { ...ev, ts } as WireEvent;
+  // A progress snapshot describes a child but belongs on the parent's waiting
+  // strip. It must never enter the parent's messages or disturb event indices.
+  if (wire.event.kind === "subagent" && isSubagentEvent(wire)) {
+    const parsed = SubagentData.safeParse(wire.event.data);
+    const lastSeq = Math.max(prev.lastSeq, seq);
+    if (!parsed.success) return {...prev,lastSeq};
+    const reports = new Map(prev.reports);
+    if (parsed.data.background && !parsed.data.ambient) reports.set(parsed.data.subagentId,wire);
+    else reports.delete(parsed.data.subagentId);
+    return {...prev,lastSeq,reports,agents:backgroundAgents([...reports.values()])};
+  }
   if (isSubagentEvent(wire)) return { ...prev, lastSeq: Math.max(prev.lastSeq, seq) };
   const kind = ev.event?.kind ?? "";
   const data = (ev.event?.data ?? {}) as Record<string, unknown>;
@@ -545,6 +561,8 @@ export function reduceSessionEvent(
 
   return {
     history: { event: wire, previous: prev.history },
+    reports: kind === "status" && data.phase === "exited" ? undefined : prev.reports,
+    agents: kind === "status" && data.phase === "exited" ? undefined : prev.agents,
     // Retain a single lazy result while text and activity stream. Even non-edit
     // tool calls can change the ID assigned to the next edit.
     editCache: kind === "tool_call" || kind === "tool_result" || kind === "user_message"
@@ -784,6 +802,7 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
     }
     if (divider) visible.push(items[end - 1]);
   }
+  if (live && state.agents?.running.length) visible.push({kind:"waiting",id:"waiting",agents:state.agents});
   if (plan || activity.kind !== "idle") visible.push({kind:"activity",id:"activity"});
   return { items: visible, rounds, roundDisplayIndices: indices, activity, plan, roundOpen, edits, usage };
 }

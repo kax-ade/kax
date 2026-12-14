@@ -182,6 +182,7 @@ export interface SessionSummary {
   titlePending?: boolean;
   projectId?: string;
   parentSessionId?: string;
+  parentToolCallId?: string;
   automated?: boolean;
   tracked?: boolean;
   spawnSource?: import("../../packages/protocol/src/events").SessionSummary["spawnSource"];

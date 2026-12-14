@@ -563,9 +563,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   });
 
   const activeSessionSubagents = computed<SessionSummary[]>(() => {
-    const id = selectedSessionId();
-    if (!id) return [];
-    return sessions().filter((s) => s.parentSessionId === id);
+    const parent = activeSession();
+    if (!parent) return [];
+    return sessions().filter(s => s.parentSessionId === parent.sessionId &&
+      s.machineId === parent.machineId && s.origin === parent.origin);
   });
 
   const activeTranscript = computed<SessionTranscriptState>(() => {
@@ -574,6 +575,14 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     return transcripts()[id] ?? emptyTranscriptState();
   });
 
+  const waitingExpanded = signal(false);
+  let waitingKey: string | undefined;
+  effect(() => {
+    const current = activeSession();
+    const key = current && activeTranscript().agents?.running.length ? transcriptKey(current) : undefined;
+    if (key !== waitingKey) waitingExpanded.set(false);
+    waitingKey = key;
+  });
   const expandedRounds = new WeakSet<TranscriptEntry>();
   const roundRevision = signal(0);
   function toggleRound(prompt: TranscriptEntry) {
@@ -1800,6 +1809,26 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       remote ? relayClient.interruptSession(id) : localClient.interruptSession(id, null));
   }
 
+  type Worker = import("../../packages/client/src/components/transcript/waiting-agents").BackgroundAgent;
+  function canStopSubagent(agent:Worker) {
+    const parent = activeSession();
+    return !draftMode() && parent?.status === "running" && parent.state === "alive" &&
+      !writeBlock(parent) && agent.canStop === true && !!agent.subagentId &&
+      activeTranscript().agents?.running.includes(agent) === true;
+  }
+  function stopSubagent(agent:Worker) {
+    // Confirm the clicked report still belongs to the visible chat before
+    // draining queued events: even a sibling tick rebuilds the derived rows.
+    const owner = activeSession();
+    if (!owner || !canStopSubagent(agent)) return;
+    publishEvents();
+    const current = activeSession();
+    const latest = activeTranscript().agents?.running.find(a =>
+      a.subagentId === agent.subagentId && a.toolCallId === agent.toolCallId);
+    if (!current || transcriptKey(current) !== transcriptKey(owner) || !latest || !canStopSubagent(latest)) return;
+    writeSession(current,(id,remote) => (remote ? relayClient : localClient).stopSubagent(id,latest.subagentId));
+  }
+
   function setSessionModel(modelId: string) {
     modelPickerOpen.set(false);
     writeSession(activeSession(), (id, remote) =>
@@ -2419,6 +2448,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     selectedSessionId,
     activeSession,
     activeSessionSubagents,
+    waitingExpanded,
     activeTranscript,
     activeTranscriptDisplay,
     toggleRound,
@@ -2528,6 +2558,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     resendFailed,
     dismissFailure,
     interruptActiveSession,
+    canStopSubagent,
+    stopSubagent,
     setSessionModel,
     setSessionPermissionMode,
     decidePermission,

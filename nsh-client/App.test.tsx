@@ -417,6 +417,22 @@ test("tool rows classify vendor commands, MCP and titled JavaScript without subs
   expect(describeToolCall({ ...call, toolName: "exec_command", text: '{"cmd":"git diff"}' }).command).toBe("git diff");
 });
 
+test("waiting agents show latest reports, hide ambient work and leave when all finish", async () => {
+  const app = await open("./ToolRun.fixture.tsx", { platform:"windows",width:950,height:900 });
+  await app.press("id:workers");
+  expect(app.texts()).toContain("Waiting for 1 background agent to finish");
+  expect(app.texts().includes("Run suite")).toBe(false);
+  await app.press("id:waiting-agents");
+  expect(app.texts()).toContain("Run suite");
+  expect(app.texts()).toContain("Read files");
+  expect(app.texts()).toContain("203 tokens");
+  expect(app.texts()).toContain("completed");
+  expect(app.texts().includes("Ambient")).toBe(false);
+  expect(app.layout("id:stop-agent-tester")).toBeNull();
+  await app.press("id:finish-worker");
+  expect(app.layout("id:waiting-agents")).toBeNull();
+});
+
 test("composer context hides stale readings and reopens a dismissed hint after ten points", async () => {
   const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 1000, height: 900 });
   const hint = () => app.texts().some(t=>t.includes("of the model's context"));
@@ -1675,6 +1691,7 @@ function connectedStore() {
       decidePermission(machine:string) { calls.push(origin + ":decide:" + machine); },
       answerQuestion(machine:string,id:string,req:string) {calls.push([origin,machine,id,req].join(":"));},
       interruptSession() { calls.push(origin + ":interrupt"); },
+      stopSubagent(parent:string, child:string) { calls.push([origin,parent,child].join(":")); },
       takeoverSession(_id: string,kill: boolean) { calls.push(origin + (kill ? ":force" : ":normal")); return "take-" + calls.length; },
       sendShellInput() { calls.push(origin + ":shell"); },
       attachSession() { calls.push(origin + ":attach"); },
@@ -1710,6 +1727,34 @@ function connectedStore() {
   store.selectedSessionId.set("chat");
   return {store, calls, local, relay, summary, roster, branches};
 }
+
+test("waiting agents route Stop to the running parent and reject stale or read-only reports", () => {
+  const {store,relay,calls,roster} = connectedStore();
+  store.draftMode.set(false);
+  const report = (seq:number, status:string, canStop:boolean) => {
+    relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",seq,
+      event:{kind:"subagent",data:{subagentId:"agent1",background:true,status,canStop}}});
+    roster({status:"running"});
+  };
+  report(1,"running",true);
+  const before = store.activeTranscript().agents!.running[0];
+  relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",seq:2,
+    event:{kind:"subagent",data:{subagentId:"sibling",background:true,status:"running"}}});
+  store.stopSubagent(before);
+  expect(calls).toEqual(["relay:chat:agent1"]);
+  store.shared.permissions.set({a:"read"});
+  store.stopSubagent(before);
+  store.shared.permissions.set({a:"write"});
+  report(3,"running",false);
+  store.stopSubagent(before);
+  report(4,"completed",true);
+  store.stopSubagent(before);
+  relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",seq:5,
+    event:{kind:"status",data:{phase:"exited"}}});
+  roster({status:"idle"});
+  expect(store.activeTranscript().agents).toBeUndefined();
+  expect(calls).toEqual(["relay:chat:agent1"]);
+});
 
 test("workspace chat list options distinguish live responses from replay on attached and occupied sessions", () => {
   const {store,relay,roster} = connectedStore();

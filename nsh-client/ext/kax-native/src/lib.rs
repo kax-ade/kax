@@ -1018,6 +1018,16 @@ impl KaxClient {
         Ok(())
     }
 
+    /// Stop only the named background task on its parent session.
+    pub fn stop_subagent(&self, session_id: String, subagent_id: String) -> Result<(), String> {
+        self.active_transport()?.send(&crate::stop_subagent_command(
+            session_id,
+            "local-nsh".to_owned(),
+            subagent_id,
+        ));
+        Ok(())
+    }
+
     /// Request takeover of a confirmed occupied session, without overriding a keyboard lease.
     pub fn takeover_session(&self, session_id: String, kill: bool) -> Result<String, String> {
         let client = self.active_transport()?;
@@ -1410,6 +1420,20 @@ fn resume_command(session_id: String) -> (String, ClientCommand) {
     (id, command)
 }
 
+fn stop_subagent_command(
+    session_id: String,
+    user_id: String,
+    subagent_id: String,
+) -> ClientCommand {
+    use kax_protocol::generated::SessionSubagentStop;
+    ClientCommand::SessionSubagentStop(SessionSubagentStop {
+        session_id,
+        user_id,
+        subagent_id,
+        r#type: SessionSubagentStop::TYPE.to_owned(),
+    })
+}
+
 fn takeover_command(session_id: String, user_id: String, kill: bool) -> (String, ClientCommand) {
     use kax_protocol::generated::SessionTakeover;
     let id = format!("takeover-{}", uuid::Uuid::new_v4());
@@ -1481,6 +1505,16 @@ pub(crate) fn assemble_read_response(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stopping_a_background_agent_addresses_its_parent() {
+        let cmd = super::stop_subagent_command("chat".into(), "reader".into(), "worker".into());
+        assert_eq!(
+            serde_json::to_value(cmd).unwrap(),
+            serde_json::json!({"type":"session.subagent.stop","sessionId":"chat",
+                "userId":"reader","subagentId":"worker"})
+        );
+    }
+
     #[test]
     fn occupied_takeover_never_forces_a_keyboard_lease() {
         for kill in [false, true] {
