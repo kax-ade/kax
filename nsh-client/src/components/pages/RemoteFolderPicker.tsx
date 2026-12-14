@@ -6,7 +6,7 @@ import { Icon } from "../../ui/icons";
 
 export type RemoteTarget = {store:KaxStore; machine:RemoteMachineInfo};
 
-export function RemoteFolderPicker(props: {target: RemoteTarget; initial:string; select:(path:string)=>void; cancel:()=>void}) {
+export function RemoteFolderPicker(props: {target: RemoteTarget; initial:string; select:(path:string)=>void; cancel:()=>void; file?:boolean}) {
   const {store,machine} = props.target;
   type Listing = Awaited<ReturnType<KaxStore["browseRemote"]>>;
   const roots = signal<Listing["roots"]>(undefined);
@@ -79,14 +79,20 @@ export function RemoteFolderPicker(props: {target: RemoteTarget; initial:string;
             <Icon name="folder" size={14}/><Text class="text-sm text-foreground truncate">{e.name}</Text>
           </Button>
         )}
+        {props.file ? (listing()?.entries ?? []).filter(e => !e.isDir).sort((a,b) => a.name.localeCompare(b.name)).map(e =>
+          <Button testID={"select-file-" + e.name} class={button} disabled={!active() || path() !== listing()?.path}
+            onPress={() => { if (active() && path() === listing()?.path) props.select(e.path); }}>
+            <Text class="text-xs font-mono text-foreground truncate">{e.name}</Text>
+          </Button>
+        ) : null}
         {listing()?.truncated ? <Text class="text-xs text-muted-foreground">Some entries in this folder were not listed.</Text> : null}
       </Scroll>
     </View>
     <View class="p-3 border-t border-divider flex-row gap-2 justify-end">
       <Button class={button} onPress={cancel}><Text class="text-sm text-foreground">Cancel</Text></Button>
-      <Button testID="select-folder" class={button + " bg-primary"} disabled={!active() || !listing()?.path || path() !== listing()?.path} onPress={select}>
+      {!props.file ? <Button testID="select-folder" class={button + " bg-primary"} disabled={!active() || !listing()?.path || path() !== listing()?.path} onPress={select}>
         <Text class="text-sm text-primary-foreground">Select folder</Text>
-      </Button>
+      </Button> : null}
     </View>
   </Dialog>;
 }

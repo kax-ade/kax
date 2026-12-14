@@ -221,6 +221,10 @@ roots, roles and protected roots; the OS sandbox adds a boundary around the agen
 
 Daemon shows state, version, process and storage details; its small connection
 settings button opens the WebSocket address. Node runtime shows status, version and executable.
+In NSH, open **Machine settings → System → Node runtime** for the selected machine.
+Choose **Auto-detect** to clear a saved path, or choose **Path**, browse or type the
+executable on that machine, then select **Use this path**. **Download** or **Update**
+installs a copy for KAX. Choose **Bundled** to prefer it over the system copy.
 Agents selection and connection settings share
 one page, with installed versions beside each agent. The final page lets you select local
 session folders to import. Import is optional, and setup does not ask you to create a project.

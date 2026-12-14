@@ -2,6 +2,7 @@ import { LocalPermissions, MachinePermissions } from "./MachinePermissions";
 import { MachineAccessNotice } from "./MachineAccess";
 import { DefaultMachineName, MachineName } from "./MachineName";
 import { PromptSettings } from "./PromptSettings";
+import { NodeRuntimeSettings } from "./NodeRuntimeSettings";
 import { Scroll, Text, View } from "nsh";
 import { Button, Dialog } from "nsh/base";
 import type { KaxStore } from "../store";
@@ -22,18 +23,24 @@ const MACHINE_NAV: {
   items: { id: MachineSettingsSection; label: string; icon: IconName }[];
 }[] = [
   {
-    group: "Machine",
+    group: "Basics",
     items: [
       { id: "general", label: "General", icon: "monitor" },
-      { id: "daemon", label: "Daemon", icon: "cpu" },
       { id: "permissions", label: "Permissions", icon: "shield" },
     ],
   },
   {
-    group: "Runtime",
+    group: "Agents",
     items: [
-      { id: "providers", label: "Providers & Models", icon: "sliders" },
+      { id: "providers", label: "Providers", icon: "sliders" },
       { id: "promptEnhancement", label: "Prompt enhancement", icon: "sparkles" },
+    ],
+  },
+  {
+    group: "System",
+    items: [
+      { id: "daemon", label: "Daemon", icon: "cpu" },
+      { id: "node", label: "Node runtime", icon: "cpu" },
       { id: "plugins", label: "Plugins", icon: "plug" },
     ],
   },
@@ -67,6 +74,9 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
     return r.machineId === "local" || r.machineId === store.daemonInfo()?.machineId;
   };
 
+  const navigation = () => MACHINE_NAV.map(group=>({
+    ...group, items:group.items.filter(item=>item.id!=="daemon" || isLocal()),
+  }));
   const machinePluginsList = () => {
     const r = req();
     if (!r) return [];
@@ -108,12 +118,13 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
       {/* Dual-Pane Body */}
       <View class="flex-1 flex-row" onLayout={e=>frame.measure(e.bounds.size.width)}>
         {!frame.compact() ? <View testID="machine-settings-rail" class="w-44 bg-accent p-2 border-r border-divider gap-3">
-          {MACHINE_NAV.map((group) => (
+          {navigation().map((group) => (
             <View class="gap-0.5">
               <Text class={`px-2 py-1 ${EYEBROW}`}>{group.group}</Text>
               {group.items.map((item) => (
                 <Button
                   testID={`machine-nav-${item.id}`}
+                  selected={req()?.section===item.id}
                   class={navRowClass(req()?.section === item.id)}
                   onPress={() => setSection(item.id)}
                 >
@@ -139,7 +150,7 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
         <View class="flex-1 min-w-0 bg-background">
         <View class="flex-row px-4 py-2 items-center">
           {frame.compact() ? <SettingsSectionPicker id="machine" label="Machine settings" value={req()?.section ?? "general"}
-            choices={MACHINE_NAV.flatMap(g=>g.items.map(i=>({...i,select:()=>setSection(i.id)})))}/> :
+            choices={navigation().flatMap(g=>g.items.map(i=>({...i,select:()=>setSection(i.id)})))}/> :
             <Text class="text-sm font-medium text-foreground">{MACHINE_NAV.flatMap(g=>g.items).find(i=>i.id===(req()?.section ?? "general"))?.label}</Text>}
         </View>
         <Scroll class="flex-1 bg-background" contentClass="p-4 gap-4">
@@ -248,6 +259,8 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
                 <MachineAccessNotice settings store={store} machineId={req()!.machineId}/> : null}
               <ProviderModels store={store}/>
             </>
+          ) : req()?.section === "node" ? (
+            <NodeRuntimeSettings store={store} request={req()!}/>
           ) : req()?.section === "promptEnhancement" ? (
             <PromptSettings store={store} request={req()!}/>
           ) : req()?.section === "permissions" ? (

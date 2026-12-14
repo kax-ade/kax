@@ -24,6 +24,7 @@ export type SettingsSection =
   | "about";
 
 export type MachineSettingsSection =
+  | "node"
   | "promptEnhancement"
   | "general"
   | "daemon"

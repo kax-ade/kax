@@ -1400,6 +1400,82 @@ test("workspace machines keep refused writes out of the grid and prevent edits a
   expect(writes).toBe(1);
 });
 
+test("node runtime retries probes, keeps a refused draft and only installs on request",async()=>{
+  const app=await open("./NodeRuntime.fixture.tsx",{platform:"windows",width:1100,height:820,clock:{}});
+  await app.press("id:local");
+  await app.press("id:machine-nav-node");
+  await app.waitFor("id:node-retry");
+  expect(app.texts().join(" ")).toContain("Probe failed");
+  await app.press("id:node-retry");
+  await app.waitFor("id:node-custom");
+  expect(app.enabled("id:node-bundled")).toBe(false);
+  await app.press("id:node-custom");
+  await app.type("id:node-path","24");
+  expect(app.texts()).toContain("Not checked");
+  expect(app.texts()).toContain("home:read:-:-");
+  await app.press("id:node-save");
+  await app.wait(90);
+  expect(app.texts()).toContain("Concurrent change");
+  expect(app.texts()).toContain("Not checked");
+  expect(app.value("id:node-path")).toBe("/bin/node24");
+  await app.press("id:node-save");
+  await app.wait(50);
+  expect(app.texts()).toContain("home:write:/bin/node24:v4");
+  await app.press("id:node-install");
+  await app.wait(50);
+  expect(app.texts()).toContain("home:install:-:-");
+  expect(app.texts()).toContain("Downloaded Node v24.0.");
+  await app.press("id:node-bundled");
+  await app.wait(50);
+  expect(app.texts()).toContain("home:write:/kax/node:v6");
+  await app.press("id:node-system");
+  await app.wait(50);
+  expect(app.texts()).toContain("home:write:-:v7");
+});
+
+test("node runtime binds remote browsing and versioned saves to the managed machine",async()=>{
+  const app=await open("./NodeRuntime.fixture.tsx",{platform:"windows",width:1100,height:820,clock:{}});
+  await app.press("id:guest");
+  expect(app.layout("id:machine-nav-daemon")).toBeNull();
+  await app.press("id:machine-nav-node");
+  await app.waitFor("id:node-custom");
+  expect(app.enabled("id:node-custom")).toBe(false);
+  expect(app.enabled("id:node-install")).toBe(false);
+  await app.press("id:machine-settings-close-btn");
+  await app.press("id:refresh-later");
+  await app.press("id:owner");
+  await app.press("id:machine-nav-node");
+  await app.waitFor("id:node-custom");
+  await app.press("id:node-custom");
+  await app.press("id:node-browse");
+  await app.waitFor("id:select-file-node24");
+  await app.type("label:Path","/local");
+  await app.wait(500);
+  expect(app.value("label:Path")).toBe("/bin/local");
+  await app.press("text:bin");
+  await app.waitFor("id:select-file-node24");
+  await app.press("id:select-file-node24");
+  expect(app.value("id:node-path")).toBe("/bin/node24");
+  expect(app.texts()).toContain("owner:read:-:-");
+  await app.press("id:node-save");
+  await app.wait(50);
+  expect(app.texts()).toContain("owner:write:/bin/node24:v2");
+});
+
+test("node runtime compact navigation excludes remote daemon controls and resets on account changes",async()=>{
+  const app=await open("./NodeRuntime.fixture.tsx",{platform:"windows",width:640,height:780,clock:{}});
+  await app.press("id:switch-later");
+  await app.press("id:owner");
+  await app.press("id:machine-section-picker");
+  expect(app.layout("id:machine-nav-daemon")).toBeNull();
+  await app.press("id:machine-nav-node");
+  await app.waitFor("id:node-custom");
+  await app.press("id:node-custom");
+  await app.wait(1300);
+  expect(app.layout("id:node-path")).toBeNull();
+  expect(app.layout("id:node-install")).toBeNull();
+});
+
 test("default machine name keeps local edits across a status refresh and a refused save",async()=>{
   const app=await open("./Workspace.fixture.tsx",{platform:"windows",width:1100,height:1020,clock:{}});
   await app.press("id:local-name");

@@ -12,6 +12,7 @@ mod upload;
 mod assistance;
 mod branch;
 mod machine_name;
+mod machine_node;
 mod diagnostics;
 mod avatar;
 mod feedback;
@@ -238,6 +239,12 @@ impl LocalDaemon {
             file.write(&bytes).await.map_err(|e| e.to_string())?;
         }
         Ok(())
+    }
+
+    /// Choose a local executable without launching it.
+    pub async fn browse_executable() -> Option<String> {
+        let file = rfd::AsyncFileDialog::new().pick_file().await?;
+        file.path().to_str().map(str::to_owned)
     }
 
     /// Browse for a local project directory. Cancelling keeps the current input.
@@ -1253,6 +1260,13 @@ impl KaxClient {
     pub fn prompt_action(&self, raw: String) -> Result<String, String> {
         let (id, command) = assistance::command(&raw)?;
         self.active_transport()?.send(&command);
+        Ok(id)
+    }
+
+    /// Read, configure or explicitly install the local daemon's Node runtime.
+    pub fn machine_node(&self, machine_id: String, action: String, path: Option<String>, version: Option<String>) -> Result<String, String> {
+        let (id, cmd) = machine_node::command(machine_id, action, path, version)?;
+        self.active_transport()?.send(&cmd);
         Ok(id)
     }
 

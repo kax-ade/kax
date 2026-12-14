@@ -1488,6 +1488,14 @@ impl RelayFleetClient {
         Ok(id)
     }
 
+    /// Address one remote daemon's Node runtime and return the request ID.
+    pub fn machine_node(&self, machine_id: String, action: String, path: Option<String>, version: Option<String>) -> Result<String, String> {
+        let (pool, _) = self.pool()?;
+        let (id, cmd) = crate::machine_node::command(machine_id, action, path, version)?;
+        SessionTransport::send(pool.as_ref(), &cmd);
+        Ok(id)
+    }
+
     /// Address a daemon name read or versioned write to one remote machine.
     pub fn machine_name(&self, machine_id: String, name: Option<String>, version: Option<String>) -> Result<String, String> {
         let (pool, _) = self.pool()?;

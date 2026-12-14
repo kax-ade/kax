@@ -152,6 +152,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   type MachineListener=(origin:"local"|"relay",msg:Record<string,unknown>)=>void;
   const searchListeners=new Set<MachineListener>();
   const nameListeners=new Set<MachineListener>();
+  const nodeListeners=new Set<MachineListener>();
   const projectDialog = signal<{ entry: ProjectEntry; section: "General" | "Folders" | "Permissions" | "add" } | null>(null);
   const draftLocationMenu = signal<"folder" | "project" | null>(null);
   const projectFromDraft = signal<{key: string; machine: string; workspace: string} | null>(null);
@@ -1126,7 +1127,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }
 
     const type = typeof msg.type === "string" ? msg.type : "";
-    if (type==="machine.name.result" || (type==="session.event" && msg.sessionId==="vcs" && msg.requestId)) {
+    const machineError=type==="session.event" && msg.sessionId==="vcs" && msg.requestId;
+    if (type==="machine.node.result" || machineError) {
+      for (const receive of nodeListeners) receive(origin,msg);
+      if (type==="machine.node.result") return;
+    }
+    if (type==="machine.name.result" || machineError) {
       for (const receive of nameListeners) receive(origin,msg);
       if (type==="machine.name.result") return;
     }
@@ -2175,7 +2181,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       if (section === "plugins") {
         refreshPlugins();
       }
-      machineSettingsTarget.set({ machineId: mid, machineName: mname, section,
+      machineSettingsTarget.set({ machineId: mid, machineName: mname, section:remote && section==="daemon"?"general":section,
         relay:remote ? {accountId:relayAccountId(),url:relayUrl()} : undefined });
     });
   }
@@ -3515,6 +3521,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     changeProject,
     previewFolder,
     browseLocal:()=>LocalDaemon.browseFolder(),
+    browseExecutable:()=>LocalDaemon.browseExecutable(),
     diagnosticsSnapshot:()=>LocalDaemon.diagnosticsSnapshot(),
     officialRelay:()=>LocalDaemon.officialRelay(),
     thirdPartyNotices:()=>LocalDaemon.thirdPartyNotices(),
@@ -3594,6 +3601,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     projectActionError,
     grantEditor,
     toggleMachineSharing,
+    machineNode:(origin:"local"|"relay",id:string,action:"read"|"write"|"install",path:string|null,version:string|null)=>
+      (origin==="local"?localClient:relayClient).machineNode(id,action,path,version),
+    watchMachineNode:(listener:MachineListener)=>{
+      nodeListeners.add(listener);
+      return ()=>{nodeListeners.delete(listener);};
+    },
     machineName:(origin:"local"|"relay",id:string,name:string|null,version:string|null)=>
       (origin==="local"?localClient:relayClient).machineName(id,name,version),
     watchMachineName:(listener:MachineListener)=>{
