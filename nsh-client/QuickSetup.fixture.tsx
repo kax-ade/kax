@@ -26,10 +26,28 @@ mount(()=>{
     readProviders:()=>answer({type:"machine.providers.result",providers:[],models:[]}),
   } as unknown as KaxClient,{onEvent:()=>{}} as unknown as RelayFleetClient);
   store.connectionState.set("connected");
+  let installed=false;
+  let failRemoval=false;
+  let probes=0;
+  store.sandbox=async action=>{
+    if (action==="logs") {
+      if (failRemoval) throw Error("Log unavailable");
+      return "Setup diagnostic";
+    }
+    if (action==="status") {
+      if (++probes===1) throw Error("Status failed");
+      return JSON.stringify({enabled:true,runtime:"helper",ready:installed,reason:installed?null:"Not provisioned"});
+    }
+    await new Promise<void>(resolve=>setTimeout(resolve,500));
+    if (action==="uninstall" && failRemoval) throw Error("Could not remove");
+    installed=action==="setup";
+    return installed?"Enabled":"Removed";
+  };
   store.daemonInfo.set({machineId:"home",capabilities:["gemini"],kaxVersion:"0.2.25"});
   store.importableFolders.set([{path:"/repo",name:"Repo",sessionCount:3,lastActiveAt:""},
     {path:"/tmp",name:"Temp",sessionCount:1,lastActiveAt:"",caution:"temp"}]);
   return <View class="flex-1">
+    <Button testID="fail-removal" onPress={()=>{failRemoval=true;}}><Text>Refuse removal</Text></Button>
     <Button testID="daemon" onPress={()=>store.openMachineSettings("local","daemon","local")}><Text>Daemon</Text></Button>
     <Button testID="broken" onPress={()=>{good=false;}}><Text>Break node</Text></Button>
     <Button testID="break-later" onPress={()=>setTimeout(()=>{good=false;},600)}><Text>Break later</Text></Button>

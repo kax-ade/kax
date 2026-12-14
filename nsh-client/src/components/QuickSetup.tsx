@@ -1,4 +1,5 @@
-import { cleanup, effect, keymap, Scroll, signal, Text, untracked, View } from "nsh";
+import { cleanup, effect, keymap, platform, Scroll, signal, Text, untracked, View } from "nsh";
+import { SandboxSection } from "./SandboxSection";
 import { Button, Dialog } from "nsh/base";
 import { MachineProvidersResult, type MachineProvidersResultMsg } from "../../../packages/protocol/src/events";
 import { MachineNodeResult, type NodeRuntimeResolutionMsg } from "../../../packages/protocol/src/node-runtime";
@@ -41,6 +42,7 @@ export function QuickSetup(props:{store:KaxStore}) {
   const error=signal("");
   const checking=signal(false);
   const nodeBusy=signal(false);
+  const sandboxBusy=signal(false);
   const visited=signal(false);
   const status=(v:VendorName)=>agentStatus(v,machine(),providers());
   const configured=(v:VendorName)=>machine().capabilities?.includes(v)===true &&
@@ -49,7 +51,8 @@ export function QuickSetup(props:{store:KaxStore}) {
     agent:!!providers() && configured(vendor()),import:true});
   const firstMissing=()=>pages.find(p=>!done()[p]);
   const selectable=(p:QuickSetupPage)=>pages.slice(0,pages.indexOf(p)).every(before=>done()[before]);
-  const busy=()=>nodeBusy() || store.importing() || checking();
+  const mutating=()=>nodeBusy() || sandboxBusy() || store.importing();
+  const busy=()=>mutating() || checking();
   const canChat=()=>!firstMissing() && vendorSelectable(machine(),providers(),vendor()).selectable;
   let initialized=false;
   function navigate(next:QuickSetupPage) {
@@ -57,7 +60,7 @@ export function QuickSetup(props:{store:KaxStore}) {
     if (next==="import") visited.set(true);
   }
   function close(finished=false,chat=false) {
-    if (nodeBusy() || store.importing()) return;
+    if (mutating()) return;
     store.updateSettings({quickSetup:{...saved,...(initialized?{lastPage:page(),vendor:vendor()}:{}),
       state:finished || saved.state==="completed"?"completed":"deferred"}});
     store.setupOpen.set(false);
@@ -146,7 +149,7 @@ export function QuickSetup(props:{store:KaxStore}) {
         <Text class="text-xs text-foreground">{(done()[p] && (p!=="import" || visited())?"✓":i+1)+"  "+t[p]}</Text>
       </Button>)}
       <View class="flex-1"/>
-      <Button testID="setup-later" class={smallButton} disabled={nodeBusy() || store.importing()} onPress={()=>close()}>
+      <Button testID="setup-later" class={smallButton} disabled={mutating()} onPress={()=>close()}>
         <Text class="text-xs text-foreground">{t.later}</Text>
       </Button>
     </View>
@@ -168,6 +171,7 @@ export function QuickSetup(props:{store:KaxStore}) {
         <Button class={smallButton+" self-start"} disabled={busy()} onPress={()=>machineId()?check():void store.connect()}>
           <Text class="text-xs text-foreground">{machineId()?t.refresh:"Reconnect Local"}</Text>
         </Button>
+        {platform.os==="windows"?<SandboxSection store={store} onBusyChange={value=>sandboxBusy.set(value)}/>:null}
       </View>:null}
       {page()==="node"?<NodeRuntimeSettings store={store} request={{machineId:"local",machineName:"Local",section:"node"}}
         onChange={(resolution,pending)=>{if (resolution || !pending) node.set(resolution);nodeBusy.set(pending);}}/>:null}

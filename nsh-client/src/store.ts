@@ -2185,7 +2185,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       if (section === "plugins") {
         refreshPlugins();
       }
-      machineSettingsTarget.set({ machineId: mid, machineName: mname, section:remote && section==="daemon"?"general":section,
+      machineSettingsTarget.set({ machineId: mid, machineName: mname, section:remote && ["daemon","sandbox"].includes(section)?"general":section,
         relay:remote ? {accountId:relayAccountId(),url:relayUrl()} : undefined });
     });
   }
@@ -3593,6 +3593,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     },
     machineSettingsTarget,
     setupOpen,
+    sandbox:(action:"status"|"logs"|"setup"|"uninstall")=>LocalDaemon.sandbox(action),
     readSetupProviders:(machine:string)=>localClient.readProviders(machine),
     watchSetup:(listener:MachineListener)=>{
       setupListeners.add(listener);

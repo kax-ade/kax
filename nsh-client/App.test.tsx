@@ -1401,6 +1401,67 @@ test("workspace machines keep refused writes out of the grid and prevent edits a
   expect(writes).toBe(1);
 });
 
+test("sandbox retries status, shows logs and requires confirmation before removal",async()=>{
+  const app=await open("./QuickSetup.fixture.tsx",{platform:"windows",width:1100,height:920,clock:{}});
+  await app.press("id:daemon");
+  await app.press("id:machine-nav-sandbox");
+  await app.waitFor("id:sandbox-refresh");
+  expect(app.texts()).toContain("Status failed");
+  await app.press("id:sandbox-logs");
+  await app.wait(10);
+  expect(app.texts()).toContain("Setup diagnostic");
+  await app.press("id:sandbox-refresh");
+  await app.wait(10);
+  await app.press("id:sandbox-setup");
+  expect(app.enabled("id:sandbox-setup")).toBe(false);
+  await app.wait(600);
+  expect(app.texts()).toContain("Sandbox setup completed.");
+  await app.press("id:sandbox-uninstall");
+  await app.press("id:sandbox-cancel");
+  await app.wait(600);
+  expect(app.texts()).toContain("Sandbox setup completed.");
+  await app.press("id:sandbox-uninstall");
+  await app.press("id:sandbox-confirm");
+  await app.wait(600);
+  expect(app.texts()).toContain("Not provisioned");
+  expect(app.enabled("id:sandbox-setup")).toBe(true);
+});
+
+test("sandbox failed removal clears confirmation and preserves the failure when logs cannot load",async()=>{
+  const app=await open("./QuickSetup.fixture.tsx",{platform:"windows",width:1100,height:920,clock:{}});
+  await app.press("id:fail-removal");
+  await app.press("id:daemon");
+  await app.press("id:machine-nav-sandbox");
+  await app.waitFor("id:sandbox-refresh");
+  await app.press("id:sandbox-refresh");
+  await app.waitFor("id:sandbox-uninstall");
+  await app.press("id:sandbox-uninstall");
+  await app.press("id:sandbox-confirm");
+  await app.wait(600);
+  await app.press("id:sandbox-logs");
+  await app.wait(10);
+  expect(app.texts()).toContain("Could not remove");
+  expect(app.texts()).toContain("Log unavailable");
+  expect(app.layout("id:sandbox-confirm")).toBeNull();
+});
+
+test("sandbox in quick setup holds navigation and escape through the readiness check",async()=>{
+  const app=await open("./QuickSetup.fixture.tsx",{platform:"windows",width:1100,height:920,clock:{}});
+  await app.press("id:setup-launch-home");
+  await app.wait(100);
+  await app.press("id:setup-step-engine");
+  await app.waitFor("id:sandbox-refresh");
+  await app.press("id:sandbox-refresh");
+  await app.wait(10);
+  await app.press("id:sandbox-setup");
+  expect(app.enabled("id:setup-next")).toBe(false);
+  expect(app.enabled("id:setup-later")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.wait(600);
+  expect(app.texts()).toContain("Sandbox setup completed.");
+  expect(app.enabled("id:setup-next")).toBe(true);
+});
+
 test("quick setup stays open when a previous requirement fails at completion",async()=>{
   const app=await open("./QuickSetup.fixture.tsx",{platform:"windows",width:1100,height:920,clock:{}});
   await app.press("id:break-later");

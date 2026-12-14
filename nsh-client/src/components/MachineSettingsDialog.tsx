@@ -4,6 +4,7 @@ import { DefaultMachineName, MachineName } from "./MachineName";
 import { PromptSettings } from "./PromptSettings";
 import { NodeRuntimeSettings } from "./NodeRuntimeSettings";
 import { QuickSetup, QuickSetupButton } from "./QuickSetup";
+import { SandboxSection } from "./SandboxSection";
 import { Scroll, Text, View } from "nsh";
 import { Button, Dialog } from "nsh/base";
 import type { KaxStore } from "../store";
@@ -42,6 +43,7 @@ const MACHINE_NAV: {
     items: [
       { id: "daemon", label: "Daemon", icon: "cpu" },
       { id: "node", label: "Node runtime", icon: "cpu" },
+      { id: "sandbox", label: "Sandbox", icon: "shield" },
       { id: "plugins", label: "Plugins", icon: "plug" },
     ],
   },
@@ -76,7 +78,7 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
   };
 
   const navigation = () => MACHINE_NAV.map(group=>({
-    ...group, items:group.items.filter(item=>item.id!=="daemon" || isLocal()),
+    ...group, items:group.items.filter(item=>!["daemon","sandbox"].includes(item.id) || isLocal()),
   }));
   const machinePluginsList = () => {
     const r = req();
@@ -261,6 +263,8 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
                 <MachineAccessNotice settings store={store} machineId={req()!.machineId}/> : null}
               <ProviderModels store={store}/>
             </>
+          ) : req()?.section === "sandbox" && isLocal() ? (
+            <SandboxSection store={store}/>
           ) : req()?.section === "node" ? (
             <NodeRuntimeSettings store={store} request={req()!}/>
           ) : req()?.section === "promptEnhancement" ? (

@@ -174,6 +174,11 @@ In NSH, choose **Set up this machine** on local Home or under **Machine settings
 again before returning to that step. On Import sessions, use **Import selected folders**
 to register the checked folders, or **Open workspace** to finish without importing them.
 
+On Windows, check **Machine settings → System → Sandbox** or the **Daemon** step in
+Quick setup. **Enable sandbox** opens Windows setup. If it fails, choose **Show detailed
+logs** for diagnostics and **Check again** to refresh. Stop running agents before
+uninstalling: the Windows sandbox account and network filters are shared with other apps.
+
 The default machine name, Prompt enhancement, and Computer use controls unlock when their update
 finishes, even if the app refreshes the machine's settings during the update.
 

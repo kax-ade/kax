@@ -24,6 +24,7 @@ export type SettingsSection =
   | "about";
 
 export type MachineSettingsSection =
+  | "sandbox"
   | "node"
   | "promptEnhancement"
   | "general"

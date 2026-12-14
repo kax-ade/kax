@@ -14,6 +14,9 @@ mod branch;
 mod machine_name;
 mod machine_node;
 mod diagnostics;
+#[path = "../../../../packages/client/src-tauri/src/exec.rs"]
+mod desktop_exec;
+mod sandbox;
 mod avatar;
 mod feedback;
 mod plugins;
@@ -168,6 +171,11 @@ pub struct LocalDaemon;
 
 #[module]
 impl LocalDaemon {
+    /// Inspect or manage the local Windows agent sandbox and read setup diagnostics.
+    pub async fn sandbox(action: String) -> Result<String, String> {
+        tokio::task::spawn_blocking(move || sandbox::run(&action))
+            .await.map_err(|_| "Sandbox helper failed.".to_string())?
+    }
     /// Release history bundled with this client, available offline.
     pub async fn changelog() -> String {
         include_str!("../../../../CHANGELOG.md").to_owned()
