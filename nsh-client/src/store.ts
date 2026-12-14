@@ -1803,6 +1803,38 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
   const workspaceCreateRevision=signal<number|null>(null);
   const workspaceRequest=()=>relayState()==="connected" && workspaceCreateRevision()===relayRevision;
+  function workspaceAdmission() {
+    const revision=relayRevision;
+    const account=relayAccountId();
+    const url=relayUrl();
+    const user=relayClient.relayUserId;
+    const current=()=>revision===relayRevision && !!account && account===relayAccountId() &&
+      !!url && url===relayUrl() && relayState()==="connected" && !!user && user===relayClient.relayUserId;
+    type Admission={kind:"create";name:string;trustMode:"trusted"|"private"} | {kind:"consume";code:string} |
+      {kind:"invitations"|"public"} | {kind:"accept"|"decline"|"request";id:string};
+    async function run(action:Admission) {
+      const write=action.kind!=="public" && action.kind!=="invitations";
+      if (!current() || !url || !user || (write && workspaceRequest())) throw Error("Reconnect to this server and try again.");
+      if (write) workspaceCreateRevision.set(revision);
+      try {
+        const body=await relayClient.workspaceAdmission(JSON.stringify(action),url,user);
+        if (!write) return current()?JSON.parse(body):[];
+        if (action.kind==="consume" || action.kind==="accept" || action.kind==="create") {
+          const workspace=JSON.parse(body);
+          if (!workspace?.workspaceId) throw Error("Invalid workspace response.");
+          // Pins are per server and workspace, not per account. Never forget a
+          // private workspace because the initiating account disconnected.
+          if (workspace.trustMode==="private" || (action.kind==="create" && action.trustMode==="private")) {
+            await resolveWorkspaceTrust(url,{...workspace,trustMode:"private",projects:[]});
+          }
+          if (current()) await shared.refresh();
+        }
+      } finally {
+        if (write && workspaceCreateRevision()===revision) workspaceCreateRevision.set(null);
+      }
+    }
+    return {url,current,run};
+  }
   async function createWorkspace(value:string) {
     const name=value.trim();
     const revision=relayRevision;
@@ -3279,6 +3311,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     relayAccountId,
     workspaceTarget,
     createWorkspace,
+    workspaceAdmission,
     workspaceRequest,
     workspaceMembers,
     inviteManager,

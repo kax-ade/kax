@@ -2,6 +2,7 @@ import { mount, signal, Text, View } from "nsh";
 import type { KaxClient, RelayFleetClient } from "kax-native";
 import { createKaxStore } from "./src/store";
 import { Sidebar } from "./src/components/Sidebar";
+import { WorkspaceRail } from "./src/components/WorkspaceRail";
 import { WorkspaceDialogHost, WorkspacePageHost } from "./src/components/pages/WorkspacePageHost";
 
 mount(()=>{
@@ -10,6 +11,18 @@ mount(()=>{
   let created="";
   const store=createKaxStore({onEvent:()=>{}} as unknown as KaxClient,{
     onEvent:()=>{},relayUserId:"me",relayUrl:"https://workspace.invalid",
+    workspaceAdmission:async(raw:string,url:string,user:string)=>{
+      if (url!=="https://workspace.invalid" || user!=="me") throw Error("Wrong account");
+      const action=JSON.parse(raw);
+      if (action.kind==="public") return JSON.stringify([{workspaceId:"studio",name:"Already joined",memberCount:1},
+        {workspaceId:"new",name:"Garden",memberCount:2}]);
+      if (action.kind==="invitations") return JSON.stringify([{id:"offer",workspaceId:"third",workspaceName:"Studio",role:"viewer",
+        invitedByDisplayName:"Mo",invitedByUserId:"u",invitedUserId:"me",invitedUserDisplayName:"Alice",status:"pending",
+        createdAt:"2026-01-01T12:00:00Z",decidedAt:null}]);
+      requests.update(rows=>[...rows,action.kind+":"+(action.code ?? action.id ?? action.trustMode)]);
+      created=action.name || "Joined";
+      return JSON.stringify({...north,workspaceId:"two",name:created,trustMode:action.trustMode});
+    },
     createOrgWorkspace:async(name:string)=>{
       requests.update(rows=>[...rows,name]);
       if (name==="Taken") throw Error("Name in use");
@@ -25,6 +38,7 @@ mount(()=>{
   store.shared.workspaces.set([north]);
   store.shared.selected.set("studio");
   return <View class="flex-1 flex-row bg-background">
+    <WorkspaceRail store={store}/>
     <View class="w-[280px]"><Sidebar store={store}/></View>
     <View class="flex-1">
       <Text>{requests().join("|")}</Text>

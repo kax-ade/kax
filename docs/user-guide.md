@@ -2322,7 +2322,13 @@ In NSH the new chat header names the machine. Its close button discards that
 draft and its attachments. If the machine refuses to start a chat, the sidebar
 keeps the reason visible until you dismiss it or try starting another chat.
 
-In NSH, open the workspace switcher above **New chat** and select **New
+In NSH, select **+** on the left rail. On **Create**, name the workspace and
+choose **Trusted relay** or **Private**. On **Join**, paste an invite code or
+link for the connected server, accept or decline an invitation, or request
+access to a public workspace. Use the Tauri client to enroll a machine with
+an auth key.
+
+You can also open the workspace switcher above **New chat** and select **New
 workspace…** to create one on the connected relay. Enter the name and press
 Enter or **Create**. To invite someone to the selected shared workspace,
 choose **Invite people…** from the same menu.

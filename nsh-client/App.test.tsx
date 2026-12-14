@@ -1630,6 +1630,72 @@ test("workspace archive settings require raw consent, preserve exact quota and b
   expect(app.texts()).toContain("Recovery posture");
 });
 
+test("workspace rail ignores an invitation accepted on an earlier account",async()=>{
+  const {store,relay}=connectedStore();
+  let finish!:(value:string)=>void;
+  let refreshes=0;
+  Object.assign(relay,{
+    workspaceAdmission:()=>new Promise<string>(resolve=>{finish=resolve;}),
+    orgTree:async()=>{refreshes++;return JSON.stringify({workspaces:[]});},
+  });
+  store.relayAccountId.set("one");
+  store.relayUrl.set("https://one.invalid");
+  const server=store.workspaceAdmission();
+  const pending=server.run({kind:"accept",id:"inv1"});
+  relay.emit({type:"nsh.relay.state",state:"disconnected"});
+  store.relayAccountId.set("two");
+  store.relayState.set("connected");
+  finish(JSON.stringify({workspaceId:"first"}));
+  await pending;
+  expect(server.current()).toBe(false);
+  expect(refreshes).toBe(0);
+  expect(store.workspaceRequest()).toBe(false);
+});
+
+test("workspace rail prevents duplicate names and sends the selected trust mode",async()=>{
+  const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1100,height:930});
+  await app.press("id:rail-fleet-btn");
+  await app.type("id:admission-name"," nOrTh ");
+  expect(app.texts()).toContain("“North” is already a workspace on this server.");
+  expect(app.enabled("id:admission-create")).toBe(false);
+  await app.type("id:admission-name"," Wing");
+  await app.press("id:admission-private");
+  await app.press("id:admission-create");
+  await app.waitUntil(()=>app.texts().includes("create:private"));
+});
+
+test("workspace rail validates relay links and keeps machine keys off the invite endpoint",async()=>{
+  const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1100,height:930});
+  for (const link of ["kax://join?code=SAFE&relay=https://wrong.invalid","kax://join?key=test-key","a".repeat(43)]) {
+    await app.press("id:rail-fleet-btn");
+    await app.press("id:admission-tab-join");
+    await app.type("id:admission-code",link);
+    await app.press("id:admission-join");
+    expect(app.layout("id:admission-error")).not.toBeNull();
+    expect(app.texts().some(t=>t.includes("consume:"))).toBe(false);
+    await app.press("id:admission-close");
+  }
+  await app.press("id:rail-fleet-btn");
+  await app.press("id:admission-tab-join");
+  await app.type("id:admission-code","kax://join?code=sample%2Bcode&relay=https%3A%2F%2Fworkspace.invalid");
+  await app.press("id:admission-join");
+  await app.waitUntil(()=>app.texts().includes("consume:sample+code"));
+});
+
+test("workspace rail shows only joinable workspaces and lets members decide invitations",async()=>{
+  const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1100,height:930});
+  await app.press("id:rail-fleet-btn");
+  await app.press("id:admission-tab-join");
+  await app.waitFor("id:request-new");
+  expect(app.texts().includes("Already joined")).toBe(false);
+  await app.press("id:request-new");
+  await app.waitUntil(()=>app.texts().includes("Requested"));
+  expect(app.enabled("id:request-new")).toBe(false);
+  await app.press("id:decline-offer");
+  await app.waitUntil(()=>!app.layout("id:accept-offer"));
+  expect(app.texts()).toContain("request:new|decline:offer");
+});
+
 test("workspace invite keeps old and newly issued links when listing finishes last", async () => {
   let finish!: (s:string)=>void;
   const old = {id:"old",workspaceId:"studio",code:"one",role:"member",revokedAt:null};

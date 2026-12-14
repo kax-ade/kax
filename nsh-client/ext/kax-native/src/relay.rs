@@ -214,6 +214,22 @@ enum InviteAction {
     Deny { user: String },
 }
 
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+enum Admission {
+    Create {
+        name: String,
+        #[serde(rename = "trustMode")]
+        trust_mode: kax_protocol::generated::WorkspaceTrustMode,
+    },
+    Consume { code: String },
+    Invitations,
+    Public,
+    Accept { id: String },
+    Decline { id: String },
+    Request { id: String },
+}
+
 #[class]
 impl RelayFleetClient {
     /// Creates a disconnected multi-machine relay client.
@@ -237,6 +253,31 @@ impl RelayFleetClient {
             return Err("Enter a workspace name.".into());
         }
         Self::org_request(this, "POST", "/workspaces".into(), Some(serde_json::json!({"name":name}))).await
+    }
+
+    /// Workspace admission is bound to the account selected when the rail dialog opened.
+    pub async fn workspace_admission(
+        this: Instance<Self>, raw: String, expected_url: String, expected_user: String,
+    ) -> Result<String, String> {
+        use Admission::*;
+        if !this.with(|c| c.active.as_ref().is_some_and(|fleet|
+            fleet.relay_url == expected_url && fleet.user_id == expected_user)) {
+            return Err("The active relay account changed.".into());
+        }
+        let action: Admission = serde_json::from_str(&raw).map_err(|_| "Invalid workspace request.")?;
+        let (method, route, body) = match action {
+            Create { name, trust_mode } if !name.trim().is_empty() =>
+                ("POST", "/workspaces".into(), Some(serde_json::json!({"name":name.trim(),"trustMode":trust_mode}))),
+            Consume { code } if !code.trim().is_empty() =>
+                ("POST", "/invites/workspace/consume".into(), Some(serde_json::json!({"code":code.trim()}))),
+            Invitations => ("GET", "/invitations".into(), None),
+            Public => ("GET", "/workspaces/public".into(), None),
+            Accept { id } => ("POST", format!("/invitations/{}/accept", route_id(&id)?), None),
+            Decline { id } => ("POST", format!("/invitations/{}/decline", route_id(&id)?), None),
+            Request { id } => ("POST", format!("/workspaces/{}/join-requests", route_id(&id)?), Some(serde_json::json!({}))),
+            _ => return Err("Enter a workspace name or invitation.".into()),
+        };
+        Self::org_request(this, method, route, body).await
     }
 
     /// Create one named workspace project, even before it has a checkout.

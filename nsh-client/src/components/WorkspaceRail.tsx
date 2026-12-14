@@ -1,5 +1,7 @@
 import { Scroll, signal, Text, View } from "nsh";
 import { Button, Popover, Tooltip } from "nsh/base";
+import { WorkspaceDialog } from "./WorkspaceDialog";
+import { project } from "../../../packages/client/src/i18n/catalogs/en/project";
 import type { KaxStore } from "../store";
 import { Icon } from "../ui/icons";
 import { ICON_BTN_24, TOOLTIP_CLASS } from "../ui/tokens";
@@ -29,6 +31,7 @@ function RailTooltip(props: { label: string }) {
 export function WorkspaceRail(props: { store: KaxStore }) {
   const { store } = props;
   const inboxOpen = signal<boolean>(false);
+  const adding=signal(false);
 
   const isLocalSelected = () =>
     !store.shared.selected() && (store.machineFilter() === "all" || store.machineFilter() === "local");
@@ -127,22 +130,20 @@ export function WorkspaceRail(props: { store: KaxStore }) {
               })}
             </Scroll>
 
+          </>
+        ) : null}
             <View class="pt-2 items-center">
               <Button
                 testID="rail-fleet-btn"
-                accessibilityLabel="Join or manage workspaces"
-                tooltip={<RailTooltip label="Relay & Workspaces" />}
+                accessibilityLabel={project.workspaceRail.addWorkspaceAria}
+                tooltip={<RailTooltip label={project.workspaceRail.addWorkspaceTitle} />}
                 class="w-9 h-9 rounded-full bg-accent hover:bg-row-selected items-center justify-center"
-                onPress={() => {
-                  store.reloadRelayAccounts();
-                  store.openSettings("account");
-                }}
+                onPress={()=>adding.set(true)}
               >
                 <Icon name="plus" size={16} tone="muted" />
               </Button>
             </View>
-          </>
-        ) : null}
+        {adding()?<WorkspaceDialog store={store} close={()=>adding.set(false)}/>:null}
       </View>
 
       {/* Bottom: Notification Inbox Popover + Settings gear (`NotificationInbox.tsx`) */}
