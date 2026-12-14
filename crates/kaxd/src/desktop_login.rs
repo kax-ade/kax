@@ -9,7 +9,7 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use url::Url;
 
 mod enrolment;
-pub use enrolment::{account_recovery, acknowledge, recover};
+pub use enrolment::{account_recovery, acknowledge, recover, sign_in_request};
 pub mod registration;
 
 fn check_origin(relay: &str) -> Result<(), String> {

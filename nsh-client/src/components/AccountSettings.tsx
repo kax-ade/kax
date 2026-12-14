@@ -1,9 +1,11 @@
-import { cleanup, signal, Text, View } from "nsh";
+import { cleanup, effect, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { settings } from "../../../packages/client/src/i18n/catalogs/en/settings";
 import type { KaxStore } from "../store";
 import type { RelayAccountSummary } from "../types";
 import { JoinServer } from "./JoinServer";
+import { ApproveSignIn, signedIn } from "./ApproveSignIn";
+import { signin } from "../../../packages/client/src/i18n/catalogs/en/signin";
 
 const t=settings.deviceApprovals;
 const muted="text-xs text-muted-foreground";
@@ -24,7 +26,7 @@ function Recovery(props:{store:KaxStore;account:RelayAccountSummary}) {
   let live=true, loading=false;
   cleanup(()=>{live=false;});
   const current=()=>live && store.settingsOpen() && store.settingsSection()==="account" &&
-    store.relayAccounts().includes(account) && !account.signedOut;
+    signedIn(store,account);
 
   async function load(){
     if (!current() || busy() || loading) return;
@@ -93,6 +95,11 @@ function Recovery(props:{store:KaxStore;account:RelayAccountSummary}) {
 export function AccountSettings(props:{store:KaxStore}) {
   const store=props.store;
   const joining=signal(false);
+  const approving=signal<RelayAccountSummary|null>(null);
+  effect(()=>{
+    const account=approving();
+    if (account && !signedIn(store,account)) approving.set(null);
+  });
   return <View class="gap-3">
     {store.relayAccounts().map(account=>
       <View class="p-3.5 rounded-md bg-card border border-border gap-3">
@@ -108,6 +115,11 @@ export function AccountSettings(props:{store:KaxStore}) {
             <Text class="text-foreground text-xs">{account.signedOut?"Sign in":"Connect"}</Text>
           </Button>
         </View>
+        {!account.signedOut?<View class="items-start">
+          <Button class={button} testID={"signin-request-"+account.accountId} onPress={()=>approving.set(account)}>
+            <Text class="text-foreground text-xs">{signin.approve.trigger}</Text>
+          </Button>
+        </View>:null}
         {account.signedOut?<Text class={muted}>{t.signedOut}</Text>:<Recovery store={store} account={account}/>}
       </View>
     )}
@@ -118,5 +130,7 @@ export function AccountSettings(props:{store:KaxStore}) {
       </Button>
     </View>
     {joining()?<JoinServer store={store} close={()=>joining.set(false)}/>:null}
+    {approving() ?
+      <ApproveSignIn store={store} account={approving()!} close={()=>approving.set(null)}/>:null}
   </View>;
 }

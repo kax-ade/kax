@@ -7,6 +7,15 @@ mount(()=>{
   let attempts=0, reads=0;
   const store=createKaxStore({onEvent:()=>{}} as unknown as KaxClient,{
     onEvent:()=>{},
+    signInRequest:async(id:string,url:string,user:string,raw:string)=>{
+      const {code,decision,review}=JSON.parse(raw);
+      if (url!=="https://example.invalid" || user!=="me" || id!=="one" || code!=="ABCD1234")
+        throw Error("Wrong request");
+      if (decision && review!=="bound") throw Error("Wrong review");
+      if (!decision) store.relayAccounts.update(rows=>rows.map(row=>({...row})));
+      return JSON.stringify({status:200,review:"bound",digits:"456-789",
+        details:{deviceKind:"desktop",requestedFrom:"192.0.2.1",userAgent:"Desktop"}});
+    },
     accountRecovery:async(id:string,url:string,user:string,review:string|null)=>{
       if (url!=="https://example.invalid" || user!=="me" || id!=="one") throw Error("Wrong account");
       if (review) {

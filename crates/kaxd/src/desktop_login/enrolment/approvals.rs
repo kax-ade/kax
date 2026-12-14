@@ -13,7 +13,7 @@ struct Device {
     kind: Option<String>,
 }
 
-fn membership(dir: &Path, id: &str, url: &str, user: &str) -> Result<Account, String> {
+pub(super) fn membership(dir: &Path, id: &str, url: &str, user: &str) -> Result<Account, String> {
     crate::paths::resolve_named_account(dir, Some(id), None)
         .ok()
         .filter(|a| !a.signed_out && a.account_id == id && a.user_id == user && a.relay_url == url)
@@ -33,17 +33,7 @@ pub async fn account_recovery(
     review: Option<&str>,
 ) -> Result<String, String> {
     let account = membership(dir, id, url, user)?;
-    let rest = kax_forwarder::rest::RelayRest::new(
-        url,
-        user,
-        account.public_key.clone(),
-        account.secret_key.clone(),
-        http.clone(),
-    );
-    let token = rest
-        .authenticate()
-        .await
-        .map_err(|_| "Could not verify this device.")?;
+    let token = super::device_token(&account, http.clone()).await?;
     let session = Session {
         origin: url,
         token: &token,

@@ -1937,6 +1937,29 @@ test("server menu signs out only the checked identity and reports an offline rev
   expect(app.texts()).toContain("Signed out on this device. The server could not confirm revocation.");
 });
 
+test("account approvals reject foreign links and review the fingerprint before approving or denying",async()=>{
+  const app=await open("./Account.fixture.tsx",{platform:"windows",width:1050,height:720});
+  await app.press("id:signin-request-one");
+  await app.type("id:signin-code","https://wrong.invalid/device?user_code=ABCD1234");
+  await app.press("id:signin-review");
+  await app.waitUntil(()=>app.texts().some(text=>text.includes("That link is for wrong.invalid")));
+  await app.press("id:signin-close");
+  await app.press("id:signin-request-one");
+  await app.type("id:signin-code","https://example.invalid/device?user_code=ABCD1234");
+  await app.press("id:signin-review");
+  await app.waitFor("id:signin-deny");
+  expect(app.texts()).toContain("456-789");
+  expect(app.texts()).toContain("ABCD-1234");
+  await app.press("id:signin-deny");
+  await app.waitUntil(()=>app.texts().includes("Sign-in denied"));
+  await app.press("id:signin-another");
+  await app.type("id:signin-code","abcd-1234");
+  await app.press("id:signin-review");
+  await app.waitFor("id:signin-approve");
+  await app.press("id:signin-approve");
+  await app.waitUntil(()=>app.texts().includes("Sign-in approved"));
+});
+
 test("account approvals retry failures without losing the reviewed machine",async()=>{
   const app=await open("./Account.fixture.tsx",{platform:"windows",width:1050,height:720});
   await app.waitFor("id:recovery-retry-one");

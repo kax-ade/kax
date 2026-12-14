@@ -267,6 +267,17 @@ impl RelayFleetClient {
         kaxd::desktop_login::acknowledge(&resolve_state_dir(None), &id, &code)
     }
 
+    /// Inspect a sign-in or decide the previously reviewed request.
+    pub async fn sign_in_request(
+        this: Instance<Self>, id: String, url: String, user: String, action: String,
+    ) -> Result<String, String> {
+        drop(this);
+        kaxd::desktop_login::sign_in_request(
+            &resolve_state_dir(None), Arc::new(DaemonHttpTransport::new()),
+            &id, &url, &user, &action,
+        ).await
+    }
+
     /// Probe the selected membership or approve one reviewed device.
     pub async fn account_recovery(
         this: Instance<Self>, id: String, url: String, user: String, review: Option<String>,

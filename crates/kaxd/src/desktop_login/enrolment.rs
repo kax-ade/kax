@@ -13,6 +13,24 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 mod approvals;
 pub use approvals::account_recovery;
+mod sign_in;
+pub use sign_in::sign_in_request;
+
+async fn device_token(
+    account: &Account,
+    http: std::sync::Arc<dyn HttpTransport>,
+) -> Result<String, String> {
+    kax_forwarder::rest::RelayRest::new(
+        account.relay_url.clone(),
+        account.user_id.clone(),
+        account.public_key.clone(),
+        account.secret_key.clone(),
+        http,
+    )
+    .authenticate()
+    .await
+    .map_err(|_| "Could not verify this device.".into())
+}
 
 struct Session<'a> {
     origin: &'a str,
@@ -381,14 +399,7 @@ pub async fn recover(
             return Ok(current());
         }
     }
-    let rest = kax_forwarder::rest::RelayRest::new(
-        account.relay_url.clone(),
-        account.user_id.clone(),
-        account.public_key.clone(),
-        account.secret_key.clone(),
-        http.clone(),
-    );
-    let token = match rest.authenticate().await {
+    let token = match device_token(&account, http.clone()).await {
         Ok(token) => token,
         Err(_) if method == "key" => String::new(),
         Err(_) => return Err("Could not verify this device.".into()),

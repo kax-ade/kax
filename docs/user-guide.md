@@ -2272,6 +2272,12 @@ the one shown in NSH before approving. If your browser didn’t open, choose
 To use **Sign in with your phone**, scan the QR code in the signed-in KAX phone
 app or enter the sign-in code. Compare the six digits on both devices before
 approving. If the request expires or is denied, choose **Get a new code** to retry.
+You can also approve from another signed-in desktop. On that desktop, open
+**Settings → Account → Approve a sign-in** for the same server. Paste the
+verification link or type the sign-in code, then choose **Review request**.
+Check the device details and compare the verification digits if shown.
+Choose **Approve sign-in** or **Deny**. Sharing your account key is a separate
+step described below.
 If the server supports email sign-in, choose **Create account**, enter your email
 and display name, and confirm a password of at least eight characters. Wait for
 the verification check if shown. If asked, confirm your email using the link the
