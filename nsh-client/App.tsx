@@ -38,6 +38,7 @@ export function KaxApp() {
   effect(()=>{
     if (bootConnected || !store.settingsLoaded()) return;
     bootConnected=true;
+    store.considerQuickSetup();
     if (store.connectionState()==="disconnected") void store.connect();
   });
 

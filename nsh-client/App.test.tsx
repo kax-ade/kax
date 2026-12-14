@@ -189,6 +189,9 @@ test("Headless UI starts full-width, splits on Reference, collapses on close, an
     height: 900,
   });
 
+  await app.waitUntil(()=>!!app.layout("id:setup-later"));
+  await app.press("id:setup-later");
+
   // Clean 3-row Tauri WorkspaceNav + PROJECTS eyebrow (no legacy 4-tab bar or utility footer)
   expect(app.texts()).toContain("New chat");
   expect(app.texts()).toContain("Machine settings");
@@ -1443,6 +1446,48 @@ test("sandbox failed removal clears confirmation and preserves the failure when 
   expect(app.texts()).toContain("Could not remove");
   expect(app.texts()).toContain("Log unavailable");
   expect(app.layout("id:sandbox-confirm")).toBeNull();
+});
+
+test("first run quick setup distinguishes a missing settings file from an upgrade and never interrupts existing work",async()=>{
+  for (const scenario of ["fresh","upgrade","broken","empty","draft","chat","settings","deferred","shared","rejected","edited"]) {
+    const {store}=connectedStore();
+    store.selectedSessionId.set(scenario==="chat"?"chat":null);
+    store.draftMode.set(scenario==="draft");
+    store.settingsOpen.set(scenario==="settings");
+    if (scenario==="shared") store.shared.selected.set("team");
+    const raw=scenario==="upgrade"?"{}":scenario==="empty"?"":scenario==="broken"?"{":
+      scenario==="deferred"?JSON.stringify({quickSetup:{version:1,state:"deferred"}}):null;
+    await store.loadSettings(async()=>{
+      if (scenario==="rejected") throw new Error("Unavailable");
+      if (scenario==="edited") store.settings.set({...store.settings(),quickSetup:{version:1,state:"deferred"}});
+      return raw;
+    });
+    store.considerQuickSetup();
+    expect(store.setupOpen()).toBe(scenario==="fresh");
+    store.setupOpen.set(false);
+    store.draftMode.set(false);
+    store.settingsOpen.set(false);
+    store.shared.selected.set("");
+    store.selectedSessionId.set(null);
+    store.considerQuickSetup();
+    expect(store.setupOpen()).toBe(false);
+  }
+});
+
+test("first run quick setup opens appearance even before the local daemon connects",async()=>{
+  const app=await open("./QuickSetup.fixture.tsx",{platform:"windows",width:1100,height:920,clock:{}});
+  await app.press("id:first-launch");
+  await app.wait(100);
+  expect(app.layout("id:setup-later")).not.toBeNull();
+  expect(app.layout("id:setup-back")).toBeNull();
+  await app.press("id:setup-next");
+  await app.wait(400);
+  expect(app.layout("id:setup-back")).not.toBeNull();
+  await app.press("id:setup-back");
+  await app.wait(400);
+  expect(app.layout("id:setup-back")).toBeNull();
+  await app.press("id:setup-later");
+  expect(app.texts()).toContain("Resume setup");
 });
 
 test("sandbox in quick setup holds navigation and escape through the readiness check",async()=>{
@@ -3829,6 +3874,8 @@ test("compact settings switch sections without squeezing the project name or los
 
 test("app and machine settings use compact navigation in a 576px or narrower frame", async () => {
   const app = await open("./App.tsx",{platform:"windows",width:640,height:780});
+  await app.waitUntil(()=>!!app.layout("id:setup-later"));
+  await app.press("id:setup-later");
   await app.press("id:rail-settings-btn");
   expect(app.layout("id:settings-rail")).toBeNull();
   await app.press("id:settings-section-picker");
@@ -3845,6 +3892,8 @@ test("app and machine settings use compact navigation in a 576px or narrower fra
 test("desktop panels fit and center in the available window", async () => {
   for (const [width, height] of [[1440, 880], [800, 500]]) {
     const app = await open("./App.tsx", { platform: "windows", width, height });
+    await app.waitUntil(()=>!!app.layout("id:setup-later"));
+    await app.press("id:setup-later");
     for (const [trigger, dialog, close] of [
       ["rail-settings-btn", "settings-rail", "settings-close-btn"],
       ["nav-machine-settings-btn", "machine-settings-header", "machine-settings-close-btn"],
@@ -3869,6 +3918,8 @@ test("1:1 Visual Parity Headless UI: Sidebar collapse, Workspace Pages, DraftPan
   });
 
   // 1. Sidebar collapse & restore
+  await app.waitUntil(()=>!!app.layout("id:setup-later"));
+  await app.press("id:setup-later");
   expect(app.layout("id:workspace-session-column")?.x).toBe(386);
   await app.press("id:sidebar-collapse-btn");
   await app.press("id:header-restore-sidebar-btn");

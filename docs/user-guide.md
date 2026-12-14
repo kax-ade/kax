@@ -169,7 +169,9 @@ Providers, Prompt enhancement and Computer use; **System** contains Daemon, Node
 (the local process controls appear only for this machine). Permissions also appears in a local
 workspace, with your local user as the sole owner with full access.
 
-In NSH, choose **Set up this machine** on local Home or under **Machine settings → Daemon**.
+On a fresh NSH installation, Quick setup opens automatically on an idle local
+workspace. To start it manually, choose **Set up this machine** on local Home
+or under **Machine settings → Daemon**.
 The **Daemon URL** field is also available under **Connection settings** in Quick setup.
 Edits apply on the next connection. Use the local daemon's `ws://127.0.0.1:<port>`
 address or clear the field to discover its port automatically.

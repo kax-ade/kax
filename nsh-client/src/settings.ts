@@ -153,18 +153,21 @@ export function createSettingsStore(nameChanged?:(name:string)=>void) {
     }
   }
 
-  async function load(): Promise<AppSettings> {
+  async function load(read:()=>Promise<string|null|undefined>=()=>Storage.getItem(SETTINGS_STORAGE_KEY)): Promise<AppSettings> {
     const revision=nameRevision;
+    const previousSetup=settings().quickSetup;
     try {
-      const raw = await Storage.getItem(SETTINGS_STORAGE_KEY);
-      if (raw) {
+      const raw = await read();
+      if (raw!=null) {
         const parsed = JSON.parse(raw) as Partial<AppSettings>;
         const normalized = normalizeSettings(parsed);
+        if (previousSetup!==settings().quickSetup) normalized.quickSetup=settings().quickSetup;
         if (revision!==nameRevision) normalized.localDisplayName=settings().localDisplayName;
         apply(normalized);
         applyThemeSafe(normalized.theme);
         applyKaxTheme(normalized.themePreset);
       } else {
+        if (previousSetup===settings().quickSetup) apply({...settings(),quickSetup:parseQuickSetup(null,true)});
         applyKaxTheme(DEFAULT_SETTINGS.themePreset);
       }
     } catch {

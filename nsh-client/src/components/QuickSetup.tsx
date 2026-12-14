@@ -91,7 +91,10 @@ export function QuickSetup(props:{store:KaxStore}) {
     cancel();
     error.set("");
     const id=machineId();
-    if (!id) {navigate("engine");return;}
+    if (!id) {
+      if (page()!=="appearance" || (!initialized && saved.lastPage && saved.lastPage!=="appearance")) navigate("engine");
+      return;
+    }
     try {
       const runtime=store.machineNode("local",id,"read",null,null);
       const profiles=store.readSetupProviders(id);
@@ -125,7 +128,7 @@ export function QuickSetup(props:{store:KaxStore}) {
     if (!initialized) {
       initialized=true;
       if (!saved.vendor) vendor.set(vendors.find(configured)??machine().capabilities?.[0]??"claude");
-      navigate(initialQuickSetupPage("full",done(),saved.lastPage));
+      if (page()==="appearance" || saved.lastPage) navigate(initialQuickSetupPage("full",done(),saved.lastPage));
     }
     if (current.finish) {
       if (firstMissing() || (current.chat && !canChat())) {
@@ -142,8 +145,10 @@ export function QuickSetup(props:{store:KaxStore}) {
     nodeBusy.set(false);
     node.set(undefined);
     providers.set(undefined);
-    if (initialized) navigate("engine");
-    untracked(()=>check());
+    untracked(()=>{
+      if (initialized && page()!=="appearance") navigate("engine");
+      check();
+    });
   });
   effect(()=>{if (store.shared.selected()) store.setupOpen.set(false);});
 

@@ -158,6 +158,16 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const nameListeners=new Set<MachineListener>();
   const setupListeners=new Set<MachineListener>();
   const setupOpen=signal(false);
+  let setupDecided=false;
+  function considerQuickSetup() {
+    if (setupDecided || !settingsStore.loaded()) return;
+    setupDecided=true;
+    const page=activeWorkspacePage();
+    if (settingsStore.settings().quickSetup.state!=="pending" || shared.selected() ||
+        selectedSessionId() || draftMode() || (page && page!=="home") || settingsOpen() ||
+        commandPaletteOpen() || machineSettingsTarget() || projectDialog() || workspaceDialog() || pluginsOpen()) return;
+    setupOpen.set(true);
+  }
   const nodeListeners=new Set<MachineListener>();
   const pluginListeners=new Set<MachineListener>();
   const providerControlListeners=new Set<MachineListener>();
@@ -3655,6 +3665,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     },
     machineSettingsTarget,
     setupOpen,
+    considerQuickSetup,
     sandbox:(action:"status"|"logs"|"setup"|"uninstall")=>LocalDaemon.sandbox(action),
     readSetupProviders:(machine:string)=>localClient.readProviders(machine),
     watchSetup:(listener:MachineListener)=>{
@@ -3709,8 +3720,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     settings: settingsStore.settings,
     settingsLoaded: settingsStore.loaded,
     notificationPermission: settingsStore.notificationPermission,
-    loadSettings: async () => {
-      const loaded = await settingsStore.load();
+    loadSettings: async (read?:Parameters<typeof settingsStore.load>[0]) => {
+      const loaded = await settingsStore.load(read);
       if (!summaryToggled) summaryOpen.set(loaded.summaryCardDefaultOpen);
       return loaded;
     },

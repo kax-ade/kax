@@ -58,6 +58,13 @@ mount(()=>{
   store.importableFolders.set([{path:"/repo",name:"Repo",sessionCount:3,lastActiveAt:""},
     {path:"/tmp",name:"Temp",sessionCount:1,lastActiveAt:"",caution:"temp"}]);
   return <View class="flex-1">
+    <Button testID="first-launch" onPress={async()=>{
+      store.connectionState.set("disconnected");
+      await store.loadSettings(async()=>null);
+      store.considerQuickSetup();
+      setTimeout(()=>store.connectionState.set("connected"),350);
+      setTimeout(()=>store.connectionState.set("disconnected"),750);
+    }}><Text>First launch</Text></Button>
     <Button testID="fail-removal" onPress={()=>{failRemoval=true;}}><Text>Refuse removal</Text></Button>
     <Button testID="daemon" onPress={()=>store.openMachineSettings("local","daemon","local")}><Text>Daemon</Text></Button>
     <Button testID="broken" onPress={()=>{good=false;}}><Text>Break node</Text></Button>
