@@ -1,7 +1,8 @@
-import { computed, effect, keymap, signal, Text, View, type InputRef, type ViewRef } from "nsh";
+import { computed, effect, keymap, signal, Text, View, windowSize, type InputRef, type ViewRef } from "nsh";
 import { Button, Input, Menu, MenuItem, MenuSeparator, Tooltip } from "nsh/base";
 import type { KaxStore } from "../store";
-import { activityTime, chatTitle, pinKey, sessionList, type ProjectGroup } from "../sessionView";
+import { activityTime, chatTitle, chatView, pinKey, sessionList, type ProjectGroup } from "../sessionView";
+import { redactEndpoint } from "../../../packages/protocol/src/redactEndpoint";
 import { formatInstant, spawnSourceLine } from "../../../packages/client/src/components/sessionProvenanceText";
 import { session as catalog } from "../../../packages/client/src/i18n/catalogs/en/session";
 import { project } from "../../../packages/client/src/i18n/catalogs/en/project";
@@ -81,8 +82,10 @@ export function SessionRow(props: {
   session: SessionSummary;
   archived?: boolean;
   showFolder?: boolean;
+  onReady?: (node:ViewRef)=>void;
 }) {
   const { store, session, archived = false, showFolder = false } = props;
+  const endpoint=session.endpoint && redactEndpoint(session.endpoint);
   const selected = () =>
     !store.draftMode() &&
     store.activeWorkspacePage() === null &&
@@ -137,11 +140,12 @@ export function SessionRow(props: {
         value={draft() ?? ""} accessibilityLabel={catalog.chatList.renameSessionAria.replace("{{title}}",sessionDisplayTitle(session))}
         onChange={e=>draft.set(e.value)} onSubmit={()=>finish(true,true)} onBlur={()=>finish(true,false)}/>
         : <>
-      <View role="button" focusable ref={node=>{opener=node;}}
+      <View role="button" focusable ref={node=>{opener=node; if(node) props.onReady?.(node);}}
         testID={`session-row-${session.sessionId}`}
         class="flex-1 flex-row items-center gap-2 py-1.5 pl-2 pr-1"
         tooltip={
-          <Tooltip delay={0} placement="right" align="start" offset={8} disabled={menuOpen()}
+          <Tooltip delay={0} placement={windowSize().width<store.settings().sidebarWidth+332?"bottom":"right"}
+            align="start" offset={8} disabled={menuOpen()}
             onOpenChange={event=>cardOpen.set(event.open)} class="w-64 rounded-md border border-border bg-popover shadow-md p-3 gap-1.5">
             <View selectable class="gap-1.5">
               <View class="flex-row items-start gap-2">
@@ -152,6 +156,10 @@ export function SessionRow(props: {
                 <ProviderIcon vendor={session.vendor} />
                 <Text class="text-xs text-muted-foreground shrink truncate">{[providerLabel(session.vendor), session.model].filter(Boolean).join(" · ")}</Text>
               </View>
+              {endpoint?<View class="flex-row items-start gap-2">
+                <Icon name="globe" size={14}/>
+                <Text class="text-xs text-muted-foreground font-mono flex-1">{endpoint}</Text>
+              </View>:null}
               <View class="flex-row items-center gap-2">
                 <Icon name="monitor" size={14} />
                 <Text class="text-xs text-muted-foreground shrink truncate">{machine()}</Text>
@@ -267,9 +275,15 @@ export function ChatList(props: { store: KaxStore }) {
   const collapsed = signal<Record<string, boolean>>({});
 
   const batches = signal<Record<string, number>>({});
+  let reveal:{key:string;chat:string}|undefined;
   const list = computed(() => sessionList(store, batches()));
   const pinned = () => list().pinned;
   const groups = () => list().groups;
+  function showAll() {
+    const views={...store.settings().machineSessionViews};
+    for (const id of list().hiddenByWindow) views[id]={...chatView(store,id),window:"all"};
+    store.updateSettings({machineSessionViews:views});
+  }
   const projectPinned = (group: ProjectGroup) => store.settings().pinnedProjects.includes(group.entry.key);
   function togglePin(group: ProjectGroup) {
     const ids = store.settings().pinnedProjects;
@@ -410,14 +424,25 @@ export function ChatList(props: { store: KaxStore }) {
               </View>
 
               {!isCollapsed()
-                ? group.sessions.map((session) => (
-                    <SessionRow store={store} session={session} />
+                ? group.sessions.map(session => (
+                    <SessionRow store={store} session={session} onReady={node=>{
+                      if (reveal?.key!==group.key || reveal.chat!==pinKey(session)) return;
+                      reveal=undefined;
+                      node.focus();
+                      node.reveal({vertical:"nearest",animated:false});
+                    }}/>
                   ))
                 : null}
               {!isCollapsed() && remaining() > 0 ? (
                 <Button testID={`more-chats-${group.id}`} accessibilityLabel={`Show ${more()} in ${group.label}`}
                   class="group h-7 flex-row items-center pl-[30px] pr-2 rounded-md hover:bg-accent"
-                  onPress={() => batches.update(prev => ({ ...prev, [group.key]: group.pages + 1 }))}>
+                  onPress={() => {
+                    if (!group.nextChat) return;
+                    const request={key:group.key,chat:group.nextChat};
+                    reveal=request;
+                    batches.update(prev => ({ ...prev, [group.key]: group.pages + 1 }));
+                    setTimeout(()=>{if (reveal===request) reveal=undefined;},0);
+                  }}>
                   <View class="relative flex-1 justify-center">
                     <View class="absolute opacity-60 group-hover:opacity-0 group-focus-visible:opacity-0">
                       <Icon name="moreHorizontal" size={18} tone="muted" />
@@ -430,6 +455,18 @@ export function ChatList(props: { store: KaxStore }) {
           );
         })
       )}
+      {list().naming?<View class="flex-row gap-1 px-2 py-1">
+        <Text class="text-xs text-muted-foreground">✻</Text>
+        <Text class="text-xs text-muted-foreground">{catalog.chatList.naming}</Text>
+      </View>:
+        list().hiddenByWindow.length?<View class="px-2 py-1 gap-1 items-start">
+          {list().hiddenByWindow.map(id=>
+            <Text class="text-xs text-muted-foreground">{(list().hiddenByWindow.length>1?store.machineDisplayName(id)+" · ":"")+
+              (chatView(store,id).window==="7d"?catalog.chatList.windowEmpty7d:catalog.chatList.windowEmpty1m)}</Text>)}
+          <Button testID="show-all-chats" class="px-1 rounded hover:bg-accent" onPress={showAll}>
+            <Text class="text-xs text-foreground underline">{catalog.chatList.windowShowAll}</Text>
+          </Button>
+        </View>:null}
     </View>
   );
 }

@@ -1184,6 +1184,31 @@ test("remote Browse stages the selected folder on its machine without registerin
   expect(app.texts()).toContain("create:Example,b:/b/code");
 });
 
+test("sidebar date filters explain hidden registered chats and Show all restores them",async()=>{
+  const app=await open("./View.fixture.tsx",{platform:"windows",width:1100,height:920});
+  await app.press("id:view-window-7d");
+  await app.press("id:pending");
+  expect(app.texts()).toContain("Reading conversations...");
+  expect(app.layout("id:show-all-chats")).toBeNull();
+  await app.press("id:older");
+  expect(app.texts()).toContain("No sessions in the last 7 days");
+  await app.press("id:show-all-chats");
+  expect(app.texts()).toContain("Session 12");
+  expect(app.layout("id:show-all-chats")).toBeNull();
+  await app.press("id:mixed");
+  expect(app.texts().some(s=>s.endsWith(" · No sessions in the last month"))).toBe(true);
+  await app.press("id:show-all-chats");
+  expect(app.texts()).toContain("all/all/7d");
+  expect(app.texts()).toContain("Old remote");
+});
+
+test("sidebar hover strips provider credentials, query and fragment",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:1100,height:900});
+  await app.hover("id:session-row-fixture");
+  expect(app.texts()).toContain("https://proxy.test/v1");
+  expect(app.texts().some(text=>text.includes("secret") || text.includes("user:p") || text.includes("#part"))).toBe(false);
+});
+
 test("workspace chat list options split checkouts, adjust batch size and preserve settings when switching sections", async () => {
   const app = await open("./View.fixture.tsx",{platform:"windows",width:1100,height:920});
   expect(app.texts().includes("Session 12")).toBe(false);
@@ -1688,9 +1713,13 @@ test("project registration gates the sidebar and more chats reveals a batch at a
   await app.press("id:more-chats-p");
   expect(app.texts()).toContain("Chat 20");
   expect(app.texts().includes("Chat 21")).toBe(false);
+  await app.keyboard.press("enter");
+  expect(app.texts()).toContain("opened:10");
   await app.press("id:more-chats-p");
   expect(app.texts()).toContain("Chat 21");
   expect(app.layout("id:more-chats-p")).toBeNull();
+  await app.keyboard.press("enter");
+  expect(app.texts()).toContain("opened:10,opened:20");
 });
 
 test("sidebar hover swaps status for provider and time for actions", async () => {

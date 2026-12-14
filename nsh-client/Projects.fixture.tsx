@@ -163,6 +163,7 @@ mount(() => {
     <ChatList store={{ ...store,
       projects: () => registered() ? [{ machineId: "m", projectId: "p", name: "MyProject", path: "C:/work/Sample" }] : [],
       filteredSessions: () => rows,
+      selectSession:id=>actions.update(prev=>[...prev,"opened:"+id]),
     }} />
     </View>}
     {store.projectDialog() ? <ProjectSettings store={managed} /> : null}

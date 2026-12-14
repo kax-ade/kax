@@ -196,6 +196,7 @@ export interface SessionSummary {
   name?: string;
   title?: string;
   model?: string;
+  endpoint?: string;
   pendingModel?: string;
   modelSwitchDefers?: boolean;
   permissionMode?: PermissionModeName | string;

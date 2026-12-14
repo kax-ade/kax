@@ -56,6 +56,7 @@ export interface ProjectGroup {
   sessions: SessionSummary[];
   sessionCount: number;
   remaining: number;
+  nextChat?:string;
   pages: number;
 }
 
@@ -98,6 +99,8 @@ export function sessionList(store: KaxStore, batches: Record<string, number>) {
     }
   }
   const times = new Map<SessionSummary, number>();
+  const hiddenByWindow=new Set<string>();
+  let naming=false;
   for (const s of store.filteredSessions()) {
     const folder = registeredFolder(s, projects);
     if (!folder) continue;
@@ -110,7 +113,10 @@ export function sessionList(store: KaxStore, batches: Record<string, number>) {
     const created = Date.parse(s.startedAt ?? "") || 0;
     const activity = activityTime(store,s);
     const pin = pins.has(pinKey(s));
-    if (!pin && s.sessionId !== selected && (s.titlePending || (span !== undefined && activity < now - span))) continue;
+    if (!pin && s.sessionId !== selected) {
+      if (s.titlePending) { naming=true; continue; }
+      if (span!==undefined && activity<now-span) { hiddenByWindow.add(s.machineId); continue; }
+    }
     times.set(s, view.sort === "created" ? created : activity);
     if (pin) {
       pinned.push(s);
@@ -137,8 +143,10 @@ export function sessionList(store: KaxStore, batches: Record<string, number>) {
     });
     const visible = group.sessions.filter((_, i) => pages[i] <= group.pages);
     group.remaining = group.sessions.length - visible.length;
+    if (group.remaining) group.nextChat=pinKey(group.sessions[visible.length]);
     group.sessions = visible;
   }
   const rank = (g: ProjectGroup) => Number(store.settings().pinnedProjects.includes(g.entry.key));
-  return {pinned: pinned.sort(compare), groups: [...map.values()].sort((a,b) => rank(b) - rank(a))};
+  return {pinned: pinned.sort(compare), groups: [...map.values()].sort((a,b) => rank(b) - rank(a)),
+    naming:!times.size && naming, hiddenByWindow:times.size || naming?[]:[...hiddenByWindow]};
 }

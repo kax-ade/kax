@@ -10,6 +10,7 @@ mount(()=>{
   const settings = signal(DEFAULT_SETTINGS);
   const wide = signal(true);
   const log = signal("");
+  const history = signal("all");
   const view = {...store,settings,
     disconnect:async()=>log.set("local disconnect"),
     connect:async()=>log.set("local connect"),
@@ -53,8 +54,19 @@ mount(()=>{
         view.updateSettings({pinnedSessions:[JSON.stringify(["m","id7"])]});
         store.selectedSessionId.set("id11");
       }}><Text>Keep</Text></Button>
+      <Button testID="older" onPress={()=>history.set("older")}><Text>Older</Text></Button>
+      <Button testID="pending" onPress={()=>history.set("pending")}><Text>Pending</Text></Button>
+      <Button testID="mixed" onPress={()=>{
+        const base={sort:"created",groupBy:"project",pageSize:25} as const;
+        view.updateSettings({machineSessionViews:{m:{...base,window:"7d"},b:{...base,window:"1m"},c:{...base,window:"7d"}}});
+        history.set("mixed");
+      }}><Text>Mixed</Text></Button>
+      {history()==="mixed"?<Text>{["m","b","c"].map(id=>settings().machineSessionViews[id]?.window).join("/")}</Text>:null}
       <Text>{log()}</Text>
-      <ChatList store={{...view,projects:()=>folders,filteredSessions:()=>[...rows,
+      <ChatList store={{...view,projects:()=>folders,filteredSessions:()=>history()==="mixed"?[rows[11],
+        {...rows[11],machineId:"b",cwd:"/Remote",sessionId:"r",startedAt:"2020-01-01T00:00:00Z",title:"Old remote"}]:
+        history()==="older"?[rows[11]]:
+        history()==="pending"?[rows[11],rows[7]]:[...rows,
         {...rows[11],machineId:"b",cwd:"/Remote",sessionId:"r",title:"Older remote chat"}]}}/>
     </View> : null}
     <WorkspacePageHost store={view}/>

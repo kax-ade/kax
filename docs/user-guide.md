@@ -1222,6 +1222,9 @@ The chat list shows **All time** by default, ordered by recent activity. In the 
 switcher menu, choose **Last 7 days** or **Last month** to narrow the list; each machine remembers
 your choice. Projects initially show ten chats (adjustable in that menu). Press the three-dot icon
 below a project to reveal the next batch; hover over it to see how many more chats remain.
+In NSH, focus moves to the first newly revealed chat. If date filters hide every
+chat, **Show all** clears the date filters for the affected machines. Hover over
+a chat to see its folder, machine, and provider endpoint when available.
 
 ### Starting one
 
