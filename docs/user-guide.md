@@ -2433,6 +2433,15 @@ filters apply to that provider across machines on this device. Use **Hide** on
 an upstream-only model to hide it for just this machine, or **Restore** under
 **Hidden** to bring it back. Your current selection stays available in the menu.
 
+Under **Authentication**, choose the command-line login, credentials from
+the provider’s settings file, or **Base URL + API key**. **Add a profile**
+saves a connection on the selected machine. Select it and choose the profile
+mode to use it. **Ask the endpoint** sends a request from that machine using
+the stored key and replaces only that profile’s list of model IDs. **Test**
+sends a real message to the selected provider and may cost money. Claude’s
+optional **Subagent progress summaries** also use extra calls and apply to
+new sessions.
+
 In NSH the new chat header names the machine. Its close button discards that
 draft and its attachments. If the machine refuses to start a chat, the sidebar
 keeps the reason visible until you dismiss it or try starting another chat.

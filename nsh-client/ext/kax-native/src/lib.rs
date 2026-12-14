@@ -1317,6 +1317,13 @@ impl KaxClient {
         Ok(id)
     }
 
+    /// Run a single provider configuration request on the selected machine.
+    pub fn provider_auth(&self, machine_id: String, vendor: String, action: String) -> Result<String, String> {
+        let (id, cmd) = provider_control::auth(machine_id, &vendor, action)?;
+        self.active_transport()?.send(&cmd);
+        Ok(id)
+    }
+
     /// Refresh a vendor's models or replace its versioned list of custom models.
     pub fn provider_models(&self, machine_id: String, vendor: String, edit: Option<String>) -> Result<String, String> {
         let (id, cmd) = provider_control::models(machine_id, &vendor, edit)?;

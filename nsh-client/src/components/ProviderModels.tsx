@@ -12,6 +12,7 @@ import type { VendorName } from "../types";
 import { ProviderIcon, providerLabel } from "../ui/ProviderIcon";
 import { TOOLTIP_CLASS } from "../ui/tokens";
 import { ProviderAccounts } from "./ProviderAccounts";
+import { ProviderAuth } from "./ProviderAuth";
 
 const t=machine.providers.models;
 const labels={cli:t.tagCli,upstream:t.tagUpstream,custom:t.tagCustom};
@@ -67,6 +68,7 @@ export function ProviderModels(props:{store:KaxStore}) {
     {!target()?<Text class="text-xs text-muted-foreground">Waiting for this machine to connect.</Text>:
     programs.blocked()?<Text class="text-xs text-muted-foreground">{name(machine.providers.executable.configureFirst)}</Text>:
     <View class="bg-card rounded-md border border-border p-3 gap-2">
+      {programs.loaded()?<ProviderAuth state={programs}/>:null}
       <ModelHeading editor={editor}/>
       {entries().length?<View class="flex-row flex-wrap gap-1.5 items-center">
         <Text class="text-xs text-muted-foreground">{t.sourceFilterLabel}</Text>

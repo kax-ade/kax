@@ -148,6 +148,116 @@ fn update_plan_is_scoped_to_its_provider_and_machine() {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(
+    tag = "action",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum AuthAction {
+    Probe,
+    Discover {
+        profile_id: String,
+    },
+    Summaries {
+        enabled: bool,
+    },
+    Write {
+        mode: kax_protocol::generated::ProviderAuthMode,
+        active_profile_id: Option<String>,
+        profiles: Vec<kax_protocol::generated::ProviderProfileInput>,
+        expected_version: Option<String>,
+    },
+}
+
+pub fn auth(
+    machine_id: String,
+    vendor: &str,
+    raw: String,
+) -> Result<(String, ClientCommand), String> {
+    use kax_protocol::generated::{
+        MachineProviderModelsDiscoverCmd, MachineProviderProgressSummariesWriteCmd,
+        MachineProvidersProbeCmd, MachineProvidersWriteCmd,
+    };
+    if machine_id.trim().is_empty() {
+        return Err("Missing provider machine.".into());
+    }
+    let vendor = match vendor {
+        "claude" => Vendor::Claude,
+        "codex" => Vendor::Codex,
+        "gemini" => Vendor::Gemini,
+        _ => return Err("Unknown provider.".into()),
+    };
+    let id = uuid::Uuid::new_v4().to_string();
+    let request_id = Some(id.clone());
+    // Deserialization errors may contain the submitted credential.
+    let action: AuthAction =
+        serde_json::from_str(&raw).map_err(|_| "Invalid authentication request.")?;
+    let cmd = match action {
+        AuthAction::Probe => ClientCommand::MachineProvidersProbeCmd(MachineProvidersProbeCmd {
+            r#type: MachineProvidersProbeCmd::TYPE.into(),
+            machine_id,
+            request_id,
+            vendors: Some(vec![vendor]),
+            force: Some(true),
+        }),
+        AuthAction::Discover { profile_id } if !profile_id.trim().is_empty() => {
+            ClientCommand::MachineProviderModelsDiscoverCmd(MachineProviderModelsDiscoverCmd {
+                r#type: MachineProviderModelsDiscoverCmd::TYPE.into(),
+                machine_id,
+                request_id,
+                vendor,
+                profile_id,
+            })
+        }
+        AuthAction::Summaries { enabled } if vendor == Vendor::Claude => {
+            ClientCommand::MachineProviderProgressSummariesWriteCmd(
+                MachineProviderProgressSummariesWriteCmd {
+                    r#type: MachineProviderProgressSummariesWriteCmd::TYPE.into(),
+                    machine_id,
+                    request_id,
+                    vendor,
+                    enabled,
+                },
+            )
+        }
+        AuthAction::Write {
+            mode,
+            active_profile_id,
+            profiles,
+            expected_version,
+        } => ClientCommand::MachineProvidersWriteCmd(MachineProvidersWriteCmd {
+            r#type: MachineProvidersWriteCmd::TYPE.into(),
+            machine_id,
+            request_id,
+            vendor,
+            mode,
+            profiles,
+            active_profile_id,
+            expected_version,
+        }),
+        _ => return Err("Unsupported provider action.".into()),
+    };
+    Ok((id, cmd))
+}
+
+#[test]
+fn auth_probe_is_forced_and_scoped_and_profile_edits_do_not_clear_secrets() {
+    let (_, cmd) = auth("desk".into(), "codex", r#"{"action":"probe"}"#.into()).unwrap();
+    let frame = serde_json::to_value(cmd).unwrap();
+    assert_eq!(frame["vendors"], serde_json::json!(["codex"]));
+    assert_eq!(frame["force"], true);
+    let input = serde_json::json!({"action":"write","mode":"profile","activeProfileId":"work","expectedVersion":"v1",
+        "profiles":[{"id":"work","name":"Work"},{"id":"new","name":"New","token":"dummy"}]});
+    let (_, cmd) = auth("desk".into(), "claude", input.to_string()).unwrap();
+    let frame = serde_json::to_value(cmd).unwrap();
+    assert!(frame["profiles"][0].get("token").is_none());
+    assert_eq!(frame["profiles"][1]["token"], "dummy");
+    assert_eq!(frame["expectedVersion"], "v1");
+    assert_eq!(frame["activeProfileId"], "work");
+}
+
+#[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ModelEdit {
     models: Vec<kax_protocol::generated::CustomModelInput>,

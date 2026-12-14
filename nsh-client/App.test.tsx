@@ -2270,8 +2270,82 @@ test("account picture handles a failed upload and uses the server preview after 
   expect(app.layout("id:remove-picture-one")).toBeNull();
 });
 
+const authPage=()=>open("./ProviderAuth.fixture.tsx",{platform:"windows",width:1050,height:1700,clock:{}});
+
+test("provider authentication retries a refused profile without silently dropping its key",async()=>{
+  const app=await authPage();
+  await app.wait(80);
+  await app.press("id:auth-open");
+  await app.type("id:auth-name","Proxy");
+  await app.type("id:auth-token","dummy");
+  await app.press("id:conflict");
+  await app.press("id:auth-add");
+  await app.wait(100);
+  expect(app.texts().join(" ")).toContain("Settings changed elsewhere");
+  await app.press("id:auth-add");
+  await app.wait(80);
+  expect(app.texts()).toContain("local|desk|claude|write|peer|cli|-|Empty:/Work:old-id/Proxy:|1|false");
+});
+
+test("provider authentication sends the secret only with the new profile and selects the first usable connection",async()=>{
+  const app=await authPage();
+  await app.wait(80);
+  await app.press("id:auth-open");
+  await app.type("id:auth-name","Proxy");
+  await app.type("id:auth-token","dummy");
+  await app.type("id:auth-models","one, two, ");
+  await app.press("id:auth-add");
+  await app.wait(80);
+  expect(app.texts()).toContain("local|desk|claude|write|v1|cli|-|Empty:/Work:old-id/Proxy:one,two|1|false");
+  expect(app.value("id:auth-token")).toBe("");
+  await app.press("id:auth-profile");
+  await app.wait(80);
+  expect(app.texts()).toContain("local|desk|claude|write|next|profile|work|Empty:/Work:old-id/Proxy:one,two|0|false");
+  await app.press("id:auth-remove-work");
+  await app.wait(80);
+  expect(app.texts().join(" ")).toContain("|profile|p-");
+});
+
+test("provider authentication discovers only on the selected machine and retries with peer changes intact",async()=>{
+  const app=await authPage();
+  await app.press("id:worker");
+  await app.wait(80);
+  await app.press("id:conflict");
+  await app.press("id:auth-ask-work");
+  await app.wait(120);
+  expect(app.texts().join(" ")).toContain("Settings changed elsewhere");
+  expect(app.texts().join(" ")).toContain("Changed by peer");
+  await app.press("id:auth-ask-work");
+  await app.wait(120);
+  expect(app.texts()).toContain("relay|worker|claude|write|peer|cli|-|Changed by peer:/Work:latest|0|false");
+  expect(app.texts().join(" ")).toContain("the first 1 fit on a profile");
+});
+
+test("provider authentication shows the CLI fallback, live test and summaries only when supported",async()=>{
+  const app=await authPage();
+  await app.wait(80);
+  await app.press("id:auth-settings-file");
+  await app.wait(60);
+  expect(app.texts().join(" ")).toContain("fall back to the login");
+  expect(app.texts().join(" ")).toContain("user@example.invalid");
+  await app.press("id:auth-test");
+  await app.wait(80);
+  expect(app.texts()).toContain("A test message worked via settings-file · today");
+  await app.press("id:auth-summaries");
+  await app.wait(80);
+  expect(app.texts()).toContain("local|desk|claude|summaries");
+  await app.press("id:auth-open");
+  await app.type("id:auth-token","dummy");
+  await app.press("id:worker");
+  await app.wait(80);
+  await app.press("id:auth-open");
+  expect(app.value("id:auth-token")).toBe("");
+  await app.press("id:viewer");
+  expect(app.texts()).not.toContain("Test");
+});
+
 test("machine model settings preserve a refused addition until a fresh version arrives",async()=>{
-  const app=await open("./ModelSettings.fixture.tsx",{platform:"windows",width:1120,height:1170,clock:{}});
+  const app=await open("./ModelSettings.fixture.tsx",{platform:"windows",width:1120,height:1500,clock:{}});
   await app.wait(100);
   await app.type("id:custom-id","new-id");
   await app.press("id:conflict");
