@@ -20,6 +20,7 @@ mount(()=>{
       log.set("relay disconnect");
     },
     connectRelay:async(id?:string)=>log.set("dial "+id),
+    relayReconnecting:()=>store.relayState()==="connecting",
     updateSettings: (patch:Partial<typeof DEFAULT_SETTINGS>)=>{
     const next = normalizeSettings({...settings(),...patch});
     settings.set(next);
@@ -54,6 +55,7 @@ mount(()=>{
         view.updateSettings({pinnedSessions:[JSON.stringify(["m","id7"])]});
         store.selectedSessionId.set("id11");
       }}><Text>Keep</Text></Button>
+      <Button testID="retrying" onPress={()=>store.relayState.set("connecting")}><Text>Retrying</Text></Button>
       <Button testID="older" onPress={()=>history.set("older")}><Text>Older</Text></Button>
       <Button testID="pending" onPress={()=>history.set("pending")}><Text>Pending</Text></Button>
       <Button testID="mixed" onPress={()=>{

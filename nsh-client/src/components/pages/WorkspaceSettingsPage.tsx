@@ -83,6 +83,8 @@ function Connection(props:{store:KaxStore}) {
   const matches = () => !target().remote || (!!target().accountId &&
     store.relayAccountId() === target().accountId && store.relayUrl() === target().url);
   const state = () => !target().remote ? store.connectionState() : matches() ? store.relayState() : "disconnected";
+  const status = () => target().remote && matches() && store.relayReconnecting() ? "Reconnecting" :
+    {connected:"Connected",connecting:"Connecting",disconnected:"Disconnected",error:"Connection failed"}[state()];
   const account = () => store.relayAccounts().find(a =>
     a.accountId === target().accountId && a.relayUrl === target().url && !a.signedOut);
   const choose = () => target().remote && store.relayState() !== "connecting" &&
@@ -112,9 +114,15 @@ function Connection(props:{store:KaxStore}) {
     }
   }
   return <View class="gap-3">
-    <View class="flex-row items-center gap-2">
+    <View class="flex-row flex-wrap items-center gap-2">
       <View class={"w-2.5 h-2.5 rounded-full "+color()}/>
-      <Text class="text-sm text-foreground font-medium">{{connected:"Connected",connecting:"Connecting",disconnected:"Disconnected",error:"Connection failed"}[state()]}</Text>
+      <Text class="text-sm text-foreground font-medium" accessibilityLiveRegion="polite">{status()}</Text>
+      {/* Local loopback and the native RelayTransportClient socket are the
+          only current paths. No per-peer WebRTC negotiation in NSH yet. */}
+      {state()==="connected"?<View testID="workspace-transport" accessible
+        accessibilityLabel={target().remote?"Transport: Relay":"Transport: Direct"} class="bg-accent rounded px-1.5 py-0.5">
+        <Text class="text-xs text-muted-foreground">{target().remote?"Relay":"Direct"}</Text>
+      </View>:null}
     </View>
     <Text class="font-mono text-xs text-muted-foreground">{endpoint()}</Text>
     {choose() ? <Text class="text-xs text-warn">{account() ? "Another account is active." : "not joined"}</Text> : null}
@@ -122,7 +130,7 @@ function Connection(props:{store:KaxStore}) {
       disabled={blocked()} onPress={()=>void toggle()}>
       <Text class="text-xs text-foreground">{choose()?"Choose account":state()==="connected"?"Disconnect":"Connect"}</Text>
     </Button>
-    {error() ? <Text class="text-xs text-destructive">{error()}</Text> : null}
+    {error() ? <Text role="alert" class="text-xs text-destructive">{error()}</Text> : null}
   </View>;
 }
 

@@ -3123,6 +3123,11 @@ relay); the rules for using it are the [beta terms](./legal/beta-terms.md) (`/te
 
 ### Relay-only mode
 
+The NSH client currently uses the encrypted relay socket for all remote
+connections. **Workspace settings → Connection** shows **Relay** for a remote
+workspace and **Direct** for the local daemon while connected. NSH does not
+negotiate direct WebRTC connections or offer the TURN switch described below.
+
 A direct peer-to-peer connection is faster, but it reveals your IP address to the other peer.
 That matters when the people watching a session are not all trusted with each other's network
 details.

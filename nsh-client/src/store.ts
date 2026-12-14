@@ -3187,6 +3187,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     relayAccounts,
     outage,
     relayState,
+    relayReconnecting:()=>relayState()==="connecting" && relayLost(),
     relayError,
     relayUrl,
     relayAccountLabel,

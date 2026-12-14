@@ -1244,11 +1244,21 @@ test("workspace chat list options keep pinned and selected chats and scope the h
 
 test("workspace chat list options keep connection bound to the relay account when disconnect clears the filter", async () => {
   const app = await open("./View.fixture.tsx",{platform:"windows",width:1100,height:920});
+  await app.press("id:workspace-nav-connection");
+  expect(app.layout("label:Transport: Direct")).not.toBeNull();
   await app.press("id:remote");
   await app.press("id:workspace-nav-connection");
   expect(app.texts()).toContain("wss://server.test");
+  expect(app.layout("label:Transport: Relay")).not.toBeNull();
+  expect(app.texts().includes("Direct")).toBe(false);
+  await app.press("id:retrying");
+  expect(app.texts()).toContain("Reconnecting");
+  expect(app.layout("id:workspace-transport")).toBeNull();
+  await app.press("id:remote");
+  await app.press("id:workspace-nav-connection");
   await app.press("id:workspace-toggle-connection");
   expect(app.texts()).toContain("relay disconnect");
+  expect(app.layout("id:workspace-transport")).toBeNull();
   await app.press("id:workspace-nav-view");
   await app.press("id:workspace-nav-connection");
   expect(app.texts()).toContain("wss://server.test");
@@ -2072,7 +2082,10 @@ test("relay outage keeps the selected workspace read-only, local mode hides it, 
   store.switchWorkspace("local");
   expect(store.outage.visible()).toBe(false);
   store.switchWorkspace("all","studio");
-  await store.outage.retry();
+  const retry=store.outage.retry();
+  expect(store.relayReconnecting()).toBe(true);
+  await retry;
+  expect(store.relayReconnecting()).toBe(false);
   expect(store.shared.selected()).toBe("studio");
   expect(store.outage.visible()).toBe(true);
   await store.outage.retry();
