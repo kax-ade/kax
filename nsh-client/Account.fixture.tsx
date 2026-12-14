@@ -5,8 +5,14 @@ import { SettingsModal } from "./src/components/SettingsModal";
 
 mount(()=>{
   let attempts=0, reads=0;
+  let keys=0, downloads=0;
   const store=createKaxStore({onEvent:()=>{}} as unknown as KaxClient,{
     onEvent:()=>{},
+    exportAccount:async(id:string,url:string,user:string,key:string|null)=>{
+      if (url!=="https://example.invalid" || user!=="me" || id!=="one" || (key!==null && key!=="reviewed-root"))
+        throw Error("Wrong account");
+      return (key?keys++:downloads++) ? "saved":"cancelled";
+    },
     signInRequest:async(id:string,url:string,user:string,raw:string)=>{
       const {code,decision,review}=JSON.parse(raw);
       if (url!=="https://example.invalid" || user!=="me" || id!=="one" || code!=="ABCD1234")
@@ -24,7 +30,7 @@ mount(()=>{
         return "";
       }
       if (!reads++) throw Error("offline");
-      return JSON.stringify({state:"configured",secure:true,
+      return JSON.stringify({state:"configured",secure:true,publicKey:"reviewed-root",
         devices:[{id:"new",name:"Laptop",digits:"123-456",review:"bound"}]});
     },
   } as unknown as RelayFleetClient);

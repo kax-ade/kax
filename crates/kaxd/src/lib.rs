@@ -237,6 +237,7 @@ pub mod provider_gate;
 pub mod provider_probe;
 pub mod provider_settings;
 pub mod providers;
+pub mod recovery_export;
 #[cfg(test)]
 mod relay_forwarding;
 pub mod rewind_files;

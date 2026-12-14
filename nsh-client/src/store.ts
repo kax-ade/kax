@@ -3568,6 +3568,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     disconnect,
     refresh,
     reloadRelayAccounts,
+    exportAccount: (acc:RelayAccountSummary,key:string|null) =>
+      relayClient.exportAccount(acc.accountId,acc.relayUrl,acc.userId,key),
     signInRequest: (acc:RelayAccountSummary,action:string) =>
       relayClient.signInRequest(acc.accountId,acc.relayUrl,acc.userId,action),
     accountRecovery: (acc:RelayAccountSummary,review:string|null) =>

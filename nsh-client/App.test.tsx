@@ -1960,6 +1960,26 @@ test("account approvals reject foreign links and review the fingerprint before a
   await app.waitUntil(()=>app.texts().includes("Sign-in approved"));
 });
 
+test("account exports distinguish cancellation from saving and require consent before key export",async()=>{
+  const app=await open("./Account.fixture.tsx",{platform:"windows",width:1050,height:820});
+  await app.press("id:download-one");
+  await app.waitUntil(()=>app.texts().includes("Nothing was saved."));
+  await app.press("id:download-one");
+  await app.waitUntil(()=>app.texts().includes("Your data was saved."));
+  await app.press("id:recovery-retry-one");
+  await app.waitFor("id:export-key-one");
+  await app.press("id:export-key-one");
+  expect(app.texts()).toContain("The exported file IS your account.");
+  await app.press("id:cancel-key-one");
+  await app.press("id:export-key-one");
+  await app.press("id:save-key-one");
+  await app.waitFor("id:export-key-one");
+  expect(app.texts().some(s=>s.includes("Saved. Keep it"))).toBe(false);
+  await app.press("id:export-key-one");
+  await app.press("id:save-key-one");
+  await app.waitUntil(()=>app.texts().some(s=>s.includes("Saved. Keep it")));
+});
+
 test("account approvals retry failures without losing the reviewed machine",async()=>{
   const app=await open("./Account.fixture.tsx",{platform:"windows",width:1050,height:720});
   await app.waitFor("id:recovery-retry-one");

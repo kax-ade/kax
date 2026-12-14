@@ -4,6 +4,7 @@ import { settings } from "../../../packages/client/src/i18n/catalogs/en/settings
 import type { KaxStore } from "../store";
 import type { RelayAccountSummary } from "../types";
 import { JoinServer } from "./JoinServer";
+import { AccountExport } from "./AccountExports";
 import { ApproveSignIn, signedIn } from "./ApproveSignIn";
 import { signin } from "../../../packages/client/src/i18n/catalogs/en/signin";
 
@@ -11,7 +12,7 @@ const t=settings.deviceApprovals;
 const muted="text-xs text-muted-foreground";
 const button="px-3 h-8 justify-center rounded-md border border-input hover:bg-accent disabled:opacity-40";
 type Device={id:string;name:string|null;digits:string;review:string};
-type Listing={state:"configured"|"different"|"unset"|"missing";secure:boolean;devices:Device[]};
+type Listing={state:"configured"|"different"|"unset"|"missing";secure:boolean;devices:Device[];publicKey?:string};
 const status={
   configured:"configured",different:"configured, with a different key",
   unset:"never set up",missing:"configured, but not on this device",
@@ -68,6 +69,7 @@ function Recovery(props:{store:KaxStore;account:RelayAccountSummary}) {
         <Text class={muted}>{settings.secureMode.body} {settings.secureMode.recovery}</Text>
       </View> : null}
       {listing()!.state==="configured" ? <View class="gap-2">
+        {listing()!.publicKey?<AccountExport store={store} account={account} publicKey={listing()!.publicKey}/>:null}
         <Text class="text-foreground text-xs font-medium">{t.heading}</Text>
         {!listing()!.devices.length ? <Text class={muted}>{approved()?t.noneLeft:t.none}</Text> :
           <Text class="text-xs text-foreground">{t.compare}</Text>}
@@ -121,6 +123,7 @@ export function AccountSettings(props:{store:KaxStore}) {
           </Button>
         </View>:null}
         {account.signedOut?<Text class={muted}>{t.signedOut}</Text>:<Recovery store={store} account={account}/>}
+        {!account.signedOut?<AccountExport store={store} account={account}/>:null}
       </View>
     )}
     {!store.relayAccounts().length?<Text class={muted}>No enrolled accounts</Text>:null}

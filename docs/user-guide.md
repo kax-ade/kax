@@ -2294,6 +2294,11 @@ find **Machines waiting to be added** under the same server account. Choose
 Settings, reopen Account to refresh the list. You can also enter your recovery
 code or paste an exported recovery key. **Continue without recovery** leaves
 the device without the account key and may prevent access to session data.
+Under **Settings → Account**, **Download my data** saves the server’s JSON
+export. **Export recovery key** saves a separate file that can unlock the
+account. Keep it in a password manager and remove the original file. Changing
+your recovery code does not revoke that key.
+
 NSH keeps each account’s cached chats and unsent drafts separate in memory until you close the app.
 **Sign out** clears the selected account’s cached chats and drafts on this device.
 It keeps your archive keys, machine connections and running sessions. If the server

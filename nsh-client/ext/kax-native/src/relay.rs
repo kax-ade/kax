@@ -267,6 +267,24 @@ impl RelayFleetClient {
         kaxd::desktop_login::acknowledge(&resolve_state_dir(None), &id, &code)
     }
 
+    /// The host owns the picker, destination and all exported bytes.
+    pub async fn export_account(
+        this: Instance<Self>, id: String, url: String, user: String, key: Option<String>,
+    ) -> Result<String, String> {
+        drop(this);
+        let dir = resolve_state_dir(None);
+        let Some(export) = kaxd::desktop_login::AccountFile::prepare(
+            &dir, Arc::new(DaemonHttpTransport::new()), &id, &url, &user, key.as_deref(),
+        ).await? else { return Ok("expired".into()) };
+        let picker = rfd::AsyncFileDialog::new().set_file_name(export.name());
+        let picker = if key.is_some() { picker.add_filter("Text", &["txt"]) }
+            else { picker.add_filter("JSON", &["json"]) };
+        let Some(file) = picker.save_file().await else { return Ok("cancelled".into()) };
+        tokio::task::spawn_blocking(move || export.save(&dir, file.path()))
+            .await.map_err(|_| "Could not save the export.".to_owned())??;
+        Ok("saved".into())
+    }
+
     /// Inspect a sign-in or decide the previously reviewed request.
     pub async fn sign_in_request(
         this: Instance<Self>, id: String, url: String, user: String, action: String,

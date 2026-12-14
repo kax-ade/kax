@@ -152,7 +152,7 @@ async fn inspect(
         }
     }
     if review.is_none() {
-        return Ok(json!({"state":state,"secure":secure,"devices":waiting}));
+        return Ok(json!({"state":state,"secure":secure,"devices":waiting,"publicKey":public}));
     }
     let device =
         target.ok_or("The waiting machine changed. Refresh and compare its code again.")?;
