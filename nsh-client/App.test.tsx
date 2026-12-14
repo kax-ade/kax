@@ -1820,6 +1820,42 @@ function connectedStore() {
   return {store, calls, local, relay, summary, roster, branches, recipients,efforts,rewinds,assistance};
 }
 
+test("session diff stays in the pane, distinguishes missing status and clean, and survives worktree loss",async()=>{
+  const app=await open("./SessionViews.fixture.tsx",{platform:"windows",width:960,height:940});
+  expect(app.layout("id:view-diff")).toBeNull();
+  await app.press("id:diff-demo");
+  await app.press("id:view-diff");
+  expect(app.layout("id:transcript-list")).toBeNull();
+  expect(app.texts().some(t=>t.startsWith("No file status for this worktree"))).toBe(true);
+  await app.press("id:diff-clean");
+  expect(app.texts()).toContain("No changes - worktree is clean.");
+  await app.press("id:diff-files");
+  expect(app.texts()).toContain("!");
+  expect(app.texts()).toContain("src/index.ts");
+  await app.press("id:diff-removed");
+  expect(app.texts()).toContain("No diff for this session.");
+  await app.press("id:view-chat");
+  expect(app.layout("id:view-diff")).toBeNull();
+  expect(!!app.layout("id:transcript-list")).toBe(true);
+});
+
+test("session diff isolates matching worktree IDs on two hosts and drops disconnected status",()=>{
+  const {store,relay,roster}=connectedStore();
+  store.draftMode.set(false);
+  roster({worktreeId:"tree",projectId:"alpha"});
+  const report=(sourceMachineId:string,path:string)=>relay.emit({type:"worktree.status",sourceMachineId,
+    worktreeId:"tree",status:{state:"dirty",changedFiles:1},files:[{path,status:"added"}]});
+  report("a","correct");
+  report("b","other");
+  expect(store.sessionView.files()?.[0].path).toBe("correct");
+  relay.emit({type:"worktree.lifecycle",sourceMachineId:"a",change:"removed",worktree:{worktreeId:"tree"}});
+  expect(store.sessionView.files()).toBeUndefined();
+  report("a","new");
+  expect(store.sessionView.files()?.[0].path).toBe("new");
+  store.relayState.set("disconnected");
+  expect(store.sessionView.files()).toBeUndefined();
+});
+
 test("keyboard lease counts down on screen and offers a non-destructive way out of handoff",async()=>{
   const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:960,height:940,clock:{}});
   await app.press("id:keyboard-demo");

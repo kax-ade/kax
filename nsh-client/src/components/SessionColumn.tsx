@@ -1,4 +1,5 @@
 import { PermissionPrompt } from "./transcript/PermissionPrompt";
+import { DiffSummary, SessionViewSwitch } from "./SessionViews";
 import { AgentQuestionCard } from "./transcript/AgentQuestionCard";
 import { Clipboard, computed, effect, List, reduceMotion, Scroll, signal, Text, View, type ListRef, type ViewRef } from "nsh";
 import { terminalAvailability } from "../../../packages/client/src/components/terminalAvailability";
@@ -729,8 +730,11 @@ export function SessionColumn(props: { store: KaxStore }) {
       </View>
 
       {/* Main Session Body: Inline DraftPanel OR Live Transcript + RoundNav + SummaryCard */}
+      {!store.draftMode() ? <SessionViewSwitch view={store.sessionView}/> : null}
       {store.draftMode() ? (
         <DraftPanel store={store} />
+      ) : store.sessionView.kind()==="diff" ? (
+        <DiffSummary view={store.sessionView}/>
       ) : (
         <View class="relative flex-1 flex-col">
           {/* Workspace info notice */}

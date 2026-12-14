@@ -22,7 +22,8 @@ import { contextControlState } from "./contextControls";
 import { messageQueue } from "./messageQueue";
 import { mcpState } from "./mcp";
 import { vendorCanSetModel } from "../../packages/protocol/src/binding";
-import { MentionState, Presence, Turn, type TurnMsg } from "../../packages/protocol/src/events";
+import { MentionState, Presence, Turn, WorktreeStatusEvent, type TurnMsg } from "../../packages/protocol/src/events";
+import type { FileStatusEntry } from "../../packages/protocol/src/vcs";
 import type { MentionRef } from "../../packages/protocol/src/mentions";
 import { resolveDraftMentions, type PickedUser } from "../../packages/client/src/components/transcript/mentionDraft";
 import { findMentionQuery, matchPeople, replaceMentionQuery } from "../../packages/client/src/components/transcript/mentionQuery";
@@ -331,6 +332,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
   const presenceBySession = signal(new Map<string, PresenceViewer[]>());
   const leases=signal(new Map<string,TurnMsg>());
+  const worktreeFiles=signal(new Map<string,FileStatusEntry[]>());
   const knownPeople = signal(new Map<string,Map<string,PresenceViewer>>());
   const mentions = signal(new Map<string,Record<string,number>>());
   const namespace = (origin:string)=>origin==="local" ? "local" : JSON.stringify([relayUrl(),relayAccountId()]);
@@ -348,6 +350,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       return origin==="local" ? local : relay && origin===namespace("relay") && online.has(machine);
     }
     const viewers = presenceBySession();
+    if ([...worktreeFiles().keys()].some(k=>!live(k))) worktreeFiles.set(new Map([...worktreeFiles()].filter(([k])=>live(k))));
     if ([...leases().keys()].some(k=>!live(k))) leases.set(new Map([...leases()].filter(([k])=>live(k))));
     const owed = mentions();
     const known = knownPeople();
@@ -617,6 +620,25 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (!id) return null;
     return sessions().find((s) => s.sessionId === id) ?? null;
   });
+
+  const selectedView=draftField<"chat"|"diff">(()=>JSON.stringify([namespace(activeSession()?.origin ?? "local"),chatKey()]),"chat");
+  const sessionView = {
+    // A fresh roster must not remount the transcript, losing scroll and open galleries.
+    kind:computed(()=>activeSession()?selectedView():"chat"),
+    open:selectedView.set,
+    canDiff:computed(()=>{
+      const s=activeSession();
+      if (!s?.worktreeId || !s.projectId || !s.origin) return false;
+      const projects=s.origin==="local"?localProjects():relayProjects();
+      return projects.some(p=>p.projectId===s.projectId && (s.origin==="local" || p.machineId===s.machineId) &&
+        !!p.vcs?.capabilities?.fileStatus);
+    }),
+    files:computed(()=>{
+      const s=activeSession();
+      return s?.origin && s.worktreeId ?
+        worktreeFiles().get(presenceKey(s.origin,s.machineId,s.worktreeId)) : undefined;
+    }),
+  };
 
   const activeSessionSubagents = computed<SessionSummary[]>(() => {
     const parent = activeSession();
@@ -952,6 +974,29 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (filing.receive(origin,msg)) return;
     if (assistance.receive(origin,msg)) return;
     switch (type) {
+      case "worktree.lifecycle":
+      case "worktree.status": {
+        const machine=origin==="local"?"local":msg.sourceMachineId;
+        if (!machine || typeof machine!=="string") break;
+        if (type==="worktree.lifecycle") {
+          const id=(msg.worktree as {worktreeId?:string})?.worktreeId;
+          if (typeof id==="string" && id && msg.change==="removed") {
+            const next=new Map(worktreeFiles());
+            next.delete(presenceKey(origin,machine,id));
+            worktreeFiles.set(next);
+          }
+          break;
+        }
+        const result=WorktreeStatusEvent.safeParse(msg);
+        if (!result.success) break;
+        const {worktreeId,files,status}=result.data;
+        const key=presenceKey(origin,machine,worktreeId);
+        const next=new Map(worktreeFiles());
+        if (files && (files.length || (status.state==="clean" && status.changedFiles===0))) next.set(key,files);
+        else next.delete(key);
+        worktreeFiles.set(next);
+        break;
+      }
       case "nsh.connection": {
         if (origin === "local" && msg.state === "disconnected") {
           clearCatalogs("local");
@@ -3005,6 +3050,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     selectedSessionId,
     activeSession,
     activeSessionSubagents,
+    sessionView,
     waitingExpanded,
     tasksExpanded,
     toggleSummarySection,
