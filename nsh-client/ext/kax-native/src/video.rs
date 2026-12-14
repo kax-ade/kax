@@ -80,7 +80,7 @@ impl VideoPreview {
 }
 
 fn write_video(payload: &str, extension: &str) -> Result<TempPath, String> {
-    const LIMIT: usize = 32 * 1024 * 1024;
+    const LIMIT: usize = crate::MAX_CHAT_VIDEO;
     if payload.is_empty() || payload.len() > LIMIT.div_ceil(3) * 4 {
         return Err("Invalid preview size".into());
     }

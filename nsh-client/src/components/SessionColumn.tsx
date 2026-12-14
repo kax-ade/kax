@@ -16,6 +16,7 @@ import type { KaxStore } from "../store";
 import type { TranscriptDisplayItem } from "../transcript";
 import { TurnEditsCard } from "./transcript/TurnEditsCard";
 import { ImageStrip } from "./transcript/ToolImages";
+import { embeddedMedia } from "./transcript/ChatMedia";
 import { baseName, splitAttachmentImages } from "../../../packages/client/src/components/transcript/turnImages";
 import { WaitingAgents } from "./transcript/WaitingAgents";
 import { BackgroundTasks } from "./transcript/BackgroundTasks";
@@ -308,6 +309,7 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
               <View class="px-1 py-1.5 gap-1">
                 <TextView
                   markdown={entry.text}
+                  renderImage={image => embeddedMedia(store, image)}
                   options={{ streaming: true }}
                   selectable
                   codeBlockActions={[{ id: "copy" }]}

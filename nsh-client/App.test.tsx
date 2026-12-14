@@ -4848,6 +4848,21 @@ test("tool images keep documents as text and draw each staged or generated path 
   expect(app.layout("id:image-content-turn-u-2-0")!.height).toBeGreaterThan(50);
 });
 
+test("embedded media reads on the chat machine, retries the clip and leaves remote URLs unloaded",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1060,height:1250});
+  await app.press("id:media");
+  await app.wait(100);
+  expect(app.texts().join()).toContain("did not answer in time");
+  expect(app.texts()).toContain("Remote");
+  await app.press("id:retry-video-out/my clip.mp4");
+  await app.wait(120);
+  expect(app.layout("id:video-out/my clip.mp4")!.height).toBeGreaterThan(180);
+  await app.press("id:loop-video-out/my clip.mp4");
+  expect(app.layout("id:looping-out/my clip.mp4")).not.toBeNull();
+  await app.press("id:image-inline-out.png-0");
+  expect(app.texts()).toContain("out.png");
+});
+
 test("tool images open lazily, step through the lightbox and resolve generated paths on the source",async()=>{
   const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1040,height:1050});
   await app.press("id:images");

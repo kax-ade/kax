@@ -473,6 +473,7 @@ pub(crate) fn detect_language_for_path(path: &str) -> &'static str {
 pub(crate) struct PendingRead {
     pub machine_id: String,
     pub image: bool,
+    pub video: bool,
     pub received: usize,
     pub chunks: BTreeMap<i64, Vec<u8>>,
     pub next_fallback_seq: i64,
@@ -480,16 +481,24 @@ pub(crate) struct PendingRead {
 }
 
 const MAX_CHAT_IMAGE: usize = 16 * 1024 * 1024;
+const MAX_CHAT_VIDEO: usize = 64 * 1024 * 1024;
+
+fn chat_video(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| {
+        matches!(ext.to_ascii_lowercase().as_str(), "m4v" | "mov" | "mp4" | "ogv" | "webm")
+    })
+}
 
 impl PendingRead {
     fn append(&mut self, seq: Option<i64>, payload: &[u8]) {
         let seq = seq.unwrap_or(self.next_fallback_seq);
         self.next_fallback_seq = seq.saturating_add(1);
         self.received = self.received.saturating_add(payload.len());
-        if self.image && self.received > MAX_CHAT_IMAGE {
+        let limit = if self.video { MAX_CHAT_VIDEO } else { MAX_CHAT_IMAGE };
+        if self.image && self.received > limit {
             self.chunks.clear();
             if let Some(waiter) = self.tx.take() {
-                let _ = waiter.send(Err("image too large".into()));
+                let _ = waiter.send(Err(if self.video { "video too large" } else { "image too large" }.into()));
             }
             return;
         }
@@ -682,7 +691,7 @@ impl KaxClient {
                         .remove(&res.request_id);
                     if let Some(entry) = pending_entry {
                         if let Some(waiter) = entry.tx {
-                            let response = assemble_read_response(res, entry.chunks, entry.image);
+                            let response = assemble_read_response(res, entry.chunks, entry.image, entry.video);
                             let _ = waiter.send(Ok(response));
                         }
                     }
@@ -1738,6 +1747,7 @@ impl KaxClient {
                 request_id.clone(),
                 PendingRead {
                     machine_id: machine_id.clone(),
+                    video: image && chat_video(&path),
                     image,
                     received: 0,
                     chunks: BTreeMap::new(),
@@ -2195,6 +2205,7 @@ pub(crate) fn assemble_read_response(
     res: &FsReadFileResult,
     chunks: BTreeMap<i64, Vec<u8>>,
     image: bool,
+    video: bool,
 ) -> ReadFileResponse {
     if let Some(err) = &res.error {
         return ReadFileResponse {
@@ -2208,7 +2219,8 @@ pub(crate) fn assemble_read_response(
     }
 
     let total_len: usize = chunks.values().map(Vec::len).sum();
-    if image && (total_len > MAX_CHAT_IMAGE
+    let limit = if video { MAX_CHAT_VIDEO } else { MAX_CHAT_IMAGE };
+    if image && (total_len > limit
         || !chunks.keys().copied().eq(0..chunks.len() as i64)
         || res.bytes.is_some_and(|bytes| bytes != total_len as f64)
         || res.chunks.is_some_and(|count| count != chunks.len() as i64))
@@ -2219,7 +2231,7 @@ pub(crate) fn assemble_read_response(
             bytes: 0,
             is_binary: true,
             language: "plaintext".to_owned(),
-            error: Some("Incomplete image".into()),
+            error: Some("Incomplete media".into()),
         };
     }
     let mut raw = Vec::with_capacity(total_len);
@@ -2494,7 +2506,7 @@ mod tests {
             request_id: "rd-1".to_owned(),
             r#type: FsReadFileResult::TYPE.to_owned(),
         };
-        let assembled = assemble_read_response(&res, chunks, false);
+        let assembled = assemble_read_response(&res, chunks, false, false);
         assert_eq!(assembled.content, "hello world");
         assert_eq!(assembled.bytes, 11);
         assert!(!assembled.is_binary);
@@ -2517,6 +2529,25 @@ mod tests {
     }
 
     #[test]
+    fn chat_video_chunks_are_bounded_separately_from_images() {
+        let (tx, mut rx) = oneshot::channel();
+        let mut pending = PendingRead {
+            image: true,
+            video: chat_video("movie.MP4"),
+            received: MAX_CHAT_IMAGE,
+            tx: Some(tx),
+            ..PendingRead::default()
+        };
+        pending.append(None, &[1]);
+        assert_eq!(pending.chunks.len(), 1);
+        pending.received = MAX_CHAT_VIDEO;
+        pending.append(None, &[2]);
+        assert!(pending.chunks.is_empty());
+        assert!(rx.try_recv().unwrap().is_err());
+        assert!(!chat_video("movie.mp4.png"));
+    }
+
+    #[test]
     fn flags_binary_file_payloads() {
         let mut chunks = BTreeMap::new();
         chunks.insert(0, vec![0x89, 0x50, 0x4E, 0x47, 0x00, 0x01]);
@@ -2531,9 +2562,9 @@ mod tests {
             request_id: "rd-2".to_owned(),
             r#type: FsReadFileResult::TYPE.to_owned(),
         };
-        let image = assemble_read_response(&res, chunks.clone(), true);
+        let image = assemble_read_response(&res, chunks.clone(), true, false);
         assert_eq!(base64_decode(&image.content).unwrap(), chunks[&0]);
-        let assembled = assemble_read_response(&res, chunks, false);
+        let assembled = assemble_read_response(&res, chunks, false, false);
         assert!(assembled.is_binary);
         assert_eq!(assembled.bytes, 6);
     }

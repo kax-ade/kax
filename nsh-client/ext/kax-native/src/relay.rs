@@ -959,7 +959,7 @@ impl RelayFleetClient {
                         drop(map);
                         if let Some(entry) = pending_entry {
                             if let Some(waiter) = entry.tx {
-                                let response = assemble_read_response(res, entry.chunks, entry.image);
+                                let response = assemble_read_response(res, entry.chunks, entry.image, entry.video);
                                 let _ = waiter.send(Ok(response));
                             }
                         }
@@ -1836,6 +1836,7 @@ impl RelayFleetClient {
             request_id.clone(),
             PendingRead {
                 machine_id: machine_id.clone(),
+                video: image && crate::chat_video(&path),
                 image,
                 received: 0,
                 chunks: BTreeMap::new(),

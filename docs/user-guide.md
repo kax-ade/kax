@@ -1786,6 +1786,12 @@ recognised, the player has the usual play, pause, seek, volume and full-screen c
 loop button on the video repeats it. Nothing plays until you press play. A video whose format
 your system cannot decode says so in its place.
 
+In NSH, an embedded video plays from a temporary local copy of the file read from the
+chat’s machine. Use **Loop** on the player to repeat it. Available playback controls
+depend on your desktop. External media appear as links. NSH currently requires an
+explicit embed to show a video player. Embedded videos are limited to 64 MiB and
+images to 16 MiB. Each embedded image opens in its own viewer.
+
 The agent does not have to embed a video for you to watch it. When a message just names a video
 file, as a path in a sentence ("saved to out/playtest.mp4"), a path in inline code, or a link
 such as `[playtest](out/playtest.mp4)`, the words stay as they are and a player appears below the

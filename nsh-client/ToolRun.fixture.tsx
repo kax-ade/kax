@@ -10,6 +10,7 @@ mount(() => {
   let refreshes = 0;
   let copyCount = 0;
   let reads = 0;
+  let movies = 0;
   let schedule = {mode:"interval",everySeconds:300};
   let prompt = "Check the build";
   function reportLoop(status:string) {
@@ -17,6 +18,10 @@ mount(() => {
   }
   const store = createKaxStore({
     readFile:async(_machine:string,path:string,image:boolean)=>{
+      if (image && _machine==="local" && path==="/repo/out/my clip.mp4") {
+        if (++movies===1) throw Error("fs.readFile timed out");
+        return JSON.stringify({content:"AP+A",bytes:3});
+      }
       if (!image || !["/repo/out.png","/repo/.kax/attachments/sample.png"].includes(path)) throw Error("Image routed to the wrong folder");
       return JSON.stringify({content:pixel,bytes:68});
     },
@@ -278,6 +283,10 @@ mount(() => {
           { i: 0, status: "fulfilled", value: { output: "* feature", exit_code: 0, chunk_id: "a", wall_time_seconds: 0.1 } },
         ]) });
       }}><Text>Batch</Text></Button>
+      <Button testID="media" onPress={()=>{
+        store.connectionState.set("connected");
+        push("assistant_text",{text:"![Recording](out/my%20clip.mp4)\n\n![Poster](out.png)\n\n![Remote](https://example.invalid/clip.mp4)"});
+      }}><Text>Media</Text></Button>
       <Button testID="fragment" onPress={() => push("assistant_text", { text: "Partial answer.\n\n".repeat(28) })}><Text>Fragment</Text></Button>
       <Button testID="essay" onPress={() => {
         push("user_message", { text: "Explain" });
