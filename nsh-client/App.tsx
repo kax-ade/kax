@@ -18,6 +18,7 @@ import { createKaxStore } from "./src/store";
 import { shouldStackReference } from "./src/workspace";
 import { RelayOfflineBar } from "./src/components/RelayOfflineBar";
 import { RelayAuthRequired } from "./src/components/RelayAuthRequired";
+import { DAEMON_POLL_INTERVAL_MS } from "../packages/client/src/daemon/status";
 
 const RAIL_WIDTH = 60;
 
@@ -35,6 +36,12 @@ export function KaxApp() {
   });
 
   let bootConnected=false;
+  effect(()=>{
+    if (!store.settingsLoaded() || store.settings().daemonAddress) return;
+    const first=setTimeout(()=>void store.engine.poll(),0);
+    const timer=setInterval(()=>void store.engine.poll(),DAEMON_POLL_INTERVAL_MS);
+    return ()=>{clearTimeout(first);clearInterval(timer);};
+  });
   effect(()=>{
     if (bootConnected || !store.settingsLoaded()) return;
     bootConnected=true;

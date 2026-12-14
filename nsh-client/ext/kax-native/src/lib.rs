@@ -20,6 +20,7 @@ mod diagnostics;
 #[path = "../../../../packages/client/src-tauri/src/exec.rs"]
 mod desktop_exec;
 mod sandbox;
+mod engine;
 mod avatar;
 mod feedback;
 mod plugins;
@@ -201,6 +202,11 @@ pub struct LocalDaemon;
 
 #[module]
 impl LocalDaemon {
+    /// Only the local CLI may inspect or manage this machine's engine.
+    pub async fn engine(action: String, receipt: Option<String>) -> Result<String, String> {
+        tokio::task::spawn_blocking(move || engine::run(&action, receipt.as_deref()))
+            .await.map_err(|_| "Engine helper failed.".to_string())?
+    }
     /// Inspect or manage the local Windows agent sandbox and read setup diagnostics.
     pub async fn sandbox(action: String) -> Result<String, String> {
         tokio::task::spawn_blocking(move || sandbox::run(&action))

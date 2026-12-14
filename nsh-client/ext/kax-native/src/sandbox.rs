@@ -7,7 +7,7 @@ use crate::desktop_exec::{clamp_timeout, record_sandbox_error, record_sandbox_lo
 
 static MUTATION: Mutex<()> = Mutex::new(());
 
-fn binary() -> Result<PathBuf, String> {
+pub(crate) fn binary() -> Result<PathBuf, String> {
     #[cfg(debug_assertions)]
     {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

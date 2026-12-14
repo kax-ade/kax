@@ -1,6 +1,7 @@
 import { effect, platform, Scroll, signal, Text, View } from "nsh";
 import { project } from "../../../packages/client/src/i18n/catalogs/en/project";
 import { NewWorkspaceDialog } from "./NewWorkspaceDialog";
+import { EngineNotice } from "./EngineNotice";
 import { Button, Menu, MenuItem, MenuSeparator, Tooltip } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import type { KaxStore } from "../store";
@@ -307,8 +308,9 @@ export function Sidebar(props: { store: KaxStore }) {
         </Button>
       </View>
 
-      {/* Quiet DaemonStoppedNotice when engine is offline */}
-      {store.connectionState() !== "connected" && store.connectionState() !== "connecting" ? (
+      {!store.settings().daemonAddress && store.engine.visible()?<EngineNotice store={store}/>:
+      store.connectionState() !== "connected" && store.connectionState() !== "connecting" &&
+        (!store.engine.notice() || store.engine.status()?.state==="running" || store.settings().daemonAddress) ? (
         <View class="mx-2 mb-2 px-2.5 py-2 rounded-md bg-background flex-row items-center justify-between gap-2">
           <Text class="text-muted-foreground text-xs flex-1">Engine offline</Text>
           <Button

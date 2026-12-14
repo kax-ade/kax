@@ -3,6 +3,7 @@ import { replyLanguageForMessage } from "../../packages/client/src/store/replyLa
 import { attachmentReference, foldAttachmentPaths, type PendingAttachment } from "./attachments";
 import { rewindState } from "./rewind";
 import { draftRecovery, type DraftStorage } from "./draftRecovery";
+import { engineControl } from "./engine";
 import { sessionFiling } from "./filing";
 import { promptAssistance } from "./assistance";
 import { activityTime, boundLocalMachine } from "./sessionView";
@@ -3669,6 +3670,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     awaitVetting,
     changeProject,
     previewFolder,
+    engine:engineControl((action,receipt)=>LocalDaemon.engine(action,receipt),()=>connect()),
     browseLocal:()=>LocalDaemon.browseFolder(),
     browseExecutable:()=>LocalDaemon.browseExecutable(),
     diagnosticsSnapshot:()=>LocalDaemon.diagnosticsSnapshot(),

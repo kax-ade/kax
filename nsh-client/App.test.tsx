@@ -22,6 +22,7 @@ import {
 } from "./src/desktop";
 import { extractToolFileTarget, parseFileTarget } from "./src/links";
 import { DEFAULT_SETTINGS, nextThemePreference, normalizeSettings } from "./src/settings";
+import { engineControl } from "./src/engine";
 import {
   buildTranscriptDisplay,
   emptyTranscriptState,
@@ -228,6 +229,71 @@ test("LocalGit, RelayAccounts, and NativePlugins native modules return valid str
   expect(typeof inventory.pluginsDir).toBe("string");
   expect(Array.isArray(inventory.daemonPackages)).toBe(true);
   expect(Array.isArray(inventory.nshPackages)).toBe(true);
+});
+
+test("engine notices show the restart cost before action, cancel safely and dismiss the stopped episode",async()=>{
+  const app=await open("./Engine.fixture.tsx",{platform:"windows",width:720,height:780});
+  await app.waitFor("id:engine-action");
+  await app.press("id:engine-action");
+  expect(app.texts().some(t=>t.startsWith("3 running sessions"))).toBe(true);
+  await app.press("id:engine-cancel");
+  expect(app.texts()).toContain("Restart engine");
+  await app.press("id:engine-action");
+  await app.press("id:engine-action");
+  await app.waitUntil(()=>!app.layout("id:engine-notice"));
+  await app.press("id:stopped");
+  expect(app.texts()).toContain("Start engine");
+  await app.press("id:engine-dismiss");
+  expect(app.layout("id:engine-notice")).toBeNull();
+});
+
+test("engine notices reset after recovery, wait for a successful start and reattach once",async()=>{
+  let state="stopped";
+  let connects=0;
+  const engine=engineControl(async action=>{
+    if (action==="start") state="starting";
+    return JSON.stringify({state,canStart:true,appVersion:"dev",appBuild:null});
+  },async()=>{connects++;});
+  await engine.poll();
+  engine.dismiss();
+  await engine.poll();
+  expect(engine.visible()).toBe(false);
+  state="running";
+  await engine.poll();
+  state="stopped";
+  await engine.poll();
+  expect(engine.visible()).toBe(true);
+  await engine.perform();
+  expect(engine.notice()?.title).toBe("Starting…");
+  expect(connects).toBe(0);
+  state="running";
+  await engine.poll();
+  await engine.poll();
+  expect(connects).toBe(1);
+});
+
+test("engine notices prioritize versions, renew on boot and reject a stale confirmation",async()=>{
+  const calls:string[]=[];
+  const reply={appVersion:"2",appBuild:{commit:"new",committedAt:"2026-01-02"},receipt:"initial",state:"running",
+    info:{nonce:"boot",kaxVersion:"1",activeSessions:0,build:{commit:"old",committedAt:"2026-01-01"}}};
+  const engine=engineControl(async action=>{calls.push(action);return JSON.stringify(reply);},async()=>{});
+  await engine.poll();
+  expect(engine.notice()?.title.includes("doesn't match")).toBe(true);
+  await engine.perform();
+  expect(engine.confirm()).toBe(true);
+  reply.receipt="new-count";
+  reply.info.activeSessions=1;
+  await engine.poll();
+  expect(engine.confirm()).toBe(false);
+  engine.dismiss();
+  reply.info.kaxVersion="2";
+  await engine.poll();
+  expect(engine.visible()).toBe(false);
+  reply.info.nonce="replacement";
+  await engine.poll();
+  expect(engine.visible()).toBe(true);
+  expect(engine.notice()?.title.includes("older")).toBe(true);
+  expect(calls.every(action=>action==="status")).toBe(true);
 });
 
 test("Phase 5 settings normalization, theme cycling, and approval notification routing", () => {

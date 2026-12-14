@@ -3466,6 +3466,12 @@ cannot exclude, is DESIGN.md §10.
 
 ## 8. Useful places
 
+In NSH, the sidebar checks the default local engine even while you use a
+shared workspace. Select **Start engine** when it is stopped. If its version
+differs from the app or its build is older, **Restart engine** shows how many
+running sessions would end and asks you to confirm. A dismissed update notice
+stays hidden until that engine restarts. Custom daemon addresses use **Connect**.
+
 | To | Go to |
 | --- | --- |
 | See which path your connection takes | The transport chip beside the daemon address: **Direct** (the local engine), **P2P** (a WebRTC channel is open) or **Relay** (the relay is forwarding) |
