@@ -49,6 +49,15 @@ mount(() => {
         push("tool_result",{id:"many",output:"completed"});
         push("state_update",{state:"idle"});
       }}><Text>Many</Text></Button>
+      <Button testID="failed-command" onPress={()=>push("tool_result",{
+        id:"1",output:"message\r\n".repeat(14)+"last\r\n",isError:true,exitCode:2,
+      })}><Text>Fail</Text></Button>
+      <Button testID="combined" onPress={()=>{
+        push("user_message", { text:"Compare" });
+        push("tool_call", { id:"both", name:"exec", input:
+          "text(await tools.exec_command({cmd:'git branch'})); text(await tools.exec_command({cmd:'git tag'}))" });
+        push("tool_result", {id:"both",output:"Batch interrupted",isError:true});
+      }}><Text>Combined</Text></Button>
       </View>
       <Button testID="plan" onPress={()=>{
         push("state_update",{state:"running"});

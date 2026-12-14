@@ -87,6 +87,16 @@ function QuietToolCallRow(props: {
   const input = typeof params === "string" ? params : JSON.stringify(params, null, 2);
   const shell = desc.kind === "shell";
   const file = entry.filePath ?? desc.filePath;
+  const preview = desc.command !== undefined && !desc.script && !desc.activities && !outcome.running ? {
+    command: desc.command,
+    language: raw.toolName === "PowerShell" ? "powershell" : "shellscript",
+    output: result?.batch ? "" : outcome.output,
+    sharedOutput: result?.batch === "shared",
+    batchFailed: result?.batch === "combined" && result.isError,
+    combinedOutput: result?.batch === "combined" ? result.text : undefined,
+    failed: !result?.batch && outcome.failed,
+    exitCode: result?.batch ? undefined : outcome.exitCode,
+  } : undefined;
   const keepInput = ["Write","write_file","write_to_file"].includes(raw.toolName);
   if (entry.toolCallId && isEditToolName(raw.toolName)) {
     const callId = entry.toolCallId;
@@ -183,6 +193,14 @@ function QuietToolCallRow(props: {
             </View>
           ))}
         </Button>
+        {preview ? (
+          <Button testID={"command-preview-" + entry.id} accessibilityLabel={labels.openCommandPreview}
+            tooltip={<Tooltip placement="top" class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{labels.openCommandPreview}</Text></Tooltip>}
+            class="w-6 h-6 items-center justify-center rounded hover:bg-accent"
+            onPress={() => store.openReview({kind:"command",details:preview})}>
+            <Icon name="split" size={14}/>
+          </Button>
+        ) : null}
         {file ? (
           <Button testID={`tool-open-file-${entry.id}`} accessibilityLabel={`Open ${file}`}
             tooltip={<Tooltip placement="top" class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{file}</Text></Tooltip>}

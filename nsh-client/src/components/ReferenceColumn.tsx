@@ -19,6 +19,7 @@ import { ICON_BTN_24, MENU_ITEM_CLASS, MENU_POPUP_CLASS } from "../ui/tokens";
 import { WindowControls } from "./chrome/WindowControls";
 import { ToolDiff } from "./transcript/ToolDiff";
 import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
+import { outputLines } from "../../../packages/client/src/components/transcript/tool-line";
 import {
   isTabDirty,
   type DiffReferenceTab,
@@ -28,10 +29,46 @@ import {
   type TerminalReferenceTab,
 } from "../workspace";
 
+function CommandPreview(props: {details: Extract<ReviewReferenceTab["scope"], {kind:"command"}>["details"]}) {
+  const d = props.details;
+  const t = session.tool;
+  const output = (label:string, text:string) => <View class="gap-1.5 pt-3 border-t border-divider">
+    <Text class="text-[11px] text-muted-foreground font-medium">{label}</Text>
+    {text ? <Scroll horizontal focusable accessibilityLabel={label} class="w-full">
+      <Text class="text-xs text-foreground" style={{fontFamily: FONT_MONO}}>{outputLines(text).join("\n")}</Text>
+    </Scroll> : <Text class="text-xs text-muted-foreground italic">{d.sharedOutput && !d.combinedOutput ? t.sharedOutput : t.noOutput}</Text>}
+  </View>;
+  return <View class="flex-1 bg-background">
+    <Text class="px-3 py-1.5 border-b border-divider text-xs text-foreground font-medium">{t.shell}</Text>
+    <Scroll class="flex-1" contentClass="p-3">
+      <View selectable class="gap-3">
+        <View class="gap-1.5">
+          <Text class="text-[11px] text-muted-foreground font-medium">{t.agentInput}</Text>
+          <Text class="text-xs text-foreground" style={{fontFamily: FONT_MONO}}>{"$ " + d.command}</Text>
+        </View>
+        {output(t.cliOutput,d.output)}
+        {d.combinedOutput || d.batchFailed ? <View class="gap-1">
+          {output(t.combinedOutput,d.combinedOutput ?? "")}
+          {d.batchFailed ? <Text class="text-xs text-destructive">{t.failed}</Text> : null}
+        </View> : null}
+        {d.failed || d.exitCode !== undefined ?
+          <Text class={"border-t border-divider pt-2 text-[11px] "+(d.failed?"text-destructive":"text-muted-foreground")}>
+            {d.exitCode === undefined ? t.failed : t.exitCode.replace("{{code}}",String(d.exitCode))}
+          </Text> : null}
+      </View>
+    </Scroll>
+  </View>;
+}
+
 function ReviewTabView(props: { store: KaxStore; tab: ReviewReferenceTab }) {
   const store = props.store;
   const tab = props.tab;
   const scope = tab.scope;
+  if (scope.kind === "command") {
+    const visible = signal(false);
+    effect(() => visible.set(store.reviewIsCurrent(tab)));
+    return <View class="flex-1">{visible() ? <CommandPreview details={scope.details}/> : null}</View>;
+  }
   const t = session.review;
   const cwd = store.activeSession()?.cwd;
   type Edits = NonNullable<ReturnType<KaxStore["reviewEdits"]>>;

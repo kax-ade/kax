@@ -2311,6 +2311,10 @@ on the turn summary for a preview, or select it to review that file first.
 When a turn also edits files outside the workspace, expand **other files**
 to see them, including temporary files.
 
+On a completed shell step, **Open command in the right panel** shows the command,
+full recorded output and exit code when available. If a batch returned only
+combined output, look on the first operation for that output.
+
 While the agent works, the current plan and activity appear at the end of the transcript.
 Collapse the plan to see just the current step and completion count. In the NSH
 composer, **Esc** closes an open command or mention menu first. With no menu open,

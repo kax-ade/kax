@@ -66,7 +66,8 @@ export interface ReviewReferenceTab {
   id: string;
   title: string;
   transcriptKey: string;
-  scope: {kind: "tool"; callId: string} | {kind: "turn"; key: string} | {kind: "session"};
+  scope: {kind: "tool"; callId: string} | {kind: "turn"; key: string} | {kind: "session"}
+    | {kind: "command"; details: import("../../packages/client/src/diff/reviewTarget").CommandDetails & {batchFailed: boolean}};
   focus?: string;
 }
 

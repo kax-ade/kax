@@ -2054,10 +2054,13 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }));
   }
 
-  function reviewEdits(tab: Extract<ReferenceTab, {kind: "review"}>) {
+  function reviewIsCurrent(tab: Extract<ReferenceTab, {kind: "review"}>) {
     const session = activeSession();
-    if (!session || transcriptKey(session) !== tab.transcriptKey) return undefined;
-    return activeTranscriptDisplay().edits();
+    return !!session && transcriptKey(session) === tab.transcriptKey;
+  }
+
+  function reviewEdits(tab: Extract<ReferenceTab, {kind: "review"}>) {
+    return reviewIsCurrent(tab) ? activeTranscriptDisplay().edits() : undefined;
   }
 
   function openDiffInReference(
@@ -2542,6 +2545,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     openToolReview,
     openReview,
     reviewEdits,
+    reviewIsCurrent,
     toggleDiffLayout,
     refreshDiffTab,
     openSubagentInReference,

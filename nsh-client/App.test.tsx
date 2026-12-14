@@ -543,6 +543,37 @@ test("streaming tool runs preserve full output and stop on an interrupted turn",
   expect(app.texts()).toContain("Show less");
 });
 
+test("command preview labels a failed batch without blaming the first command", async () => {
+  const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 900, height: 900 });
+  await app.press("id:combined");
+  await app.press("id:tool-run-toggle-tc-3");
+  await app.press("id:command-preview-tc-3-0");
+  expect(app.texts()).toContain("Combined output for this batch");
+  expect(app.texts()).toContain("Batch interrupted");
+  expect(app.texts()).toContain("Failed");
+  expect(app.texts().includes("Exit code 1")).toBe(false);
+});
+
+test("command preview opens only the requested completed operation from a Codex batch", async () => {
+  const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 900, height: 900 });
+  await app.press("id:batch");
+  await app.press("id:tool-run-toggle-tc-3");
+  await app.press("id:command-preview-tc-3-1");
+  expect(app.texts()).toContain("$ git tag");
+  expect(app.texts()).toContain("v1.2");
+  expect(app.texts()).toContain("Exit code 0");
+  expect(app.texts().includes("* feature")).toBe(false);
+});
+
+test("command preview preserves uncapped output and the failure code", async () => {
+  const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 900, height: 1000 });
+  await app.press("id:failed-command");
+  await app.press("id:command-preview-tc-1");
+  expect(app.texts()).toContain("$ git status");
+  expect(app.texts()).toContain("Exit code 2");
+  expect(app.texts()).toContain("message\n".repeat(14)+"last");
+});
+
 test("Codex commands in one batch open independently with their own output", async () => {
   const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 1050, height: 1050 });
   await app.press("id:batch");
