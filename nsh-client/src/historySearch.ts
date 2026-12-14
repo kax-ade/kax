@@ -33,6 +33,10 @@ export function historySearch(store:KaxStore,query:()=>string,sort:()=>SortMode,
     }
     return [...machines.values()];
   });
+  const roster=computed(()=>({
+    machines:hosts(),
+    sessions:eligible().map(s=>({id:s.sessionId,name:s.title,machineId:s.machineId})),
+  }));
   // Never reuse excerpts after the account or the set of visible chats has changed.
   const scope=computed(()=>JSON.stringify([query(),store.relayAccountId(),store.relayUrl(),store.shared.selected(),
     store.settings().showAutomatedSessions,hosts().map(h=>[h.origin,h.id,h.ids,store.searchOffline(h.origin,h.id)])]));
@@ -68,8 +72,7 @@ export function historySearch(store:KaxStore,query:()=>string,sort:()=>SortMode,
     const local=parsed.tokens.filter(p=>p.key==="machine" && p.value.toLowerCase()==="local");
     if (local.length && !all.some(h=>h.origin==="local")) return notify(t.noMachines);
     const plan=planSearch({...parsed,tokens:parsed.tokens.filter(p=>!local.includes(p))},{
-      machines:all,
-      sessions:eligible().map(s=>({id:s.sessionId,name:s.title,machineId:s.machineId})),nowMs:Date.now(),
+      ...roster(),nowMs:Date.now(),
     });
     const problem=plan.unresolved[0]?.token??parsed.tokens.find(token=>!token.value);
     if (problem) return notify("Unknown or incomplete filter: "+problem.text);
@@ -109,7 +112,7 @@ export function historySearch(store:KaxStore,query:()=>string,sort:()=>SortMode,
         });
     }
   }
-  return {run,submitted,running,answered,stopped,searched,notices,sorted,stop:()=>{
+  return {run,roster,submitted,running,answered,stopped,searched,notices,sorted,stop:()=>{
     cancel();
     answered.set(false);
     stopped.set(true);

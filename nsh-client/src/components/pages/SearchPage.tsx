@@ -1,4 +1,4 @@
-import { computed, effect, keymap, Scroll, signal, Text, View, type ViewRef } from "nsh";
+import { cleanup, computed, effect, keymap, Scroll, signal, Text, View, type InputRef, type ViewRef } from "nsh";
 import { Button, Input, Tooltip } from "nsh/base";
 import type { KaxStore } from "../../store";
 import type { SessionSummary } from "../../types";
@@ -10,7 +10,8 @@ import { historySearch } from "../../historySearch";
 import { search } from "../../../../packages/client/src/i18n/catalogs/en/search";
 import { computeFacets, groupBySession } from "../../../../packages/client/src/search/results";
 import { highlightParts, hitSnippet } from "../../../../packages/client/src/search/highlight";
-import { parseQuery, slices } from "../../../../packages/client/src/search/query";
+import { parseQuery, slices, removeToken, tokenAtCaret, wordAtCaret, replaceRange } from "../../../../packages/client/src/search/query";
+import { FILTER_KEYS, chipLabel, insertion, suggestionsFor } from "../../../../packages/client/src/search/completion";
 
 export type SearchSortMode = "relevant" | "newest" | "oldest";
 
@@ -69,6 +70,7 @@ export function SearchPage(props: { store: KaxStore }) {
   const hints=search.tokens;
   const empty=search.empty;
   function submit() {
+    dismiss();
     const raw=query();
     const parts=slices(raw);
     const invalid=parts.find(p=>!p.quoted && /^(vendor|status):/i.test(p.text) &&
@@ -82,6 +84,63 @@ export function SearchPage(props: { store: KaxStore }) {
   type Row=ReturnType<typeof rows>[number];
   const refs=new WeakMap<Row,ViewRef>();
   const inputFocused=signal(false);
+  let input:InputRef|undefined;
+  const caret=signal(0);
+  const dismissed=signal(false);
+  const choice=signal(-1);
+  const chips=computed(()=>parseQuery(query()).tokens);
+  const suggestions=computed(()=>{
+    if (!inputFocused() || dismissed()) return [];
+    const value=query(), at=caret();
+    const token=tokenAtCaret(value,at);
+    if (token) return suggestionsFor(token,history.roster()).map(s=>({
+      label:s.label,hint:s.hint,id:"value-"+s.insert,
+      edit:()=>replaceRange(value,token.start,token.end,insertion(token.key,s.insert)),
+    }));
+    const word=wordAtCaret(value,at);
+    const prefix=word.text.toLowerCase();
+    const named=FILTER_KEYS.filter(key=>prefix && key.startsWith(prefix));
+    return (named.length?named:FILTER_KEYS).map(key=>({
+      label:key+":",hint:search.options[key],id:"option-"+key,
+      edit:()=>{
+        if (named.length) return replaceRange(value,word.start,word.end,key+":");
+        const lead=value.trimEnd();
+        const next=(lead?lead+" ":"")+key+":";
+        return {text:next+" ",caret:next.length};
+      },
+    }));
+  });
+  const highlight=()=>Math.max(0,Math.min(choice(),suggestions().length-1));
+  let placement:ReturnType<typeof setTimeout>|undefined;
+  cleanup(()=>clearTimeout(placement));
+  const blocked=()=>store.commandPaletteOpen() || store.settingsOpen() || store.machineSettingsTarget() ||
+    store.projectDialog() || store.pluginsOpen();
+  function dismiss(){dismissed.set(true);choice.set(-1);}
+  function accept(index:number){
+    const row=suggestions()[index];
+    if (!row) return;
+    const next=row.edit();
+    query.set(next.text);
+    caret.set(next.caret);
+    choice.set(-1);
+    input?.focus();
+    clearTimeout(placement);
+    placement=setTimeout(()=>{
+      if (query()===next.text && inputFocused()) input?.setSelection(next.caret);
+    },0);
+  }
+  effect(()=>{
+    if (blocked()) return;
+    const escape=()=>{
+      if (suggestions().length) dismiss();
+      else if (query()) {dismiss();query.set("");}
+      else store.closeWorkspaceDialog();
+    };
+    const count=suggestions().length;
+    if (!count) return keymap.bind("escape",escape,{when:"always",forFocus:true});
+    const moveBy=(step:number)=>choice.set((highlight()+step+count)%count);
+    return keymap.bind({escape,down:()=>moveBy(1),up:()=>moveBy(-1)},{when:"always",forFocus:true});
+  });
   const activeRow=signal<Row|null>(null);
   function move(index:number) {
     const row=rows()[index];
@@ -94,7 +153,7 @@ export function SearchPage(props: { store: KaxStore }) {
   effect(()=>{
     const visible=rows();
     const selected=activeRow();
-    if (!visible.length || store.commandPaletteOpen() || store.settingsOpen() || store.machineSettingsTarget()) return;
+    if (suggestions().length || !visible.length || blocked()) return;
     if (!selected || !visible.includes(selected))
       return keymap.bind("down",()=>move(0),{when:inputFocused()?"always":"notEditing",forFocus:true});
     const index=visible.indexOf(selected);
@@ -208,15 +267,17 @@ export function SearchPage(props: { store: KaxStore }) {
             <Icon name="search" size={14} tone="muted" />
             <Input
               testID="global-search-input"
-              onFocus={()=>inputFocused.set(true)}
+              ref={node=>{input=node;}}
+              onFocus={()=>{inputFocused.set(true);dismissed.set(false);}}
               onBlur={()=>inputFocused.set(false)}
               autoFocus
               class="flex-1 bg-transparent text-foreground text-sm"
               placeholder={search.panel.placeholder}
               accessibilityLabel={search.panel.inputAria}
               value={query()}
-              onChange={(e) => query.set(e.value)}
-              onSubmit={submit}
+              onSelectionChange={e=>{caret.set(e.end);choice.set(-1);}}
+              onChange={(e) => {query.set(e.value);dismissed.set(false);choice.set(-1);}}
+              onSubmit={()=>choice()>=0 && suggestions().length?accept(highlight()):submit()}
             />
             {query().trim() ? (
               <Button class="px-1.5 py-0.5 rounded hover:bg-row-hover" onPress={() => query.set("")}>
@@ -254,6 +315,24 @@ export function SearchPage(props: { store: KaxStore }) {
           </View>
         </View>
 
+        {suggestions().length?<View class="rounded-md border border-border bg-card p-1">
+          <Text class={EYEBROW}>{suggestions()[0]?.id.startsWith("option-")?search.options.heading:search.tokens.suggestionsAria}</Text>
+          {suggestions().map((item,index)=><View role="option" focusable={false} testID={"search-"+item.id}
+            class={"h-7 px-2 flex-row items-center gap-3 rounded "+(index===highlight()?"bg-accent":"hover:bg-row-hover")}
+            onPress={()=>accept(index)}>
+            <Text class="text-xs font-medium text-foreground">{item.label}</Text>
+            <Text class="text-xs text-muted-foreground truncate flex-1">{item.hint||""}</Text>
+          </View>)}
+        </View>:null}
+        {chips().length?<View class="flex-row flex-wrap gap-1">
+          {chips().map((chip,index)=><Button testID={"search-remove-"+index}
+            accessibilityLabel={hints.removeAria.replace("{{token}}",()=>chip.text)}
+            class="flex-row gap-1 items-center px-2 h-6 rounded-md bg-accent hover:bg-row-hover"
+            onPress={()=>{dismiss();query.set(removeToken(query(),chip));}}>
+            <Text class="text-xs text-foreground">{chip.key+":"+(chipLabel(chip,history.roster())||"…")}</Text>
+            <Icon name="x" size={12} tone="muted"/>
+          </Button>)}
+        </View>:null}
         {/* Facet Chips */}
         <View class="flex-row flex-wrap items-center gap-1.5">
           {FACETS.map((f) => {

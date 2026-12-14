@@ -30,7 +30,7 @@ export function WorkspaceDialogHost(props:{store:KaxStore}) {
     route()==="plugins"?workspace.page.pluginsTitle:workspace.page.settingsTitle;
   const close=store.closeWorkspaceDialog;
   effect(()=>{
-    if (!route() || store.commandPaletteOpen() || store.settingsOpen() || store.machineSettingsTarget() ||
+    if (!route() || route()==="search" || store.commandPaletteOpen() || store.settingsOpen() || store.machineSettingsTarget() ||
         store.projectDialog() || store.pluginsOpen()) return;
     return keymap.bind("escape",close,{when:"always",forFocus:true});
   });

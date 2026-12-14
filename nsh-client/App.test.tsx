@@ -2543,6 +2543,40 @@ test("workspace general defaults to the active workspace and sends only the inte
   expect(app.texts()).toContain('["second","South Star",null,null]');
 });
 
+test("history search removes one filter without touching a quoted phrase or its duplicate",async()=>{
+  const app=await open("./Search.fixture.tsx",{platform:"windows",width:1100,height:820});
+  await app.type("id:global-search-input",'"from:me" from:me has:code from:me');
+  await app.press("id:search-remove-0");
+  expect(app.value("id:global-search-input")).toBe('"from:me" has:code from:me');
+});
+
+test("history search completes a filter and its value and handles Escape in layers",async()=>{
+  const app=await open("./Search.fixture.tsx",{platform:"windows",width:1100,height:820});
+  await app.type("id:global-search-input","fr");
+  await app.press("id:search-option-from");
+  await app.press("id:search-value-me");
+  expect(app.value("id:global-search-input")?.trim()).toBe("from:me");
+  await app.type("id:global-search-input"," test");
+  await app.waitFor("id:search-option-machine");
+  await app.keyboard.press("escape");
+  expect(app.layout("id:search-option-machine")).toBeNull();
+  expect(app.value("id:global-search-input")?.includes("test")).toBe(true);
+  await app.keyboard.press("escape");
+  expect(app.value("id:global-search-input")).toBe("");
+  await app.keyboard.press("escape");
+  expect(app.layout("id:global-search-input")).toBeNull();
+});
+
+test("history search accepts the navigated value without running a search",async()=>{
+  const app=await open("./Search.fixture.tsx",{platform:"windows",width:1100,height:820});
+  await app.type("id:global-search-input","sky from:");
+  await app.waitFor("id:search-value-agent");
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  expect(app.value("id:global-search-input")?.trim()).toBe("sky from:agent");
+  expect(app.texts().some(t=>t.includes("search a"))).toBe(false);
+});
+
 test("history search binds hits to host and registered chat, rejects unknown scopes and cancels each scan",async()=>{
   const app=await open("./Search.fixture.tsx",{platform:"windows",width:1100,height:820});
   await app.type("id:global-search-input",'"blue sky" from:me');
@@ -2624,6 +2658,10 @@ test("workspace dialogs preserve the unsaved new project and close on Escape",as
   await app.press("id:stage-folder");
   await app.press("id:sidebar-search-page-btn");
   await app.type("id:global-search-input","search");
+  await app.keyboard.press("escape");
+  expect(app.value("id:global-search-input")).toBe("search");
+  await app.keyboard.press("escape");
+  expect(app.value("id:global-search-input")).toBe("");
   await app.keyboard.press("escape");
   expect(app.value("id:new-project-name")).toBe("Blue Sky");
   expect(app.layout("id:global-search-input")).toBeNull();
