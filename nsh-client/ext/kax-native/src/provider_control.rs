@@ -1,0 +1,144 @@
+use kax_protocol::generated::{
+    ClientCommand, MachineCodexDaemonRestartCmd, MachineProviderAccountsCreateCmd,
+    MachineProviderAccountsQuotaCmd, MachineProviderAccountsReadCmd,
+    MachineProviderAccountsRetireCmd, MachineProviderAccountsSelectCmd, Vendor,
+};
+
+pub fn command(
+    machine_id: String,
+    action: &str,
+    vendor: &str,
+    value: Option<String>,
+) -> Result<(String, ClientCommand), String> {
+    if machine_id.trim().is_empty() {
+        return Err("Missing provider machine.".into());
+    }
+    let vendor = match vendor {
+        "claude" => Vendor::Claude,
+        "codex" => Vendor::Codex,
+        _ => return Err("Unsupported provider.".into()),
+    };
+    let id = uuid::Uuid::new_v4().to_string();
+    let request_id = id.clone();
+    let account = |value: String| {
+        if uuid::Uuid::parse_str(&value).is_ok_and(|parsed| parsed.to_string() == value) {
+            Ok(value)
+        } else {
+            Err("Invalid provider account.")
+        }
+    };
+    let cmd = match (action, value) {
+        ("read", None) => {
+            ClientCommand::MachineProviderAccountsReadCmd(MachineProviderAccountsReadCmd {
+                r#type: MachineProviderAccountsReadCmd::TYPE.into(),
+                machine_id,
+                request_id,
+            })
+        }
+        ("create", Some(name))
+            if !name.trim().is_empty() && name.trim().encode_utf16().count() <= 64 =>
+        {
+            ClientCommand::MachineProviderAccountsCreateCmd(MachineProviderAccountsCreateCmd {
+                r#type: MachineProviderAccountsCreateCmd::TYPE.into(),
+                machine_id,
+                request_id,
+                vendor,
+                name: name.trim().into(),
+            })
+        }
+        ("select", value) => {
+            ClientCommand::MachineProviderAccountsSelectCmd(MachineProviderAccountsSelectCmd {
+                r#type: MachineProviderAccountsSelectCmd::TYPE.into(),
+                machine_id,
+                request_id,
+                vendor,
+                account_id: value.map(account).transpose()?,
+            })
+        }
+        ("retire", Some(value)) => {
+            ClientCommand::MachineProviderAccountsRetireCmd(MachineProviderAccountsRetireCmd {
+                r#type: MachineProviderAccountsRetireCmd::TYPE.into(),
+                machine_id,
+                request_id,
+                vendor,
+                account_id: account(value)?,
+            })
+        }
+        ("quota", Some(value)) => {
+            ClientCommand::MachineProviderAccountsQuotaCmd(MachineProviderAccountsQuotaCmd {
+                r#type: MachineProviderAccountsQuotaCmd::TYPE.into(),
+                machine_id,
+                request_id,
+                vendor,
+                account_id: account(value)?,
+            })
+        }
+        ("restart", None) if vendor == Vendor::Codex => {
+            ClientCommand::MachineCodexDaemonRestartCmd(MachineCodexDaemonRestartCmd {
+                r#type: MachineCodexDaemonRestartCmd::TYPE.into(),
+                machine_id,
+                request_id,
+            })
+        }
+        _ => return Err("Invalid provider request.".into()),
+    };
+    Ok((id, cmd))
+}
+
+pub fn executable(
+    machine_id: String,
+    vendor: &str,
+    method: &str,
+    path: Option<String>,
+    expected_version: Option<String>,
+) -> Result<(String, ClientCommand), String> {
+    use kax_protocol::generated::{MachineProviderExecutableWriteCmd, ProviderExecutableMethod};
+    if machine_id.trim().is_empty() {
+        return Err("Missing provider machine.".into());
+    }
+    let path = path.map(|value| value.trim().to_owned());
+    let vendor = match vendor {
+        "claude" => Vendor::Claude,
+        "codex" => Vendor::Codex,
+        "gemini" => Vendor::Gemini,
+        _ => return Err("Unknown provider.".into()),
+    };
+    let method = match (method, path.as_deref()) {
+        ("path", Some(value)) if !value.trim().is_empty() => ProviderExecutableMethod::Path,
+        ("auto", None) => ProviderExecutableMethod::Auto,
+        ("env", None) => ProviderExecutableMethod::Env,
+        _ => return Err("Invalid executable choice.".into()),
+    };
+    let id = uuid::Uuid::new_v4().to_string();
+    Ok((
+        id.clone(),
+        ClientCommand::MachineProviderExecutableWriteCmd(MachineProviderExecutableWriteCmd {
+            r#type: MachineProviderExecutableWriteCmd::TYPE.into(),
+            request_id: Some(id),
+            machine_id,
+            vendor,
+            method,
+            path,
+            expected_version,
+        }),
+    ))
+}
+
+#[test]
+fn ambient_selection_omits_account_and_restart_only_targets_codex() {
+    let call = |action, vendor, value| command("desk".into(), action, vendor, value);
+    let (id, cmd) = call("select", "claude", None).unwrap();
+    let frame = serde_json::to_value(cmd).unwrap();
+    assert_eq!(frame["machineId"], "desk");
+    assert_eq!(frame["requestId"], id);
+    assert!(frame.get("accountId").is_none());
+    assert!(call("retire", "claude", None).is_err());
+    assert!(call("quota", "claude", Some("wrong".into())).is_err());
+    assert!(call("create", "claude", Some("  ".into())).is_err());
+    assert!(call("restart", "claude", None).is_err());
+    let (_, cmd) = call("restart", "codex", None).unwrap();
+    assert_eq!(
+        serde_json::to_value(cmd).unwrap()["type"],
+        "machine.codexDaemon.restart"
+    );
+}

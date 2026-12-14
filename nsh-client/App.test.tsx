@@ -2270,6 +2270,140 @@ test("account picture handles a failed upload and uses the server preview after 
   expect(app.layout("id:remove-picture-one")).toBeNull();
 });
 
+test("coding-provider failed discovery hides account and restart actions until retry",async()=>{
+  const app=await open("./ProviderAccounts.fixture.tsx",{platform:"windows",width:1120,height:1200,clock:{}});
+  await app.press("id:models-codex");
+  await app.press("id:failed");
+  await app.press("id:remote");
+  await app.wait(80);
+  expect(app.texts().join(" ")).toContain("Provider read failed");
+  expect(app.layout("id:restart-codex")).toBeNull();
+  expect(app.layout("id:account-refresh")).toBeNull();
+  await app.press("id:ready");
+  await app.press("id:provider-retry");
+  await app.wait(80);
+  expect(app.texts()).toContain("Team relay");
+});
+
+test("coding-provider browse commits the chosen file but discards a late result for another vendor",async()=>{
+  const app=await open("./ProviderAccounts.fixture.tsx",{platform:"windows",width:1120,height:1200,clock:{}});
+  await app.wait(80);
+  await app.press("id:provider-path");
+  await app.press("id:slow");
+  await app.press("id:provider-browse");
+  await app.press("id:models-codex");
+  await app.wait(900);
+  expect(app.texts()).toContain("No executable writes");
+  await app.press("id:ready");
+  await app.press("id:models-claude");
+  await app.press("id:provider-path");
+  await app.press("id:provider-browse");
+  await app.wait(80);
+  expect(app.texts()).toContain("local:desk:claude:path:D:/Apps/claude.exe:v1");
+});
+
+test("coding-provider path stays a draft until Enter or browse and missing executables gate accounts",async()=>{
+  const app=await open("./ProviderAccounts.fixture.tsx",{platform:"windows",width:1120,height:1200,clock:{}});
+  await app.wait(80);
+  await app.press("id:provider-path");
+  await app.type("id:provider-path-input","D:/Apps/claude.exe");
+  expect(app.texts()).toContain("No executable writes");
+  await app.keyboard.press("enter");
+  await app.wait(80);
+  expect(app.texts()).toContain("local:desk:claude:path:D:/Apps/claude.exe:v1");
+  expect(app.texts()).toContain("v2.1.400");
+  await app.press("id:missing");
+  await app.press("id:remote");
+  await app.wait(80);
+  expect(app.texts().join(" ")).toContain("Authentication and models appear here once KAX can find Claude.");
+  expect(app.layout("id:account-create")).toBeNull();
+});
+
+test("coding-provider accounts apply creation, selection, quota, ambient login and retirement to the chosen machine",async()=>{
+  const app=await open("./ProviderAccounts.fixture.tsx",{platform:"windows",width:1120,height:1050,clock:{}});
+  await app.wait(80);
+  expect(app.texts()).toContain("Team local");
+  expect(app.texts().includes("Other vendor")).toBe(false);
+  await app.press("id:remote");
+  await app.wait(80);
+  expect(app.texts()).toContain("Team relay");
+  await app.type("id:account-name","  Studio Login  ");
+  await app.press("id:account-create");
+  await app.wait(80);
+  expect(app.texts()).toContain("relay:lab:create:claude:Studio Login");
+  expect(app.texts()).toContain("Studio Login");
+  await app.press("id:account-select");
+  await app.wait(80);
+  expect(app.texts()).toContain("Selected for future chats");
+  await app.press("id:account-quota");
+  await app.wait(80);
+  expect(app.texts()).toContain("week: 42% used");
+  expect(app.texts().join(" ")).toContain("Stale");
+  await app.press("id:account-ambient");
+  await app.wait(80);
+  expect(app.texts()).toContain("Future chats use the ambient CLI login");
+  await app.press("id:account-retire");
+  await app.wait(80);
+  expect(app.texts()).toContain("Retired");
+});
+
+test("coding-provider accounts discard stale snapshots and clear private names on denial or ownership loss",async()=>{
+  const app=await open("./ProviderAccounts.fixture.tsx",{platform:"windows",width:1120,height:1050,clock:{}});
+  await app.wait(80);
+  await app.press("id:slow");
+  await app.press("id:account-refresh");
+  await app.press("id:ready");
+  await app.press("id:remote");
+  await app.wait(900);
+  expect(app.texts()).toContain("Team relay");
+  expect(app.texts().includes("Team local")).toBe(false);
+  await app.press("id:denied");
+  await app.press("id:account-refresh");
+  await app.wait(80);
+  expect(app.texts().includes("Team relay")).toBe(false);
+  expect(app.texts()).toContain("Only this machine’s owner can read or manage these accounts.");
+  await app.press("id:ready");
+  await app.press("id:account-refresh");
+  await app.wait(80);
+  expect(app.texts()).toContain("Team relay");
+  await app.press("id:revoke");
+  expect(app.texts().includes("Team relay")).toBe(false);
+  expect(app.layout("id:account-create")).toBeNull();
+});
+
+test("coding-provider accounts reject wrong-source and wrong-machine replies and time out",async()=>{
+  const app=await open("./ProviderAccounts.fixture.tsx",{platform:"windows",width:1120,height:1050,clock:{}});
+  await app.press("id:spoof");
+  await app.press("id:remote");
+  await app.wait(10100);
+  expect(app.texts().includes("Team relay")).toBe(false);
+  expect(app.texts().join(" ")).toContain("account request timed out");
+  await app.press("id:models-gemini");
+  expect(app.layout("id:account-refresh")).toBeNull();
+});
+
+test("coding-provider Codex restart requires confirmation and reports the result only on that machine",async()=>{
+  const app=await open("./ProviderAccounts.fixture.tsx",{platform:"windows",width:1120,height:1050,clock:{}});
+  await app.press("id:models-codex");
+  await app.wait(80);
+  await app.press("id:restart-codex");
+  expect(app.texts().join(" ")).toContain("Active turns on that daemon may be interrupted.");
+  await app.press("id:restart-cancel");
+  expect(app.texts()).toContain("local:desk:read:codex:");
+  await app.press("id:restart-codex");
+  await app.press("id:restart-confirm");
+  await app.wait(80);
+  expect(app.texts()).toContain("Codex app-server daemon restarted.");
+  await app.press("id:remote");
+  expect(app.texts().includes("Codex app-server daemon restarted.")).toBe(false);
+  await app.wait(80);
+  await app.press("id:failed");
+  await app.press("id:restart-codex");
+  await app.press("id:restart-confirm");
+  await app.wait(80);
+  expect(app.texts()).toContain("Daemon refused");
+});
+
 test("plugin package rejects a substituted, withdrawn or assetless release before confirmation",async()=>{
   const app=await open("./PluginInstall.fixture.tsx",{platform:"windows",width:1080,height:900,clock:{}});
   await app.wait(50);

@@ -1,4 +1,5 @@
-import { computed, effect, signal, Text, View } from "nsh";
+import { computed, signal, Text, View } from "nsh";
+import { ProviderExecutableSection, providerPrograms } from "./ProviderExecutable";
 import { Button, Tooltip } from "nsh/base";
 import { modelRows, modelEntries, canHideModel } from "../../../packages/client/src/components/machine/modelEntries";
 import { MODEL_SOURCE_TAGS, withHiddenModels, type ModelSourceTag } from "../../../packages/client/src/components/modelSources";
@@ -10,6 +11,7 @@ import type { KaxStore } from "../store";
 import type { VendorName } from "../types";
 import { ProviderIcon, providerLabel } from "../ui/ProviderIcon";
 import { TOOLTIP_CLASS } from "../ui/tokens";
+import { ProviderAccounts } from "./ProviderAccounts";
 
 const t=machine.providers.models;
 const labels={cli:t.tagCli,upstream:t.tagUpstream,custom:t.tagCustom};
@@ -29,12 +31,7 @@ export function ProviderModels(props:{store:KaxStore}) {
     const origin:"relay"|"local"=r.relay?"relay":"local";
     return {id:store.modelSettingsKey(origin,r.machineId),origin} as const;
   });
-  effect(()=>{
-    const host=target();
-    if (!host || (host.origin==="local"?store.connectionState():store.relayState())!=="connected") return;
-    try { store.readModelProfiles(host.origin,host.id); }
-    catch { /* Older and offline machines may only advertise a catalog. */ }
-  });
+  const programs=providerPrograms(store,target,vendor);
   const entries=computed(()=>{
     const host=target();
     if (!host) return [];
@@ -61,7 +58,17 @@ export function ProviderModels(props:{store:KaxStore}) {
         <ProviderIcon vendor={v}/><Text class="text-xs text-foreground font-medium">{providerLabel(v)}</Text>
       </Button>)}
     </View>
+    {target() && programs.program()?<ProviderExecutableSection state={programs}/>:null}
+    {programs.error() && !programs.program()?<View class="gap-2">
+      <Text role="alert" class="text-xs text-destructive">{machine.providers.readFailed.replace("{{message}}",programs.error)}</Text>
+      <Button class="self-start px-2 py-1 rounded border border-border" testID="provider-retry" onPress={programs.read}>
+        <Text class="text-xs text-foreground">{machine.providers.retry}</Text>
+      </Button>
+    </View>:null}
+    {target() && programs.loaded() && vendor()!=="gemini" && !programs.blocked()?<ProviderAccounts store={store} host={target()!} vendor={vendor()}
+      checking={programs.writing() || programs.program()?.state==="checking"}/>:null}
     {!target()?<Text class="text-xs text-muted-foreground">Waiting for this machine to connect.</Text>:
+    programs.blocked()?<Text class="text-xs text-muted-foreground">{name(machine.providers.executable.configureFirst)}</Text>:
     <View class="bg-card rounded-md border border-border p-3 gap-2">
       <Text class="text-sm text-foreground font-semibold">Models</Text>
       {entries().length?<View class="flex-row flex-wrap gap-1.5 items-center">

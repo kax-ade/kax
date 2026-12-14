@@ -13,6 +13,7 @@ mod assistance;
 mod branch;
 mod machine_name;
 mod machine_node;
+mod provider_control;
 mod computer_use;
 mod diagnostics;
 #[path = "../../../../packages/client/src-tauri/src/exec.rs"]
@@ -1312,6 +1313,20 @@ impl KaxClient {
     /// Read the daemon's own name or save against its last reported version.
     pub fn machine_name(&self, machine_id: String, name: Option<String>, version: Option<String>) -> Result<String, String> {
         let (id, cmd) = machine_name::command(machine_id, name, version)?;
+        self.active_transport()?.send(&cmd);
+        Ok(id)
+    }
+
+    /// Change how the local daemon resolves a provider executable.
+    pub fn provider_executable(&self, machine_id: String, vendor: String, method: String, path: Option<String>, version: Option<String>) -> Result<String, String> {
+        let (id, cmd) = provider_control::executable(machine_id, &vendor, &method, path, version)?;
+        self.active_transport()?.send(&cmd);
+        Ok(id)
+    }
+
+    /// Request a private provider account operation or a confirmed Codex restart.
+    pub fn provider_control(&self, machine_id: String, action: String, vendor: String, value: Option<String>) -> Result<String, String> {
+        let (id, cmd) = provider_control::command(machine_id, &action, &vendor, value)?;
         self.active_transport()?.send(&cmd);
         Ok(id)
     }

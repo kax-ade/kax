@@ -1504,6 +1504,22 @@ impl RelayFleetClient {
         Ok(id)
     }
 
+    /// Change how one relay machine resolves a provider executable.
+    pub fn provider_executable(&self, machine_id: String, vendor: String, method: String, path: Option<String>, version: Option<String>) -> Result<String, String> {
+        let (pool, _) = self.pool()?;
+        let (id, cmd) = crate::provider_control::executable(machine_id, &vendor, &method, path, version)?;
+        SessionTransport::send(pool.as_ref(), &cmd);
+        Ok(id)
+    }
+
+    /// Request a private provider account operation or a confirmed Codex restart.
+    pub fn provider_control(&self, machine_id: String, action: String, vendor: String, value: Option<String>) -> Result<String, String> {
+        let (pool, _) = self.pool()?;
+        let (id, cmd) = crate::provider_control::command(machine_id, &action, &vendor, value)?;
+        SessionTransport::send(pool.as_ref(), &cmd);
+        Ok(id)
+    }
+
     /// Address a daemon name read or versioned write to one remote machine.
     pub fn machine_name(&self, machine_id: String, name: Option<String>, version: Option<String>) -> Result<String, String> {
         let (pool, _) = self.pool()?;

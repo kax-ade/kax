@@ -1352,6 +1352,12 @@ this machine; KAX does not copy an existing login or receive its tokens. Your us
 and configuration are left alone. The commands use `KAX_CONFIG_DIR`, or an explicit
 `provider-accounts --state-dir <path>`, to choose the same KAX state directory as the engine.
 
+In NSH, open **Machine settings → Providers** and choose Claude or Codex. The machine owner
+can create and retire accounts, refresh quota, and choose the login for future chats.
+Follow the login instruction on the named machine. **Use ambient CLI login** clears the
+explicit choice. To select a different executable, choose **Path**, then press Enter or
+browse for a file. **Restart Codex app-server daemon** asks before interrupting active turns.
+
 Managed-account chats and provider tests currently require the standalone CLI engine without the
 process sandbox. Desktop launches enable that sandbox by default and refuse managed accounts
 before pinning or sealing them; scoped private-home refresh access is not supported yet. Select
