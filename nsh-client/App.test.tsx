@@ -5086,6 +5086,55 @@ test("sidebar actions isolate project health and permissions across same-id mach
   expect(group.sessionCount).toBe(1);
 });
 
+test("archived page explains unfiling, restores from the menu, and opens an archived chat",async()=>{
+  const app=await open("./Filing.fixture.tsx",{platform:"windows",width:1050,height:800});
+  await app.press("id:seed-archive");
+  expect(app.texts().join(" ")).toContain("Sending a message in it moves it back to the chat list.");
+  expect(app.layout("id:session-row-test-2")!.y).toBeLessThan(app.layout("id:session-row-test-0")!.y);
+  await app.hover("id:session-row-test-2");
+  await app.press("id:session-menu-test-2");
+  await app.press("id:unarchive-session-test-2");
+  await app.waitUntil(()=>app.layout("id:session-row-test-2")!.x<300);
+  await app.press("id:session-row-test-0");
+  expect(app.texts()).toContain("Selected test-0");
+  expect(app.layout("id:session-row-test-0")).toBeNull();
+});
+
+test("archived page follows the machine filter despite another machine's selected chat",()=>{
+  const {store,roster,local,summary}=connectedStore();
+  store.daemonInfo.set({machineId:"desk"});
+  roster({done:true});
+  local.emit({type:"project.list.result",projects:[{machineId:"desk",projectId:"local",name:"Home",path:"/repo"}]});
+  local.emit({type:"session.list.result",sessions:[{...summary,sessionId:"local-chat",machineId:"desk",done:true}]});
+  store.selectedSessionId.set("chat");
+  const ids=()=>store.archivedSessions().map(s=>s.sessionId);
+  expect(ids()).toEqual(["local-chat"]);
+  store.machineFilter.set("a");
+  expect(ids()).toEqual(["chat"]);
+  store.machineFilter.set("local");
+  expect(ids()).toEqual(["local-chat"]);
+  store.openWorkspacePage("archived");
+  store.switchWorkspace("a");
+  expect(store.activeWorkspacePage()).toBe("archived");
+  expect(ids()).toEqual(["chat"]);
+  store.remoteMachines.set([{machineId:"b",name:"Beta",online:false,capabilities:[]},
+    {machineId:"c",name:"Charlie",online:true,capabilities:[]}]);
+  expect(store.archiveMachine()?.machineId).toBe("c");
+  expect(ids()).toEqual([]);
+});
+
+test("archived page hover action restores the last chat and shows the empty hint",async()=>{
+  const app=await open("./Filing.fixture.tsx",{platform:"windows",width:1050,height:800});
+  await app.press("id:seed-archive");
+  for (const id of ["test-2","test-1","test-0"]) {
+    await app.hover("id:session-row-"+id);
+    await app.press("id:session-archive-"+id);
+    await app.waitUntil(()=>(app.layout("id:session-row-"+id)?.x??301)<300);
+  }
+  expect(app.texts().join(" ")).toContain("Nothing archived yet.");
+  expect(app.texts().join(" ").includes("Sending a message in it")).toBe(false);
+});
+
 test("sidebar actions rename in place, cancel without saving, and keep named chats out of bulk review",async()=>{
   const app=await open("./Filing.fixture.tsx",{platform:"windows",width:970,height:820});
   const edit=async()=>{

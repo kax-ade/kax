@@ -4,6 +4,7 @@ import type { KaxClient, RelayFleetClient } from "kax-native";
 import { DEFAULT_SETTINGS } from "./src/settings";
 import { createKaxStore } from "./src/store";
 import { Sidebar } from "./src/components/Sidebar";
+import { ArchivedPage } from "./src/components/pages/ArchivedPage";
 
 mount(()=>{
   let receive!:(raw:string)=>void;
@@ -49,7 +50,14 @@ mount(()=>{
         health:machineId==="Alpha"?"unreachable":"unauthenticated"}]}));
     store.shared.selected.set("team");
   }
-  return <View class="flex-1 bg-background"><View class="w-[300px] flex-1"><Sidebar store={store}/></View>
+  return <View class="flex-1 bg-background"><View class="flex-row flex-1">
+    <View class="w-[300px]"><Sidebar store={store}/></View>
+    {store.activeWorkspacePage()==="archived"?<ArchivedPage store={store}/>:null}
+    </View>
+    <Button testID="seed-archive" onPress={()=>{
+      receive(JSON.stringify({type:"session.list.result",sessions:rows.map(row=>({...row,done:true}))}));
+      store.openWorkspacePage("archived");
+    }}><Text>File all</Text></Button>
     <Button testID="switch-team" onPress={workspace}><Text>Team view</Text></Button>
     {store.selectedSessionId()?<Text>{"Selected "+store.selectedSessionId()}</Text>:null}
     {store.machineSettingsTarget()?<Text>{store.machineSettingsTarget()?.machineId+" "+store.machineSettingsTarget()?.section}</Text>:null}

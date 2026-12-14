@@ -675,20 +675,26 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     });
   });
 
-  const archivedSessions = computed<SessionSummary[]>(() => {
-    const filter = machineFilter();
-    return listed()
-      .filter((s) => {
-        if (!isSessionArchived(s)) return false;
-        if (filter === "local" && s.origin !== "local") return false;
-        if (filter !== "all" && filter !== "local" && s.machineId !== filter) return false;
-        return true;
-      })
-      .sort((a, b) => {
-        const at = Date.parse(a.modifiedAt || a.startedAt || "") || 0;
-        const bt = Date.parse(b.modifiedAt || b.startedAt || "") || 0;
-        return bt - at;
-      });
+  // The open editor can belong to a different machine from the sidebar.
+  const archiveMachine=computed(()=>{
+    const filter=machineFilter();
+    if (!shared.selected() && (filter==="local" || filter==="all")) {
+      const machineId=daemonInfo()?.machineId;
+      return {origin:"local" as const,machineId,name:machineDisplayName(machineId??"local","local")};
+    }
+    // Like machineForWorkspace, accept older unscoped roster entries.
+    const machines=remoteMachines().filter(m=>!m.workspaceId || !shared.selected() || m.workspaceId===shared.selected());
+    const target=machines.find(m=>m.machineId===filter)??machines.sort((a,b)=>
+      Number(b.online)-Number(a.online) || (a.name||a.machineId).localeCompare(b.name||b.machineId,undefined,{sensitivity:"base"}) ||
+      a.machineId.localeCompare(b.machineId))[0];
+    return target?{origin:"relay" as const,machineId:target.machineId,name:machineDisplayName(target.machineId,"relay")}:undefined;
+  });
+  const archivedSessions = computed<SessionSummary[]>(():SessionSummary[] => {
+    const host=archiveMachine();
+    if (!host) return [];
+    return listed().filter(s=>isSessionArchived(s) && s.origin===host.origin &&
+      (host.origin==="local" || s.machineId===host.machineId))
+      .sort((a,b)=>activityTime({transcripts},b)-activityTime({transcripts},a));
   });
 
   function draftHost(machine?: string) {
@@ -2402,6 +2408,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const unarchiveSession=(s:SessionSummary)=>filing.send(s,false);
 
   function switchWorkspace(filter: string, workspace = "") {
+    const keepArchive=activeWorkspacePage()==="archived" && !workspace;
     batch(() => {
       shared.selected.set(workspace);
       machineFilter.set(filter);
@@ -2411,7 +2418,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       if (workspace) {
         draftMode.set(false);
         openWorkspacePage("home");
-      }
+      } else if (keepArchive) openWorkspacePage("archived");
     });
   }
 
@@ -3864,6 +3871,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     listed,
     filteredSessions,
     archivedSessions,
+    archiveMachine,
     recentFolders,
     selectedSessionId,
     activeSession,

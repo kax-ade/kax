@@ -256,6 +256,7 @@ export interface RelayAccountSummary {
 }
 
 export interface RemoteMachineInfo {
+  workspaceId?: string;
   defaultName?: string;
   nameOverridden?: boolean;
   plugins?: DaemonInfo["plugins"];

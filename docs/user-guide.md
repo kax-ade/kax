@@ -2340,7 +2340,9 @@ only if you can write to it. Archiving is shared: everyone who can see the machi
 leave the list.
 
 The sidebar then shows **N archived** under the list. Click it to open the **Archived** page for the
-machine you have selected. It lists the archived chats as ordinary one-line rows, newest first:
+machine you have selected. In NSH, the page and count follow the sidebar's machine even
+when the open chat belongs to another machine. The page lists the archived chats as ordinary
+one-line rows, newest first:
 
 - **Click a row** to open the chat and read it. Opening it does not unarchive it.
 - **Unarchive** (on the row when you hover it, or in its **⋯** menu) puts it back in the sidebar.

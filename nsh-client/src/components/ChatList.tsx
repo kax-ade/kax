@@ -124,6 +124,7 @@ export function SessionRow(props: {
     store.updateSettings({ pinnedSessions: pinned() ? keys.filter(k => k !== key) : [...keys, key] });
   };
   const archive = () => archived ? store.unarchiveSession(session) : store.archiveSession(session);
+  const archiveLabel=archived?catalog.chatList.unarchive:catalog.chatList.archive;
   const blocked = () => store.filing.reason(session);
   const actionClass = "absolute pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto w-6 h-6 rounded-md items-center justify-center hover:bg-accent opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100";
   const machine = () => store.machineDisplayName(session.machineId, session.origin);
@@ -203,9 +204,9 @@ export function SessionRow(props: {
         <Icon name={pinned() ? "pinOff" : "pin"} size={12} />
       </Button> : null}
       <Button testID={`session-archive-${session.sessionId}`} class={`${actionClass} right-[30px]`}
-        accessibilityLabel={archived ? "Restore chat" : "Archive"}
+        accessibilityLabel={(archived?catalog.chatList.unarchiveSessionAria:catalog.chatList.archiveSessionAria).replace("{{title}}",()=>sessionDisplayTitle(session))}
         disabled={!!blocked()}
-        tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{blocked() || (archived ? "Restore chat" : "Archive")}</Text></Tooltip>}
+        tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{blocked() || archiveLabel}</Text></Tooltip>}
         onPress={archive}>
         <Icon name={archived ? "refresh" : "archive"} size={12} />
       </Button>
@@ -245,7 +246,7 @@ export function SessionRow(props: {
         >
           <Icon name={archived ? "refresh" : "archive"} size={13} tone="muted" />
           <Text class="text-popover-foreground text-xs">
-            {archived ? "Restore chat" : "Archive"}
+            {archiveLabel}
           </Text>
         </MenuItem>
         {session.cwd ? (
