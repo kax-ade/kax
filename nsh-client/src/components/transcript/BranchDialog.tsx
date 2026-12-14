@@ -9,18 +9,19 @@ import { COMPOSER_PILL, MENU_ITEM_CLASS, MENU_POPUP_CLASS } from "../../ui/token
 const l = session.branch;
 type Option = {id:string; label:string; disabled?:boolean};
 
-function Picker(p:{id:string; aria:string; icon?:IconName; value:string; label:string; options:Option[];
+function Picker(p:{id:string; aria:string; icon?:IconName; value:string; label:string; options:Option[]; working?:(vendor:string)=>boolean;
   disabled:boolean; choose:(id:string)=>void}) {
   return <Menu placement="bottom" align="start" offset={4} popupClass={MENU_POPUP_CLASS+" w-[290px]"}
     trigger={<Button testID={"branch-"+p.id} accessibilityLabel={p.aria} class={COMPOSER_PILL+" max-w-[256px]"}
       disabled={p.disabled || !p.options.length}>
-      {p.icon ? <Icon name={p.icon} size={14} tone="muted"/> : <ProviderIcon vendor={p.value}/>}
+      {p.icon ? <Icon name={p.icon} size={14} tone="muted"/> : <ProviderIcon vendor={p.value} working={p.working?.(p.value)}/>}
       <Text class="text-xs text-foreground shrink truncate">{p.label}</Text>
       <Icon name="chevronDown" size={13} tone="muted"/>
     </Button>}>
     {p.options.map(row=><MenuItem class={MENU_ITEM_CLASS} disabled={p.disabled || row.disabled}
       testID={"branch-"+p.id+"-"+row.id} onSelect={()=>p.choose(row.id)}>
       <MenuCheck selected={p.value === row.id}/>
+      {p.working?<ProviderIcon vendor={row.id} working={p.working(row.id)}/>:null}
       <Text class="text-xs text-popover-foreground flex-1 truncate">{row.label}</Text>
     </MenuItem>)}
   </Menu>;
@@ -28,6 +29,7 @@ function Picker(p:{id:string; aria:string; icon?:IconName; value:string; label:s
 
 export function BranchDialog(props:{store:KaxStore}) {
   const b = props.store.branch;
+  const working=(vendor:string)=>props.store.providerWorking(b.target()?.origin??"local",b.target()?.machineId,vendor);
   const description = () => !b.intent()?.at ? l.dialogFromLatest :
     b.intent()?.at?.side === "user" ? l.dialogFromPrompt : l.dialogFromMessage;
   const labelPath = (path:string) => b.same() && path === b.intent()?.source.cwd ? path+" ("+l.folderSame+")" : path;
@@ -49,7 +51,7 @@ export function BranchDialog(props:{store:KaxStore}) {
         <Picker id="machine" icon="monitor" aria={l.machineAria} disabled={b.busy()}
           value={b.target()?.machineId ?? ""} label={b.target()?.name ?? l.machineLabel} choose={b.pickMachine}
           options={b.targets().map(t=>({id:t.machineId,label:t.name}))}/>
-        <Picker id="provider" aria="Provider" disabled={b.busy()} value={b.vendor()} label={b.vendor()} choose={b.pickVendor}
+        <Picker id="provider" aria="Provider" working={working} disabled={b.busy()} value={b.vendor()} label={b.vendor()} choose={b.pickVendor}
           options={["claude","codex","gemini"].map(v=>({id:v,label:v,disabled:!b.selectable(v)}))}/>
         <Picker id="model" icon="cpu" aria="Model" disabled={b.busy()} value={b.resolved()?.id ?? ""}
           label={b.resolved()?.label ?? "Model"} choose={v=>b.model.set(v)} options={b.models()}/>

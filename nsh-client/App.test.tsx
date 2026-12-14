@@ -5872,6 +5872,33 @@ test("summary agents match a later child session without duplicating the delegat
   expect(rows()[0]?.status).toBe("cancelled");
 });
 
+test("provider working follows turn edges across tools and ignores dead or unrelated sessions",()=>{
+  const {store,relay,roster}=connectedStore();
+  let seq=0;
+  function emit(kind:string,data:object) {
+    relay.emit({type:"session.event",sessionId:"chat",sourceMachineId:"a",seq:++seq,event:{kind,data}});
+    roster();
+  }
+  const working=()=>store.providerWorking("relay","a","codex");
+  emit("user_message",{text:"check"});
+  expect(working()).toBe(false);
+  emit("state_update",{state:"running"});
+  emit("tool_call",{name:"Bash",toolCallId:"test",input:{command:"pwd"}});
+  emit("tool_result",{toolCallId:"test",output:"/repo"});
+  expect(working()).toBe(true);
+  expect(store.providerWorking("local","a","codex")).toBe(false);
+  expect(store.providerWorking("relay","a","claude")).toBe(false);
+  expect(store.providerWorking("relay","b","codex")).toBe(false);
+  emit("state_update",{state:"requires_action"});
+  expect(working()).toBe(false);
+  relay.emit({type:"session.event",sessionId:"chat",sourceMachineId:"a",seq:0,event:{kind:"state_update",data:{state:"running"}}});
+  roster();
+  expect(working()).toBe(false);
+  emit("state_update",{state:"running"});
+  roster({state:"dead"});
+  expect(working()).toBe(false);
+});
+
 test("delegation row opens a late child beside the chat without folding the input",async()=>{
   const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1250,height:970});
   await app.press("id:delegate");

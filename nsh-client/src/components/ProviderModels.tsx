@@ -93,7 +93,8 @@ export function ProviderModels(props:{store:KaxStore;setup?:SetupTarget}) {
     {!setup?<View class="flex-row flex-wrap gap-1">
       {vendors.map(v=><Button testID={"models-"+v} selected={vendor()===v} onPress={()=>selected.set(v)}
         class="flex-row gap-1.5 px-2 py-1.5 items-center hover:bg-accent selected:bg-accent rounded-md">
-        <ProviderIcon vendor={v}/><Text class="text-xs text-foreground font-medium">{providerLabel(v)}</Text>
+        <ProviderIcon vendor={v} working={store.providerWorking(target()?.origin??"local",target()?.id,v)}/>
+        <Text class="text-xs text-foreground font-medium">{providerLabel(v)}</Text>
       </Button>)}
     </View>:null}
     {EXPERIMENTAL_VENDORS.has(vendor())?<View class="flex-row items-start gap-2">

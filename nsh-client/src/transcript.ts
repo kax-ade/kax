@@ -62,6 +62,8 @@ export interface SessionTranscriptState {
   outputs: SessionOutputItem[];
   toolResults: Record<string, ToolResultDetail>;
   activity: string | null;
+  /** Latest lifecycle edge, independent of short-lived tool and text activity. */
+  providerWorking?: boolean;
   lastSeq: number;
 }
 
@@ -239,6 +241,8 @@ export function reduceSessionEvent(
   }
   if (isSubagentEvent(wire)) return { ...prev, lastSeq: Math.max(prev.lastSeq, seq) };
   const kind = ev.event?.kind ?? "";
+  // Sequence zero can be the first lifecycle record, or a replay after reconnect.
+  if (kind==="state_update" && seq===0 && (prev.lastSeq>0 || prev.providerWorking!==undefined)) return prev;
   const data = (ev.event?.data ?? {}) as Record<string, unknown>;
   let entries = prev.entries;
   let approvals = prev.approvals;
@@ -621,6 +625,7 @@ export function reduceSessionEvent(
 
   return {
     history: { event: wire, previous: prev.history },
+    providerWorking: kind==="state_update"?sessionActivity([wire]).kind==="running":prev.providerWorking,
     // Zero is both a valid first sequence and our empty watermark. A replay
     // of it must not revive controls on a loop that has since been cleared.
     loop: kind === "loop" && (seq > prev.lastSeq || (seq === 0 && !prev.loop))

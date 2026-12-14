@@ -861,6 +861,14 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const permission = computed(()=>permissionBarState(activeTranscript().promptEvents ?? []));
   const question = computed(()=>agentQuestionState(activeTranscript().promptEvents ?? []));
 
+  function sessionWorking(s:SessionSummary) {
+    return s.state!=="dead" && !!transcriptCache()[transcriptKey(s)]?.providerWorking;
+  }
+  function providerWorking(origin:"local"|"relay",machineId:string|undefined,vendor:string) {
+    return !!machineId && sessions().some(s=>s.origin===origin && s.machineId===machineId &&
+      s.vendor===vendor && sessionWorking(s));
+  }
+
   const totalPendingApprovals = computed<number>(() => {
     let count = 0;
     for (const st of Object.values(transcripts())) {
@@ -3871,6 +3879,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     activeSummaryHasContent,
     activeApprovals,
     totalPendingApprovals,
+    sessionWorking,
+    providerWorking,
     activeViewers,
     viewerOverride:(id:string,version?:string)=>{
       if (activeSession()?.origin!=="relay" || viewerId()!==id) return undefined;

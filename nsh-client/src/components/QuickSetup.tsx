@@ -200,7 +200,7 @@ export function QuickSetup(props:{store:KaxStore}) {
         {vendors.map(v=><Button role="radio" accessibilityState={{checked:vendor()===v}} disabled={busy()}
           testID={"setup-agent-"+v} class={"rounded-md flex-row gap-2 p-3 flex-1 items-center border border-border hover:bg-accent "+(vendor()===v?"bg-row-selected":"")}
           onPress={()=>vendor.set(v)}>
-          <ProviderIcon vendor={v}/>
+          <ProviderIcon vendor={v} working={store.providerWorking("local",machineId(),v)}/>
           <View class="gap-0.5 items-start">
             <Text class="text-sm text-foreground">{providerLabel(v)}</Text>
             {EXPERIMENTAL_VENDORS.has(v)?<ExperimentalBadge store={store}/>:null}

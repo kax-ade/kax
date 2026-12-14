@@ -154,7 +154,7 @@ export function SessionRow(props: {
                 <Text class="text-muted-foreground text-[11px]">{relTime()}</Text>
               </View>
               <View class="flex-row items-center gap-2">
-                <ProviderIcon vendor={session.vendor} />
+                <ProviderIcon vendor={session.vendor} working={store.sessionWorking(session)} />
                 <Text class="text-xs text-muted-foreground shrink truncate">{[providerLabel(session.vendor), session.model].filter(Boolean).join(" · ")}</Text>
               </View>
               {endpoint?<View class="flex-row items-start gap-2">
@@ -178,7 +178,7 @@ export function SessionRow(props: {
         <View class="relative w-3.5 h-3.5 items-center justify-center">
           <View testID={`session-status-${session.sessionId}`} class={`w-1.5 h-1.5 rounded-full group-hover:opacity-0 ${statusDotClass(session, pendingCount())}`} />
           <View testID={`session-provider-${session.sessionId}`} class="absolute inset-0 opacity-0 group-hover:opacity-100">
-            <ProviderIcon vendor={session.vendor} working={!!store.transcripts()[session.sessionId]?.activity} />
+            <ProviderIcon vendor={session.vendor} working={store.sessionWorking(session)} />
           </View>
         </View>
         <Text class="text-foreground text-xs font-normal flex-1 truncate">
