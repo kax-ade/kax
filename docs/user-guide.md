@@ -2328,7 +2328,9 @@ Enter or **Create**. To invite someone to the selected shared workspace,
 choose **Invite people…** from the same menu.
 
 If a relay disconnects while you’re in a shared workspace, NSH keeps the last
-workspace visible and shows when it last fetched the machine list. Choose
+workspace visible and shows when it last fetched the machine list. In **Machines**,
+hover over **cached** to see the age of the list. A hollow dot means reachability
+is unknown. The **no access** badge appears only for an explicit refusal. Choose
 **Retry** to reconnect the same account. Local views stay available.
 
 When a machine offers an agent terminal, select **Terminal** in the NSH session

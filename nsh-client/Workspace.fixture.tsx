@@ -83,6 +83,13 @@ mount(() => {
     <WorkspaceSettingsPage store={store}/>
     <MachineSettingsDialog store={store}/>
     <Text>{log()}</Text>
+    <Button testID="machine-marks" onPress={()=>{
+      store.outage.lastRoster.set(Date.now());
+      store.daemonInfo.set({machineId:"Desktop",bindings:[
+        {workspaceId:"studio",relayUrl:"https://workspace.invalid",machineId:"other"},
+      ]});
+      store.shared.permissions.set({Desktop:"none",other:"read"});
+    }}><Text>Machine marks</Text></Button>
     <Button testID="outage" onPress={()=>emit(JSON.stringify({type:"nsh.relay.state",state:"disconnected"}))}><Text>Outage</Text></Button>
     <Button testID="revoke" onPress={()=>store.shared.workspaces.set([{...workspace,role:"viewer"}])}><Text>Viewer</Text></Button>
     <Button testID="private" onPress={()=>store.shared.workspaces.set([{...workspace,trustMode:"private"}])}><Text>Encrypted</Text></Button>

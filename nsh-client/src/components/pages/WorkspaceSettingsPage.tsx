@@ -177,7 +177,7 @@ export function WorkspaceSettingsPage(props:{store:KaxStore}) {
     <View class="flex-1 min-w-0">
       <Text class="text-sm font-medium text-foreground px-4 py-2">{labels[section()]}</Text>
       {section()==="machines" ? <Scroll class="flex-1" contentClass="p-4">
-        {store.relayState()==="connected" ? <WorkspaceMachines store={store}/> :
+        {store.relayState()==="connected" || (store.outage.cached() && store.remoteMachines().length) ? <WorkspaceMachines store={store}/> :
           <Text class="text-xs text-muted-foreground">Reconnect to view machines.</Text>}
       </Scroll> :
       archivesTarget() ? <Scroll class="flex-1" contentClass="p-4">

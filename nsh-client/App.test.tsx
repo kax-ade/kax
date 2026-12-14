@@ -1382,6 +1382,26 @@ test("workspace machines keep refused writes out of the grid and prevent edits a
   expect(writes).toBe(1);
 });
 
+test("machine rows distinguish refusal, relay-bound identity and cached reachability",async()=>{
+  const app=await open("./Workspace.fixture.tsx",{platform:"windows",width:1100,height:1020});
+  await app.press("id:workspace-nav-machines");
+  expect(app.texts().includes("no access")).toBe(false);
+  await app.press("id:machine-marks");
+  expect(app.texts().filter(s=>s==="no access").length).toBe(1);
+  expect(app.layout("id:this-machine-Desktop")).toBeNull();
+  expect(app.layout("id:this-machine-other")).not.toBeNull();
+  await app.hover("id:machine-status-Desktop");
+  await app.waitUntil(()=>app.texts().includes("no access to this machine"));
+  await app.press("id:outage");
+  expect(app.texts().includes("Checking what you may do on this machine…")).toBe(false);
+  expect(app.texts().filter(s=>s==="cached").length).toBe(3);
+  await app.hover("id:machine-status-other");
+  await app.waitUntil(()=>app.texts().includes("liveness unknown"));
+  await app.hover("id:machine-cached-other");
+  await app.waitUntil(()=>app.texts().includes("From the last time the relay answered, now"));
+  expect(app.enabled("id:machine-permissions-other")).toBe(false);
+});
+
 test("workspace machines open the right permission editor and refresh the whole grid and effective grants", async () => {
   const app = await open("./Workspace.fixture.tsx",{platform:"windows",width:1100,height:1020});
   await app.press("id:workspace-nav-machines");

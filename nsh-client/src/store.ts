@@ -1587,6 +1587,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
   const outage={
     lastRoster,
+    cached:relayLost,
     visible:()=>relayLost() && (!!shared.selected() || (machineFilter()!=="local" &&
       (machineFilter()!=="all" || (!activeWorkspacePage() && (draftMode()?spawnOrigin():activeSession()?.origin)==="relay")))),
     retry:async()=>{

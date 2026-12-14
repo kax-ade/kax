@@ -16,6 +16,7 @@ import {
   TOOLTIP_CLASS,
 } from "../ui/tokens";
 import { MachinePermissionIcon } from "./MachineAccess";
+import { MachineBadges, MachineStatusDot } from "./MachineRowMarks";
 import { ChatList } from "./ChatList";
 import { BulkDone } from "./BulkDone";
 import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
@@ -161,9 +162,12 @@ export function Sidebar(props: { store: KaxStore }) {
                   <Text class="text-popover-foreground text-sm font-medium truncate">
                     {m.name || m.machineId}
                   </Text>
-                  <Text class="text-muted-foreground text-xs">
-                    {m.online ? "Online" : "Offline"}
-                  </Text>
+                  <View class="flex-row items-center gap-1.5">
+                    <MachineStatusDot store={store} machineId={m.machineId} online={m.online} compact/>
+                    {!store.outage.cached() && m.online!==undefined && !store.dialFailures()[m.machineId] && store.shared.machineAccess(m.machineId)!=="none" ?
+                      <Text class="text-muted-foreground text-xs">{m.online ? "Online" : "Offline"}</Text> : null}
+                    <MachineBadges store={store} machineId={m.machineId} compact/>
+                  </View>
                 </View>
               </MenuItem>
             );
