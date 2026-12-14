@@ -1,11 +1,11 @@
 import { computed, signal, Text, View } from "nsh";
 import { ProviderExecutableSection, providerPrograms } from "./ProviderExecutable";
 import { Button, Tooltip } from "nsh/base";
-import { modelRows, modelEntries, canHideModel } from "../../../packages/client/src/components/machine/modelEntries";
+import { canHideModel } from "../../../packages/client/src/components/machine/modelEntries";
+import { modelSettings, CustomModels, ModelHeading } from "./ModelSettings";
 import { MODEL_SOURCE_TAGS, withHiddenModels, type ModelSourceTag } from "../../../packages/client/src/components/modelSources";
 import { modelFamily } from "../../../packages/client/src/components/modelFamily";
 import { machine } from "../../../packages/client/src/i18n/catalogs/en/machine";
-import { vendorCatalog } from "../models";
 import { vendors } from "../providerFork";
 import type { KaxStore } from "../store";
 import type { VendorName } from "../types";
@@ -33,12 +33,8 @@ export function ProviderModels(props:{store:KaxStore}) {
   });
   const programs=providerPrograms(store,target,vendor);
   const hasProgram=computed(()=>!!target());
-  const entries=computed(()=>{
-    const host=target();
-    if (!host) return [];
-    const rows=vendorCatalog(store.catalogFor(host.origin,host.id),vendor());
-    return modelEntries(vendor(),modelRows(rows,vendor()),store.endpointFor(host.origin,host.id,vendor()));
-  });
+  const editor=modelSettings(programs);
+  const entries=editor.entries;
   const off=()=>store.settings().hiddenModelSources[vendor()]??[];
   const hidden=()=>store.settings().hiddenModels[target()?.id??""]?.[vendor()]??[];
   const shown=computed(()=>entries().filter(e=>!hidden().includes(e.key) &&
@@ -71,7 +67,7 @@ export function ProviderModels(props:{store:KaxStore}) {
     {!target()?<Text class="text-xs text-muted-foreground">Waiting for this machine to connect.</Text>:
     programs.blocked()?<Text class="text-xs text-muted-foreground">{name(machine.providers.executable.configureFirst)}</Text>:
     <View class="bg-card rounded-md border border-border p-3 gap-2">
-      <Text class="text-sm text-foreground font-semibold">Models</Text>
+      <ModelHeading editor={editor}/>
       {entries().length?<View class="flex-row flex-wrap gap-1.5 items-center">
         <Text class="text-xs text-muted-foreground">{t.sourceFilterLabel}</Text>
         {MODEL_SOURCE_TAGS.filter(tag=>entries().some(e=>e.tags.includes(tag))).map(tag=>
@@ -94,6 +90,10 @@ export function ProviderModels(props:{store:KaxStore}) {
                 .map(label=><Text class="text-[11px] text-muted-foreground bg-accent rounded px-1">{label}</Text>)}
             </View>
           </View>
+          {entry.customIds.length?<Button testID={"remove-"+entry.customIds[0]} disabled={editor.disabled()}
+            class="rounded hover:bg-accent px-2 py-1" onPress={()=>editor.remove(entry.customIds)}>
+            <Text class="text-xs text-destructive">{t.remove}</Text>
+          </Button>:null}
           {canHideModel(entry)?<Button testID={"hide-"+entry.key} tooltip={hint(name(t.hideTitle))}
             class="rounded hover:bg-accent px-2 py-1" onPress={()=>change([...hidden(),entry.key])}>
             <Text class="text-xs text-muted-foreground">{t.hide}</Text>
@@ -109,6 +109,7 @@ export function ProviderModels(props:{store:KaxStore}) {
             onPress={()=>change(hidden().filter(id=>id!==key))}><Text class="text-xs text-foreground">{t.restore}</Text></Button>
         </View>)}
       </View>:null}
+      <CustomModels editor={editor}/>
     </View>}
   </View>;
 }

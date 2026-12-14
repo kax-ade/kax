@@ -147,6 +147,71 @@ fn update_plan_is_scoped_to_its_provider_and_machine() {
     assert_ne!(id, "old");
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ModelEdit {
+    models: Vec<kax_protocol::generated::CustomModelInput>,
+    default_model: Option<String>,
+    expected_version: Option<String>,
+}
+
+pub fn models(
+    machine_id: String,
+    vendor: &str,
+    edit: Option<String>,
+) -> Result<(String, ClientCommand), String> {
+    use kax_protocol::generated::{MachineModelsRefreshCmd, MachineModelsWriteCmd};
+    if machine_id.trim().is_empty() {
+        return Err("Missing provider machine.".into());
+    }
+    let vendor = match vendor {
+        "claude" => Vendor::Claude,
+        "codex" => Vendor::Codex,
+        "gemini" => Vendor::Gemini,
+        _ => return Err("Unknown provider.".into()),
+    };
+    let id = uuid::Uuid::new_v4().to_string();
+    let request_id = Some(id.clone());
+    let cmd = if let Some(raw) = edit {
+        let edit: ModelEdit = serde_json::from_str(&raw).map_err(|_| "Invalid model list.")?;
+        let ids = edit.models.iter().map(|row| row.id.clone()).collect();
+        ClientCommand::MachineModelsWriteCmd(MachineModelsWriteCmd {
+            r#type: MachineModelsWriteCmd::TYPE.into(),
+            machine_id,
+            request_id,
+            vendor,
+            ids,
+            models: Some(edit.models),
+            expected_version: edit.expected_version,
+            default_model: edit.default_model,
+        })
+    } else {
+        ClientCommand::MachineModelsRefreshCmd(MachineModelsRefreshCmd {
+            r#type: MachineModelsRefreshCmd::TYPE.into(),
+            machine_id,
+            request_id,
+            vendor: Some(vendor),
+        })
+    };
+    Ok((id, cmd))
+}
+
+#[test]
+fn model_edits_keep_labels_and_distinguish_clearing_from_preserving_a_default() {
+    let write = |raw: &str| {
+        serde_json::to_value(models("desk".into(), "claude", Some(raw.into())).unwrap().1).unwrap()
+    };
+    let keep = write(r#"{"models":[{"id":"a","name":"Alpha"}],"expectedVersion":"v"}"#);
+    assert_eq!(keep["ids"][0], "a");
+    assert_eq!(keep["models"][0]["name"], "Alpha");
+    assert_eq!(keep["expectedVersion"], "v");
+    assert!(keep.get("defaultModel").is_none());
+    assert_eq!(
+        write(r#"{"models":[],"defaultModel":""}"#)["defaultModel"],
+        ""
+    );
+}
+
 pub fn executable(
     machine_id: String,
     vendor: &str,

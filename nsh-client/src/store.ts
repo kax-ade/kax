@@ -1304,6 +1304,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       }
 
       case "machine.models.result": {
+        for (const receive of providerControlListeners) receive(origin,msg);
         const models = Array.isArray(msg.models) ? (msg.models as MachineModel[]) : [];
         if (origin === "relay" && !msg.sourceMachineId) break;
         const key = catalogKey(origin,String(msg.sourceMachineId));
@@ -3606,6 +3607,11 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     activeVendorModels,
     catalogFor,
     modelSettingsKey,
+    providerModels:(origin:"local"|"relay",id:string,vendor:VendorName,edit:string|null)=>{
+      const refusal=edit===null?machineOffline(origin,id):machineWriteBlock(origin,id);
+      if (refusal) throw Error(refusal);
+      return (origin==="local"?localClient:relayClient).providerModels(id,vendor,edit);
+    },
     providerCli:(origin:"local"|"relay",id:string,vendor:VendorName,confirmed:string|null)=>{
       const refusal=machineWriteBlock(origin,id);
       if (refusal) throw Error(refusal);

@@ -28,6 +28,7 @@ export function providerPrograms(store:KaxStore,host:()=>Host|undefined,vendor:(
   });
   const writing=signal(false);
   const loaded=signal(false);
+  const providerReply=signal<Record<string,unknown>|null>(null);
   const error=signal("");
   const draft=signal<string|null>(null);
   const browsing=signal(false);
@@ -91,6 +92,7 @@ export function providerPrograms(store:KaxStore,host:()=>Host|undefined,vendor:(
     }
     if (writing()) draft.set(null);
     rows.set(next);
+    providerReply.set(msg);
     loaded.set(true);
     finish();
     if (next[vendor()]?.state==="checking" && checks++<8) timer=setTimeout(read,750);
@@ -104,6 +106,7 @@ export function providerPrograms(store:KaxStore,host:()=>Host|undefined,vendor:(
       finish();
       rows.set({});
       loaded.set(false);
+      providerReply.set(null);
       draft.set(null);
       checks=0;
       browsing.set(false);
@@ -148,7 +151,7 @@ export function providerPrograms(store:KaxStore,host:()=>Host|undefined,vendor:(
     } catch(e) {if (ticket===generation) error.set(String(e));}
     finally {if (ticket===generation) browsing.set(false);}
   }
-  return {store,host,vendor,program,blocked,writing,locked,remote,method,path,draft,write,browse,browsing,picked,error,loaded,read};
+  return {store,host,vendor,program,blocked,writing,locked,remote,method,path,draft,write,browse,browsing,picked,error,loaded,read,providerReply};
 }
 
 export function ProviderExecutableSection(props:{state:ReturnType<typeof providerPrograms>}) {

@@ -1504,6 +1504,14 @@ impl RelayFleetClient {
         Ok(id)
     }
 
+    /// Refresh a vendor's models or replace its versioned list on one relay machine.
+    pub fn provider_models(&self, machine_id: String, vendor: String, edit: Option<String>) -> Result<String, String> {
+        let (pool, _) = self.pool()?;
+        let (id, cmd) = crate::provider_control::models(machine_id, &vendor, edit)?;
+        SessionTransport::send(pool.as_ref(), &cmd);
+        Ok(id)
+    }
+
     /// Ask for the selected remote machine's update plan, or send its confirmed scope.
     pub fn provider_cli(&self, machine_id: String, vendor: String, confirmed: Option<String>) -> Result<String, String> {
         let (pool, _) = self.pool()?;

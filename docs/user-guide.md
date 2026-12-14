@@ -1363,6 +1363,12 @@ affected chats and running processes. Review the list and save your work before 
 **Close and update**. The dialog shows output and reports processes left running. If the
 machine has no CLI or you cannot update it here, the button opens the vendor’s install page.
 
+In **Providers → Models**, use **Refresh** to ask the selected machine for the vendor’s
+current list. A machine writer can add an ID and optional display name or set the
+**Default model** for new chats on that machine. **Remove** changes the machine’s custom
+list, while **Hide** affects only this device. Choosing **Let Claude decide** (or the
+equivalent for another provider) clears the machine default without removing custom IDs.
+
 Managed-account chats and provider tests currently require the standalone CLI engine without the
 process sandbox. Desktop launches enable that sandbox by default and refuse managed accounts
 before pinning or sealing them; scoped private-home refresh access is not supported yet. Select

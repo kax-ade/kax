@@ -2270,6 +2270,61 @@ test("account picture handles a failed upload and uses the server preview after 
   expect(app.layout("id:remove-picture-one")).toBeNull();
 });
 
+test("machine model settings preserve a refused addition until a fresh version arrives",async()=>{
+  const app=await open("./ModelSettings.fixture.tsx",{platform:"windows",width:1120,height:1170,clock:{}});
+  await app.wait(100);
+  await app.type("id:custom-id","new-id");
+  await app.press("id:conflict");
+  await app.press("id:custom-add");
+  await app.wait(100);
+  expect(app.value("id:custom-id")).toBe("new-id");
+  await app.press("id:custom-add");
+  await app.wait(100);
+  expect(app.texts()).toContain("local|desk|claude|changed|keep|private=Private model,peer=Peer addition,new-id=");
+  expect(app.value("id:custom-id")).toBe("");
+});
+
+test("machine model settings preserve named custom ids across default changes and accept a pinned alias target",async()=>{
+  const app=await open("./ModelSettings.fixture.tsx",{platform:"windows",width:1120,height:1170,clock:{}});
+  await app.wait(100);
+  expect(app.texts()).toContain("obsolete (not offered here any more)");
+  await app.press("id:model-default");
+  await app.press("id:model-option-sonnet");
+  await app.wait(100);
+  expect(app.texts()).toContain("local|desk|claude|v1|sonnet|private=Private model");
+  await app.type("id:custom-name","Pinned");
+  await app.type("id:custom-id","claude-sonnet-4-5");
+  await app.press("id:custom-add");
+  await app.wait(80);
+  expect(app.texts()).toContain("local|desk|claude|write1|keep|private=Private model,claude-sonnet-4-5=Pinned");
+  await app.press("id:model-default");
+  await app.press("id:model-none");
+  await app.wait(80);
+  expect(app.texts()).toContain("local|desk|claude|write2||private=Private model,claude-sonnet-4-5=Pinned");
+});
+
+test("machine model settings reject duplicate advertised ids and recover a refused write without losing peer changes",async()=>{
+  const app=await open("./ModelSettings.fixture.tsx",{platform:"windows",width:1120,height:1170,clock:{}});
+  await app.press("id:worker");
+  await app.wait(80);
+  await app.type("id:custom-id","sonnet");
+  await app.press("id:custom-add");
+  expect(app.texts()).toContain("sonnet is already listed for Claude.");
+  expect(app.texts()).toContain("No writes");
+  await app.press("id:conflict");
+  await app.press("id:remove-private");
+  await app.wait(100);
+  expect(app.texts().join(" ")).toContain("Settings changed elsewhere");
+  expect(app.texts()).toContain("Peer addition");
+  await app.press("id:remove-private");
+  await app.wait(80);
+  expect(app.texts()).toContain("relay|worker|claude|changed|keep|peer=Peer addition");
+  await app.press("id:viewer");
+  await app.press("id:refresh-models");
+  await app.wait(80);
+  expect(app.texts()).toContain("relay refresh claude");
+});
+
 test("provider CLI update reviews process and chat identities before sending exactly the approved plan",async()=>{
   const app=await open("./ProviderAccounts.fixture.tsx",{platform:"windows",width:1120,height:1200,clock:{}});
   await app.wait(80);

@@ -1317,6 +1317,13 @@ impl KaxClient {
         Ok(id)
     }
 
+    /// Refresh a vendor's models or replace its versioned list of custom models.
+    pub fn provider_models(&self, machine_id: String, vendor: String, edit: Option<String>) -> Result<String, String> {
+        let (id, cmd) = provider_control::models(machine_id, &vendor, edit)?;
+        self.active_transport()?.send(&cmd);
+        Ok(id)
+    }
+
     /// Ask for the local CLI update plan, or send its confirmed scope.
     pub fn provider_cli(&self, machine_id: String, vendor: String, confirmed: Option<String>) -> Result<String, String> {
         let (id, cmd) = provider_control::cli(machine_id, &vendor, confirmed)?;
