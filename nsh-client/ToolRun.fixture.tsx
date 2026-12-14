@@ -23,6 +23,8 @@ mount(() => {
   return (
     <View class="flex-1">
       <View class="flex-row gap-2">
+      {[60,65,70].map(n=><Button testID={"usage-"+n} onPress={()=>push("usage_update",{used:n*1000,size:100000})}><Text>{String(n)}</Text></Button>)}
+      <Button testID="compact" onPress={()=>push("status",{phase:"compacted"})}><Text>Compact</Text></Button>
       <Button testID="edit" onPress={()=>{
         push("user_message",{text:"Update the title"});
         push("tool_call",{id:"edit",name:"Edit",input:{file_path:"/repo/header.ts",old_string:"const title = 'Old';",new_string:"const title = 'New';"}});

@@ -1,7 +1,9 @@
 import { computed, signal, Text, View } from "nsh";
 import { Button, Menu, MenuItem, MenuSeparator, Tooltip } from "nsh/base";
 import type { KaxStore } from "../store";
-import { pinKey, sessionList, type ProjectGroup } from "../sessionView";
+import { activityTime, pinKey, sessionList, type ProjectGroup } from "../sessionView";
+import { formatInstant, spawnSourceLine } from "../../../packages/client/src/components/sessionProvenanceText";
+import { session as catalog } from "../../../packages/client/src/i18n/catalogs/en/session";
 import type { SessionSummary } from "../types";
 import { Icon } from "../ui/icons";
 import { ProviderIcon, providerLabel } from "../ui/ProviderIcon";
@@ -17,6 +19,44 @@ import { basenameOf } from "../workspace";
 
 export function sessionDisplayTitle(session: SessionSummary): string {
   return session.title || session.name || session.sessionId.slice(0, 12);
+}
+
+function sourceText(key:string, params?:Record<string,unknown>) {
+  const [,section,field] = key.split(".");
+  const labels = section === "branch" ? catalog.branch : catalog.chatList;
+  const text = (labels as Record<string,unknown>)[field];
+  return typeof text === "string" ? text.replace(/{{(\w+)}}/g,(_,name)=>String(params?.[name] ?? "")) : "";
+}
+
+function Provenance(props:{chat:SessionSummary; last:number}) {
+  const chat = props.chat;
+  const source = spawnSourceLine(sourceText, chat);
+  const now = Date.now();
+  const time = (at:number) => {
+    if (!Number.isFinite(at) || at <= 0) return undefined;
+    const date = new Date(at);
+    if (typeof Intl !== "undefined" && typeof Intl.RelativeTimeFormat === "function" && typeof Intl.DateTimeFormat === "function")
+      return formatInstant(date.toISOString(),"en",now);
+    const delta = (at-now)/60000;
+    const [size,unit] = Math.abs(delta) >= 1440 ? [1440,"day"] as const : Math.abs(delta) >= 60 ?
+      [60,"hour"] as const : [1,"minute"] as const;
+    const n = Math.abs(Math.round(delta/size));
+    const span = n+" "+unit+(n===1?"":"s");
+    const relative = Math.abs(delta)<1 ? "now" : delta>0 ? "in "+span : span+" ago";
+    return {relative,absolute:date.toLocaleString()};
+  };
+  const start = Date.parse(chat.startedAt ?? "");
+  const started = time(start);
+  const last = !chat.modifiedAt && props.last === start ? undefined : time(props.last);
+  if (!source && !started && !last) return null;
+  return <View class="gap-1">
+    {source ? <View class="flex-row items-center gap-2">
+      <Icon name={chat.automated ? "cpu" : "squareTerminal"} size={14}/>
+      <Text class="text-xs text-muted-foreground flex-1">{source}</Text>
+    </View> : null}
+    {started ? <Text class="text-xs text-muted-foreground">{sourceText("session.chatList.cardStarted",started)}</Text> : null}
+    {last ? <Text class="text-xs text-muted-foreground">{sourceText("session.chatList.cardLastActive",last)}</Text> : null}
+  </View>;
 }
 
 function statusDotClass(session: SessionSummary, pendingApprovals: number): string {
@@ -47,8 +87,10 @@ export function SessionRow(props: {
     store.activeWorkspacePage() === null &&
     store.selectedSessionId() === session.sessionId;
   const pendingCount = () => store.transcripts()[session.sessionId]?.approvals.length ?? 0;
-  const relTime = formatRelativeTime(session.modifiedAt || session.startedAt);
+  const last = computed(() => activityTime(store,session));
+  const relTime = () => last() > 0 ? formatRelativeTime(new Date(last()).toISOString()) : "";
   const menuOpen = signal(false);
+  const cardOpen = signal(false);
   const key = pinKey(session);
   const pinned = () => store.settings().pinnedSessions.includes(key);
   const togglePin = () => {
@@ -71,11 +113,12 @@ export function SessionRow(props: {
         testID={`session-row-${session.sessionId}`}
         class="flex-1 flex-row items-center gap-2 py-1.5 pl-2 pr-1"
         tooltip={
-          <Tooltip delay={0} placement="right" align="start" offset={8} disabled={menuOpen()} class="w-64 rounded-md border border-border bg-popover shadow-md p-3 gap-1.5">
+          <Tooltip delay={0} placement="right" align="start" offset={8} disabled={menuOpen()}
+            onOpenChange={event=>cardOpen.set(event.open)} class="w-64 rounded-md border border-border bg-popover shadow-md p-3 gap-1.5">
             <View selectable class="gap-1.5">
               <View class="flex-row items-start gap-2">
                 <Text class="text-sm font-medium flex-1 max-h-[60px] overflow-hidden text-popover-foreground">{sessionDisplayTitle(session)}</Text>
-                <Text class="text-muted-foreground text-[11px]">{relTime}</Text>
+                <Text class="text-muted-foreground text-[11px]">{relTime()}</Text>
               </View>
               <View class="flex-row items-center gap-2">
                 <ProviderIcon vendor={session.vendor} />
@@ -87,8 +130,9 @@ export function SessionRow(props: {
               </View>
               <View class="flex-row items-center gap-2">
                 <Icon name="folder" size={14} />
-                <Text class="text-xs text-muted-foreground shrink truncate">{session.cwd}</Text>
+                <Text class="text-xs text-muted-foreground flex-1">{session.cwd}</Text>
               </View>
+              {cardOpen() ? <Provenance chat={session} last={last()}/> : null}
             </View>
           </Tooltip>
         }
@@ -112,7 +156,7 @@ export function SessionRow(props: {
             </Text>
           </View>
         ) : null}
-        <Text testID={`session-time-${session.sessionId}`} class={`text-muted-foreground text-[11px] min-w-12 text-right group-hover:opacity-0 group-focus-within:opacity-0 ${menuOpen() ? "opacity-0" : ""}`}>{relTime}</Text>
+        <Text testID={`session-time-${session.sessionId}`} class={`text-muted-foreground text-[11px] min-w-12 text-right group-hover:opacity-0 group-focus-within:opacity-0 ${menuOpen() ? "opacity-0" : ""}`}>{relTime()}</Text>
       </Button>
 
       {!archived ? <Button testID={`session-pin-${session.sessionId}`} class={`${actionClass} right-14`}

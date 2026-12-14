@@ -8,6 +8,13 @@ export function pinKey(session: SessionSummary) {
   return JSON.stringify([session.machineId, session.sessionId]);
 }
 
+export function activityTime(store: KaxStore, s: SessionSummary) {
+  const transcript = store.transcripts()[s.sessionId];
+  const modified = Date.parse(s.modifiedAt ?? "");
+  return Number.isFinite(modified) ? Math.max(modified,transcript?.liveEventAt ?? 0) :
+    Math.max(Date.parse(s.startedAt ?? "") || 0, Date.parse(transcript?.history?.event.ts ?? "") || 0);
+}
+
 export function chatView(store: KaxStore, machine: string) {
   const views = store.settings().machineSessionViews;
   return Object.hasOwn(views, machine) ? views[machine] : DEFAULT_MACHINE_SESSION_VIEW;
@@ -62,11 +69,8 @@ export function sessionList(store: KaxStore, batches: Record<string, number>) {
     if (!folder) continue;
     const view = chatView(store, s.machineId);
     const span = machineSessionWindowSpan(view.window);
-    const transcript = store.transcripts()[s.sessionId];
-    const modified = Date.parse(s.modifiedAt ?? "");
     const created = Date.parse(s.startedAt ?? "") || 0;
-    const activity = Number.isFinite(modified) ? Math.max(modified,transcript?.liveEventAt ?? 0) :
-      Math.max(created, Date.parse(transcript?.history?.event.ts ?? "") || 0);
+    const activity = activityTime(store,s);
     const pin = pins.has(pinKey(s));
     if (!pin && s.sessionId !== selected && (s.titlePending || (span !== undefined && activity < now - span))) continue;
     times.set(s, view.sort === "created" ? created : activity);

@@ -2315,6 +2315,11 @@ On a completed shell step, **Open command in the right panel** shows the command
 full recorded output and exit code when available. If a batch returned only
 combined output, look on the first operation for that output.
 
+Hover a chat in the sidebar to check which program started it and when it
+was last active. When the agent reports context usage, the composer shows the
+percentage and token counts. At 60% it suggests a new chat. Dismissing the
+suggestion hides it until usage increases by another ten percentage points.
+
 While the agent works, the current plan and activity appear at the end of the transcript.
 Collapse the plan to see just the current step and completion count. In the NSH
 composer, **Esc** closes an open command or mention menu first. With no menu open,

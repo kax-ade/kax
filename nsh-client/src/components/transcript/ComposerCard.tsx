@@ -1,6 +1,7 @@
 import { computed, effect, keymap, Scroll, signal, Text, View } from "nsh";
 import { Button, Input, Menu, MenuItem, Tooltip } from "nsh/base";
 import { OccupiedNotice } from "./OccupiedNotice";
+import { ContextMeter, LongConversationHint } from "./ContextMeter";
 import { SuspensionNotice } from "./SuspensionNotice";
 import { pickAttachmentsForSend } from "../../attachments";
 import { spawn } from "../../../../packages/client/src/i18n/catalogs/en/spawn";
@@ -51,6 +52,7 @@ const SLASH_COMMANDS: SlashCommandDef[] = [
  *   `<Menu>` pill, Permission `<Menu>` pill, and circular 28×28 `SendHorizontal` / Stop button.
  */
 export function ComposerCard(props: { store: KaxStore }) {
+  const narrow = signal(false);
   const { store } = props;
   const occupied = () => store.activeSession()?.state === "occupied" && !store.activeSession()?.parentSessionId &&
     (store.takeover.target() !== null || store.composerBlock() === session.sessionPanel.composerObserver);
@@ -142,6 +144,7 @@ export function ComposerCard(props: { store: KaxStore }) {
   return (
     <View class="relative px-4 pb-2 pt-1.5 bg-background items-center">
       <View class="relative w-full max-w-[800px]">
+        {store.activeTranscriptDisplay().usage ? <LongConversationHint store={store}/> : null}
         {store.sendFailure() ? (
           <View testID="send-failure" class="my-2 rounded-md bg-destructive/10 px-3 py-2 gap-1">
             <View class="flex-row items-start gap-2">
@@ -266,7 +269,8 @@ export function ComposerCard(props: { store: KaxStore }) {
           </View>}
 
           {/* Single Toolbar Row (`COMPOSER_TOOLBAR`: px-2 pb-2, no divider line) */}
-          <View class="px-2 pb-2 flex-row items-center justify-between gap-1">
+          <View class="px-2 pb-2 flex-row items-center justify-between gap-1"
+            onLayout={e=>narrow.set(e.bounds.size.width < 490)}>
             <View class="flex-row items-center gap-1 flex-1">
               <Button
                 testID="composer-attach-btn" disabled={store.sending() || !!store.composerBlock()}
@@ -353,6 +357,7 @@ export function ComposerCard(props: { store: KaxStore }) {
             </View>
 
             {/* Right end: Circular Stop (when active & both input and attachments are empty) or SendHorizontal */}
+            {store.activeTranscriptDisplay().usage ? <ContextMeter store={store} narrow={narrow}/> : null}
             {isRunning() && !store.composerDraft().trim() && attachments().length === 0 ? (
               <Button
                 testID="composer-stop-btn" disabled={!!store.composerBlock()}

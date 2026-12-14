@@ -32,6 +32,7 @@ mount(() => {
       <View class="w-[308px]">
         <SessionRow store={store} session={{
           vendor: "codex", sessionId: "fixture", lastSeq: 1, machineId: "local",
+          spawnSource:"codex-cli",startedAt:new Date(Date.now()-7200000).toISOString(),
           title: "Example session", cwd: "C:/work/kax", modifiedAt: new Date().toISOString(),
         }} />
       </View>

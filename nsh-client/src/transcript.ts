@@ -14,6 +14,7 @@ import { lifecycleKnown, sessionActivity } from "../../packages/client/src/compo
 import { runningPlan } from "../../packages/client/src/components/transcript/board";
 import { isSubagentEvent } from "../../packages/client/src/store/subagents";
 import { sessionEdits, type TurnEdits } from "../../packages/client/src/diff/fileEdits";
+import { contextUsageOf } from "../../packages/client/src/components/transcript/longConversation";
 
 type WireEvent = Parameters<typeof eventsToMessages>[0][number];
 interface EventNode { event: WireEvent; previous?: EventNode }
@@ -637,6 +638,7 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
   for (let node: EventNode | undefined = state.history; node; node = node.previous) events.push(node.event);
   events.reverse();
   const cache = state.editCache ?? {};
+  const usage = contextUsageOf(events);
   const edits = () => cache.value ??= sessionEdits(events);
   const projection = projectTools(state, roundEnds, events);
   const dead = session?.state === "dead";
@@ -723,7 +725,7 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
   }
 
   flushTools();
-  if (!expanded) return { items, rounds, roundDisplayIndices, activity, plan, roundOpen, edits };
+  if (!expanded) return { items, rounds, roundDisplayIndices, activity, plan, roundOpen, edits, usage };
 
   // Fold after pairing results, so a hidden tool's output never becomes an
   // orphan. Navigation indexes must refer to the visible list, not raw events.
@@ -783,5 +785,5 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
     if (divider) visible.push(items[end - 1]);
   }
   if (plan || activity.kind !== "idle") visible.push({kind:"activity",id:"activity"});
-  return { items: visible, rounds, roundDisplayIndices: indices, activity, plan, roundOpen, edits };
+  return { items: visible, rounds, roundDisplayIndices: indices, activity, plan, roundOpen, edits, usage };
 }

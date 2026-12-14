@@ -417,6 +417,23 @@ test("tool rows classify vendor commands, MCP and titled JavaScript without subs
   expect(describeToolCall({ ...call, toolName: "exec_command", text: '{"cmd":"git diff"}' }).command).toBe("git diff");
 });
 
+test("composer context hides stale readings and reopens a dismissed hint after ten points", async () => {
+  const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 1000, height: 900 });
+  const hint = () => app.texts().some(t=>t.includes("of the model's context"));
+  expect(hint()).toBe(false);
+  await app.press("id:usage-60");
+  expect(app.texts()).toContain("60% · 60K / 100K");
+  expect(hint()).toBe(true);
+  await app.press("id:dismiss-context");
+  await app.press("id:usage-65");
+  expect(hint()).toBe(false);
+  await app.press("id:usage-70");
+  expect(hint()).toBe(true);
+  await app.press("id:compact");
+  expect(hint()).toBe(false);
+  expect(app.texts().includes("70% · 70K / 100K")).toBe(false);
+});
+
 test("turn edits wait for completion and switch from that turn to all applied changes", async () => {
   const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 1000, height: 1300 });
   await app.press("id:edit");
@@ -1476,6 +1493,9 @@ test("sidebar hover swaps status for provider and time for actions", async () =>
   await app.hover("id:session-row-fixture");
   await app.wait(60);
   expect(app.texts()).toContain("C:/work/kax");
+  expect(app.texts()).toContain("Started from: Codex CLI");
+  expect(app.texts().some(t=>t.startsWith("Started 2 hours ago · "))).toBe(true);
+  expect(app.texts().some(t=>t.startsWith("Last active now · "))).toBe(true);
   expect(row()).toEqual([0, 1, 0, 1]);
   expect(opacity("pin")).toBe(1);
   await app.press("id:session-pin-fixture");

@@ -185,6 +185,7 @@ export interface SessionSummary {
   automated?: boolean;
   tracked?: boolean;
   spawnSource?: import("../../packages/protocol/src/events").SessionSummary["spawnSource"];
+  spawnSourceDetail?: string;
   done?: boolean;
   /** Transport origin: `"local"` loopback daemon or `"relay"` E2E remote machine. */
   origin?: "local" | "relay";
