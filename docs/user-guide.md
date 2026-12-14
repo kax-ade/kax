@@ -2263,6 +2263,7 @@ daemon's access checks.
 In the **NSH client**, open **Servers** near the bottom of the rail to switch
 between saved accounts or open the current server’s web dashboard. When two
 accounts have the same name on the same server, the menu also shows their user IDs.
+NSH keeps each account’s cached chats and unsent drafts separate in memory until you close the app.
 After connecting, select a workspace by its
 initials on the left rail. Hover to see its full name. Each workspace appears once,
 even if it spans several machines. Use the sidebar to choose a machine.

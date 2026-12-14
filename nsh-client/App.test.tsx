@@ -1645,6 +1645,49 @@ test("server menu distinguishes matching identities and only dials when changing
   await app.waitFor("id:workspace-home");
 });
 
+test("server menu separates chat history and unsent replies across matching machine and session ids",()=>{
+  const {store,relay,roster}=connectedStore();
+  store.relayUrl.set("https://workspace.invalid");
+  store.relayAccountId.set("first");
+  relay.emit({type:"session.event",sessionId:"chat",sourceMachineId:"a",seq:1,event:{kind:"user_message",data:{text:"Private"}}});
+  store.selectSession("chat");
+  store.composerDraft.set("Unsent");
+  store.spawnOrigin.set("relay");
+  store.spawnMachineId.set("a");
+  store.draftText.set("Private draft");
+  expect(store.activeTranscript().entries.length).toBe(1);
+  store.relayAccountId.set("second");
+  roster();
+  store.selectSession("chat");
+  expect(store.activeTranscript().entries.length).toBe(0);
+  expect(store.composerDraft()).toBe("");
+  expect(store.draftText()).toBe("");
+  store.relayAccountId.set("first");
+  expect(store.draftText()).toBe("Private draft");
+  expect(store.composerDraft()).toBe("Unsent");
+  expect(store.activeTranscript().entries.length).toBe(1);
+});
+
+test("server menu keeps attachments separate across live switches and pending rosters",async()=>{
+  const {store,relay,roster}=connectedStore();
+  Object.assign(relay,{
+    connectAccount:async(accountId:string)=>JSON.stringify({accountId,relayUrl:"https://"+accountId+".invalid",machines:[]}),
+    orgTree:async()=>JSON.stringify({workspaces:[]}),
+  });
+  const file={id:"file",name:"attached.txt",payload:"AA==",bytes:1};
+  for (const [index,id] of ["first","second","first"].entries()) {
+    await store.connectRelay(id);
+    store.selectedSessionId.set("chat");
+    if (index===0) store.composerDraft.set("pending");
+    else expect(store.composerDraft()).toBe(index===1 ? "" : "pending");
+    roster();
+    store.selectSession("chat");
+    if (index===0) store.composerFiles.set([file]);
+    if (index===1) expect(store.composerFiles()).toEqual([]);
+  }
+  expect(store.composerFiles()).toEqual([file]);
+});
+
 test("server menu slow reply respects a later switch to Local",async()=>{
   const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1000,height:670});
   await app.press("id:rail-servers");

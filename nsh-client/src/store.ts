@@ -416,11 +416,13 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
   // Transcripts & composer
   const transcriptCache = signal<Record<string, SessionTranscriptState>>({});
+  // Different memberships can see the same machine/session pair. A replay cursor
+  // or unsent attachment must never cross that boundary.
   const transcriptKey = (s: Pick<SessionSummary,"origin"|"machineId"|"sessionId">) =>
-    JSON.stringify([s.origin, s.machineId, s.sessionId]);
+    JSON.stringify([s.origin === "relay" ? namespace("relay") : s.origin, s.machineId, s.sessionId]);
   const chatKey = () => {
     const sess = activeSession();
-    return JSON.stringify([sess?.origin, sess?.machineId, selectedSessionId()]);
+    return sess ? transcriptKey(sess) : JSON.stringify([namespace("relay"), null, selectedSessionId()]);
   };
   const composerDraft = draftField(chatKey, "");
   const focusChat = signal(0);
@@ -441,7 +443,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const spawning = signal(false);
   const draftError = signal<string | null>(null);
   const spawnFailure=signal<{origin:"local"|"relay";reason:string}|null>(null);
-  const draftKey = () => JSON.stringify([spawnOrigin(), spawnMachineId(), shared.selected()]);
+  const draftKey = () => JSON.stringify([namespace(spawnOrigin()), spawnMachineId(), shared.selected()]);
   const draftAttachError = draftField<string | null>(draftKey, null);
   const draftFiles = draftField<PendingAttachment[]>(draftKey, []);
   const draftText = draftField(draftKey, "");
@@ -675,7 +677,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   });
 
   type Kind="chat"|"terminal"|"diff";
-  const selectedView=draftField<Kind>(()=>JSON.stringify([namespace(activeSession()?.origin ?? "local"),chatKey()]),"chat");
+  const selectedView=draftField<Kind>(chatKey,"chat");
   const canEnterTerminal=computed(()=>{
     const s=activeSession();
     if (!s?.origin || !viewerId() || s.status!=="running" || s.mode==="pty" ||
@@ -2290,7 +2292,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
 
   const resumeIdentity = (s?:SessionSummary|null) => s?.suspension
-    ? JSON.stringify([s.origin,s.machineId,s.sessionId,s.suspension.requestId,s.suspension.at]) : null;
+    ? JSON.stringify([transcriptKey(s),s.suspension.requestId,s.suspension.at]) : null;
   const resumeKey = computed(()=>draftMode() || writeBlock(activeSession(),true) ? null : resumeIdentity(activeSession()));
   type Resume = {request:string; timer:ReturnType<typeof setTimeout>} | {request?:undefined; error:string};
   const resumes = signal(new Map<string,Resume>());
@@ -2725,7 +2727,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   function promptIdentity(p: ReturnType<typeof permission> | ReturnType<typeof question>) {
     const s = activeSession();
     if (!s || !p.requestId || !p.pending || p.resolution || p.withdrawal) return null;
-    return JSON.stringify([s.origin,s.machineId,s.sessionId,p.pending.event.kind,p.requestId,p.pending.seq]);
+    return JSON.stringify([transcriptKey(s),p.pending.event.kind,p.requestId,p.pending.seq]);
   }
   const questionIdentity = computed(()=>promptIdentity(question()));
   const permissionTarget = computed(()=>draftMode() || decisionBlock() ? null : promptIdentity(permission()));
