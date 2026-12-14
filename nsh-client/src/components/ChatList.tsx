@@ -1,7 +1,7 @@
 import { computed, signal, Text, View } from "nsh";
 import { Button, Menu, MenuItem, MenuSeparator, Tooltip } from "nsh/base";
 import type { KaxStore } from "../store";
-import { activityTime, pinKey, sessionList, type ProjectGroup } from "../sessionView";
+import { activityTime, chatTitle, pinKey, sessionList, type ProjectGroup } from "../sessionView";
 import { formatInstant, spawnSourceLine } from "../../../packages/client/src/components/sessionProvenanceText";
 import { session as catalog } from "../../../packages/client/src/i18n/catalogs/en/session";
 import type { SessionSummary } from "../types";
@@ -18,7 +18,7 @@ import {
 import { basenameOf } from "../workspace";
 
 export function sessionDisplayTitle(session: SessionSummary): string {
-  return session.title || session.name || session.sessionId.slice(0, 12);
+  return chatTitle(session);
 }
 
 function sourceText(key:string, params?:Record<string,unknown>) {
@@ -97,7 +97,8 @@ export function SessionRow(props: {
     const keys = store.settings().pinnedSessions;
     store.updateSettings({ pinnedSessions: pinned() ? keys.filter(k => k !== key) : [...keys, key] });
   };
-  const archive = () => archived ? store.unarchiveSession(session.sessionId) : store.archiveSession(session.sessionId);
+  const archive = () => archived ? store.unarchiveSession(session) : store.archiveSession(session);
+  const blocked = () => store.filing.reason(session);
   const actionClass = "absolute pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto w-6 h-6 rounded-md items-center justify-center hover:bg-accent opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100";
   const machine = () => store.machineDisplayName(session.machineId, session.origin);
 
@@ -167,7 +168,8 @@ export function SessionRow(props: {
       </Button> : null}
       <Button testID={`session-archive-${session.sessionId}`} class={`${actionClass} right-[30px]`}
         accessibilityLabel={archived ? "Restore chat" : "Archive"}
-        tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{archived ? "Restore chat" : "Archive"}</Text></Tooltip>}
+        disabled={!!blocked()}
+        tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{blocked() || (archived ? "Restore chat" : "Archive")}</Text></Tooltip>}
         onPress={archive}>
         <Icon name={archived ? "refresh" : "archive"} size={12} />
       </Button>
@@ -198,7 +200,7 @@ export function SessionRow(props: {
               : `archive-session-${session.sessionId}`
           }
           class={MENU_ITEM_CLASS}
-          onSelect={archive}
+          disabled={!!blocked()} onSelect={archive}
         >
           <Icon name={archived ? "refresh" : "archive"} size={13} tone="muted" />
           <Text class="text-popover-foreground text-xs">

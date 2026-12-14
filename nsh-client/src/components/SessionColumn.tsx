@@ -5,6 +5,7 @@ import { terminalAvailability } from "../../../packages/client/src/components/te
 import { spawn } from "../../../packages/client/src/i18n/catalogs/en/spawn";
 import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
 import { BranchDialog } from "./transcript/BranchDialog";
+import { chatTitle } from "../sessionView";
 import { RewindDialog } from "./transcript/RewindDialog";
 import { ProviderConfirmation, ProviderDraft } from "./transcript/ProviderFork";
 import type { TranscriptEntry } from "../types";
@@ -417,23 +418,23 @@ export function SessionColumn(props: { store: KaxStore }) {
   // Keep inline title input synchronized with active session unless user is editing it.
   effect(() => {
     const sess = store.activeSession();
-    const display = sess ? sess.title || sess.name || sess.sessionId : "";
+    const display = sess ? chatTitle(sess) : "";
     if (!titleFocused()) {
       titleDraft.set(display);
     }
   });
 
   function commitTitleRename() {
+    const next = titleDraft().trim();
     titleFocused.set(false);
     const sess = store.activeSession();
     if (!sess) return;
-    const next = titleDraft().trim();
-    const current = sess.title || sess.name || sess.sessionId;
+    const current = chatTitle(sess);
     if (!next || next === current) {
       titleDraft.set(current);
       return;
     }
-    store.renameSession(sess.sessionId, next);
+    store.renameSession(sess, next);
   }
 
   function jumpToRound(roundIdx: number) {
@@ -518,6 +519,7 @@ export function SessionColumn(props: { store: KaxStore }) {
             }}
             class="px-1.5 py-0.5 rounded-md bg-transparent hover:bg-accent focus:bg-accent text-foreground text-base font-semibold tracking-tight"
             value={titleDraft()}
+            disabled={!!store.filing.reason(store.activeSession()!,true)}
             onFocus={() => titleFocused.set(true)}
             onChange={(e) => titleDraft.set(e.value)}
             onBlur={() => commitTitleRename()}
@@ -681,10 +683,16 @@ export function SessionColumn(props: { store: KaxStore }) {
                 <MenuItem
                   testID="session-header-archive"
                   class={MENU_ITEM_CLASS}
-                  onSelect={() => store.archiveSession(store.activeSession()!.sessionId)}
+                  disabled={!!store.filing.reason(store.activeSession()!)}
+                  onSelect={() => {
+                    const row=store.activeSession();
+                    if (!row) return;
+                    if (row.done) store.unarchiveSession(row);
+                    else store.archiveSession(row);
+                  }}
                 >
                   <Icon name="archive" size={14} tone="muted" />
-                  <Text class="text-popover-foreground text-xs flex-1">Archive chat</Text>
+                  <Text class="text-popover-foreground text-xs flex-1">{store.activeSession()?.done ? "Restore chat" : "Archive chat"}</Text>
                 </MenuItem>
               </>
             ) : null}

@@ -3,12 +3,35 @@ import { pathKey, projectEntries, projectKey, projectRoot, registeredFolder, typ
 import type { KaxStore } from "./store";
 import type { SessionSummary } from "./types";
 import { basenameOf } from "./workspace";
+import { sameRelay } from "../../packages/client/src/daemon/enrolment";
+import { isCodexInternalContext } from "../../packages/client/src/components/codex-title";
+
+export function chatTitle(s:SessionSummary) {
+  const name=s.name?.trim();
+  const title=s.title?.trim();
+  const control=s.vendor==="codex" && title && isCodexInternalContext(title);
+  return (control && name===title ? "" : name) || (control ? "" : title) || s.sessionId.slice(0,12);
+}
+
+// Match selectBoundLocalMachineId. The loopback stamp may predate enrolment.
+export function boundLocalMachine(store:Pick<KaxStore,"settings"|"relayUrl"|"shared"|"remoteMachines"|"daemonInfo">) {
+  if (!store.settings().hideProjectsWithoutLocalFolder) return;
+  const url=store.relayUrl();
+  const workspace=store.shared.selected();
+  if (!url || !workspace) return;
+  const roster=new Set(store.remoteMachines().map(m=>m.machineId));
+  const eligible=store.daemonInfo()?.bindings?.filter(b=>sameRelay(b.relayUrl,url) &&
+    (!b.workspaceId || b.workspaceId===workspace) && (!roster.size || roster.has(b.machineId))) ?? [];
+  const exact=eligible.filter(b=>b.workspaceId===workspace);
+  const matches=exact.length ? exact : eligible;
+  return matches.length===1 ? matches[0].machineId : undefined;
+}
 
 export function pinKey(session: SessionSummary) {
   return JSON.stringify([session.machineId, session.sessionId]);
 }
 
-export function activityTime(store: KaxStore, s: SessionSummary) {
+export function activityTime(store: Pick<KaxStore,"transcripts">, s: SessionSummary) {
   const transcript = store.transcripts()[s.sessionId];
   const modified = Date.parse(s.modifiedAt ?? "");
   return Number.isFinite(modified) ? Math.max(modified,transcript?.liveEventAt ?? 0) :
@@ -40,6 +63,8 @@ function folderKey(key: string, folder: ProjectEntry["root"]) {
 // Keep the original entry intact for editing and new-chat location changes.
 export function sessionList(store: KaxStore, batches: Record<string, number>) {
   const projects = store.projects();
+  const local=boundLocalMachine(store);
+  const hidden=new Set<string>();
   const map = new Map<string, ProjectGroup>();
   const pinned: SessionSummary[] = [];
   const pins = new Set(store.settings().pinnedSessions);
@@ -49,6 +74,10 @@ export function sessionList(store: KaxStore, batches: Record<string, number>) {
     chatView(store, folder.machineId || store.daemonInfo()?.machineId || "").groupBy === "folder";
   for (const entry of projectEntries(projects)) {
     const { root, key } = entry;
+    if (local && root.sharedId && !entry.folders.some(f=>f.machineId===local)) {
+      hidden.add(key);
+      continue;
+    }
     const folders = entry.folders.filter(folder => !split(folder));
     if (folders.length || !entry.folders.length) {
       const cwd = root.path || root.repoRoot || "";
@@ -67,6 +96,8 @@ export function sessionList(store: KaxStore, batches: Record<string, number>) {
   for (const s of store.filteredSessions()) {
     const folder = registeredFolder(s, projects);
     if (!folder) continue;
+    const root = projectKey(projectRoot(folder, projects));
+    if (hidden.has(root)) continue;
     const view = chatView(store, s.machineId);
     const span = machineSessionWindowSpan(view.window);
     const created = Date.parse(s.startedAt ?? "") || 0;
@@ -78,7 +109,6 @@ export function sessionList(store: KaxStore, batches: Record<string, number>) {
       pinned.push(s);
       continue;
     }
-    const root = projectKey(projectRoot(folder, projects));
     map.get(split(folder) ? folderKey(root, folder) : root)?.sessions.push(s);
   }
   const compare = (a: SessionSummary, b: SessionSummary) => times.get(b)! - times.get(a)!;

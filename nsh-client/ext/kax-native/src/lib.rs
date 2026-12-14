@@ -1248,31 +1248,19 @@ impl KaxClient {
     }
 
     /// Renames `session_id` on the daemon (`session.rename`).
-    pub fn rename_session(&self, session_id: String, name: String) -> Result<(), String> {
-        let trimmed = name.trim();
-        if trimmed.is_empty() {
-            return Err("session name cannot be empty".to_owned());
-        }
+    pub fn rename_session(&self, session_id: String, name: String) -> Result<String, String> {
         let client = self.active_transport()?;
-        client.send(&ClientCommand::SessionRename(SessionRename {
-            name: trimmed.to_owned(),
-            request_id: None,
-            session_id,
-            r#type: SessionRename::TYPE.to_owned(),
-        }));
-        Ok(())
+        let (id, command) = rename_command(session_id, name);
+        client.send(&ClientCommand::SessionRename(command));
+        Ok(id)
     }
 
     /// Marks `session_id` done/archived or active (`session.setDone`).
-    pub fn set_done(&self, session_id: String, done: bool) -> Result<(), String> {
+    pub fn set_done(&self, session_id: String, done: bool) -> Result<String, String> {
         let client = self.active_transport()?;
-        client.send(&ClientCommand::SessionSetDone(SessionSetDone {
-            done,
-            request_id: None,
-            session_id,
-            r#type: SessionSetDone::TYPE.to_owned(),
-        }));
-        Ok(())
+        let (id, command) = done_command(session_id, done);
+        client.send(&ClientCommand::SessionSetDone(command));
+        Ok(id)
     }
 
     /// Spawns a new agent session (`vendor`: `"claude"`, `"codex"`, or `"gemini"`).
@@ -1612,6 +1600,28 @@ fn task_output_command(
         r#type: SessionTaskOutputCmd::TYPE.to_owned(),
     });
     Ok((id, cmd))
+}
+
+fn rename_command(session_id: String, name: String) -> (String, SessionRename) {
+    let id = format!("rename-{}", uuid::Uuid::new_v4());
+    let command = SessionRename {
+        name: name.trim().to_owned(),
+        request_id: Some(id.clone()),
+        session_id,
+        r#type: SessionRename::TYPE.to_owned(),
+    };
+    (id, command)
+}
+
+fn done_command(session_id: String, done: bool) -> (String, SessionSetDone) {
+    let id = format!("done-{}", uuid::Uuid::new_v4());
+    let command = SessionSetDone {
+        done,
+        request_id: Some(id.clone()),
+        session_id,
+        r#type: SessionSetDone::TYPE.to_owned(),
+    };
+    (id, command)
 }
 
 fn keep_copy_command(session_id: String) -> (String, ClientCommand) {

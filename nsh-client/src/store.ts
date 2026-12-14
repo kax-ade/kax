@@ -1,6 +1,8 @@
 import { batch, computed, effect, openUrl, signal } from "nsh";
 import { foldAttachmentPaths, type PendingAttachment } from "./attachments";
 import { rewindState } from "./rewind";
+import { sessionFiling } from "./filing";
+import { activityTime, boundLocalMachine } from "./sessionView";
 import { providerForkState } from "./providerFork";
 import { spawn } from "../../packages/client/src/i18n/catalogs/en/spawn";
 import { session } from "../../packages/client/src/i18n/catalogs/en/session";
@@ -142,7 +144,6 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     settingsStore.update({summaryFolds:rememberSectionFold(folds,id,!folds[id])});
   }
   const recentSearches = signal<string[]>([]);
-  const archivedSessionIds = signal<string[]>([]);
 
   // Phase 6 plugins state
   const machinePlugins = signal<Record<string, MachinePluginState[]>>({});
@@ -533,7 +534,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   });
 
   function isSessionArchived(session: SessionSummary): boolean {
-    return session.done === true || archivedSessionIds().includes(session.sessionId);
+    return session.done === true;
   }
 
   const listed = computed(() => listedSessions(sessions(), settingsStore.settings().showAutomatedSessions)
@@ -883,6 +884,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (taskOutput.receive(origin,msg)) return;
     if (contextControls.receive(origin,msg)) return;
     if (queue.receive(origin,msg)) return;
+    if (filing.receive(origin,msg)) return;
     switch (type) {
       case "nsh.connection": {
         if (origin === "local" && msg.state === "disconnected") {
@@ -1602,63 +1604,38 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     recentSearches.set([]);
   }
 
-  function renameSession(sessionId: string, name: string) {
-    const trimmed = name.trim();
-    if (!trimmed) return;
-    localSessions.update((prev) =>
-      prev.map((s) => (s.sessionId === sessionId ? { ...s, name: trimmed, title: trimmed } : s)),
-    );
-    relaySessions.update((prev) =>
-      prev.map((s) => (s.sessionId === sessionId ? { ...s, name: trimmed, title: trimmed } : s)),
-    );
-    const target = sessions().find((s) => s.sessionId === sessionId);
-    if (target?.origin !== "relay" && connectionState() === "connected") {
-      try {
-        localClient.renameSession(sessionId, trimmed);
-      } catch {
-        // Keep optimistic name locally if daemon rejects
-      }
-    }
-  }
-
-  function archiveSession(sessionId: string) {
-    archivedSessionIds.update((prev) => (prev.includes(sessionId) ? prev : [...prev, sessionId]));
-    localSessions.update((prev) =>
-      prev.map((s) => (s.sessionId === sessionId ? { ...s, done: true } : s)),
-    );
-    const target = sessions().find((s) => s.sessionId === sessionId);
-    if (target?.origin !== "relay" && connectionState() === "connected") {
-      try {
-        localClient.setDone(sessionId, true);
-      } catch {
-        // Ignore refusal on running session; local list stays consistent on refresh
-      }
-    }
-    if (selectedSessionId() === sessionId) {
-      const next = filteredSessions().find((s) => s.sessionId !== sessionId);
-      if (next) {
-        selectSession(next.sessionId);
-      } else {
-        selectedSessionId.set(null);
-        draftMode.set(true);
-      }
-    }
-  }
-
-  function unarchiveSession(sessionId: string) {
-    archivedSessionIds.update((prev) => prev.filter((id) => id !== sessionId));
-    localSessions.update((prev) =>
-      prev.map((s) => (s.sessionId === sessionId ? { ...s, done: false } : s)),
-    );
-    const target = sessions().find((s) => s.sessionId === sessionId);
-    if (target?.origin !== "relay" && connectionState() === "connected") {
-      try {
-        localClient.setDone(sessionId, false);
-      } catch {
-        // ignore
-      }
-    }
-  }
+  const filing=sessionFiling({
+    rows:()=>listed().filter(s=>machineFilter()==="all" ||
+      (machineFilter()==="local" ? s.origin==="local" : s.machineId===machineFilter())),
+    candidates:()=>{
+      const local=boundLocalMachine({settings:settingsStore.settings,relayUrl,shared,remoteMachines,daemonInfo});
+      if (!local) return listed();
+      const visible=projects().filter(p=>p.machineId===local).map(p=>p.sharedId);
+      return listed().filter(s=>visible.includes(registeredProject(s,projects())?.sharedId));
+    },
+    scope:()=>JSON.stringify([namespace("relay"),shared.selected(),machineFilter(),daemonInfo()?.machineId]),
+    selected:selectedSessionId,
+    key:transcriptKey,
+    block:(s,rename)=>{
+      if (!s.origin || s.parentSessionId) return session.subagents.readOnlyAria;
+      const user=s.origin==="relay" ? relayClient.relayUserId : "local-nsh";
+      if (viewersFor(s).some(v=>v.userId===user && v.role==="observer")) return session.sessionHeader.doneObserver;
+      return machineWriteBlock(s.origin,s.machineId) ??
+        (!rename && !s.done && s.state!==undefined && s.state!=="dead" ? session.sessionHeader.doneRunning : null);
+    },
+    activity:s=>activityTime({transcripts},s) || NaN,
+    send:(s,value)=>s.origin==="relay"
+      ? typeof value==="boolean" ? relayClient.setDone(s.machineId,s.sessionId,value) :
+        relayClient.renameSession(s.machineId,s.sessionId,value)
+      : typeof value==="boolean" ? localClient.setDone(s.sessionId,value) : localClient.renameSession(s.sessionId,value),
+    apply:row=>{
+      const roster=row.origin==="relay"?relaySessions:localSessions;
+      roster.update(rows=>rows.map(s=>transcriptKey(s)===transcriptKey(row)?row:s));
+    },
+  });
+  const renameSession=(s:SessionSummary,name:string)=>filing.send(s,name.trim());
+  const archiveSession=(s:SessionSummary)=>filing.send(s,true);
+  const unarchiveSession=(s:SessionSummary)=>filing.send(s,false);
 
   function switchWorkspace(filter: string, workspace = "") {
     batch(() => {
@@ -2949,6 +2926,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     rememberSearch,
     clearRecentSearches,
     renameSession,
+    filing,
     archiveSession,
     unarchiveSession,
     settings: settingsStore.settings,

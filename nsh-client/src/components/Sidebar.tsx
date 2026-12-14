@@ -15,6 +15,8 @@ import {
 } from "../ui/tokens";
 import { MachinePermissionIcon } from "./MachineAccess";
 import { ChatList } from "./ChatList";
+import { BulkDone } from "./BulkDone";
+import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
 
 /**
  * Floating Sidebar card matching Tauri's `SessionSidebarFrame` + `SidebarHead` +
@@ -290,7 +292,7 @@ export function Sidebar(props: { store: KaxStore }) {
           placement="bottom"
           align="end"
           offset={4}
-          popupClass={`w-52 ${MENU_POPUP_CLASS}`}
+          popupClass={`w-[300px] ${MENU_POPUP_CLASS}`}
           trigger={
             <Button
               testID="projects-menu-btn"
@@ -308,6 +310,16 @@ export function Sidebar(props: { store: KaxStore }) {
           >
             <Icon name="folder" size={14} tone="muted" />
             <Text class="text-popover-foreground text-sm">Projects</Text>
+          </MenuItem>
+          <MenuItem testID="chat-list-bulk-done" class={MENU_ITEM_CLASS} onSelect={store.filing.open}>
+            <Icon name="archive" size={14} tone="muted"/>
+            <Text class="text-popover-foreground text-sm">{session.bulkDone.menuItem}</Text>
+          </MenuItem>
+          <MenuItem testID="projects-local-only" class={MENU_ITEM_CLASS} role="menuitemcheckbox"
+            checked={store.settings().hideProjectsWithoutLocalFolder}
+            onSelect={()=>store.updateSettings({hideProjectsWithoutLocalFolder:!store.settings().hideProjectsWithoutLocalFolder})}>
+            <MenuCheck selected={store.settings().hideProjectsWithoutLocalFolder}/>
+            <Text class="text-popover-foreground text-sm">{session.chatList.hideProjectsWithoutLocalFolder}</Text>
           </MenuItem>
           <MenuItem
             testID="projects-menu-search"
@@ -344,6 +356,7 @@ export function Sidebar(props: { store: KaxStore }) {
       </View>
 
       {/* Row 5: Scrollable project-grouped ChatList */}
+      <BulkDone store={store}/>
       <Scroll class="flex-1" contentClass="px-1 pb-2">
         <ChatList store={store} />
       </Scroll>

@@ -68,6 +68,7 @@ export interface AppSettings {
   railAutoHide: boolean;
   pinnedSessions: string[];
   pinnedProjects: string[];
+  hideProjectsWithoutLocalFolder: boolean;
   projectNames: Record<string, string>;
   showAutomatedSessions: boolean;
   machineSessionViews: Record<string,import("../../packages/client/src/store/machineSessionView").MachineSessionView>;
@@ -132,6 +133,7 @@ export interface LockSummary {
 }
 
 export interface DaemonInfo {
+  bindings?: {relayUrl:string; machineId:string; workspaceId?:string}[];
   plugins?: import("../../packages/client/src/components/terminalAvailability").MachineAdvertisement["plugins"];
   adapters?: import("../../packages/protocol/src/binding").MachineCapability[];
   unavailable?: import("../../packages/protocol/src/binding").VendorUnavailable[];
@@ -172,6 +174,7 @@ export interface ProjectInfo {
 }
 
 export interface SessionSummary {
+  userNamed?: boolean;
   profileId?: string;
   mode?: import("../../packages/protocol/src/binding").SessionMode;
   suspension?: import("../../packages/protocol/src/events").SessionSummary["suspension"];

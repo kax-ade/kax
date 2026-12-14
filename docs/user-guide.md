@@ -2264,6 +2264,13 @@ In narrow windows, use the menu at the top of project, machine or app settings t
 Workspace viewers can inspect projects but cannot add one. **Import projects** on
 the local Home page lists folders on this machine; shared workspaces do not show that list.
 
+In NSH, open the **…** menu beside **Projects** and choose **Mark old chats done…**.
+Choose **7 days** or **30 days** and review the list before confirming. Running,
+renamed and open chats are excluded. **Undo** restores chats confirmed by their
+machines. Switching workspaces or machines clears this undo action.
+**Hide projects with no local folder** hides shared projects without a checkout
+on this computer when its workspace binding can be identified.
+
 In NSH, **New chat** lets you choose the project, then a registered folder on the selected
 machine. Clearing the folder keeps the project selected. Up to four shortcuts below the
 composer show other recently used folders on this machine.

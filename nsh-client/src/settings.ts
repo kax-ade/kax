@@ -27,6 +27,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   railAutoHide: false,
   pinnedSessions: [],
   pinnedProjects: [],
+  hideProjectsWithoutLocalFolder: false,
   projectNames: {},
   showAutomatedSessions: false,
   machineSessionViews: {},
@@ -92,6 +93,7 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
     projectNames: Object.fromEntries(Object.entries(raw.projectNames ?? {})
       .filter(([, value]) => typeof value === "string" && value.trim())),
     showAutomatedSessions: raw.showAutomatedSessions === true,
+    hideProjectsWithoutLocalFolder: raw.hideProjectsWithoutLocalFolder === true,
     machineSessionViews: loadMachineSessionViews(raw.machineSessionViews),
     railAutoHide:
       typeof raw.railAutoHide === "boolean"

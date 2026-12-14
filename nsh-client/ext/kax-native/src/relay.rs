@@ -983,6 +983,26 @@ impl RelayFleetClient {
         Ok(())
     }
 
+    /// Rename only the selected machine's copy of this chat.
+    pub fn rename_session(&self, machine_id: String, session_id: String, name: String) -> Result<String, String> {
+        let (pool, _) = self.pool()?;
+        let (id, command) = crate::rename_command(session_id, name);
+        if !pool.rename_session_on(&machine_id, command) {
+            return Err("The selected machine is offline".into());
+        }
+        Ok(id)
+    }
+
+    /// File or restore only the selected machine's copy of this chat.
+    pub fn set_done(&self, machine_id: String, session_id: String, done: bool) -> Result<String, String> {
+        let (pool, _) = self.pool()?;
+        let (id, command) = crate::done_command(session_id, done);
+        if !pool.set_done_on(&machine_id, command) {
+            return Err("The selected machine is offline".into());
+        }
+        Ok(id)
+    }
+
     /// Sends a user message to a remote session.
     pub fn send_input(
         &self,

@@ -311,6 +311,22 @@ async fn prompt_replies_are_pinned_even_when_another_machine_claims_the_session(
     }))
     .unwrap();
     assert!(pool.send_input_on("m-a", input.clone()));
+    let done = kax_protocol::generated::SessionSetDone {
+        done: true,
+        request_id: Some("file".into()),
+        session_id: "chat".into(),
+        r#type: "session.setDone".into(),
+    };
+    let rename = kax_protocol::generated::SessionRename {
+        name: "New name".into(),
+        request_id: Some("rename".into()),
+        session_id: "chat".into(),
+        r#type: "session.rename".into(),
+    };
+    assert!(pool.set_done_on("m-a", done.clone()));
+    assert!(pool.rename_session_on("m-a", rename.clone()));
+    assert!(!pool.set_done_on("missing", done.clone()));
+    assert!(!pool.rename_session_on("missing", rename.clone()));
     assert!(!pool.send_input_on("missing", input.clone()));
     assert!(!pool.decide_permission_on("missing", decision.clone()));
     assert!(!pool.answer_question_on("missing", answer.clone()));
@@ -321,6 +337,8 @@ async fn prompt_replies_are_pinned_even_when_another_machine_claims_the_session(
             ClientCommand::PermissionDecision(decision),
             ClientCommand::QuestionAnswer(answer),
             ClientCommand::SessionInput(input),
+            ClientCommand::SessionSetDone(done),
+            ClientCommand::SessionRename(rename),
         ]
     );
 }

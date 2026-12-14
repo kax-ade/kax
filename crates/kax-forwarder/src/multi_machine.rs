@@ -1076,6 +1076,33 @@ impl MultiMachineTransport {
         true
     }
 
+    /// The chat list may contain the same vendor id on multiple machines.
+    /// File only the copy the user reviewed.
+    pub fn set_done_on(
+        &self,
+        machine_id: &str,
+        command: kax_protocol::generated::SessionSetDone,
+    ) -> bool {
+        let Some(client) = self.member(machine_id) else {
+            return false;
+        };
+        client.send(&ClientCommand::SessionSetDone(command));
+        true
+    }
+
+    /// As with filing, never fall back to another copy of the session.
+    pub fn rename_session_on(
+        &self,
+        machine_id: &str,
+        command: kax_protocol::generated::SessionRename,
+    ) -> bool {
+        let Some(client) = self.member(machine_id) else {
+            return false;
+        };
+        client.send(&ClientCommand::SessionRename(command));
+        true
+    }
+
     /// Pin question replies (including free text) to the host that asked.
     pub fn answer_question_on(
         &self,

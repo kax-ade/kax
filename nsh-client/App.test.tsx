@@ -260,6 +260,7 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
     railAutoHide: true,
     pinnedSessions: [],
     pinnedProjects: [],
+    hideProjectsWithoutLocalFolder: false,
     projectNames: {},
     showAutomatedSessions: false,
     machineSessionViews: {},
@@ -1735,6 +1736,8 @@ function connectedStore() {
     let receive: (raw: string) => void;
     return {
       relayUserId: "me",
+      setDone(...args:unknown[]) {calls.push([origin,"done",...args].join(":"));return "file-"+calls.length;},
+      renameSession(...args:unknown[]) {calls.push([origin,"name",...args].join(":"));return "name-"+calls.length;},
       recoveryId:()=>"operation-"+(rewinds.length+1),
       readProviders:()=>"provider-config",
       switchProfile(id:string,profile:string) {calls.push(origin+":profile:"+id+":"+profile);},
@@ -1806,6 +1809,137 @@ function connectedStore() {
   store.selectedSessionId.set("chat");
   return {store, calls, local, relay, summary, roster, branches, recipients,efforts,rewinds};
 }
+
+test("bulk done and the project sidebar resolve a local checkout only for a unique workspace binding",()=>{
+  const {store,roster}=connectedStore();
+  const createdAt="2020-01-01";
+  store.shared.workspaces.set([{workspaceId:"w",name:"Studio",role:"owner",projects:["a","b"].map(id=>({
+    projectId:id,workspaceId:"w",name:id,createdAt,checkouts:[
+      {checkoutId:id,projectId:id,machineId:id,path:"/repo",createdAt,daemonProjectId:id},
+    ],
+  }))}]);
+  store.shared.selected.set("w");
+  store.relayUrl.set("https://example.com/");
+  store.settings.set({...DEFAULT_SETTINGS,hideProjectsWithoutLocalFolder:true});
+  store.remoteMachines.update(ms=>[...ms,{...ms[0],machineId:"b"}]);
+  const names=()=>sessionList(store,{}).groups.map(g=>g.label);
+  expect(names()).toEqual(["a","b"]);
+  const binding={machineId:"a",relayUrl:"https://example.com",workspaceId:"w"};
+  store.daemonInfo.set({bindings:[binding]});
+  expect(names()).toEqual(["a"]);
+  store.selectedSessionId.set(null);
+  roster({state:"dead",modifiedAt:createdAt});
+  store.filing.open();
+  store.filing.days.set(7);
+  expect(store.filing.preview().length).toBe(1);
+  store.daemonInfo.set({bindings:[{...binding,machineId:"b"}]});
+  expect(store.filing.preview().length).toBe(0);
+  store.daemonInfo.set({bindings:[binding,{...binding,machineId:"b"}]});
+  expect(names()).toEqual(["a","b"]);
+});
+
+test("bulk done shows the exact review list, resets on cancel and restores a local batch",async()=>{
+  const app=await open("./Filing.fixture.tsx",{platform:"windows",width:970,height:820});
+  const show=async()=>{
+    await app.press("id:projects-menu-btn");
+    await app.press("id:chat-list-bulk-done");
+    expect(app.texts()).toContain("Choose 7 or 30 days to preview matching chats.");
+  };
+  await show();
+  await app.press("id:bulk-days-7");
+  expect(app.texts()).toContain("Mark 3 chats done");
+  await app.press("id:bulk-done-cancel");
+  await show();
+  await app.press("id:bulk-days-30");
+  expect(app.texts()).toContain("Mark 2 chats done");
+  await app.press("id:bulk-done-confirm");
+  await app.wait(50);
+  expect(app.texts()).toContain("Marked 2 chats done.");
+  expect(app.texts().includes("Review the build")).toBe(false);
+  await app.press("id:bulk-done-undo");
+  await app.wait(50);
+  expect(app.texts()).toContain("Review the build");
+});
+
+test("bulk done uses confirmed machine-scoped changes and allows restoring live chats",()=>{
+  const {store,calls,relay,roster,summary}=connectedStore();
+  const chat=()=>store.sessions()[0];
+  store.archiveSession(chat());
+  expect(calls).toEqual([]);
+  roster({state:"dead"});
+  store.archiveSession(chat());
+  expect(calls).toEqual(["relay:done:a:chat:true"]);
+  expect(store.filteredSessions().length).toBe(1);
+  relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",requestId:"file-1",seq:1,
+    event:{kind:"error",data:{message:"refused"}}});
+  expect(store.filing.error()).toBe("refused");
+  store.renameSession(chat()," My chat ");
+  expect(calls[1]).toBe("relay:name:a:chat:My chat");
+  expect(chat().name).toBeUndefined();
+  relay.emit({type:"session.lifecycle",change:"created",sourceMachineId:"a",sessionId:"chat",requestId:"name-2",
+    summary:{...summary,name:"My chat",userNamed:true}});
+  expect(chat().name).toBe("My chat");
+  roster({done:true});
+  relay.emit({type:"presence",sourceMachineId:"a",sessionId:"chat",viewers:[{userId:"me",role:"observer"}]});
+  store.unarchiveSession(chat());
+  expect(calls.length).toBe(2);
+  relay.emit({type:"presence",sourceMachineId:"a",sessionId:"chat",viewers:[]});
+  store.unarchiveSession(chat());
+  expect(calls[2]).toBe("relay:done:a:chat:false");
+});
+
+test("bulk done forgets pending confirmations on workspace changes",async()=>{
+  const {store,relay,summary,roster,calls}=connectedStore();
+  const old={...summary,state:"dead",modifiedAt:"2020-01-01"};
+  roster(old);
+  store.selectedSessionId.set(null);
+  const f=store.filing;
+  f.open();
+  f.days.set(7);
+  f.confirm();
+  expect(calls).toEqual(["relay:done:a:chat:true"]);
+  store.machineFilter.set("local");
+  await Promise.resolve();
+  relay.emit({type:"session.lifecycle",sourceMachineId:"a",sessionId:"chat",change:"created",requestId:"file-1",
+    summary:{...old,done:true}});
+  expect(f.undoCount()).toBe(0);
+  expect(f.outstanding()).toBe(false);
+});
+
+test("bulk done previews only eligible registered chats and undoes only acknowledged writes",()=>{
+  const {store,calls,relay,summary}=connectedStore();
+  const old={...summary,state:"dead",modifiedAt:"2020-01-01",name:"repo"};
+  const rows=[old,...[{}, {name:"personal"}, {userNamed:true}, {state:"alive"}, {parentSessionId:"chat"},
+    {done:true},{occupant:{}},{modifiedAt:"bad"},{cwd:"/private"},{name:"custom",userNamed:false,modifiedAt:"2019-01-01"},
+    {modifiedAt:new Date(Date.now()-12*86400000).toISOString()}].map((s,i)=>({...old,sessionId:"s"+i,...s}))];
+  relay.emit({type:"session.list.result",sourceMachineId:"a",sessions:rows});
+  const f=store.filing;
+  f.open();
+  const ids=()=>f.preview().map(s=>s.sessionId);
+  expect(ids()).toEqual([]);
+  f.days.set(7);
+  expect(ids()).toEqual(["s9","s0","s10"]);
+  f.days.set(30);
+  expect(ids()).toEqual(["s9","s0"]);
+  f.confirm();
+  expect(calls).toEqual(["relay:done:a:s9:true","relay:done:a:s0:true"]);
+  const ack={type:"session.lifecycle",sessionId:"s9",change:"created",requestId:"file-1",summary:{...rows[10],done:true}};
+  relay.emit({...ack,sourceMachineId:"b"});
+  expect(f.undoCount()).toBe(0);
+  relay.emit({...ack,sourceMachineId:"a"});
+  expect(f.undoCount()).toBe(1);
+  relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"s0",requestId:"file-2",seq:1,
+    event:{kind:"error",data:{message:"busy"}}});
+  f.undo();
+  expect(calls.slice(2)).toEqual(["relay:done:a:s9:false"]);
+  relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"s9",requestId:"file-3",seq:1,
+    event:{kind:"error",data:{message:"denied"}}});
+  expect(f.undoCount()).toBe(1);
+  f.undo();
+  expect(calls.slice(3)).toEqual(["relay:done:a:s9:false"]);
+  relay.emit({...ack,sourceMachineId:"a",requestId:"file-4",summary:rows[10]});
+  expect(f.undoCount()).toBe(0);
+});
 
 test("tool images open lazily, step through the lightbox and resolve generated paths on the source",async()=>{
   const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1040,height:1050});
