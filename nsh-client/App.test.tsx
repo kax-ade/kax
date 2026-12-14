@@ -1610,6 +1610,42 @@ test("workspace general defaults to the active workspace and sends only the inte
   expect(app.texts()).toContain('["second","South Star",null,null]');
 });
 
+test("history search binds hits to host and registered chat, rejects unknown scopes and cancels each scan",async()=>{
+  const app=await open("./Search.fixture.tsx",{platform:"windows",width:1100,height:820});
+  await app.type("id:global-search-input",'"blue sky" from:me');
+  await app.press("id:search-submit");
+  await app.waitUntil(()=>app.texts().includes("unopened b"));
+  expect(app.texts()).toContain("unopened a");
+  expect(app.texts()).toContain("c is offline.");
+  expect(app.texts()).toContain("a: only part of the history was searched.");
+  expect(app.texts().includes("wrong source")).toBe(false);
+  expect(app.texts().includes("unlisted text")).toBe(false);
+  await app.press("id:search-sort-newest");
+  await app.type("id:global-search-input"," machine:missing");
+  await app.press("id:search-submit");
+  expect(app.texts()).toContain("Unknown or incomplete filter: machine:missing");
+  expect(app.texts().includes("unopened b")).toBe(false);
+  expect(app.texts()).toContain("search a,search b");
+});
+
+test("history search refuses a misspelled status instead of searching every chat",async()=>{
+  const app=await open("./Search.fixture.tsx",{platform:"windows",width:1100,height:820});
+  await app.type("id:global-search-input","status:typo");
+  await app.press("id:search-submit");
+  expect(app.texts()).toContain("Unknown or incomplete filter: status:typo");
+  expect(app.texts().some(s=>s.startsWith("search a"))).toBe(false);
+});
+
+test("history search Stop cancels the active requests without showing zero matches",async()=>{
+  const app=await open("./Search.fixture.tsx",{platform:"windows",width:1100,height:820});
+  await app.type("id:global-search-input","pending");
+  await app.press("id:search-submit");
+  await app.press("id:search-submit");
+  expect(app.texts()).toContain("search a,search b,cancel a,cancel b");
+  expect(app.texts()).toContain("Search stopped.");
+  expect(app.texts().includes("No matching conversations")).toBe(false);
+});
+
 test("workspace dialogs preserve the unsaved new project and close on Escape",async()=>{
   const app=await open("./App.tsx",{platform:"windows",width:1120,height:800});
   await app.press("id:add-project-btn");

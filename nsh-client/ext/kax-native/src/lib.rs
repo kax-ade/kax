@@ -1163,6 +1163,12 @@ impl KaxClient {
         Ok(id)
     }
 
+    /// Send a scoped transcript search or cancel its pending request.
+    pub fn search_history(&self, options: String) -> Result<(), String> {
+        self.active_transport()?.send(&search_command(&options)?);
+        Ok(())
+    }
+
     /// Stop only the named background task on its parent session.
     pub fn stop_subagent(&self, session_id: String, subagent_id: String) -> Result<(), String> {
         self.active_transport()?.send(&crate::stop_subagent_command(
@@ -1834,6 +1840,29 @@ fn queue_command(
     })
 }
 
+fn search_command(options: &str) -> Result<ClientCommand, String> {
+    let cmd: ClientCommand =
+        serde_json::from_str(options).map_err(|_| "Invalid search request".to_string())?;
+    match &cmd {
+        ClientCommand::SessionSearchCmd(query)
+            if !query.machine_id.is_empty()
+                && !query.request_id.is_empty()
+                && query.session_ids.as_ref().is_some_and(|ids| !ids.is_empty())
+                && query.terms.len() <= 32
+                && query.terms.iter().all(|s| (1..=512).contains(&s.encode_utf16().count())) =>
+        {
+            Ok(cmd)
+        }
+        ClientCommand::RequestCancel(cancel)
+            if !cancel.request_id.is_empty()
+                && cancel.machine_id.as_ref().is_some_and(|id| !id.is_empty()) =>
+        {
+            Ok(cmd)
+        }
+        _ => Err("Expected a scoped search or cancellation".to_string()),
+    }
+}
+
 fn context_command(
     session_id: String,
     user_id: String,
@@ -2187,6 +2216,20 @@ mod tests {
             assert_eq!(json["userId"], "me");
             assert_eq!(json["queuedId"].as_str(), targeted.then_some("q"));
         }
+    }
+
+    #[test]
+    fn history_search_requires_explicit_scope_and_addressed_cancellation() {
+        let mut request = serde_json::json!({
+            "type":"session.search","machineId":"m","requestId":"r","terms":["test"],
+            "sessionIds":["s"],"excludeAutomated":true
+        });
+        assert!(search_command(&request.to_string()).is_ok());
+        request["sessionIds"] = serde_json::json!([]);
+        assert!(search_command(&request.to_string()).is_err());
+        assert!(search_command(r#"{"type":"request.cancel","requestId":"r"}"#).is_err());
+        assert!(search_command(r#"{"type":"request.cancel","requestId":"r","machineId":"m"}"#).is_ok());
+        assert!(search_command(r#"{"type":"session.list"}"#).is_err());
     }
 
     #[test]

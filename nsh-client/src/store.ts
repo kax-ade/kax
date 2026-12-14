@@ -139,6 +139,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const pluginsOpen = signal<boolean>(false);
   const activeWorkspacePage = signal<WorkspacePageId | null>(null);
   const workspaceDialog = signal<WorkspaceDialogId | null>(null);
+  type SearchListener=(origin:"local"|"relay",msg:Record<string,unknown>)=>void;
+  const searchListeners=new Set<SearchListener>();
   const projectDialog = signal<{ entry: ProjectEntry; section: "General" | "Folders" | "Permissions" | "add" } | null>(null);
   const draftLocationMenu = signal<"folder" | "project" | null>(null);
   const projectFromDraft = signal<{key: string; machine: string; workspace: string} | null>(null);
@@ -1039,6 +1041,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }
 
     const type = typeof msg.type === "string" ? msg.type : "";
+    if (type==="session.search.result") {
+      for (const receive of searchListeners) receive(origin,msg);
+      return;
+    }
     if (type==="pty.output" || type==="pty.snapshot") {
       terminal.receive(origin,msg);
       return;
@@ -3302,6 +3308,13 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     activeWorkspacePage,
     workspaceDialog,
     closeWorkspaceDialog,
+    searchHistory:(origin:"local"|"relay",command:string)=>
+      (origin==="local"?localClient:relayClient).searchHistory(command),
+    searchOffline:machineOffline,
+    onSearchResult:(listener:SearchListener)=>{
+      searchListeners.add(listener);
+      return ()=>{searchListeners.delete(listener);};
+    },
     machineSettingsTarget,
     sidebarHidden,
     summaryOpen,

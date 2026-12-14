@@ -50,8 +50,8 @@ import {
   SEARCH_HAS,
   SEARCH_LIMIT_DEFAULT,
   SEARCH_LIMIT_MAX,
-  type SessionSearchCmdMsg,
-} from "@kax/protocol";
+} from "../../../protocol/src/searchVocabulary.js";
+import type { SessionSearchCmdMsg } from "@kax/protocol";
 
 /** The token keys this box understands. Closed: anything else is free text. */
 export const TOKEN_KEYS = [
@@ -130,7 +130,7 @@ interface Slice {
  * mid-typing, and a phrase that only becomes a phrase once you close the quote is a search that
  * changes its mind while you look at it.
  */
-function slices(input: string): Slice[] {
+export function slices(input: string): Slice[] {
   const out: Slice[] = [];
   let index = 0;
   while (index < input.length) {

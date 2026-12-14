@@ -1110,6 +1110,13 @@ impl RelayFleetClient {
         Ok(id)
     }
 
+    /// Route a transcript search or cancellation to the machine on the request.
+    pub fn search_history(&self, options: String) -> Result<(), String> {
+        let (pool, _) = self.pool()?;
+        SessionTransport::send(pool.as_ref(), &crate::search_command(&options)?);
+        Ok(())
+    }
+
     /// Stop only the named background task on its parent session.
     pub fn stop_subagent(&self, session_id: String, subagent_id: String) -> Result<(), String> {
         let (pool, user_id) = self.pool()?;

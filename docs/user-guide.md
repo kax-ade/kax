@@ -410,6 +410,11 @@ Press **Esc** or the **×** to close one, and you are back where you were.
 For example, if you open Search while creating a project, closing Search keeps the name and
 folders you have entered. Choosing a search result instead takes you to that chat.
 
+In NSH, typing previews matches from the current chat list and loaded messages. Press **Enter**
+or **Search** to include history from registered chats you haven't opened. For example,
+`"blue sky" from:me` finds that phrase in your own messages. The dialog reports machines
+that were offline or could only search part of their history. **Stop** keeps results already received.
+
 You can move the window by dragging the empty part of the list's top row (the logo included) or
 any empty part of the workspace rail on the far left.
 

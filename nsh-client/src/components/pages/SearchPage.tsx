@@ -6,6 +6,10 @@ import { Icon } from "../../ui/icons";
 import { EYEBROW, formatRelativeTime } from "../../ui/tokens";
 import { basenameOf } from "../../workspace";
 import { sessionDisplayTitle } from "../ChatList";
+import { historySearch } from "../../historySearch";
+import { search } from "../../../../packages/client/src/i18n/catalogs/en/search";
+import { groupBySession } from "../../../../packages/client/src/search/results";
+import { slices } from "../../../../packages/client/src/search/query";
 
 export type SearchSortMode = "relevant" | "newest" | "oldest";
 
@@ -18,9 +22,8 @@ export interface ParsedSearchQuery {
 
 export function parseSearchQuery(raw: string): ParsedSearchQuery {
   const out: ParsedSearchQuery = { terms: [] };
-  const parts = raw.trim().split(/\s+/).filter(Boolean);
-  for (const part of parts) {
-    const colon = part.indexOf(":");
+  for (const {text:part,quoted} of slices(raw)) {
+    const colon = quoted?-1:part.indexOf(":");
     if (colon > 0) {
       const key = part.slice(0, colon).toLowerCase();
       const val = part.slice(colon + 1).replace(/^"|"$/g, "").toLowerCase();
@@ -52,6 +55,24 @@ export function SearchPage(props: { store: KaxStore }) {
   const { store } = props;
   const query = signal<string>("");
   const sortMode = signal<SearchSortMode>("relevant");
+  const filters=computed(()=>parseSearchQuery(query()));
+  const eligible=computed(()=>store.listed().filter(s=>{
+    const f=filters();
+    return (!f.vendor || f.vendor===s.vendor.toLowerCase()) &&
+      (f.status!=="archived" || store.isSessionArchived(s)) &&
+      (f.status!=="approval" || !!store.transcripts()[s.sessionId]?.approvals.length);
+  }));
+  const history=historySearch(store,query,sortMode,eligible);
+  function submit() {
+    const raw=query();
+    const parts=slices(raw);
+    const invalid=parts.find(p=>!p.quoted && /^(vendor|status):/i.test(p.text) &&
+      !/^(vendor:[^\s]+|status:(approval|archived))$/i.test(p.text));
+    const text=parts.filter(p=>p.quoted || !/^(vendor|status):.+/i.test(p.text))
+      .map(p=>raw.slice(p.start,p.end)).join(" ");
+    history.run(text,!!(filters().vendor || filters().status),invalid?.text);
+  }
+  const groups=computed(()=>groupBySession(history.sorted()));
 
   function toggleToken(token: string) {
     const cur = query().trim();
@@ -143,10 +164,11 @@ export function SearchPage(props: { store: KaxStore }) {
               testID="global-search-input"
               autoFocus
               class="flex-1 bg-transparent text-foreground text-sm"
-              placeholder="Search titles, paths, and loaded transcript text..."
+              placeholder={search.panel.placeholder}
+              accessibilityLabel={search.panel.inputAria}
               value={query()}
               onChange={(e) => query.set(e.value)}
-              onSubmit={() => store.rememberSearch(query())}
+              onSubmit={submit}
             />
             {query().trim() ? (
               <Button class="px-1.5 py-0.5 rounded hover:bg-row-hover" onPress={() => query.set("")}>
@@ -155,6 +177,10 @@ export function SearchPage(props: { store: KaxStore }) {
             ) : null}
           </View>
 
+          <Button testID="search-submit" class="px-3 py-1.5 rounded-md bg-accent hover:bg-row-selected"
+            onPress={()=>history.running()?history.stop():submit()}>
+            <Text class="text-foreground text-xs">{history.running()?search.panel.cancel:search.panel.submit}</Text>
+          </Button>
           <View class="flex-row items-center gap-1">
             {(["relevant", "newest", "oldest"] as SearchSortMode[]).map((mode) => (
               <Button
@@ -231,7 +257,25 @@ export function SearchPage(props: { store: KaxStore }) {
         ) : null}
 
         {/* Results */}
-        {query().trim() ? <View class="gap-1.5">
+        {history.submitted()?<View class="gap-2">
+          {history.running()?<Text class="text-xs text-muted-foreground">{search.panel.searching}</Text>:null}
+          {history.notices().map(text=><Text class="text-xs text-muted-foreground">{text}</Text>)}
+          {history.sorted().length?<Text class={EYEBROW}>{history.sorted().length+" results"}</Text>:
+            !history.running()&&history.answered()?<Text class="text-sm text-foreground">
+              {history.notices().length?"No matches in the history searched.":"No matching conversations"}
+            </Text>:null}
+          {groups().map(group=><View class="p-3 rounded-lg bg-card border border-border gap-1">
+            <Text class="text-xs font-semibold text-foreground">{group.sessionName||group.cwd||group.sessionId}</Text>
+            <Text class="text-xs text-muted-foreground">{group.machineId+" · "+group.vendor}</Text>
+            {group.hits.map((hit,i)=><Button testID={"history-hit-"+group.sessionId+"-"+i}
+              class="p-2 rounded-md hover:bg-row-hover gap-1" onPress={()=>{
+                if (store.listed().some(s=>s.machineId===hit.machineId && s.sessionId===hit.sessionId)) store.selectSession(hit.sessionId);
+              }}>
+              <Text class="text-xs text-muted-foreground">{hit.author+" · "+formatRelativeTime(hit.ts)}</Text>
+              <Text class="text-xs text-foreground line-clamp-3">{hit.excerpt}</Text>
+            </Button>)}
+          </View>)}
+        </View>:query().trim() ? <View class="gap-1.5">
           <Text class={EYEBROW}>{`${results().length} matching sessions`}</Text>
 
           {results().length === 0 ? (
