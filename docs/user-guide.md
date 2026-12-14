@@ -2283,6 +2283,10 @@ Choose **Add project** from the project menu to create one and return to the dra
 **Add folder…** in the folder menu registers a folder and selects it for the chat.
 Both actions keep the prompt you typed.
 
+In NSH, the model menu groups models by family when a provider offers more
+than one family. Hover over an ID beside a model name to see the exact value
+the chat sends and, when available, the model the provider resolved it to.
+
 In NSH the new chat header names the machine. Its close button discards that
 draft and its attachments. If the machine refuses to start a chat, the sidebar
 keeps the reason visible until you dismiss it or try starting another chat.

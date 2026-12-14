@@ -1,7 +1,10 @@
 import { computed, effect, keymap, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Button, Popover, Slider, Tooltip } from "nsh/base";
 import { effortLabel } from "../../../../packages/client/src/components/effort";
-import { contextRows } from "../../../../packages/client/src/components/modelIdentity";
+import { contextRows, splitModifier } from "../../../../packages/client/src/components/modelIdentity";
+import { groupModelOptions } from "../../../../packages/client/src/components/modelFamily";
+import { modelOptionsFor } from "../../../../packages/client/src/components/modelOptions";
+import { machine } from "../../../../packages/client/src/i18n/catalogs/en/machine";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import { spawn } from "../../../../packages/client/src/i18n/catalogs/en/spawn";
 import type { KaxStore } from "../../store";
@@ -78,7 +81,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   function choose(level:string) {
     if (!locked() && level!==current()) store.chooseEffort(level,draft);
   }
-  function select(row:MachineModel,id:string) {
+  function select(row:Row,id:string) {
     if (!open() || listDisabled()) return;
     const target=other();
     close();
@@ -162,11 +165,40 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   </Popover>;
 }
 
-type Row = ReturnType<typeof contextRows<MachineModel>>[number];
+type Row = Pick<MachineModel,"vendor"|"id"|"label"|"description"|"resolvedModel"> & {
+  longContextId?:string;longContextOnly?:boolean;heading?:string;divider?:boolean;
+};
+const families=machine.providers.models;
+const headings={claude:families.familyClaude,codex:families.familyCodex,gemini:families.familyGemini,other:families.familyOther};
+
+function menuRows(models:MachineModel[]):Row[] {
+  return [...new Set(models.map(m=>m.vendor))].flatMap<Row>((v,providerIndex)=>{
+    const rows=models.filter(m=>m.vendor===v);
+    const vendor=vendors.find(item=>item===v);
+    if (!vendor) return contextRows(rows);
+    const normalized=rows.map(row=>({...row,vendor,source:row.source==="custom"?"custom" as const:"vendor" as const}));
+    const groups=groupModelOptions(modelOptionsFor(normalized,vendor),vendor);
+    return groups.flatMap((group,groupIndex)=>group.options.map((option,index)=>({
+      ...option,vendor,
+      divider:index===0 && (providerIndex>0 || groupIndex>0),
+      heading:groups.length>1 && !index?headings[group.family??"other"]:undefined,
+    })));
+  });
+}
+
+function modelAside(row:Row,long:boolean) {
+  const sent=long && row.longContextId?row.longContextId:row.id;
+  const alias=splitModifier(sent).base;
+  if (sent==="default" || alias===row.label) return;
+  let runs=row.resolvedModel?.replace(/-\d{8}(?=\[|$)/,"");
+  if (runs && splitModifier(sent).longContext && !splitModifier(runs).longContext) runs+="[1m]";
+  return {alias,full:runs && runs!==sent && runs!==alias?sent+" → "+runs:sent};
+}
+
 function ModelRows(props:{rows:MachineModel[];prefix:string;draft:boolean;open:boolean;disabled:boolean;
   vendor:string;modelId:string;select:(row:Row,id:string)=>void}) {
-  const rows = computed(()=>[...new Set(props.rows.map(row=>row.vendor))]
-    .flatMap(v=>contextRows(props.rows.filter(row=>row.vendor===v))));
+  const rows = computed(()=>menuRows(props.rows));
+  const aside=(row:Row)=>modelAside(row,selected(row) && props.modelId===row.longContextId);
   const id = (row:Row)=>props.prefix+"-"+(props.draft?row.vendor+"-":"")+row.id;
   const selected = (row:Row)=>props.vendor===row.vendor && (props.modelId===row.id || props.modelId===row.longContextId);
   const active = signal("");
@@ -206,7 +238,9 @@ function ModelRows(props:{rows:MachineModel[];prefix:string;draft:boolean;open:b
     return keymap.bind(keys,{when:"notEditing",forFocus:true});
   });
   return <Scroll class="max-h-[320px]">
-    {rows().map(row=><View class="flex-row items-center">
+    {rows().map(row=><View class={row.divider?"mt-1 pt-1 border-t border-border":""}>
+      {row.heading?<Text class="text-muted-foreground text-xs px-2 py-1">{row.heading}</Text>:null}
+      <View class="flex-row items-center">
       <Button testID={id(row)} ref={node=>{refs.set(id(row),node);}}
         class={MENU_ITEM_CLASS+" flex-1 min-w-0"+(active()===id(row)?" bg-accent":"")}
         onMouseMove={()=>{if(active()!==id(row)) highlight(row);}}
@@ -214,8 +248,16 @@ function ModelRows(props:{rows:MachineModel[];prefix:string;draft:boolean;open:b
         <MenuCheck selected={selected(row)}/>
         {props.draft?<ProviderIcon vendor={row.vendor}/>:null}
         <View class="flex-1 min-w-0">
-          <Text class="text-popover-foreground text-xs truncate">{(props.draft?providerLabel(row.vendor)+" · ":"")+(row.label||row.id)}</Text>
-          {row.description?<Text class="text-muted-foreground text-xs truncate">{row.description}</Text>:null}
+          <View class="flex-row items-center gap-2">
+            <Text class="text-popover-foreground text-xs flex-1 truncate">{(props.draft?providerLabel(row.vendor)+" · ":"")+(row.label||row.id)}</Text>
+            {aside(row)?<View testID={id(row)+"-id"} class="max-w-[45%]" accessibilityLabel={aside(row)?.full}
+              tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-popover-foreground text-xs">{aside(row)?.full}</Text></Tooltip>}>
+              <Text class="text-muted-foreground text-[10px] truncate">{aside(row)?.alias}</Text>
+            </View>:null}
+          </View>
+          {row.description?<View tooltip={<Tooltip class={TOOLTIP_CLASS}>
+            <Text class="text-popover-foreground text-xs">{row.description}</Text>
+          </Tooltip>}><Text class="text-muted-foreground text-xs truncate">{row.description}</Text></View>:null}
         </View>
       </Button>
       {row.longContextOnly?<View class="px-2" tooltip={<Tooltip class={TOOLTIP_CLASS}>
@@ -227,6 +269,7 @@ function ModelRows(props:{rows:MachineModel[];prefix:string;draft:boolean;open:b
           onPress={()=>props.select(row,selected(row) && props.modelId===row.longContextId?row.id:row.longContextId!)}>
           <Text class={selected(row) && props.modelId===row.longContextId?"text-primary-ink text-xs":"text-muted-foreground text-xs"}>1M</Text>
         </Button>:null}
+      </View>
     </View>)}
   </Scroll>;
 }

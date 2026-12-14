@@ -794,6 +794,19 @@ test("response header folds the work while retaining the answer", async () => {
   expect(app.texts()).toContain("One change");
 });
 
+test("draft model families group proxy IDs after native rows and reveal the sent alias on hover",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:780,height:980});
+  await app.press("id:draft-model-btn");
+  expect(app.texts()).toContain("Claude models");
+  expect(app.texts()).toContain("OpenAI models");
+  expect(app.layout("id:draft-model-claude-gateway/gpt-5")!.y).toBeGreaterThan(app.layout("id:draft-model-claude-sonnet")!.y);
+  await app.hover("id:draft-model-claude-sonnet-id");
+  await app.waitUntil(()=>app.texts().includes("sonnet → claude-sonnet-4-5"));
+  await app.keyboard.press("g");
+  await app.keyboard.press("enter");
+  expect(app.texts()).toContain("Gateway");
+});
+
 test("draft model typeahead and context keys choose only advertised 1M variants",async()=>{
   const app = await open("./Controls.fixture.tsx",{platform:"windows",width:430,height:800});
   await app.press("id:draft-model-btn");

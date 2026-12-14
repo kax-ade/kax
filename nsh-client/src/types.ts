@@ -150,6 +150,7 @@ export interface DaemonInfo {
 }
 
 export interface MachineModel {
+  origin?: import("../../packages/protocol/src/binding").MachineModel["origin"];
   efforts?: string[];
   defaultEffort?: string;
   source?: string;

@@ -17,9 +17,10 @@ mount(() => {
   store.openNewChatDraft("C:/work/kax","local");
   store.catalogs.set(new Map([["local",[
     {vendor:"codex",id:"example",label:"Example"},
-    {vendor:"claude",id:"sonnet",label:"Sonnet"},
+    {vendor:"claude",id:"gateway/gpt-5",label:"Gateway",origin:"endpoint"},
+    {vendor:"claude",id:"sonnet",label:"Sonnet",origin:"cli",resolvedModel:"claude-sonnet-4-5-20250929"},
     {vendor:"claude",id:"sonnet[1m]",label:"Sonnet (1M context)"},
-    {vendor:"claude",id:"opus[1m]",label:"Opus (1M context)"},
+    {vendor:"claude",id:"opus[1m]",label:"Opus (1M context)",origin:"cli"},
   ]]]));
   const fixture: typeof store = {
     ...store,
