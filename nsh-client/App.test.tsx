@@ -2004,6 +2004,36 @@ test("bulk done previews only eligible registered chats and undoes only acknowle
   expect(f.undoCount()).toBe(0);
 });
 
+test("tool images form one gallery after the turn and survive folded tools",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1040,height:1050,clock:{}});
+  await app.press("id:images");
+  expect(app.texts()).toContain("3 images");
+  await app.press("id:later-text");
+  await app.press("id:image-turn-tc-1-0");
+  expect(app.texts()).toContain("1 of 3");
+  await app.keyboard.press("left");
+  expect(app.texts()).toContain("3 of 3");
+  await app.wait(1600);
+  expect(app.texts()).toContain("3 of 3");
+  await app.keyboard.press("escape");
+  expect(app.texts()).toContain("More details");
+  await app.press("id:settle");
+  expect(app.texts()).toContain("3 images");
+});
+
+test("tool images keep documents as text and draw each staged or generated path once",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1040,height:1050});
+  await app.press("id:gallery");
+  await app.press("id:settle");
+  await app.waitFor("id:image-content-turn-u-2-0");
+  await app.waitFor("id:image-content-user-u-2-0");
+  expect(app.texts()).toContain("Compare these\n\n/repo/.kax/attachments/notes.pdf");
+  expect(app.texts()).toContain("1 image");
+  expect(app.layout("id:image-content-user-u-2-0")!.height).toBeGreaterThan(50);
+  expect(app.layout("id:image-user-u-2-1")).toBeNull();
+  expect(app.layout("id:image-content-turn-u-2-0")!.height).toBeGreaterThan(50);
+});
+
 test("tool images open lazily, step through the lightbox and resolve generated paths on the source",async()=>{
   const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1040,height:1050});
   await app.press("id:images");

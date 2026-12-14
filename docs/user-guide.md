@@ -2330,7 +2330,9 @@ above tool requests. Select answers, add notes where offered, or choose **Skip**
 If several questions are open, the newest appears first. You can type a normal
 message again once all questions have been answered, skipped or withdrawn.
 
-In NSH, expand an image-producing tool call to see its thumbnails. Select an
+In NSH, sent images appear beside your message. Images from completed tools
+appear together below the reply, even when the work is folded. You can also
+expand an image-producing tool call to see its thumbnails. Select an
 image to enlarge it, use Left and Right to step through the images, and press
 Escape to close the viewer. **Save image** opens a local save dialog.
 

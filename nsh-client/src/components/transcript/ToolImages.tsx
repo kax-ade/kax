@@ -55,7 +55,14 @@ function tile(store:KaxStore,image:TurnImage) {
 export function ToolImages(props:{store:KaxStore;id:string;call:ToolCallImageSource;metadata:unknown}) {
   const attachments=partAttachments(props.metadata);
   const files=attachments.filter(a=>!isDrawnImage(a));
-  const tiles=imagesOfToolCall({...props.call,attachments}).map(image=>tile(props.store,image));
+  const images=imagesOfToolCall({...props.call,attachments});
+  return <ImageStrip store={props.store} id={props.id} images={images} label={labels.toolImages} files={files}/>;
+}
+
+export function ImageStrip(props:{store:KaxStore;id:string;images:readonly TurnImage[];label:string;
+  files?:ReturnType<typeof partAttachments>}) {
+  const files=props.files ?? [];
+  const tiles=props.images.map(image=>tile(props.store,image));
   if (!tiles.length && !files.length) return null;
   const index=signal(-1);
   const actual=signal(false);
@@ -83,7 +90,7 @@ export function ToolImages(props:{store:KaxStore;id:string;call:ToolCallImageSou
     return keymap.bind({left:()=>show(index()-1),right:()=>show(index()+1),escape:close},{when:"always",forFocus:true});
   });
   return <View>
-    {tiles.length?<Scroll horizontal class="h-[118px]" accessibilityLabel={labels.toolImages}>
+    {tiles.length?<Scroll horizontal class="h-[118px]" accessibilityLabel={props.label}>
       <View class="flex-row gap-2">
         {tiles.map((t,i)=><Button testID={"image-"+props.id+"-"+i}
           class="w-[152px] h-[112px] rounded-md border border-border bg-muted overflow-hidden items-center justify-center hover:border-primary"
@@ -96,7 +103,7 @@ export function ToolImages(props:{store:KaxStore;id:string;call:ToolCallImageSou
       </View>
     </Scroll>:null}
     {files.map(a=><Text class="text-xs text-muted-foreground">{(a.name || a.mediaType)+(a.missing?" · "+labels.notKept.other:"")}</Text>)}
-    {selected()?<Dialog open onOpenChange={e=>{if(!e.open) close();}} accessibilityLabel={labels.toolImages}
+    {selected()?<Dialog open onOpenChange={e=>{if(!e.open) close();}} accessibilityLabel={props.label}
       backdropClass="bg-black/80" class="m-auto w-[90%] h-[86%] bg-background rounded-xl p-3 gap-2">
       <View class="flex-row gap-1 items-center">
         <Text class="flex-1 text-foreground text-sm truncate">{selected()?.image.name}</Text>

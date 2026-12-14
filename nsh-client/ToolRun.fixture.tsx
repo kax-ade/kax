@@ -17,7 +17,7 @@ mount(() => {
   }
   const store = createKaxStore({
     readFile:async(_machine:string,path:string,image:boolean)=>{
-      if (!image || path!=="/repo/out.png") throw Error("Image routed to the wrong folder");
+      if (!image || !["/repo/out.png","/repo/.kax/attachments/sample.png"].includes(path)) throw Error("Image routed to the wrong folder");
       return JSON.stringify({content:pixel,bytes:68});
     },
     recoveryId:()=>"fixture-rewind",
@@ -96,6 +96,19 @@ mount(() => {
         push("tool_call",{id:"gen",name:"image_generation",input:{}});
         push("tool_result",{toolCallId:"gen",output:"out.png"});
       }}><Text>Images</Text></Button>
+      <Button testID="later-text" onPress={()=>setTimeout(()=>push("assistant_text",{text:"More details"}),1500)}>
+        <Text>Later</Text>
+      </Button>
+      <Button testID="gallery" onPress={()=>{
+        store.connectionState.set("connected");
+        push("user_message",{text:"Compare these\n\n/repo/.kax/attachments/sample.png\n/repo/.kax/attachments/sample.png\n/repo/.kax/attachments/notes.pdf"});
+        for (const id of ["one","two","bad"]) {
+          push("tool_call",{id,name:"image_generation",input:{}});
+          push("tool_result",{id,output:id==="bad"?"error.png":"out.png",isError:id==="bad"});
+        }
+        push("assistant_text",{text:"Updated the image."});
+        push("turn_complete",{});
+      }}><Text>Gallery</Text></Button>
       <Button testID="rewind" onPress={()=>{
         store.connectionState.set("connected");
         push("user_message",{text:"Check the changelog"});

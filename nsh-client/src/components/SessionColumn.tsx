@@ -14,6 +14,8 @@ import { FONT_MONO } from "../fonts";
 import type { KaxStore } from "../store";
 import type { TranscriptDisplayItem } from "../transcript";
 import { TurnEditsCard } from "./transcript/TurnEditsCard";
+import { ImageStrip } from "./transcript/ToolImages";
+import { baseName, splitAttachmentImages } from "../../../packages/client/src/components/transcript/turnImages";
 import { WaitingAgents } from "./transcript/WaitingAgents";
 import { BackgroundTasks } from "./transcript/BackgroundTasks";
 import type { SessionSummary, VendorName } from "../types";
@@ -216,6 +218,7 @@ function MessageActions(props:{store:KaxStore;entry:TranscriptEntry}) {
 
 function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem }) {
   const { store, item } = props;
+  const host=computed(()=>!!store.activeSession()?.origin);
 
   return (
     <View class={item().kind === "response" ? "px-4 py-1 w-full items-center bg-background" : "px-4 py-1 w-full items-center"}>
@@ -234,6 +237,17 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
             </View>;
           }
           if (cur.kind === "turn_edits") return <TurnEditsCard store={store} turn={cur.turn} anchor={cur.anchor}/>;
+          if (cur.kind==="turn_images") {
+            const images=host()?cur.images:cur.images.filter(image=>image.kind==="inline");
+            if (!images.length) return null;
+            return <View class="mt-2 px-1 gap-1.5">
+            <Text class="text-xs font-medium text-muted-foreground">
+              {(images.length===1 ? session.images.stripHeading_one : session.images.stripHeading_other)
+                .replace("{{count}}",String(images.length))}
+            </Text>
+            <ImageStrip store={store} id={cur.id} images={images} label={session.images.stripLabel}/>
+          </View>;
+          }
           if (cur.kind === "response") return <ResponseHeader store={store} row={cur} />;
           if (cur.kind === "time_divider") {
             return (
@@ -253,12 +267,17 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
           if (entry.kind === "user") {
             const mine = entry.authorId ? entry.authorId===store.viewerId() : !entry.title || entry.title === "You";
             const held = !!entry.mentions?.length;
+            const sent=held || !host() ? {text:entry.text,paths:[]} : splitAttachmentImages(entry.text);
+            const images=[...new Set(sent.paths)].map(path=>({kind:"file" as const,path,key:"attachment:"+path,name:baseName(path)}));
             return (
               <View class="group w-full items-end gap-0.5 py-1">
                 <Text class="text-primary-ink text-[11px] font-medium pr-1">
                   {entry.title || "You"}
                 </Text>
-                <View
+                {images.length?<View class="max-w-[85%]" style={{width:images.length*160-8}}>
+                  <ImageStrip store={store} id={"user-"+entry.id} images={images} label={session.images.attachments}/>
+                </View>:null}
+                {sent.text?<View
                   selectable
                   class={
                     mine && !held
@@ -273,9 +292,9 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
                         : "text-foreground text-sm"
                     }
                   >
-                    {entry.text}
+                    {sent.text}
                   </Text>}
-                </View>
+                </View>:null}
                 {held ? <Text class="text-xs italic text-muted-foreground">{session.mentions.heldNotice}</Text> : null}
                 <MessageActions store={store} entry={entry}/>
               </View>

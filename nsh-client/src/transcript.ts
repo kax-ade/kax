@@ -1,4 +1,5 @@
 import { extractToolFileTarget } from "./links";
+import { imagesOfParts, type TurnImage } from "../../packages/client/src/components/transcript/turnImages";
 import { MentionRef } from "../../packages/protocol/src/mentions";
 import { mcpStatusOf, type McpStatus } from "../../packages/client/src/components/transcript/mcp";
 import type {
@@ -80,9 +81,41 @@ export type TranscriptDisplayItem =
   | { kind: "tasks"; id: string; tasks: BackgroundTask[] }
   | { kind: "screen"; id: string; tool: string }
   | { kind: "turn_edits"; id: string; turn: TurnEdits; anchor: TranscriptEntry }
+  | { kind:"turn_images"; id:string; images:TurnImage[] }
   | { kind: "response"; id: string; anchor: TranscriptEntry; end?: string; latest: boolean; collapsible: boolean; expanded: boolean }
   | { kind: "entry"; id: string; entry: TranscriptEntry; roundIndex?: number }
   | { kind: "tool_run"; id: string; calls: TranscriptEntry[]; results: Record<string, ToolResultDetail> };
+
+// Preserve settled part identity so the shared image extractor can reuse parsed blocks.
+const imageParts=new WeakMap<object,{toolCallId:string;result:unknown;type:string;toolName?:string;argsText:string;providerMetadata?:unknown}>();
+function imagePart(call:TranscriptEntry,result:ToolResultDetail) {
+  const key=call.disclosureKey ?? call;
+  const cached=imageParts.get(key);
+  const value=result.raw ?? result.text;
+  if (cached && cached.toolCallId===(call.toolCallId || call.id) && cached.result===value &&
+      cached.toolName===(call.toolName || call.title) && cached.argsText===call.text &&
+      cached.providerMetadata===call.providerMetadata) return cached;
+  const part={type:"tool-call",toolName:call.toolName || call.title,toolCallId:call.toolCallId || call.id,
+    argsText:call.text,result:value,providerMetadata:call.providerMetadata};
+  imageParts.set(key,part);
+  return part;
+}
+
+// Keep the lightbox mounted across streamed text and completion events.
+const galleries=new WeakMap<object,Extract<TranscriptDisplayItem,{kind:"turn_images"}>>();
+function gallery(anchor:TranscriptEntry,images:TurnImage[]) {
+  const key=anchor.disclosureKey ?? anchor;
+  const prior=galleries.get(key);
+  if (prior && prior.images.length===images.length && images.every((image,i)=>{
+    const old=prior.images[i];
+    return image.key===old.key && image.name===old.name && image.mime===old.mime && (image.kind==="inline"
+      ? old.kind==="inline" && image.base64===old.base64
+      : old.kind==="file" && image.path===old.path);
+  })) return prior;
+  const row={kind:"turn_images" as const,id:"turn-"+anchor.id,images};
+  galleries.set(key,row);
+  return row;
+}
 
 export function emptyTranscriptState(): SessionTranscriptState {
   return {
@@ -825,19 +858,23 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
     });
   }
   const indices: number[] = [];
-  function appendSummary(body: TranscriptDisplayItem[], anchor: TranscriptEntry) {
+  function appendSummary(body: TranscriptDisplayItem[], anchor: TranscriptEntry,active:boolean) {
+    const parts=[];
+    let edit:TurnEdits|undefined;
     for (const row of body) {
       if (row.kind !== "tool_run") continue;
       for (const call of row.calls) {
-        if (!call.toolCallId) continue;
-        const turn = edits().turnByToolCall.get(call.toolCallId);
-        if (!turn) continue;
-        visible.push({kind:"turn_edits", id:"turn-edits-" + anchor.id, turn, anchor});
-        return;
+        if (!active && call.toolCallId) edit ??= edits().turnByToolCall.get(call.toolCallId);
+        const result=row.results[call.toolCallId || call.id];
+        if (!result || result.batch || result.isError || (result.exitCode ?? 0)!==0) continue;
+        parts.push(imagePart(call,result));
       }
     }
+    if (edit) visible.push({kind:"turn_edits",id:"turn-edits-"+anchor.id,turn:edit,anchor});
+    const images=imagesOfParts(parts);
+    if (images.length) visible.push(gallery(anchor,images));
   }
-  if (anchor && (rounds.length || !roundOpen)) appendSummary(visible, anchor);
+  if (anchor) appendSummary(visible, anchor,!rounds.length && roundOpen);
   for (const [i, start] of roundDisplayIndices.entries()) {
     const prompt = items[start];
     if (prompt.kind !== "entry") continue;
@@ -863,7 +900,7 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
       for (const row of body) {
         if (open || keep(row)) visible.push(row);
       }
-      if (!active) appendSummary(body, prompt.entry);
+      appendSummary(body, prompt.entry,active);
     }
     if (divider) visible.push(items[end - 1]);
   }
