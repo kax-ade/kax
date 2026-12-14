@@ -1,15 +1,16 @@
 import { computed, Scroll, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button, Input, Tooltip } from "nsh/base";
 import type { KaxStore } from "../../store";
 import type { SessionSummary } from "../../types";
 import { Icon } from "../../ui/icons";
-import { EYEBROW, formatRelativeTime } from "../../ui/tokens";
+import { EYEBROW, formatRelativeTime, TOOLTIP_CLASS } from "../../ui/tokens";
 import { basenameOf } from "../../workspace";
 import { sessionDisplayTitle } from "../ChatList";
 import { historySearch } from "../../historySearch";
 import { search } from "../../../../packages/client/src/i18n/catalogs/en/search";
-import { groupBySession } from "../../../../packages/client/src/search/results";
-import { slices } from "../../../../packages/client/src/search/query";
+import { computeFacets, groupBySession } from "../../../../packages/client/src/search/results";
+import { highlightParts, hitSnippet } from "../../../../packages/client/src/search/highlight";
+import { parseQuery, slices } from "../../../../packages/client/src/search/query";
 
 export type SearchSortMode = "relevant" | "newest" | "oldest";
 
@@ -73,6 +74,21 @@ export function SearchPage(props: { store: KaxStore }) {
     history.run(text,!!(filters().vendor || filters().status),invalid?.text);
   }
   const groups=computed(()=>groupBySession(history.sorted()));
+  const facets=computed(()=>computeFacets(history.sorted(),{machineName:store.machineDisplayName}));
+  const narrow=(key:string,value:string)=>{
+    const text=key+":"+(/\s/.test(value)?'"'+value+'"':value);
+    if (parseQuery(query()).tokens.some(t=>t.key===key && t.value.toLowerCase()===value.toLowerCase())) return;
+    const suffix=query().split('"').length%2===0?'"':"";
+    query.set((query()+suffix+" "+text).trim());
+    submit();
+  };
+  const facetGroups=[
+    {key:"machine",label:search.facets.machines,values:()=>facets().machines},
+    {key:"in",label:search.facets.sessions,values:()=>facets().sessions},
+    {key:"from",label:search.facets.authors,values:()=>facets().authors},
+  ];
+  const author=(id:string)=>id==="user"?search.results.authorUser:id==="agent"?search.results.authorAgent:
+    id==="tool"?search.results.authorTool:search.results.authorSystem;
 
   function toggleToken(token: string) {
     const cur = query().trim();
@@ -260,19 +276,42 @@ export function SearchPage(props: { store: KaxStore }) {
         {history.submitted()?<View class="gap-2">
           {history.running()?<Text class="text-xs text-muted-foreground">{search.panel.searching}</Text>:null}
           {history.notices().map(text=><Text class="text-xs text-muted-foreground">{text}</Text>)}
-          {history.sorted().length?<Text class={EYEBROW}>{history.sorted().length+" results"}</Text>:
+          {history.sorted().length?<Text class={EYEBROW}>{history.sorted().length===1?search.panel.resultCountOne:
+            search.panel.resultCount.replace("{{count}}",String(history.sorted().length))}</Text>:
             !history.running()&&history.answered()?<Text class="text-sm text-foreground">
               {history.notices().length?"No matches in the history searched.":"No matching conversations"}
             </Text>:null}
+          {history.sorted().length?<View class="gap-1">
+            <Text class="text-xs font-medium text-foreground">{search.facets.heading}</Text>
+            {facetGroups.map(f=><View class="flex-row flex-wrap items-center gap-1">
+              <Text class="text-xs text-muted-foreground w-24">{f.label}</Text>
+              {f.values().slice(0,6).map(item=><Button testID={"narrow-"+f.key+"-"+item.value}
+                class="max-w-[160px] flex-row items-center gap-1 px-2 py-1 rounded-full bg-accent hover:bg-row-selected"
+                disabled={item.value.includes('"')}
+                accessibilityLabel={search.facets.applyAria.replace("{{label}}",()=>item.label)}
+                tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{item.label}</Text></Tooltip>}
+                onPress={()=>narrow(f.key,item.value)}>
+                <Text class="shrink truncate text-xs text-foreground">{item.label}</Text>
+                <Text class="text-xs text-muted-foreground">{String(item.count)}</Text>
+              </Button>)}
+            </View>)}
+            <Text class="text-xs text-muted-foreground">{search.facets.scopeNote}</Text>
+          </View>:null}
           {groups().map(group=><View class="p-3 rounded-lg bg-card border border-border gap-1">
-            <Text class="text-xs font-semibold text-foreground">{group.sessionName||group.cwd||group.sessionId}</Text>
-            <Text class="text-xs text-muted-foreground">{group.machineId+" · "+group.vendor}</Text>
+            <View class="flex-row items-center justify-between gap-2">
+              <Text class="flex-1 truncate text-xs font-semibold text-foreground">{group.sessionName||search.results.unnamedSession}</Text>
+              <Text class="text-xs text-muted-foreground">{store.machineDisplayName(group.machineId)+" · "+group.vendor}</Text>
+            </View>
+            {group.cwd?<Text class="text-xs text-muted-foreground">{group.cwd}</Text>:null}
             {group.hits.map((hit,i)=><Button testID={"history-hit-"+group.sessionId+"-"+i}
+              accessibilityLabel={search.results.openHitAria.replace(/{{(session|n|excerpt)}}/g,(_,key)=>
+                key==="session"?group.sessionName||group.sessionId:key==="n"?String(i+1):hitSnippet(hit))}
               class="p-2 rounded-md hover:bg-row-hover gap-1" onPress={()=>{
                 if (store.listed().some(s=>s.machineId===hit.machineId && s.sessionId===hit.sessionId)) store.selectSession(hit.sessionId);
               }}>
-              <Text class="text-xs text-muted-foreground">{hit.author+" · "+formatRelativeTime(hit.ts)}</Text>
-              <Text class="text-xs text-foreground line-clamp-3">{hit.excerpt}</Text>
+              <Text class="text-xs text-muted-foreground">{[author(hit.author),formatRelativeTime(hit.ts),...hit.has].join(" · ")}</Text>
+              <Text class="text-xs text-foreground">{highlightParts(hit.excerpt,hit.ranges).map(part=>
+                <Text class={part.hit?"bg-primary/25 font-semibold":""}>{part.text}</Text>)}</Text>
             </Button>)}
           </View>)}
         </View>:query().trim() ? <View class="gap-1.5">

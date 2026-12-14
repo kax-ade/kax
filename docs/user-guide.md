@@ -414,6 +414,8 @@ In NSH, typing previews matches from the current chat list and loaded messages. 
 or **Search** to include history from registered chats you haven't opened. For example,
 `"blue sky" from:me` finds that phrase in your own messages. The dialog reports machines
 that were offline or could only search part of their history. **Stop** keeps results already received.
+Use **Narrow by** to add a machine, conversation or sender filter. The counts reflect the
+results shown, and choosing a conversation uses its ID even when two chats share a title.
 
 You can move the window by dragging the empty part of the list's top row (the logo included) or
 any empty part of the workspace rail on the far left.

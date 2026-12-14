@@ -23,6 +23,7 @@ mount(()=>{
       const reply=(sourceMachineId:string,excerpt:string)=>emit(JSON.stringify({
         type:"session.search.result",machineId,sourceMachineId,requestId,truncated:machineId==="a",
         hits:[machineId+"-chat","unlisted"].map(sessionId=>({sessionId,machineId,score:1,author:"user",
+          sessionName:"Shared title",ranges:[{start:0,len:8}],has:["code"],
           excerpt:sessionId==="unlisted"?"unlisted text":excerpt,ts:"2026-12-01T10:00:00Z",vendor:"codex"})),
       }));
       reply("wrong","wrong source");

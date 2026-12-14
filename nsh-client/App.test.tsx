@@ -1628,6 +1628,19 @@ test("history search binds hits to host and registered chat, rejects unknown sco
   expect(app.texts()).toContain("search a,search b");
 });
 
+test("history search narrows by canonical chat ID even for duplicate display names",async()=>{
+  const app=await open("./Search.fixture.tsx",{platform:"windows",width:1100,height:820});
+  await app.type("id:global-search-input",'"blue sky" from:me');
+  await app.press("id:search-submit");
+  await app.waitUntil(()=>app.texts().includes("unopened b"));
+  await app.press("id:narrow-in-b-chat");
+  expect(app.value("id:global-search-input")).toBe('"blue sky" from:me in:b-chat');
+  await app.waitUntil(()=>app.texts().includes("search a,search b,search b") && app.texts().some(t=>t.toLowerCase()==="1 result"));
+  expect(app.texts()).toContain("unopened b");
+  expect(app.texts().includes("unopened a")).toBe(false);
+  expect(app.texts()).toContain("search a,search b,search b");
+});
+
 test("history search refuses a misspelled status instead of searching every chat",async()=>{
   const app=await open("./Search.fixture.tsx",{platform:"windows",width:1100,height:820});
   await app.type("id:global-search-input","status:typo");
@@ -1647,7 +1660,7 @@ test("history search Stop cancels the active requests without showing zero match
 });
 
 test("workspace dialogs preserve the unsaved new project and close on Escape",async()=>{
-  const app=await open("./App.tsx",{platform:"windows",width:1120,height:800});
+  const app=await open("./DialogDraft.fixture.tsx",{platform:"windows",width:1120,height:800});
   await app.press("id:add-project-btn");
   await app.type("id:new-project-name","Blue Sky");
   await app.type("id:project-path","C:/Blue");
