@@ -84,6 +84,13 @@ mount(() => {
     <View class="flex-1">
       <View class="flex-row flex-wrap gap-2">
       <Button testID="connect" onPress={()=>store.connectionState.set("connected")}><Text>Connect</Text></Button>
+      <Button testID="keyboard-demo" onPress={()=>{
+        store.connectionState.set("connected");
+        store.settings.update(s=>({...s,turnLockExperiment:true}));
+        emit(roster.replace('"state":"alive"','"state":"alive","status":"running"'));
+        emit(JSON.stringify({type:"turn",sessionId:"fixture",holder:{userId:"other",name:"Taylor"},
+          expiresAt:new Date(Date.now()+62000).toISOString()}));
+      }}><Text>Keyboard</Text></Button>
       <Button testID="images" onPress={()=>{
         store.connectionState.set("connected");
         push("tool_result",{toolCallId:"1",output:"ready"});

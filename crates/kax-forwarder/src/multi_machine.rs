@@ -1131,6 +1131,20 @@ impl MultiMachineTransport {
         true
     }
 
+    /// Pin a keyboard handoff to the host whose holder the user saw.
+    pub fn keyboard_on(&self, machine_id: &str, command: &ClientCommand) -> bool {
+        let lease = match command {
+            ClientCommand::TurnAcquire(_) | ClientCommand::TurnRelease(_) => true,
+            ClientCommand::SessionTakeover(t) => t.force && !t.kill,
+            _ => false,
+        };
+        let Some(client) = self.member(machine_id).filter(|_| lease) else {
+            return false;
+        };
+        client.send(command);
+        true
+    }
+
     /// Project IDs can collide across hosts. Recheck only the selected checkout.
     pub fn reconnect_project_on(&self, machine_id: &str, project_id: &str) -> bool {
         use kax_protocol::generated::ProjectReconnectCmd;

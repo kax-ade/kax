@@ -35,6 +35,7 @@ import {
 import { WindowControls } from "./chrome/WindowControls";
 import { SummaryCard } from "./summary/SummaryCard";
 import { ComposerCard } from "./transcript/ComposerCard";
+import { KeyboardLease } from "./KeyboardLease";
 import { DraftPanel } from "./transcript/DraftPanel";
 import { RoundNav } from "./transcript/RoundNav";
 import { RunningPlan } from "./transcript/RunningPlan";
@@ -809,6 +810,7 @@ export function SessionColumn(props: { store: KaxStore }) {
 
               <AgentQuestionCard store={store} maxHeight={paneHeight()/2}/>
               <PermissionPrompt store={store}/>
+              <KeyboardLease store={store}/>
               {store.rewind.saved().map(d=><Button class={MENU_ITEM_CLASS} onPress={()=>store.rewind.reopen(d)}>
                 <Icon name="squarePen" size={14} tone="muted"/>
                 <Text class="text-xs text-foreground shrink truncate">{session.rewind.draftTitle+" · "+(d.text||session.rewind.mediaOnly)}</Text>

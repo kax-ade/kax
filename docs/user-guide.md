@@ -2283,6 +2283,11 @@ Choose **Add project** from the project menu to create one and return to the dra
 **Add folder…** in the folder menu registers a folder and selects it for the chat.
 Both actions keep the prompt you typed.
 
+In NSH, **Settings → Experiments → Turn lock** shows who holds the keyboard
+in a shared running session and how long the turn has left. Select **Release** to
+hand it back. Taking it from a collaborator requires confirmation. The control
+is off by default.
+
 In NSH, the machine owner can open **Machine settings → Prompt enhancement**
 to choose a provider, model and optional instructions. Rewrites use that machine’s
 provider credentials and credits. Press **Ctrl+Shift+E** (**Cmd+Shift+E** on Mac)

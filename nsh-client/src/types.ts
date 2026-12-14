@@ -70,6 +70,7 @@ export interface AppSettings {
   pinnedSessions: string[];
   pinnedProjects: string[];
   hideProjectsWithoutLocalFolder: boolean;
+  turnLockExperiment: boolean;
   projectNames: Record<string, string>;
   showAutomatedSessions: boolean;
   machineSessionViews: Record<string,import("../../packages/client/src/store/machineSessionView").MachineSessionView>;

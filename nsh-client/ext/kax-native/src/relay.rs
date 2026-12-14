@@ -1111,6 +1111,16 @@ impl RelayFleetClient {
         Ok(())
     }
 
+    /// Send a shared turn action to the selected host.
+    pub fn keyboard_action(&self, machine_id: String, session_id: String, action: String) -> Result<(), String> {
+        let (pool, user_id) = self.pool()?;
+        let command = crate::keyboard_command(session_id, user_id, &action)?;
+        if !pool.keyboard_on(&machine_id, &command) {
+            return Err("The selected machine is not connected.".into());
+        }
+        Ok(())
+    }
+
     /// Request takeover of a confirmed occupied session, without overriding a keyboard lease.
     pub fn takeover_session(&self, session_id: String, kill: bool) -> Result<String, String> {
         let (pool, user_id) = self.pool()?;

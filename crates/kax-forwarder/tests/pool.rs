@@ -325,6 +325,31 @@ async fn prompt_replies_are_pinned_even_when_another_machine_claims_the_session(
     };
     assert!(pool.set_done_on("m-a", done.clone()));
     assert!(pool.rename_session_on("m-a", rename.clone()));
+    let acquire = ClientCommand::TurnAcquire(kax_protocol::generated::TurnAcquire {
+        session_id: "chat".into(),
+        r#type: "turn.acquire".into(),
+    });
+    assert!(pool.keyboard_on("m-a", &acquire));
+    assert!(!pool.keyboard_on("missing", &acquire));
+    assert!(!pool.keyboard_on("m-a", &ClientCommand::SessionRename(rename.clone())));
+    let release = ClientCommand::TurnRelease(kax_protocol::generated::TurnRelease {
+        session_id: "chat".into(),
+        r#type: "turn.release".into(),
+    });
+    let takeover = |force, kill| {
+        ClientCommand::SessionTakeover(kax_protocol::generated::SessionTakeover {
+            session_id: "chat".into(),
+            client_msg_id: "confirm".into(),
+            user_id: "me".into(),
+            r#type: "session.takeover".into(),
+            force,
+            kill,
+        })
+    };
+    assert!(pool.keyboard_on("m-a", &release));
+    assert!(pool.keyboard_on("m-a", &takeover(true, false)));
+    assert!(!pool.keyboard_on("m-a", &takeover(true, true)));
+    assert!(!pool.keyboard_on("m-a", &takeover(false, false)));
     assert!(!pool.set_done_on("missing", done.clone()));
     assert!(!pool.rename_session_on("missing", rename.clone()));
     assert!(!pool.send_input_on("missing", input.clone()));
@@ -339,6 +364,9 @@ async fn prompt_replies_are_pinned_even_when_another_machine_claims_the_session(
             ClientCommand::SessionInput(input),
             ClientCommand::SessionSetDone(done),
             ClientCommand::SessionRename(rename),
+            acquire,
+            release,
+            takeover(true, false),
         ]
     );
 }

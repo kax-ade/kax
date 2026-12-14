@@ -261,6 +261,7 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
     pinnedSessions: [],
     pinnedProjects: [],
     hideProjectsWithoutLocalFolder: false,
+    turnLockExperiment: false,
     projectNames: {},
     showAutomatedSessions: false,
     machineSessionViews: {},
@@ -1737,6 +1738,7 @@ function connectedStore() {
     let receive: (raw: string) => void;
     return {
       relayUserId: "me",
+      keyboardAction(...args:string[]){calls.push([origin,...args].join(":"));},
       promptAction(raw:string){
         const input=JSON.parse(raw);
         const requestId=input.cancel ?? "assist-"+(assistance.length+1);
@@ -1817,6 +1819,75 @@ function connectedStore() {
   store.selectedSessionId.set("chat");
   return {store, calls, local, relay, summary, roster, branches, recipients,efforts,rewinds,assistance};
 }
+
+test("keyboard lease counts down on screen and offers a non-destructive way out of handoff",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:960,height:940,clock:{}});
+  await app.press("id:keyboard-demo");
+  expect(app.texts()).toContain("Taylor holds the keyboard");
+  expect(app.texts()).toContain("- 2m left");
+  await app.wait(3000);
+  expect(app.texts()).toContain("- 59s left");
+  await app.press("id:keyboard-action");
+  expect(app.texts()).toContain("Take the keyboard from Taylor?");
+  await app.press("id:keyboard-leave");
+  expect(app.layout("id:keyboard-confirm")).toBeNull();
+});
+
+test("keyboard lease requires a viewer and accepts an unchanged response as the end of a request",()=>{
+  const {store,roster,relay,calls}=connectedStore();
+  store.draftMode.set(false);
+  relay.relayUserId="";
+  roster({status:"running"});
+  store.settings.set({...DEFAULT_SETTINGS,turnLockExperiment:true});
+  const lease=store.keyboard;
+  lease.request();
+  expect(calls).toEqual([]);
+  relay.relayUserId="me";
+  const turn=(sourceMachineId="a")=>relay.emit({type:"turn",sourceMachineId,sessionId:"chat",
+    holder:null,expiresAt:null});
+  turn();
+  lease.request();
+  turn("b");
+  expect(!!lease.pending()).toBe(true);
+  turn();
+  expect(lease.pending()).toBe("");
+  lease.request();
+  expect(calls).toEqual(["relay:a:chat:acquire","relay:a:chat:acquire"]);
+  turn();
+});
+
+test("keyboard lease protects a new holder, disallows observer acquisition but permits release",()=>{
+  const {store,roster,relay,calls}=connectedStore();
+  store.draftMode.set(false);
+  roster({status:"running"});
+  const lease=store.keyboard;
+  const turn=(userId:string,sourceMachineId="a")=>relay.emit({type:"turn",sourceMachineId,sessionId:"chat",
+    holder:userId?{userId,name:userId}:null,expiresAt:new Date(Date.now()+60000).toISOString()});
+  turn("Avery");
+  expect(lease.visible()).toBe(false);
+  store.settings.set({...DEFAULT_SETTINGS,turnLockExperiment:true});
+  expect(lease.visible()).toBe(true);
+  turn("me","b");
+  expect(lease.turn()?.holder?.name).toBe("Avery");
+  lease.request();
+  expect(calls).toEqual([]);
+  expect(lease.confirming()).toBe(true);
+  turn("Sam");
+  lease.confirm();
+  expect(calls).toEqual([]);
+  lease.request();
+  lease.confirm();
+  expect(calls).toEqual(["relay:a:chat:confirm"]);
+  turn("me");
+  relay.emit({type:"presence",sourceMachineId:"a",sessionId:"chat",viewers:[{userId:"me",role:"observer"}]});
+  lease.request();
+  expect(calls[1]).toBe("relay:a:chat:release");
+  turn("");
+  lease.request();
+  expect(calls.length).toBe(2);
+  store.relayState.set("disconnected");
+  expect(lease.turn()).toBeUndefined();
+});
 
 test("prompt assistance lets a user rewrite a draft, undo, and review before starting a chat",async()=>{
   const app=await open("./Assistance.fixture.tsx",{platform:"windows",width:920,height:800});

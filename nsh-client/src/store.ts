@@ -22,7 +22,7 @@ import { contextControlState } from "./contextControls";
 import { messageQueue } from "./messageQueue";
 import { mcpState } from "./mcp";
 import { vendorCanSetModel } from "../../packages/protocol/src/binding";
-import { MentionState, Presence } from "../../packages/protocol/src/events";
+import { MentionState, Presence, Turn, type TurnMsg } from "../../packages/protocol/src/events";
 import type { MentionRef } from "../../packages/protocol/src/mentions";
 import { resolveDraftMentions, type PickedUser } from "../../packages/client/src/components/transcript/mentionDraft";
 import { findMentionQuery, matchPeople, replaceMentionQuery } from "../../packages/client/src/components/transcript/mentionQuery";
@@ -330,6 +330,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     catalogs.update(prev => new Map([...prev].filter(([k]) => (k === "local") !== (origin === "local"))));
   }
   const presenceBySession = signal(new Map<string, PresenceViewer[]>());
+  const leases=signal(new Map<string,TurnMsg>());
   const knownPeople = signal(new Map<string,Map<string,PresenceViewer>>());
   const mentions = signal(new Map<string,Record<string,number>>());
   const namespace = (origin:string)=>origin==="local" ? "local" : JSON.stringify([relayUrl(),relayAccountId()]);
@@ -347,6 +348,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       return origin==="local" ? local : relay && origin===namespace("relay") && online.has(machine);
     }
     const viewers = presenceBySession();
+    if ([...leases().keys()].some(k=>!live(k))) leases.set(new Map([...leases()].filter(([k])=>live(k))));
     const owed = mentions();
     const known = knownPeople();
     const kept = new Map([...known].filter(([origin])=>origin==="local"?local:relay && origin===namespace("relay")));
@@ -694,7 +696,64 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const s = activeSession();
     return !s || draftMode() ? [] : viewersFor(s);
   });
-  const viewerId = () => activeSession()?.origin==="relay" ? relayClient.relayUserId : "local-nsh";
+  const viewerId = () => activeSession()?.origin!=="relay" ? "local-nsh" :
+    relayState()==="connected" ? relayClient.relayUserId : "";
+  const keyboard=(()=>{
+    const key=()=>{
+      const s=activeSession();
+      return s?.origin?presenceKey(s.origin,s.machineId,s.sessionId):"";
+    };
+    const turn=computed(()=>leases().get(key()));
+    const visible=()=>{
+      const s=activeSession();
+      return !!(settingsStore.settings().turnLockExperiment && !draftMode() && s?.origin &&
+        !s.parentSessionId && s.state!=="occupied" && s.status==="running" && !s.suspension);
+    };
+    const mine=()=>!!viewerId() && turn()?.holder?.userId===viewerId();
+    const observer=()=>!!activeSession() && viewersFor(activeSession()!).some(v=>v.userId===viewerId() && v.role==="observer");
+    const enabled=()=>{
+      const s=activeSession();
+      return !!(visible() && s?.origin && viewerId() && !machineWriteBlock(s.origin,s.machineId) && (mine() || !observer()));
+    };
+    const target=()=>JSON.stringify([key(),viewerId(),turn()?.holder?.userId]);
+    const confirmation=signal("");
+    const confirming=()=>!!confirmation() && confirmation()===target() && enabled() && !mine();
+    const cancel=()=>confirmation.set("");
+    const pending=signal("");
+    const error=signal("");
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    function finishRequest() {
+      if (timer!==undefined) clearTimeout(timer);
+      pending.set("");
+      error.set("");
+    }
+    function reset() {
+      finishRequest();
+      cancel();
+    }
+    // A refusal can report the same holder. Only a response for this session ends the wait.
+    effect(()=>{turn();finishRequest();});
+    const destination=computed(()=>JSON.stringify([target(),visible(),enabled()]));
+    effect(()=>{destination();reset();});
+    function send(action:"acquire"|"confirm"|"release") {
+      const s=activeSession();
+      if (!s?.origin || !enabled() || pending()) return;
+      reset();
+      try {
+        if (s.origin==="relay") relayClient.keyboardAction(s.machineId,s.sessionId,action);
+        else localClient.keyboardAction(s.sessionId,action);
+        pending.set(target());
+        timer=setTimeout(()=>{pending.set("");error.set("The machine did not confirm the keyboard change.");},10000);
+      } catch(err) {error.set(String(err));}
+    }
+    function request() {
+      if (!enabled() || pending()) return;
+      if (turn()?.holder && !mine()) confirmation.set(target());
+      else send(mine()?"release":"acquire");
+    }
+    return {turn,visible,mine,observer,enabled,request,confirming,cancel,pending,error,
+      confirm:()=>{if (confirming()) send("confirm");}};
+  })();
   const people = computed(()=>{
     const origin = activeSession()?.origin;
     const keyspace = origin ? namespace(origin) : undefined;
@@ -989,13 +1048,17 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         break;
       }
 
+      case "turn":
       case "mention.state":
       case "presence": {
         const sid = typeof msg.sessionId === "string" ? msg.sessionId : "";
         const machine = origin==="local" ? "local" : String(msg.sourceMachineId ?? "");
         if (!sid || !machine || machineOffline(origin,machine)) break;
         const key = presenceKey(origin,machine,sid);
-        if (type==="mention.state") {
+        if (type==="turn") {
+          const parsed=Turn.safeParse(msg);
+          if (parsed.success) leases.update(prev=>new Map(prev).set(key,parsed.data));
+        } else if (type==="mention.state") {
           const parsed = MentionState.safeParse(msg);
           if (parsed.success) mentions.update(prev=>new Map(prev).set(key,parsed.data.pending));
         } else if (Array.isArray(msg.viewers)) {
@@ -1113,13 +1176,16 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
             (origin==="local" || s.machineId===msg.sourceMachineId) && !ids.has(s.sessionId));
           if (removed.length) {
             const viewers = new Map(presenceBySession());
+            const turns=new Map(leases());
             const pending = new Map(mentions());
             for (const row of removed) {
               const key = presenceKey(origin,row.machineId,row.sessionId);
               viewers.delete(key);
+              turns.delete(key);
               pending.delete(key);
             }
             presenceBySession.set(viewers);
+            leases.set(turns);
             mentions.set(pending);
           }
           const previous = new Map((origin === "local" ? localSessions() : relaySessions()).map(s => [transcriptKey(s), s.state]));
@@ -2950,6 +3016,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     totalPendingApprovals,
     activeViewers,
     viewerId,
+    keyboard,
     people,
     viewerOwed,
     canGrantViewerRole,

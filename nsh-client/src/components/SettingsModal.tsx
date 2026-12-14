@@ -433,6 +433,17 @@ export function SettingsModal(props: { store: KaxStore }) {
               <View class="p-3.5 rounded-md bg-card border border-border gap-3">
                 <View class="flex-row items-center justify-between gap-3">
                   <View class="flex-1">
+                    <Text class="text-foreground text-xs font-medium">{labels.experiments.turnLock}</Text>
+                    <Text class="text-muted-foreground text-[11px]">{labels.experiments.turnLockHint}</Text>
+                  </View>
+                  <Switch checked={store.settings().turnLockExperiment} testID="turn-lock-switch"
+                    accessibilityLabel={labels.experiments.turnLockAria}
+                    trackClass="w-10 h-5 rounded-full bg-muted checked:bg-primary p-0.5 justify-center"
+                    thumbClass="w-4 h-4 rounded-full bg-background checked:translate-x-5"
+                    onChange={e=>store.updateSettings({turnLockExperiment:e.checked})}/>
+                </View>
+                <View class="flex-row items-center justify-between gap-3">
+                  <View class="flex-1">
                     <Text class="text-foreground text-xs font-medium">
                       Show Summary Card on Open
                     </Text>

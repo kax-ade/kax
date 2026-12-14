@@ -1124,6 +1124,13 @@ impl KaxClient {
         Ok(())
     }
 
+    /// Acquire, release or explicitly take a shared turn.
+    pub fn keyboard_action(&self, session_id: String, action: String) -> Result<(), String> {
+        let cmd = keyboard_command(session_id, "local-nsh".into(), &action)?;
+        self.active_transport()?.send(&cmd);
+        Ok(())
+    }
+
     /// Request takeover of a confirmed occupied session, without overriding a keyboard lease.
     pub fn takeover_session(&self, session_id: String, kill: bool) -> Result<String, String> {
         let client = self.active_transport()?;
@@ -1844,6 +1851,29 @@ fn stop_subagent_command(
         subagent_id,
         r#type: SessionSubagentStop::TYPE.to_owned(),
     })
+}
+
+fn keyboard_command(session_id: String, user_id: String, action: &str) -> Result<ClientCommand, String> {
+    use kax_protocol::generated::{SessionTakeover, TurnAcquire, TurnRelease};
+    match action {
+        "acquire" => Ok(ClientCommand::TurnAcquire(TurnAcquire {
+            session_id,
+            r#type: TurnAcquire::TYPE.into(),
+        })),
+        "release" => Ok(ClientCommand::TurnRelease(TurnRelease {
+            session_id,
+            r#type: TurnRelease::TYPE.into(),
+        })),
+        "confirm" => Ok(ClientCommand::SessionTakeover(SessionTakeover {
+            session_id,
+            client_msg_id: format!("keyboard-{}", uuid::Uuid::new_v4()),
+            user_id,
+            force: true,
+            kill: false,
+            r#type: SessionTakeover::TYPE.into(),
+        })),
+        _ => Err("Unknown keyboard action".into()),
+    }
 }
 
 fn takeover_command(session_id: String, user_id: String, kill: bool) -> (String, ClientCommand) {
