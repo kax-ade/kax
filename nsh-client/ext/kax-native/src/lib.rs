@@ -986,12 +986,13 @@ impl KaxClient {
         user_id: Option<String>,
         steer: bool,
         mentions_json: String,
+        effort: Option<String>,
     ) -> Result<String, String> {
         let client = self.active_transport()?;
         let client_msg_id = format!("nsh-{}", uuid::Uuid::new_v4());
         client.send(&ClientCommand::SessionInput(SessionInput {
             client_msg_id: client_msg_id.clone(),
-            effort: None,
+            effort: parse_effort(effort)?,
             mentions: parse_mentions(&mentions_json)?,
             plugin_origin: None,
             queue_when_busy: true,
@@ -1487,6 +1488,18 @@ impl KaxClient {
     }
 }
 
+fn parse_effort(effort: Option<String>) -> Result<Option<String>, String> {
+    if let Some(level) = effort.as_deref() {
+        if level.len() > 32
+            || !level.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            || !level.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+        {
+            return Err("Invalid reasoning effort".into());
+        }
+    }
+    Ok(effort)
+}
+
 fn task_output_command(
     machine_id: String,
     session_id: String,
@@ -1795,6 +1808,16 @@ mod tests {
         let mentions = super::parse_mentions(raw).unwrap();
         assert_eq!(mentions[0].relay_url.as_deref(), Some("https://example.org"));
         assert!(super::parse_mentions("[{}]").is_err());
+    }
+
+    #[test]
+    fn effort_allows_new_provider_levels_but_not_free_text() {
+        for level in ["default", "high", "next_2-beta"] {
+            assert_eq!(super::parse_effort(Some(level.into())).unwrap().as_deref(), Some(level));
+        }
+        for level in ["", "1high", "very high", "High"] {
+            assert!(super::parse_effort(Some(level.into())).is_err());
+        }
     }
 
     #[test]

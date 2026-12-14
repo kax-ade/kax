@@ -35,6 +35,28 @@ import type { Vendor } from "@kax/protocol";
  */
 export const LONG_CONTEXT_SUFFIX = "[1m]";
 
+/** Fold only siblings actually advertised together by one CLI. Keep the wire ids intact. */
+export function contextRows<T extends { id: string; label: string }>(models: readonly T[]) {
+  const advertised = new Set(models.map((model) => model.id));
+  return models.flatMap((model) => {
+    const { base, longContext } = splitModifier(model.id);
+    if (longContext && advertised.has(base)) return [];
+    const sibling = model.id + LONG_CONTEXT_SUFFIX;
+    const longContextId = longContext ? model.id : advertised.has(sibling) ? sibling : undefined;
+    return [{
+      ...model,
+      label: longContext && model.label === model.id ? base : modelName(model.label),
+      ...(longContextId === undefined ? {} : { longContextId }),
+      ...(longContext ? { longContextOnly: true as const } : {}),
+    }];
+  });
+}
+
+/** A CLI's name for a model without its 1M variant's suffix: "Opus (1M context)" is "Opus". */
+export function modelName(label: string): string {
+  return label.replace(/\s*\(1M context\)\s*$/i, "") || label;
+}
+
 /**
  * The one id that is exempt from every rule here.
  *

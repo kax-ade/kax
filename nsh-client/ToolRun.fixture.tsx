@@ -127,6 +127,16 @@ mount(() => {
           {name:"Docs",status:"pending"},
         ]});
       }}><Text>MCP</Text></Button>
+      <Button testID="efforts" onPress={()=>{
+        store.connectionState.set("connected");
+        emit(roster.replace('"state":"alive"','"state":"alive","tracked":true,"model":"base"'));
+        emit(JSON.stringify({type:"machine.models.result",models:[
+          {id:"base",label:"Base",vendor:"codex",efforts:["low","medium","high"],defaultEffort:"medium"},
+          {id:"next",label:"Next",vendor:"codex",efforts:[]},
+        ]}));
+      }}><Text>Effort</Text></Button>
+      <Button testID="no-levels" onPress={()=>emit(roster.replace('"state":"alive"',
+        '"state":"alive","tracked":true,"model":"next"'))}><Text>None</Text></Button>
       <Button testID="models" onPress={()=>{
         store.connectionState.set("connected");
         emit(roster.replace('"state":"alive"','"state":"alive","tracked":true'));

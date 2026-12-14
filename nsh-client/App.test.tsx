@@ -254,6 +254,7 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
     autoRegisteredFolders: [],
     summaryCardDefaultOpen: false,
     summaryFolds: {},
+    effortByVendor: {},
     summaryAgents: {},
     railAutoHide: true,
     pinnedSessions: [],
@@ -788,6 +789,26 @@ test("response header folds the work while retaining the answer", async () => {
   await app.press("id:round-header-u-2");
   expect(app.texts()).toContain("git log");
   expect(app.texts()).toContain("One change");
+});
+
+test("draft model typeahead and context keys choose only advertised 1M variants",async()=>{
+  const app = await open("./Controls.fixture.tsx",{platform:"windows",width:430,height:800});
+  await app.press("id:draft-model-btn");
+  expect(app.layout("id:draft-model-claude-sonnet[1m]")).toBeNull();
+  expect(app.texts()).toContain("Claude · Opus");
+  await app.keyboard.press("s");
+  await app.keyboard.press("right");
+  expect(app.texts()).toContain("Sonnet (1M context)");
+  await app.press("id:draft-model-btn");
+  await app.keyboard.press("left");
+  expect(app.texts()).toContain("Sonnet");
+  await app.press("id:draft-model-btn");
+  await app.press("id:draft-model-claude-sonnet-1m");
+  expect(app.texts()).toContain("Sonnet (1M context)");
+  await app.press("id:draft-model-btn");
+  await app.keyboard.press("o");
+  await app.keyboard.press("enter");
+  expect(app.texts()).toContain("Opus (1M context)");
 });
 
 test("draft controls fit the narrow column and select provider with model", async () => {
@@ -1705,6 +1726,7 @@ test("connects to live local kaxd daemon, reads plugins, and opens/closes a PTY 
 
 function connectedStore() {
   const calls: string[] = [];
+  const efforts:(string|null|undefined)[] = [];
   const recipients:unknown[] = [];
   const branches: Record<string,unknown>[] = [];
   function fake(origin: string) {
@@ -1714,7 +1736,8 @@ function connectedStore() {
       onEvent(handler: typeof receive) { receive = handler; },
       emit(msg: object) { receive(JSON.stringify(msg)); },
       queueAction(id:string, action:string, entry:string|null) { calls.push([origin,id,action,entry].join(":")); },
-      sendInput(_sid: string, text: string, third:boolean|null, fourth?:boolean|string, fifth?:string) {
+      sendInput(_sid: string, text: string, third:boolean|null, fourth?:boolean|string, fifth?:string,sixth?:string) {
+        efforts.push(origin==="relay"?fifth:sixth);
         recipients.push(JSON.parse((origin==="relay" ? String(fourth??"[]") : fifth??"[]")));
         calls.push(origin + ((origin==="relay"?third:fourth) ? ":steer:" : ":") + text);
         return "input-" + calls.length;
@@ -1771,8 +1794,57 @@ function connectedStore() {
   store.draftMode.set(true);
   roster();
   store.selectedSessionId.set("chat");
-  return {store, calls, local, relay, summary, roster, branches, recipients};
+  return {store, calls, local, relay, summary, roster, branches, recipients,efforts};
 }
+
+test("reasoning effort picker resets stale levels and reports the model default", async () => {
+  const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1100,height:950});
+  await app.press("id:stop");
+  await app.press("id:efforts");
+  await app.press("id:composer-model-btn");
+  expect(app.texts()).toContain("The model's default: Medium");
+  expect(app.enabled("id:effort-reset")).toBe(false);
+  expect(app.layout("id:effort-slider")!.height).toBeGreaterThan(10);
+  await app.keyboard.press("left");
+  expect(app.texts()).toContain("A little thinking: fast and cheap, for routine work.");
+  await app.keyboard.press("right");
+  expect(app.enabled("id:effort-reset")).toBe(false);
+  expect(app.enabled("id:effort-models")).toBe(true);
+  await app.press("id:effort-models");
+  expect(app.layout("id:composer-model-next")!.height).toBeGreaterThan(10);
+  await app.keyboard.press("down");
+  await app.press("id:models-back");
+  expect(app.enabled("id:effort-reset")).toBe(false);
+  await app.press("id:effort-high");
+  expect(app.enabled("id:effort-reset")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.press("id:no-levels");
+  await app.press("id:composer-model-btn");
+  expect(app.texts()).toContain("This model does not take this level, so the agent's own applies");
+  await app.press("id:effort-reset");
+  expect(app.texts().includes("High")).toBe(false);
+});
+
+test("reasoning effort follows chat ownership, model support and explicit resets", async () => {
+  const {store,relay,roster,efforts} = connectedStore();
+  store.draftMode.set(false);
+  const models = [{vendor:"codex",id:"first",efforts:["low","high"],defaultEffort:"low"},
+    {vendor:"codex",id:"second",efforts:["medium"],defaultEffort:"medium"}];
+  relay.emit({type:"machine.models.result",sourceMachineId:"a",models});
+  roster({model:"first",tracked:true});
+  store.updateSettings({effortByVendor:{codex:"high"}});
+  await store.sendMessage("First message");
+  store.updateSettings({effortByVendor:{codex:"low"}});
+  await store.sendMessage("Same preference");
+  roster({model:"second",tracked:true});
+  await store.sendMessage("Use supported default");
+  expect(efforts).toEqual(["high","high","medium"]);
+  store.chooseEffort("default",false);
+  roster({model:"first",tracked:true});
+  await store.sendMessage("Reset");
+  expect(efforts[3]).toBe("low");
+  expect(store.settings().effortByVendor.codex).toBeUndefined();
+});
 
 test("background command ignores a spoofed relay source and late windows after closing", () => {
   const {store,calls,relay,roster} = connectedStore();

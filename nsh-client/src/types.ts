@@ -63,6 +63,7 @@ export interface AppSettings {
   autoRegisteredFolders: string[];
   summaryCardDefaultOpen: boolean;
   summaryFolds: import("../../packages/client/src/components/summary/summaryModel").SummaryCardSections;
+  effortByVendor: Partial<Record<VendorName,string>>;
   summaryAgents: import("../../packages/client/src/components/summary/summaryModel").SummarySubagentsPrefs;
   railAutoHide: boolean;
   pinnedSessions: string[];
@@ -145,6 +146,9 @@ export interface DaemonInfo {
 }
 
 export interface MachineModel {
+  efforts?: string[];
+  defaultEffort?: string;
+  source?: string;
   id: string;
   label: string;
   vendor: VendorName | string;

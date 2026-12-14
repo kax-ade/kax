@@ -6,7 +6,7 @@ import { FONT_MONO } from "../../fonts";
 import type { KaxStore } from "../../store";
 import type { PermissionModeName, VendorName } from "../../types";
 import { Icon, MenuCheck } from "../../ui/icons";
-import { ProviderIcon } from "../../ui/ProviderIcon";
+import { ModelEffortPicker } from "./ModelEffortPicker";
 import {
   COMPOSER_CARD,
   COMPOSER_ICON_BTN,
@@ -232,36 +232,7 @@ export function DraftPanel(props: { store: KaxStore }) {
                 ))}
               </Menu>
               <View class="flex-1" />
-              <Menu
-                placement="top"
-                align="end"
-                offset={4}
-                popupClass={`w-[300px] ${MENU_POPUP_CLASS}`}
-                trigger={
-                  <Button testID="draft-model-btn" disabled={store.spawning()} class={`${COMPOSER_PILL} shrink min-w-0`}>
-                    <ProviderIcon vendor={store.spawnVendor()} />
-                    <Text class="text-foreground text-xs shrink truncate max-w-[140px]">{chosenLabel()}</Text>
-                    <Icon name="chevronUp" size={12} tone="muted" />
-                  </Button>
-                }
-              >
-                {VENDORS.map(vendor => models(vendor.id).map(model => (
-                  <MenuItem
-                    testID={`draft-model-${vendor.id}-${model.id}`}
-                    class={MENU_ITEM_CLASS}
-                    onSelect={() => {
-                      store.spawnVendor.set(vendor.id);
-                      store.draftModel.set(model.id);
-                    }}
-                  >
-                    <MenuCheck selected={store.spawnVendor() === vendor.id && store.draftModel() === model.id} />
-                    <ProviderIcon vendor={vendor.id} />
-                    <Text class="text-popover-foreground text-xs truncate flex-1">
-                      {`${vendor.label} · ${model.label || model.id}`}
-                    </Text>
-                  </MenuItem>
-                )))}
-              </Menu>
+              <ModelEffortPicker store={store} draft label={chosenLabel()} rows={VENDORS.flatMap(v=>models(v.id))}/>
             </View>
 
             {/* Circular 28×28 SendHorizontal button (`COMPOSER_SEND`) */}

@@ -989,6 +989,7 @@ impl RelayFleetClient {
         text: String,
         steer: bool,
         mentions_json: String,
+        effort: Option<String>,
     ) -> Result<String, String> {
         let (pool, user_id) = self.pool()?;
         let client_msg_id = format!("nsh-{}", uuid::Uuid::new_v4());
@@ -996,7 +997,7 @@ impl RelayFleetClient {
             pool.as_ref(),
             &ClientCommand::SessionInput(SessionInput {
                 client_msg_id: client_msg_id.clone(),
-                effort: None,
+                effort: crate::parse_effort(effort)?,
                 mentions: crate::parse_mentions(&mentions_json)?,
                 plugin_origin: None,
                 queue_when_busy: true,

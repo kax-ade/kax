@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import type { MachineModel, Vendor } from "@kax/protocol";
 import { useSessionState } from "../react/context.js";
-import { LONG_CONTEXT_SUFFIX, modelIdentityOf, splitModifier } from "./modelIdentity.js";
+import { contextRows, modelIdentityOf } from "./modelIdentity.js";
 import { modelSourceTagOf, stampsOrigins, type ModelSourceTag } from "./modelSources.js";
 
 /** One entry in a model dropdown. */
@@ -46,10 +46,7 @@ export interface ModelOption {
   resolvedModel?: string;
 }
 
-/** A CLI's name for a model without its 1M variant's suffix: "Opus (1M context)" is "Opus". */
-export function modelName(label: string): string {
-  return label.replace(/\s*\(1M context\)\s*$/i, "") || label;
-}
+export { modelName } from "./modelIdentity.js";
 
 /**
  * The row an id belongs to: the row itself, or the row whose 1M variant it is. What a session runs
@@ -100,29 +97,21 @@ const NONE: readonly ModelOption[] = Object.freeze([]);
 export function modelOptionsFor(models: readonly MachineModel[], vendor: Vendor): ModelOption[] {
   const forVendor = models.filter((model) => model.vendor === vendor);
   const stamped = stampsOrigins(models, vendor);
-  const advertised = new Set(forVendor.map((model) => model.id));
   /*
     **One row per model; 1M is a switch on it, decided only by what the CLI listed.** No version rule
     and no table: a model whose CLI lists both `sonnet` and `sonnet[1m]` is one row with a working 1M
     switch (`longContextId`); one listed only as `opus[1m]` is one row that is always 1M
     (`longContextOnly`); one with no `[1m]` entry has no switch.
   */
-  return forVendor
-    .filter((model) => {
-      const parts = splitModifier(model.id);
-      return !parts.longContext || !advertised.has(parts.base);
-    })
+  return contextRows(forVendor)
     .map((model) => {
       const sourceTag = modelSourceTagOf(model, stamped);
-      const { base, longContext } = splitModifier(model.id);
-      const sibling = `${model.id}${LONG_CONTEXT_SUFFIX}`;
-      const longContextId = longContext ? model.id : advertised.has(sibling) ? sibling : undefined;
+      const { longContextId, longContextOnly } = model;
       return {
         id: model.id,
-        // The model's name, not its 1M variant's: the switch says 1M. `base` keeps a custom id whole.
-        label: longContext && model.label === model.id ? base : modelName(model.label),
+        label: model.label,
         ...(longContextId === undefined ? {} : { longContextId }),
-        ...(longContext ? { longContextOnly: true as const } : {}),
+        ...(longContextOnly ? { longContextOnly } : {}),
         source:
           model.id === DEFAULT_MODEL_OPTION.id
             ? ("default" as const)

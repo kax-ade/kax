@@ -2264,6 +2264,18 @@ Choose **Add project** from the project menu to create one and return to the dra
 **Add folder…** in the folder menu registers a folder and selects it for the chat.
 Both actions keep the prompt you typed.
 
+In NSH, open the model button in a draft or chat to adjust **Reasoning effort** for
+the next message. Use the level buttons or arrow keys. **Reset to default** uses
+the model's reported default, or the agent's setting if none is reported. A chat
+keeps its choice; new chats start with the last choice for their provider.
+If a model doesn't support a saved level, the picker warns you and the message
+uses the model's default instead.
+
+Choose the model name inside the picker to change models. Type the beginning
+of a model name to find it. When the provider offers both context sizes, choose
+**1M** or press Right for the larger window and Left for standard context.
+Models offered only at 1M have a fixed badge.
+
 Choose a folder before attaching files. NSH holds the files in memory until you send,
 then uploads them to `.kax/attachments` in the chat's working folder on the selected
 machine. Each file can be up to 32 MB. If a write fails, your message stays in the

@@ -15,7 +15,8 @@ import { FONT_MONO } from "../../fonts";
 import type { KaxStore } from "../../store";
 import type { PermissionModeName } from "../../types";
 import { Icon, MenuCheck } from "../../ui/icons";
-import { ProviderIcon, providerLabel } from "../../ui/ProviderIcon";
+import { ModelEffortPicker } from "./ModelEffortPicker";
+import { providerLabel } from "../../ui/ProviderIcon";
 import {
   COMPOSER_CARD,
   COMPOSER_ICON_BTN,
@@ -399,42 +400,7 @@ export function ComposerCard(props: { store: KaxStore }) {
                   </Menu>
                   <View class="flex-1" />
                   {/* Model picker pill (`ComposerModelPicker`) */}
-                  <Menu
-                    open={store.modelPickerOpen()}
-                    onOpenChange={e=>{if (e.open) store.openModelPicker(); else store.modelPickerOpen.set(false);}}
-                    placement="top"
-                    align="end"
-                    offset={4}
-                    popupClass={`w-56 ${MENU_POPUP_CLASS}`}
-                    trigger={
-                      <Button testID="composer-model-btn" disabled={store.modelPickerDisabled()} class={`${COMPOSER_PILL} shrink min-w-0`}>
-                        <ProviderIcon vendor={vendorLabel()} working={isRunning()} />
-                        <Text class="text-foreground text-xs shrink truncate max-w-[140px]">
-                          {modelLabel()}
-                        </Text>
-                        <Icon name="chevronUp" size={12} tone="muted" />
-                      </Button>
-                    }
-                  >
-                    {(store.activeVendorModels().length > 0
-                      ? store.activeVendorModels()
-                      : [{ id: "default", vendor: vendorLabel(), label: "Default" }]
-                    ).map((m) => {
-                      const active = selectedModel() === m.id;
-                      return (
-                        <MenuItem
-                          testID={"composer-model-"+m.id}
-                          class={MENU_ITEM_CLASS}
-                          onSelect={() => store.setSessionModel(m.id)}
-                        >
-                          <MenuCheck selected={active} />
-                          <Text class="text-popover-foreground text-xs flex-1 truncate">
-                            {m.label || m.id}
-                          </Text>
-                        </MenuItem>
-                      );
-                    })}
-                  </Menu>
+                  <ModelEffortPicker store={store} label={modelLabel()} working={isRunning()} rows={store.activeVendorModels()}/>
                 </>
               ) : null}
             </View>

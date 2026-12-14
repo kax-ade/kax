@@ -35,6 +35,7 @@ import {
 } from "kax-native";
 import { parseFileTarget } from "./links";
 import { createSettingsStore } from "./settings";
+import { cliEffortLevels, effortLevelsFor, effortOffered, effortToSend, isEffortWord, modelDefaultEffort } from "../../packages/client/src/components/effort";
 import { taskOutputReader } from "./taskOutput";
 import { rememberSectionFold } from "../../packages/client/src/components/summary/summaryModel";
 import {
@@ -383,6 +384,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const draftFiles = draftField<PendingAttachment[]>(draftKey, []);
   const draftText = draftField(draftKey, "");
   type Spawn = {
+    effort?: string;
     origin: "relay" | "local";
     machine: string;
     key: string;
@@ -1195,6 +1197,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
           try {
             if (origin === "relay") relayClient.attachSession(sid, 0);
             else localClient.attachSession(sid, 0);
+            if (queued.effort) pinEffort(created,queued.effort);
             if (queued.text) dispatchInput(created, queued.text);
           } catch (err) {
             finishSpawn(err instanceof Error ? err.message : String(err));
@@ -1728,6 +1731,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       ? draftModel() : null;
     const permMode = draftPermissionMode();
     const job: Spawn = { machine, origin, key: draftKey(), text: (initialPrompt ?? draftText()).trim() };
+    job.effort = settingsStore.settings().effortByVendor[vendor];
     pending = job;
     spawning.set(true);
     draftError.set(null);
@@ -1976,6 +1980,37 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       f.origin === sess.origin && f.machineId === sess.machineId) ?? queue.recovery();
   });
 
+  const chatEfforts = signal(new Map<string,string>());
+  function pinEffort(chat:SessionSummary,effort:string) {
+    chatEfforts.update(prev=>new Map(prev).set(transcriptKey(chat),effort));
+  }
+  function effortOptions(chat:SessionSummary|null,draft:boolean) {
+    const vendor = draft?spawnVendor():chat?.vendor;
+    if (vendor!=="claude" && vendor!=="codex" && vendor!=="gemini") return null;
+    const models = draft?machineModels().filter(m=>m.vendor===vendor):
+      chat?.origin?modelsFor(chat.origin,chat.machineId,vendor):[];
+    const id = draft?draftModel():chat?.model ?? "default";
+    const model = models.find(m=>m.id===id || m.id===id.replace(/\[1m\]$/i,""));
+    const levels = effortLevelsFor(vendor,model,cliEffortLevels(models)).filter(isEffortWord);
+    const choice = (!draft && chat ? chatEfforts().get(transcriptKey(chat)):undefined)
+      ?? settingsStore.settings().effortByVendor[vendor];
+    const defaultLevel = modelDefaultEffort(model);
+    const current = !choice || choice==="default"?defaultLevel ?? "default":choice;
+    return {vendor,levels,choice,current,defaultLevel,offered:effortOffered(choice ?? "default",model),
+      send:effortToSend(choice,vendor,model)} as const;
+  }
+  function chooseEffort(level:string,draft:boolean) {
+    const chat = activeSession();
+    const options = effortOptions(chat,draft);
+    if (!options || (draft?spawning() || draftBlock():!chat || writeBlock(chat)) ||
+        (level!=="default" && !options.levels.includes(level))) return;
+    const prefs = {...settingsStore.settings().effortByVendor};
+    if (level==="default") delete prefs[options.vendor];
+    else prefs[options.vendor] = level;
+    if (!draft && chat) pinEffort(chat,level);
+    settingsStore.update({effortByVendor:prefs});
+  }
+
   function dispatchInput(sess: SessionSummary, text: string, recipients:MentionRef[] = []) {
     const { sessionId, machineId, origin } = sess;
     if (!origin) throw new Error(session.sessionPanel.composerNotLoaded);
@@ -1984,9 +2019,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }
     const steer = !recipients.length && queue.canSteer(sess);
     const payload = JSON.stringify(recipients);
+    const preference = effortOptions(sess,false);
+    const effort = preference?.send ?? null;
     const id = origin === "relay"
-      ? relayClient.sendInput(sessionId, text, steer, payload)
-      : localClient.sendInput(sessionId, text, null, steer, payload);
+      ? relayClient.sendInput(sessionId, text, steer, payload,effort)
+      : localClient.sendInput(sessionId, text, null, steer, payload,effort);
+    if (preference?.choice && !chatEfforts().has(transcriptKey(sess))) pinEffort(sess,preference.choice);
     sentMessages.set(`${origin}:${id}`, { sessionId, machineId, origin, text,recipients });
     if (sentMessages.size > 64) sentMessages.delete(sentMessages.keys().next().value!);
   }
@@ -2932,6 +2970,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     contextControls,
     queue,
     setSessionModel,
+    effortOptions,chooseEffort,
     modelRebind,
     confirmModelRebind,
     setSessionPermissionMode,
