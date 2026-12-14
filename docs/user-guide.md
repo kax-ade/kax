@@ -2316,6 +2316,12 @@ on the turn summary for a preview, or select it to review that file first.
 When a turn also edits files outside the workspace, expand **other files**
 to see them, including temporary files.
 
+Open the gauge beside Send or type `/status` to check context and provider limits.
+**Refresh limits** asks the provider for a reading. If it fails, the previous
+reading stays visible with a stale warning. **Compact now** or `/compact`
+asks an idle agent to summarize its context while keeping the transcript.
+Check the transcript for the outcome after the request is acknowledged.
+
 On a completed shell step, **Open command in the right panel** shows the command,
 full recorded output and exit code when available. If a batch returned only
 combined output, look on the first operation for that output.

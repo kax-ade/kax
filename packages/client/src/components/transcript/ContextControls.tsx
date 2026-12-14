@@ -7,14 +7,10 @@ import { Button } from "../ui/button.js";
 import { Tooltip } from "../ui/tooltip.js";
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "../ui/popover.js";
 
-export const QUOTA_STALE_MS = 60_000;
-type Request = (action: SessionContextMsg["action"]) => Promise<SessionContextResultMsg>;
+import { quotaIsStale } from "./quotaFreshness.js";
+export { quotaIsStale, QUOTA_STALE_MS } from "./quotaFreshness.js";
 
-export function quotaIsStale(quota: ProviderQuotaMsg, now: number): boolean {
-  const measured = Date.parse(quota.measuredAt);
-  return !Number.isFinite(measured) || now - measured >= QUOTA_STALE_MS || measured - now > QUOTA_STALE_MS ||
-    quota.windows.some((window) => window.resetsAt !== undefined && Date.parse(window.resetsAt) <= now);
-}
+type Request = (action: SessionContextMsg["action"]) => Promise<SessionContextResultMsg>;
 
 function QuotaWindow({ window }: { window: ProviderQuotaWindowMsg }) {
   const t = useT();

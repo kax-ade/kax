@@ -1019,6 +1019,14 @@ impl RelayFleetClient {
         Ok(())
     }
 
+    /// Request a context operation as the authenticated relay user.
+    pub fn context_control(&self, session_id: String, action: String) -> Result<String, String> {
+        let (pool, user_id) = self.pool()?;
+        let (id, cmd) = crate::context_command(session_id, user_id, &action)?;
+        SessionTransport::send(pool.as_ref(), &cmd);
+        Ok(id)
+    }
+
     /// Stop only the named background task on its parent session.
     pub fn stop_subagent(&self, session_id: String, subagent_id: String) -> Result<(), String> {
         let (pool, user_id) = self.pool()?;

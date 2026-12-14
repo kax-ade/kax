@@ -11,6 +11,7 @@ export type IconTone =
 
 export type IconName =
   | "monitor"
+  | "gauge"
   | "plus"
   | "search"
   | "settings"
@@ -86,6 +87,7 @@ const ICON_PATHS: Record<IconName, string> = {
   chevronUp: '<path d="m6 15 6-6 6 6"/>',
   monitor:
     '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
+  gauge: '<path d="M3.34 17a10 10 0 1 1 17.32 0M12 13l4-5"/><circle cx="12" cy="13" r="1"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
   settings:

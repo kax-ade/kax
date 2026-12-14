@@ -1018,6 +1018,13 @@ impl KaxClient {
         Ok(())
     }
 
+    /// Read capabilities, refresh quota or request compaction for a local chat.
+    pub fn context_control(&self, session_id: String, action: String) -> Result<String, String> {
+        let (id, cmd) = context_command(session_id, "local-nsh".to_owned(), &action)?;
+        self.active_transport()?.send(&cmd);
+        Ok(id)
+    }
+
     /// Stop only the named background task on its parent session.
     pub fn stop_subagent(&self, session_id: String, subagent_id: String) -> Result<(), String> {
         self.active_transport()?.send(&crate::stop_subagent_command(
@@ -1420,6 +1427,29 @@ fn resume_command(session_id: String) -> (String, ClientCommand) {
     (id, command)
 }
 
+fn context_command(
+    session_id: String,
+    user_id: String,
+    action: &str,
+) -> Result<(String, ClientCommand), String> {
+    use kax_protocol::generated::{SessionContext, SessionContextAction};
+    let action = match action {
+        "read" => SessionContextAction::Read,
+        "compact" => SessionContextAction::Compact,
+        "quota" => SessionContextAction::Quota,
+        _ => return Err("Unknown context action".into()),
+    };
+    let id = format!("context-{}", uuid::Uuid::new_v4());
+    let cmd = ClientCommand::SessionContext(SessionContext {
+        request_id: id.clone(),
+        session_id,
+        user_id,
+        action,
+        r#type: SessionContext::TYPE.to_owned(),
+    });
+    Ok((id, cmd))
+}
+
 fn stop_subagent_command(
     session_id: String,
     user_id: String,
@@ -1505,6 +1535,19 @@ pub(crate) fn assemble_read_response(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn context_operations_are_correlated_commands_not_prompts() {
+        for action in ["read", "quota", "compact"] {
+            let (id, cmd) = super::context_command("chat".into(), "actor".into(), action).unwrap();
+            assert_eq!(
+                serde_json::to_value(cmd).unwrap(),
+                serde_json::json!({"type":"session.context","sessionId":"chat",
+                    "userId":"actor","action":action,"requestId":id})
+            );
+        }
+        assert!(super::context_command("chat".into(), "actor".into(), "other").is_err());
+    }
+
     #[test]
     fn stopping_a_background_agent_addresses_its_parent() {
         let cmd = super::stop_subagent_command("chat".into(), "reader".into(), "worker".into());

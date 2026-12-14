@@ -7,7 +7,20 @@ import type { KaxClient } from "kax-native";
 
 mount(() => {
   let emit!: (raw:string) => void;
-  const store = createKaxStore({onEvent(fn:typeof emit) {emit = fn;}} as unknown as KaxClient);
+  let refreshes = 0;
+  const store = createKaxStore({
+    onEvent(fn:typeof emit) {emit = fn;},
+    contextControl(sessionId:string,action:string) {
+      const requestId = "fixture-"+action;
+      const failed = action === "quota" && ++refreshes > 1;
+      setTimeout(()=>emit(JSON.stringify({type:"session.context.result",sessionId,requestId,ok:!failed,
+        canCompact:true,canReadQuota:true,error:failed?"Provider offline":undefined,
+        quota:action !== "quota" || failed ? undefined : {available:true,measuredAt:new Date().toISOString(),
+          windows:[{id:"plan",minutes:300,usedPercent:42.25,resetsAt:new Date(Date.now()+3600000).toISOString()},
+            {id:"seven_day_oauth_apps",minutes:10080,usedPercent:0}]}})),10);
+      return requestId;
+    },
+  } as unknown as KaxClient);
   store.selectedSessionId.set("fixture");
   const roster = JSON.stringify({type:"session.list.result",sessions:[
     {sessionId:"fixture",machineId:"local",vendor:"codex",cwd:"/repo",state:"alive",lastSeq:0}]});
@@ -23,6 +36,7 @@ mount(() => {
   return (
     <View class="flex-1">
       <View class="flex-row flex-wrap gap-2">
+      <Button testID="connect" onPress={()=>store.connectionState.set("connected")}><Text>Connect</Text></Button>
       <Button testID="missing-cli" onPress={()=>emit(JSON.stringify({type:"daemon.info.result",machineId:"local",capabilities:[],
         unavailable:[{vendor:"codex",reason:"The configured command is missing."}]}))}><Text>Missing CLI</Text></Button>
       <Button testID="adapter" onPress={()=>emit(JSON.stringify({type:"daemon.info.result",machineId:"local",capabilities:["codex"],

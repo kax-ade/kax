@@ -2,6 +2,7 @@ import { computed, effect, keymap, Scroll, signal, Text, View } from "nsh";
 import { Button, Input, Menu, MenuItem, Tooltip } from "nsh/base";
 import { OccupiedNotice } from "./OccupiedNotice";
 import { ContextMeter, LongConversationHint } from "./ContextMeter";
+import { ContextControls } from "./ContextControls";
 import { SuspensionNotice } from "./SuspensionNotice";
 import { pickAttachmentsForSend } from "../../attachments";
 import { spawn } from "../../../../packages/client/src/i18n/catalogs/en/spawn";
@@ -31,10 +32,12 @@ const PERMISSION_MODES: PermissionModeName[] = ["ask", "auto", "plan", "bypass"]
 interface SlashCommandDef {
   command: string;
   description: string;
-  run: (store: KaxStore) => void;
+  run: (store: KaxStore) => void | boolean;
 }
 
 const SLASH_COMMANDS: SlashCommandDef[] = [
+  { command: "/status", description: session.commands.label.status, run: s => s.contextControls.open() },
+  { command: "/compact", description: session.commands.label.compact, run: s => s.contextControls.compact() },
   { command: "/diff", description: "Open Git diff in Reference Column", run: (s) => s.openDiffInReference(null) },
   { command: "/terminal", description: "Open live PTY terminal", run: (s) => void s.openTerminalInReference() },
   { command: "/new", description: "Start a new chat draft", run: (s) => s.openNewChatDraft() },
@@ -109,13 +112,17 @@ export function ComposerCard(props: { store: KaxStore }) {
     if (base.startsWith("/") && files.length === 0) {
       const exact = SLASH_COMMANDS.find((c) => c.command === base.toLowerCase());
       if (exact) {
-        store.composerDraft.set("");
-        exact.run(store);
+        applyCommand(exact);
         return;
       }
     }
     if (!store.activeSession() || store.sending()) return;
     void store.sendMessage(base);
+  }
+
+  function applyCommand(item: SlashCommandDef) {
+    const key = store.composerDraft.key();
+    if (item.run(store) !== false) store.composerDraft.update(() => "", key);
   }
 
   const isRunning = () => store.activeTranscriptDisplay().activity.kind === "running";
@@ -182,10 +189,7 @@ export function ComposerCard(props: { store: KaxStore }) {
               <Button
                 testID={`slash-cmd-${item.command.slice(1)}`}
                 class="px-2.5 py-1.5 rounded-sm hover:bg-accent flex-row items-center justify-between gap-2"
-                onPress={() => {
-                  store.composerDraft.set("");
-                  item.run(store);
-                }}
+                onPress={() => applyCommand(item)}
               >
                 <Text
                   style={{ fontFamily: FONT_MONO }}
@@ -358,6 +362,7 @@ export function ComposerCard(props: { store: KaxStore }) {
 
             {/* Right end: Circular Stop (when active & both input and attachments are empty) or SendHorizontal */}
             {store.activeTranscriptDisplay().usage ? <ContextMeter store={store} narrow={narrow}/> : null}
+            {store.activeSession() ? <ContextControls store={store}/> : null}
             {isRunning() && !store.composerDraft().trim() && attachments().length === 0 ? (
               <Button
                 testID="composer-stop-btn" disabled={!!store.composerBlock()}

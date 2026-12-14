@@ -12,6 +12,7 @@ import { machineGrants } from "./machineGrants";
 import { canManageWorkspace } from "./workspaceTrust";
 import { takeoverState } from "./takeover";
 import { branchState } from "./branch";
+import { contextControlState } from "./contextControls";
 import { permissionBarState } from "../../packages/client/src/components/permissionBar";
 import { agentQuestionState } from "../../packages/client/src/components/agentQuestions";
 import { localWorktrees } from "./worktrees";
@@ -758,6 +759,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (origin === "local" && worktrees.handle(msg)) return;
     if (type !== "session.event") publishEvents();
     if (branch.receive(origin,msg)) return;
+    if (contextControls.receive(origin,msg)) return;
     switch (type) {
       case "nsh.connection": {
         if (origin === "local" && msg.state === "disconnected") {
@@ -1598,16 +1600,20 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }
   }
 
-  function machineWriteBlock(origin: "local" | "relay", machine: string) {
+  function machineOffline(origin: "local" | "relay", machine: string) {
     if (origin === "local") {
       if (connectionState() !== "connected") return "The local daemon is disconnected.";
       if (machine !== "local" && daemonInfo() && daemonInfo()?.machineId !== machine) return "The local machine has changed.";
     } else {
       if (relayState() !== "connected") return session.sessionPanel.composerRelayOffline;
       if (!remoteMachines().some(m => m.online && m.machineId === machine)) return "The selected machine is offline.";
-      if (!shared.writableMachine(machine)) return "You need write access to this machine.";
     }
     return null;
+  }
+
+  function machineWriteBlock(origin: "local" | "relay", machine: string) {
+    return machineOffline(origin,machine) ??
+      (origin === "relay" && !shared.writableMachine(machine) ? "You need write access to this machine." : null);
   }
 
   function writeBlock(sess: SessionSummary | null | undefined, resuming = false) {
@@ -1694,11 +1700,19 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       return true;
     },
   });
+  const composerBlock = computed(() => writeBlock(activeSession()) ??
+    (question().blocking ? session.question.composerBlocked : null));
+  const contextControls = contextControlState({
+    current: () => draftMode() || activeWorkspacePage() || settingsOpen() || pluginsOpen() ? null : activeSession(),
+    writable: () => !writeBlock(activeSession()),
+    online: s => !!s.origin && !machineOffline(s.origin,s.machineId),
+    busy: () => activeTranscriptDisplay().activity.kind === "running",
+    flush: publishEvents,
+    send: (s,action) => (s.origin === "relay" ? relayClient : localClient).contextControl(s.sessionId,action),
+  });
   localClient.onEvent((raw) => handleIncomingEvent("local", raw));
   relayClient.onEvent((raw) => handleIncomingEvent("relay", raw));
 
-  const composerBlock = computed(() => writeBlock(activeSession()) ??
-    (question().blocking ? session.question.composerBlocked : null));
   const draftBlock = computed(() => machineWriteBlock(spawnOrigin(), spawnMachineId()));
 
   function writeSession(
@@ -2560,6 +2574,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     interruptActiveSession,
     canStopSubagent,
     stopSubagent,
+    contextControls,
     setSessionModel,
     setSessionPermissionMode,
     decidePermission,

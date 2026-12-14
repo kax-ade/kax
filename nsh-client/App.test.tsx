@@ -1711,6 +1711,10 @@ function connectedStore() {
       answerQuestion(machine:string,id:string,req:string) {calls.push([origin,machine,id,req].join(":"));},
       interruptSession() { calls.push(origin + ":interrupt"); },
       stopSubagent(parent:string, child:string) { calls.push([origin,parent,child].join(":")); },
+      contextControl(id:string, action:string) {
+        calls.push([origin,id,action].join(":"));
+        return "ctx-"+calls.length;
+      },
       takeoverSession(_id: string,kill: boolean) { calls.push(origin + (kill ? ":force" : ":normal")); return "take-" + calls.length; },
       sendShellInput() { calls.push(origin + ":shell"); },
       attachSession() { calls.push(origin + ":attach"); },
@@ -1746,6 +1750,97 @@ function connectedStore() {
   store.selectedSessionId.set("chat");
   return {store, calls, local, relay, summary, roster, branches};
 }
+
+test("context controls show zero usage and explain why an older reading remains visible", async () => {
+  const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 900, height: 720 });
+  await app.press("id:connect");
+  await app.press("id:context-controls");
+  await app.wait(100);
+  await app.press("id:context-refresh");
+  await app.wait(100);
+  expect(app.texts()).toContain("Connected apps · Weekly limit");
+  expect(app.texts()).toContain("0% used");
+  await app.press("id:context-refresh");
+  await app.wait(100);
+  expect(app.texts()).toContain("42.3% used");
+  expect(app.texts()).toContain("Provider offline");
+  expect(app.texts()).toContain("Last reading is stale. Refresh to check current limits.");
+});
+
+test("context controls correlate reads and keep the last measurement on refresh failure", () => {
+  const {store,relay,calls,roster} = connectedStore();
+  store.draftMode.set(false);
+  const panel = store.contextControls;
+  const result = (n:number, extras = {}) => relay.emit({type:"session.context.result",sourceMachineId:"a",
+    sessionId:"chat",requestId:"ctx-"+n,ok:true,canCompact:true,canReadQuota:true,...extras});
+  panel.open();
+  result(1,{sourceMachineId:"other"});
+  result(8);
+  expect(panel.pending()).toBe("read");
+  result(1,{ok:false,error:"offline"});
+  expect(panel.error()).toBe("offline");
+  panel.run("read");
+  result(2);
+  panel.run("quota");
+  expect(panel.compact()).toBe(false);
+  const quota = {available:true,measuredAt:new Date().toISOString(),windows:[{id:"plan",minutes:300,usedPercent:0}]};
+  result(3,{quota});
+  expect(panel.stale()).toBe(false);
+  panel.run("quota");
+  result(4,{ok:false,error:"provider error"});
+  expect(panel.quota()).toEqual(quota);
+  expect(panel.stale()).toBe(true);
+  panel.run("compact");
+  panel.run("compact");
+  expect(panel.requested()).toBe(false);
+  result(5);
+  expect(panel.requested()).toBe(true);
+  panel.run("quota");
+  roster({model:"another"});
+  result(6,{quota});
+  expect(panel.visible()).toBe(false);
+  expect(panel.quota()).toBeUndefined();
+  expect(calls).toEqual(["relay:chat:read","relay:chat:read","relay:chat:quota","relay:chat:quota",
+    "relay:chat:compact","relay:chat:quota"]);
+});
+
+test("context controls allow observer reads, block unsupported actions and flush a buffered busy turn", () => {
+  const {store,relay,calls} = connectedStore();
+  store.draftMode.set(false);
+  const panel = store.contextControls;
+  store.shared.permissions.set({a:"read"});
+  panel.open();
+  const result = {type:"session.context.result",sourceMachineId:"a",sessionId:"chat",
+    requestId:"ctx-1",ok:true,canCompact:true,canReadQuota:true};
+  relay.emit(result);
+  panel.run("quota");
+  panel.run("compact");
+  store.shared.permissions.set({a:"write"});
+  relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",seq:1,
+    event:{kind:"state_update",data:{state:"running"}}});
+  panel.run("compact");
+  panel.run("quota");
+  relay.emit({...result,requestId:"ctx-2",canReadQuota:false,canCompact:false});
+  panel.run("quota");
+  expect(calls).toEqual(["relay:chat:read","relay:chat:quota"]);
+  panel.close();
+});
+
+test("context controls send explicit slash compaction directly and drop disconnected replies", () => {
+  const {store,relay,calls} = connectedStore();
+  store.draftMode.set(false);
+  const panel = store.contextControls;
+  panel.compact();
+  expect(calls).toEqual(["relay:chat:compact"]);
+  store.relayState.set("disconnected");
+  store.relayState.set("connected");
+  relay.emit({type:"session.context.result",sourceMachineId:"a",sessionId:"chat",
+    requestId:"ctx-1",ok:true,canCompact:true,canReadQuota:true});
+  expect(panel.requested()).toBe(false);
+  expect(panel.pending()).toBeUndefined();
+  expect(panel.error()).toBe("Connection lost before the agent confirmed the request.");
+  panel.close();
+});
 
 test("waiting agents route Stop to the running parent and reject stale or read-only reports", () => {
   const {store,relay,calls,roster} = connectedStore();
