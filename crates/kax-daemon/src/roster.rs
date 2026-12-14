@@ -48,6 +48,13 @@ impl Scope {
 }
 
 impl SessionManager {
+    /// When true, discovery indexes must not add sessions absent from the public roster.
+    /// An empty registry is still a scope: no transcript is visible yet.
+    #[must_use]
+    pub fn requires_registered_folders(&self) -> bool {
+        self.inner.deps.registered_folders.is_some()
+    }
+
     /// Only folder aggregates cross the local project.list boundary. Never materialize a mirror
     /// or derive a title, occupant or liveness state just to populate the import picker.
     #[must_use]

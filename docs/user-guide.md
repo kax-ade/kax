@@ -2534,7 +2534,7 @@ machine: then none is added until you ask. A chat you start in
 KAX registers its folder as a project, so it is always listed.
 
 The engine lists sessions only in registered folders and their known worktrees. With no projects
-registered, the chat list and `kax ps` are empty. **Import projects** can still show local folder
+registered, the chat list, search results and `kax ps` are empty. **Import projects** can still show local folder
 paths, session counts and last activity without loading the sessions. Removing a folder from the
 registry hides its chats without deleting the conversations or files. Import it again to see them.
 
