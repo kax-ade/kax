@@ -417,6 +417,25 @@ test("tool rows classify vendor commands, MCP and titled JavaScript without subs
   expect(describeToolCall({ ...call, toolName: "exec_command", text: '{"cmd":"git diff"}' }).command).toBe("git diff");
 });
 
+test("session mode badge distinguishes a missing CLI from an existing terminal binding", async () => {
+  const app = await open("./ToolRun.fixture.tsx", {platform:"windows",width:870,height:900});
+  await app.press("id:missing-cli");
+  await app.press("id:session-mode-badge");
+  expect(app.texts()).toContain("Why this one");
+  expect(app.texts().some(t=>t.includes("The configured command is missing."))).toBe(true);
+  await app.press("id:session-mode-badge");
+  await app.press("id:adapter");
+  await app.press("id:session-mode-badge");
+  expect(app.texts().includes("Why this one")).toBe(false);
+  expect(app.texts().some(t=>t.includes("Token-by-token chat"))).toBe(true);
+  await app.press("id:session-mode-badge");
+  await app.press("id:pty");
+  expect(app.texts()).toContain("Terminal + chat");
+  await app.press("id:session-mode-badge");
+  expect(app.texts().some(t=>t.includes("Chat and Terminal are both available"))).toBe(true);
+  expect(app.texts().includes("Why this one")).toBe(false);
+});
+
 test("waiting agents show latest reports, hide ambient work and leave when all finish", async () => {
   const app = await open("./ToolRun.fixture.tsx", { platform:"windows",width:950,height:900 });
   await app.press("id:workers");

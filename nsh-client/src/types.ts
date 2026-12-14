@@ -128,6 +128,9 @@ export interface LockSummary {
 }
 
 export interface DaemonInfo {
+  plugins?: import("../../packages/client/src/components/terminalAvailability").MachineAdvertisement["plugins"];
+  adapters?: import("../../packages/protocol/src/binding").MachineCapability[];
+  unavailable?: import("../../packages/protocol/src/binding").VendorUnavailable[];
   capabilities?: string[];
   kaxVersion?: string;
   machineId?: string;
@@ -162,6 +165,7 @@ export interface ProjectInfo {
 }
 
 export interface SessionSummary {
+  mode?: import("../../packages/protocol/src/binding").SessionMode;
   suspension?: import("../../packages/protocol/src/events").SessionSummary["suspension"];
   branchedFrom?: import("../../packages/protocol/src/events").SessionSummary["branchedFrom"];
   occupant?: {kind:"process" | "unnamed"; pid?:number; processName?:string; procStart?:string; cwd?:string};
@@ -209,6 +213,8 @@ export interface RelayAccountSummary {
 }
 
 export interface RemoteMachineInfo {
+  plugins?: DaemonInfo["plugins"];
+  adapters?: import("../../packages/protocol/src/binding").MachineCapability[];
   machineId: string;
   name: string;
   online: boolean;

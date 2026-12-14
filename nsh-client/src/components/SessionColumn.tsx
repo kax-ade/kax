@@ -1,17 +1,19 @@
 import { PermissionPrompt } from "./transcript/PermissionPrompt";
 import { AgentQuestionCard } from "./transcript/AgentQuestionCard";
-import { Clipboard, computed, effect, List, signal, Text, View, type ListRef } from "nsh";
+import { Clipboard, computed, effect, List, Scroll, signal, Text, View, type ListRef, type ViewRef } from "nsh";
+import { terminalAvailability } from "../../../packages/client/src/components/terminalAvailability";
+import { spawn } from "../../../packages/client/src/i18n/catalogs/en/spawn";
 import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
 import { BranchDialog } from "./transcript/BranchDialog";
 import type { TranscriptEntry } from "../types";
-import { Button, Input, Menu, MenuItem, MenuSeparator, TextView, Tooltip } from "nsh/base";
+import { Button, Input, Menu, MenuItem, MenuSeparator, Popover, TextView, Tooltip } from "nsh/base";
 import { FONT_MONO } from "../fonts";
 import type { KaxStore } from "../store";
 import type { TranscriptDisplayItem } from "../transcript";
 import { TurnEditsCard } from "./transcript/TurnEditsCard";
 import { WaitingAgents } from "./transcript/WaitingAgents";
-import type { PermissionModeName, PresenceViewer } from "../types";
-import { Icon, MenuCheck } from "../ui/icons";
+import type { PresenceViewer, SessionSummary, VendorName } from "../types";
+import { Icon } from "../ui/icons";
 import { ProviderIcon, providerLabel } from "../ui/ProviderIcon";
 import { elapsedMs, elapsedParts } from "../../../packages/client/src/components/transcript/elapsed";
 import {
@@ -30,7 +32,50 @@ import { RoundNav } from "./transcript/RoundNav";
 import { RunningPlan } from "./transcript/RunningPlan";
 import { ToolRunBlock } from "./transcript/ToolRun";
 
-const PERMISSION_MODES: PermissionModeName[] = ["ask", "auto", "plan", "bypass"];
+function ModeBadge(props:{store: KaxStore; chat: SessionSummary; width: number; anchor:()=>ViewRef | null}) {
+  const identity = () => JSON.stringify([props.chat.origin,props.chat.machineId,props.chat.sessionId]);
+  const opened = signal<string|null>(null);
+  const t = spawn.spawnModeChoice;
+  const p = session.sessionPanel;
+  const pty = () => props.chat.mode === "pty";
+  const name = () => pty() ? t.optionTerminal : t.optionChat;
+  const why = computed(() => {
+    const chat = props.chat;
+    if (pty()) return "";
+    const machine = chat.origin === "relay" ? props.store.remoteMachines().find(m => m.machineId === chat.machineId)
+      : props.store.daemonInfo();
+    const vendor = chat.vendor;
+    if (vendor !== "codex" && vendor !== "gemini" && vendor !== "claude") return "";
+    const terminal = terminalAvailability(machine ? {
+      ...machine, capabilities: (machine.capabilities ?? []) as VendorName[],
+    } : undefined, vendor);
+    if (terminal.supported) return "";
+    const label = providerLabel(vendor);
+    if (terminal.reason === "cli-missing") return p.cliMissing.replaceAll("{{vendor}}",label)+" "+
+      (terminal.detail ?? p.cliMissingDetail.replaceAll("{{vendor}}",label));
+    return terminal.reason === "no-pty-adapter" ? p.noPtyAdapter.replaceAll("{{vendor}}",label) : t.terminalGated;
+  });
+  return <Popover placement="bottom" align="start" offset={4} anchor={props.anchor()} margin={12}
+    open={opened()===identity()} onOpenChange={e=>opened.set(e.open?identity():null)}
+    popupClass="rounded-md border border-border bg-popover shadow-md overflow-hidden"
+    trigger={<Button testID="session-mode-badge" accessibilityLabel={p.modeBadgeAria.replace("{{mode}}",name())}
+      class="shrink-0 rounded-md bg-accent px-1.5 py-0.5 hover:bg-row-hover">
+      <Text class="text-muted-foreground text-[11px] font-medium">{name()}</Text>
+    </Button>}>
+    <Scroll testID="session-mode-panel" focusable accessibilityLabel={p.modeBadgePanelAria.replace("{{mode}}",name())}
+      style={{width:Math.min(320,Math.max(160,(props.width || 344)-24))}} class="max-h-[320px]" contentClass="p-2.5 gap-1.5">
+      <View selectable class="gap-1.5">
+        <Text class="text-xs text-popover-foreground font-medium">{name()}</Text>
+        {(pty() ? [t.costBothViews,t.costChatLag,t.costApprovalDeadline] : [t.chatOnly]).map(note =>
+          <Text class="text-xs text-muted-foreground">{"• "+note}</Text>)}
+        {why() ? <View class="border-t border-border pt-1.5 gap-0.5">
+          <Text class="text-xs text-foreground font-medium">{p.modeWhyHeading}</Text>
+          <Text class="text-xs text-muted-foreground">{why()}</Text>
+        </View> : null}
+      </View>
+    </Scroll>
+  </Popover>;
+}
 
 function viewerInitials(viewer: PresenceViewer): string {
   const src = (viewer.name || viewer.userId || "?").trim();
@@ -350,6 +395,7 @@ export function SessionColumn(props: { store: KaxStore }) {
     }
   });
   const measuredPaneWidth = signal<number>(0);
+  const header = signal<ViewRef|null>(null);
   const paneHeight = signal(720);
   const titleDraft = signal<string>("");
   const titleFocused = signal<boolean>(false);
@@ -413,7 +459,6 @@ export function SessionColumn(props: { store: KaxStore }) {
       !isWideForPinnedSummary(),
   );
 
-  const sessionRunning = () => store.activeTranscriptDisplay().activity.kind !== "idle";
 
   const compactHeader = computed(
     () => measuredPaneWidth() > 0 && measuredPaneWidth() < 560,
@@ -437,7 +482,7 @@ export function SessionColumn(props: { store: KaxStore }) {
       }}
     >
       {/* Hoisted 40px SessionHeader matching `packages/client/src/components/SessionHeader.tsx` */}
-      <View class="h-10 pl-3 bg-background flex-row items-center gap-1 overflow-hidden">
+      <View ref={node=>header.set(node)} class="h-10 pl-3 bg-background flex-row items-center gap-1 overflow-hidden">
         {store.sidebarHidden() ? (
           <Button
             testID="header-restore-sidebar-btn"
@@ -474,6 +519,9 @@ export function SessionColumn(props: { store: KaxStore }) {
           </Text>
         )}
 
+        {!store.draftMode() && store.activeSession() ?
+          <ModeBadge store={store} chat={store.activeSession()!} width={measuredPaneWidth()} anchor={header}/> : null}
+
         {/* Window DragSpacer between title and right-side actions (`SessionHeader.tsx:304`) */}
         <View
           class={narrowHeader() ? "flex-1 h-full min-w-[12px]" : "flex-1 h-full min-w-[24px]"}
@@ -482,80 +530,6 @@ export function SessionColumn(props: { store: KaxStore }) {
 
         {/* Right-side compact controls (responsive folding below 560px / 440px) */}
         <View class="flex-row items-center gap-1 pr-2">
-          {/* Compact SessionModeBadge (`CHAT` + status pill opening Model/Mode popover) */}
-          {!store.draftMode() && store.activeSession() && !narrowHeader() ? (
-            <Menu
-              placement="bottom"
-              align="end"
-              offset={4}
-              popupClass={`w-64 ${MENU_POPUP_CLASS}`}
-              trigger={
-                <Button
-                  testID="session-mode-badge"
-                  class="h-6 px-2 rounded-md bg-accent/80 hover:bg-accent flex-row items-center gap-1.5"
-                >
-                  <Text class="text-muted-foreground text-[10px] font-semibold uppercase tracking-wide">
-                    CHAT
-                  </Text>
-                  <View
-                    class={
-                      sessionRunning()
-                        ? "w-1.5 h-1.5 rounded-full bg-ok"
-                        : "w-1.5 h-1.5 rounded-full bg-muted-foreground/50"
-                    }
-                  />
-                  {!compactHeader() ? (
-                    <Text class="text-foreground text-[11px] font-medium">
-                      {sessionRunning() ? "Running" : store.activeSession()?.done ? "Done" : "Idle"}
-                    </Text>
-                  ) : null}
-                </Button>
-              }
-            >
-              <View class="px-2 py-1">
-                <Text class="text-muted-foreground text-[10px] font-medium uppercase tracking-wide">
-                  {`Provider · ${store.activeSession()!.vendor}`}
-                </Text>
-              </View>
-              {(store.activeVendorModels().length > 0
-                ? store.activeVendorModels()
-                : [{ id: "default", vendor: store.activeSession()!.vendor, label: "Default" }]
-              ).map((m) => {
-                const selected = (store.activeSession()?.model || "default") === m.id;
-                return (
-                  <MenuItem
-                    class={MENU_ITEM_CLASS}
-                    onSelect={() => store.setSessionModel(m.id)}
-                  >
-                    <MenuCheck selected={selected} />
-                    <Text class="text-popover-foreground text-xs flex-1 truncate">
-                      {m.label || m.id}
-                    </Text>
-                  </MenuItem>
-                );
-              })}
-
-              <MenuSeparator class={MENU_SEP_CLASS} />
-              <View class="px-2 py-1">
-                <Text class="text-muted-foreground text-[10px] font-medium uppercase tracking-wide">
-                  Permission mode
-                </Text>
-              </View>
-              {PERMISSION_MODES.map((mode) => {
-                const active = (store.activeSession()?.permissionMode || "ask") === mode;
-                return (
-                  <MenuItem
-                    class={MENU_ITEM_CLASS}
-                    onSelect={() => store.setSessionPermissionMode(mode)}
-                  >
-                    <MenuCheck selected={active} />
-                    <Text class="text-popover-foreground text-xs capitalize">{mode}</Text>
-                  </MenuItem>
-                );
-              })}
-            </Menu>
-          ) : null}
-
           {!store.draftMode() && store.activeSession()?.suspension ?
             <View tooltip={<HeaderTooltip label={store.activeSession()?.suspension?.reason === "rewound" ?
               session.rewind.suspended : session.providerFork.suspended}/>}>

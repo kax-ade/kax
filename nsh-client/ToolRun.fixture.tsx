@@ -22,7 +22,12 @@ mount(() => {
   push("tool_call", { id: "1", name: "Bash", input: { command: "git status" } });
   return (
     <View class="flex-1">
-      <View class="flex-row gap-2">
+      <View class="flex-row flex-wrap gap-2">
+      <Button testID="missing-cli" onPress={()=>emit(JSON.stringify({type:"daemon.info.result",machineId:"local",capabilities:[],
+        unavailable:[{vendor:"codex",reason:"The configured command is missing."}]}))}><Text>Missing CLI</Text></Button>
+      <Button testID="adapter" onPress={()=>emit(JSON.stringify({type:"daemon.info.result",machineId:"local",capabilities:["codex"],
+        adapters:[{vendor:"codex",mode:"pty"}]}))}><Text>Adapter</Text></Button>
+      <Button testID="pty" onPress={()=>emit(roster.replace('"state":"alive"','"state":"alive","mode":"pty"'))}><Text>PTY</Text></Button>
       <Button testID="workers" onPress={()=>{
         push("subagent",{subagentId:"reader",background:true,status:"running",name:"Read files"});
         push("subagent",{subagentId:"reader",background:true,status:"completed",name:"Read files",totalTokens:203});

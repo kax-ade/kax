@@ -2305,6 +2305,11 @@ shows the number of lines added and removed. **Open diff** opens that tool call
 in Review, with the selected file first. Review follows the result if it arrives
 while the panel is open.
 
+The badge beside the chat title shows **Chat** or **Terminal + chat**.
+Select it to see what that interface supports and, when applicable, why
+Terminal is unavailable on this machine. Choose the model and approval
+mode in the composer.
+
 After a turn finishes, **View changes** opens its applied edits. Use the menu
 in **Changes** to switch turns or see the **Whole session**. Hover a filename
 on the turn summary for a preview, or select it to review that file first.
