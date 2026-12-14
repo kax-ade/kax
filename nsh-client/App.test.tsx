@@ -3352,6 +3352,48 @@ test("workspace rail prevents duplicate names and sends the selected trust mode"
   await app.waitUntil(()=>app.texts().includes("create:private"));
 });
 
+test("workspace rail never retries an unknown code as a machine key during a server outage",async()=>{
+  const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1100,height:930});
+  await app.press("id:rail-fleet-btn");
+  await app.press("id:admission-tab-join");
+  await app.type("id:admission-code","offline");
+  await app.press("id:admission-join");
+  await app.waitFor("id:admission-error");
+  expect(app.texts()).toContain("Server unavailable (HTTP 503)");
+  expect(app.layout("id:key-consent")).toBeNull();
+});
+
+test("workspace rail falls back to machine enrollment when an unfamiliar code is refused",async()=>{
+  const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1100,height:930});
+  await app.press("id:rail-fleet-btn");
+  await app.press("id:admission-tab-join");
+  await app.type("id:admission-code","future-key");
+  await app.press("id:admission-join");
+  await app.waitFor("id:key-consent");
+  await app.press("id:key-consent");
+  await app.press("id:admission-join");
+  await app.waitUntil(()=>app.texts().includes("machine added"));
+});
+
+test("workspace rail accepts a machine key only after consent and clears consent on edit",async()=>{
+  const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1100,height:930});
+  await app.press("id:rail-fleet-btn");
+  await app.press("id:admission-tab-join");
+  await app.type("id:admission-code","kax://join?key=sample");
+  await app.press("id:admission-join");
+  await app.waitFor("id:key-consent");
+  expect(app.enabled("id:admission-join")).toBe(false);
+  await app.press("id:key-consent");
+  await app.type("id:admission-code","2");
+  expect(app.layout("id:key-consent")).toBeNull();
+  await app.press("id:admission-join");
+  await app.waitFor("id:key-consent");
+  await app.press("id:key-consent");
+  await app.press("id:admission-join");
+  await app.waitUntil(()=>app.texts().includes("machine added"));
+  expect(app.texts().some(t=>t.includes("consume:"))).toBe(false);
+});
+
 test("workspace rail validates relay links and keeps machine keys off the invite endpoint",async()=>{
   const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1100,height:930});
   for (const link of ["kax://join?code=SAFE&relay=https://wrong.invalid","kax://join?key=test-key","a".repeat(43)]) {

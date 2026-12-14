@@ -13,6 +13,12 @@ mount(()=>{
   let created="";
   const store=createKaxStore({onEvent:()=>{}} as unknown as KaxClient,{
     onEvent:()=>{},cancelLogin:()=>{},relayUserId:"me",relayUrl:"https://workspace.invalid",
+    enrolMachine:async(a:string,url:string,w:string|null,trust:boolean,key:string)=>{
+      if (a!=="one" || url!=="https://workspace.invalid" || w!==null || !key) throw Error("Wrong target");
+      if (!trust) throw Error("This trusted workspace requires consent.");
+      requests.update(rows=>[...rows,"machine added"]);
+      return "new";
+    },
     disconnect:async()=>{requests.update(rows=>[...rows,"closed"]);},
     signOut:async(id:string,url:string,user:string)=>{
       if (url!=="https://workspace.invalid" || user!=="user-"+id) throw Error("Wrong account");
@@ -27,6 +33,8 @@ mount(()=>{
     workspaceAdmission:async(raw:string,url:string,user:string)=>{
       if (url!=="https://workspace.invalid" || user!=="me") throw Error("Wrong account");
       const action=JSON.parse(raw);
+      if (action.kind==="consume" && action.code==="future-key") throw Error("invalid invite (HTTP 400)");
+      if (action.kind==="consume" && action.code==="offline") throw Error("Server unavailable (HTTP 503)");
       if (action.kind==="public") return JSON.stringify([{workspaceId:"studio",name:"Already joined",memberCount:1},
         {workspaceId:"new",name:"Garden",memberCount:2}]);
       if (action.kind==="invitations") return JSON.stringify([{id:"offer",workspaceId:"third",workspaceName:"Studio",role:"viewer",
@@ -46,6 +54,7 @@ mount(()=>{
     workspaceInvite:async()=>"[]",
   } as unknown as RelayFleetClient);
   store.relayUrl.set("https://workspace.invalid");
+  store.engine.poll=async()=>{};
   store.relayAccountId.set("one");
   store.officialRelay=()=>"";
   store.relayAccounts.set(["one","two","three","out"].map(accountId=>({

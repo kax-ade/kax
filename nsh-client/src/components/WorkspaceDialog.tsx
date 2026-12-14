@@ -28,6 +28,8 @@ export function WorkspaceDialog(props:{store:KaxStore;close:()=>void}) {
   const name=signal("");
   const mode=signal<"trusted"|"private">("trusted");
   const code=signal("");
+  const needsConsent=signal(false);
+  const consent=signal(false);
   const error=signal("");
   const offers=signal<WorkspaceInvitationInfo[]>([]);
   const discover=signal<PublicWorkspaceSummary[]>([]);
@@ -40,6 +42,7 @@ export function WorkspaceDialog(props:{store:KaxStore;close:()=>void}) {
   function switchTab(next:boolean) {
     if (busy() || join()===next) return;
     join.set(next);
+    consent.set(false);
     error.set("");
     const ticket=++generation;
     if (!next) return;
@@ -52,30 +55,43 @@ export function WorkspaceDialog(props:{store:KaxStore;close:()=>void}) {
       if (valid()) discover.set(PublicWorkspaceSummary.array().parse(rows));
     }).catch(()=>{});
   }
-  async function run(action:Parameters<typeof server.run>[0]) {
+  async function run(action:Parameters<typeof server.run>[0],unknownShape=false) {
     if (!mounted || !server.current() || busy()) return;
     error.set("");
     try {
-      await server.run(action);
+      try {
+        await server.run(action);
+      } catch (first) {
+        // A network error can mean the invitation was consumed but the reply was lost.
+        const reason=first instanceof Error?first.message:String(first);
+        if (!unknownShape || action.kind!=="consume" || !mounted || !server.current() ||
+            !reason.endsWith("invalid invite (HTTP 400)")) throw first;
+        await server.run({kind:"machine",key:action.code,trust:false});
+      }
       if (!mounted || !server.current()) return;
       if (action.kind==="decline") offers.update(rows=>rows.filter(i=>i.id!==action.id));
       else if (action.kind==="request") requested.update(ids=>[...ids,action.id]);
       else props.close();
     } catch (err) {
-      if (mounted && server.current()) error.set(err instanceof Error?err.message:String(err));
+      if (mounted && server.current()) {
+        const message=err instanceof Error?err.message:String(err);
+        if ((action.kind==="machine" || unknownShape) && message.includes("trusted workspace requires consent")) needsConsent.set(true);
+        error.set(message);
+      }
     }
   }
   function create() {
     if (normalizeName(name()) && !clash()) void run({kind:"create",name:name().trim(),trustMode:mode()});
   }
   function redeem() {
-    if (busy() || !code().trim()) return;
+    if (busy() || !code().trim() || (needsConsent() && !consent())) return;
     const parsed=parseWorkspaceInvite(code());
     if ("problem" in parsed) return error.set(parsed.problem);
     if (parsed.relayUrl && parsed.relayUrl!==new URL(server.url!).origin) return error.set("That invite is for "+parsed.relayUrl+". Join that server first.");
-    if ((parsed.kind ?? classifyWorkspaceSecret(parsed.code))==="authKey")
-      return error.set("This is a machine auth key. Use the desktop client to enroll this machine.");
-    void run({kind:"consume",code:parsed.code});
+    const shape=parsed.kind ?? classifyWorkspaceSecret(parsed.code);
+    if (shape==="authKey" || needsConsent())
+      return void run({kind:"machine",key:parsed.code,trust:needsConsent() && consent()});
+    void run({kind:"consume",code:parsed.code},shape==="unknown");
   }
   const host=()=>{try{return new URL(server.url!).host;}catch{return "";}};
   return <Dialog open accessibilityLabel={t.title} backdropClass="bg-black/50" onOpenChange={e=>{if (!e.open) props.close();}}
@@ -122,8 +138,15 @@ export function WorkspaceDialog(props:{store:KaxStore;close:()=>void}) {
       </>:<>
         <Text class={label}>{t.inviteLabel}</Text>
         <Input testID="admission-code" class={field} accessibilityLabel={t.inviteAria} value={code()} disabled={busy()}
-          onChange={e=>{code.set(e.value);error.set("");}} onSubmit={redeem}/>
-        <Button testID="admission-join" class={submit} disabled={busy() || !code().trim()} accessibilityState={{busy:busy()}}
+          onChange={e=>{code.set(e.value);error.set("");needsConsent.set(false);consent.set(false);}} onSubmit={redeem}/>
+        <Text class={muted}>{t.inviteHint}</Text>
+        {needsConsent()?<Button testID="key-consent" role="checkbox" accessibilityLabel={t.trustedConsentLabel}
+          accessibilityState={{checked:consent()}} disabled={busy()} class="flex-row gap-2 items-start border border-border rounded-md p-2"
+          onPress={()=>consent.set(!consent())}>
+          <Icon name={consent()?"check":"square"} size={16}/>
+          <Text class={"flex-1 "+muted}>{t.trustedConsentLabel}</Text>
+        </Button>:null}
+        <Button testID="admission-join" class={submit} disabled={busy() || !code().trim() || (needsConsent() && !consent())} accessibilityState={{busy:busy()}}
           onPress={redeem}><Text class="text-xs text-primary-foreground">{t.joinCta}</Text></Button>
         {offers().length?<Text class={label}>{t.pendingInvitationsHeading}</Text>:null}
         {offers().map(inv=><View class="flex-row items-center gap-2 border border-border rounded-md p-2">

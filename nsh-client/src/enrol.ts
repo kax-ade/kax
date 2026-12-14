@@ -7,7 +7,7 @@ export function machineEnrollment(options:{
   engine:ReturnType<typeof engineControl>;
   target:()=>{account:string|null;url:string|null;workspace?:SharedWorkspace;online:boolean;custom:boolean};
   navigation:()=>number;
-  add:(account:string,url:string,id:string,trust:boolean)=>Promise<string>;
+  add:(account:string,url:string,id:string|null,trust:boolean,key:string|null)=>Promise<string>;
   refresh:()=>Promise<void>;
   draft:(id:string)=>void;
 }) {
@@ -38,30 +38,37 @@ export function machineEnrollment(options:{
     error.set("");
   });
   const blocked=()=>busy() || !!engine.busy() || offline() || (trusted() && !checked());
-  async function add(openDraft=true) {
-    if (!visible() || blocked()) return;
-    const {account,url,workspace}=target();
-    const key=scope(), epoch=revision, nav=options.navigation();
-    const current=()=>epoch===revision && scope()===key;
-    const sameAccount=()=>target().online && target().account===account && target().url===url;
+  async function enroll(account:string,url:string,workspace:string|null,trust:boolean,key:string|null) {
+    if (busy() || engine.busy() || offline() || target().custom || target().account!==account || target().url!==url)
+      throw Error("Connect to the server and local engine before adding a machine.");
     busy.set(true);
-    error.set("");
     try {
-      const id=await options.add(account!,url!,workspace!.workspaceId,trusted());
+      const id=await options.add(account,url,workspace,trust,key);
       await engine.poll();
       // Setup belongs to the machine. Only navigation belongs to the original screen.
       if (!target().custom && engine.status()?.state==="stopped" && engine.status()?.canStart) {
         await engine.startIfStopped();
       }
-      if (!sameAccount()) return;
-      await options.refresh();
-      if (openDraft && current() && nav===options.navigation()) options.draft(id);
-    } catch (err) {
-      if (current()) error.set(err instanceof Error?err.message:String(err));
+      if (!offline() && target().account===account && target().url===url) await options.refresh();
+      return id;
     } finally {
       busy.set(false);
     }
   }
+  async function add(openDraft=true) {
+    if (!visible() || blocked()) return;
+    const {account,url,workspace}=target();
+    const key=scope(), epoch=revision, nav=options.navigation();
+    const current=()=>epoch===revision && scope()===key;
+    error.set("");
+    try {
+      const id=await enroll(account!,url!,workspace!.workspaceId,trusted(),null);
+      if (openDraft && current() && nav===options.navigation()) options.draft(id);
+    } catch (err) {
+      if (current()) error.set(err instanceof Error?err.message:String(err));
+    }
+  }
   return {visible,blocked,offline,trusted,checked,busy,error,add,
+    redeem:(account:string,url:string,key:string,trust:boolean)=>enroll(account,url,null,trust,key),
     toggle:()=>{if (!offline() && !busy()) consent.set(checked()?"":scope());}};
 }

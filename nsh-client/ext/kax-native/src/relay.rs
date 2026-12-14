@@ -1272,13 +1272,14 @@ impl RelayFleetClient {
         Ok(())
     }
 
-    /// The CLI mints and redeems the key inside one process.
+    /// An invited member supplies their own key instead of a workspace id.
     pub async fn enrol_machine(
         this: Instance<Self>,
         account_id: String,
         relay_url: String,
-        workspace_id: String,
+        workspace_id: Option<String>,
         trust: bool,
+        key: Option<String>,
     ) -> Result<String, String> {
         let current = this.with(|client| client.active.as_ref().is_some_and(|a| {
             a.enrol_account.as_ref() == Some(&account_id) && a.relay_url == relay_url
@@ -1287,7 +1288,7 @@ impl RelayFleetClient {
             return Err("The connected account changed.".into());
         }
         tokio::task::spawn_blocking(move || {
-            crate::enrol::add(&relay_url, &account_id, &workspace_id, trust)
+            crate::enrol::add(&relay_url, &account_id, workspace_id.as_deref(), trust, key)
         }).await.map_err(|_| "Machine setup failed.".to_owned())?
     }
 

@@ -2095,12 +2095,17 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const current=()=>revision===relayRevision && !!account && account===relayAccountId() &&
       !!url && url===relayUrl() && relayState()==="connected" && !!user && user===relayClient.relayUserId;
     type Admission={kind:"create";name:string;trustMode:"trusted"|"private"} | {kind:"consume";code:string} |
+      {kind:"machine";key:string;trust:boolean} |
       {kind:"invitations"|"public"} | {kind:"accept"|"decline"|"request";id:string};
     async function run(action:Admission) {
       const write=action.kind!=="public" && action.kind!=="invitations";
       if (!current() || !url || !user || (write && workspaceRequest())) throw Error("Reconnect to this server and try again.");
       if (write) workspaceCreateRevision.set(revision);
       try {
+        if (action.kind==="machine") {
+          await enrollment.redeem(account!,url,action.key,action.trust);
+          return;
+        }
         const body=await relayClient.workspaceAdmission(JSON.stringify(action),url,user);
         if (!write) return current()?JSON.parse(body):[];
         if (action.kind==="consume" || action.kind==="accept" || action.kind==="create") {
@@ -3610,7 +3615,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     target:()=>({account:relayAccountId(),url:relayUrl(),online:relayState()==="connected" && !relayBusy(),
       custom:!!settingsStore.settings().daemonAddress,workspace:shared.workspaces().find(w=>w.workspaceId===shared.selected())}),
     navigation:()=>navigationRevision,
-    add:(account,url,id,trust)=>relayClient.enrolMachine(account,url,id,trust),
+    add:(account,url,id,trust,key)=>relayClient.enrolMachine(account,url,id,trust,key),
     refresh:refreshRelayMachines,
     draft:id=>openNewChatDraft(undefined,id,undefined,"relay"),
   });

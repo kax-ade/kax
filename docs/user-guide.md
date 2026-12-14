@@ -3049,8 +3049,13 @@ workspace, choose **Add this machine** in the sidebar or in **Workspace settings
 → Machines**. For a trusted workspace, first confirm that the server can read and
 drive sessions here. Adding a machine this way requires an owner or admin.
 
-The sidebar opens a new chat draft on the added machine. Settings keeps you on
-the machine list. An eligible stopped engine starts automatically; a running
+If an admin gave you a machine key, paste the key or its join link into the
+**Join** tab of the workspace dialog. The key chooses the workspace. If the
+server requires trusted access, review the consent prompt and submit again.
+
+The sidebar’s **Add this machine** button opens a new chat draft on the added
+machine. Settings and Join refresh the list without opening a draft.
+An eligible stopped engine starts automatically; a running
 engine picks up the new connection without interrupting chats.
 
 ### Naming a machine in NSH
