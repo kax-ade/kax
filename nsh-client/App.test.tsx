@@ -1610,6 +1610,29 @@ test("workspace general defaults to the active workspace and sends only the inte
   expect(app.texts()).toContain('["second","South Star",null,null]');
 });
 
+test("workspace dialogs preserve the unsaved new project and close on Escape",async()=>{
+  const app=await open("./App.tsx",{platform:"windows",width:1120,height:800});
+  await app.press("id:add-project-btn");
+  await app.type("id:new-project-name","Blue Sky");
+  await app.type("id:project-path","C:/Blue");
+  await app.press("id:stage-folder");
+  await app.press("id:sidebar-search-page-btn");
+  await app.type("id:global-search-input","search");
+  await app.keyboard.press("escape");
+  expect(app.value("id:new-project-name")).toBe("Blue Sky");
+  expect(app.layout("id:global-search-input")).toBeNull();
+  expect(app.layout("id:unstage-0")!.hidden).toBe(false);
+  for (const item of ["plugins","workspace-settings"]) {
+    await app.press("id:machine-switcher-btn");
+    await app.press("id:switcher-"+item+"-item");
+    expect(app.layout("id:workspace-dialog-close")!.hidden).toBe(false);
+    await app.keyboard.press("escape");
+    expect(app.layout("id:workspace-dialog-close")).toBeNull();
+    expect(app.value("id:new-project-name")).toBe("Blue Sky");
+    expect(app.layout("id:unstage-0")!.hidden).toBe(false);
+  }
+});
+
 test("shared Start offers role-aware creation and empty search without local machine actions", async () => {
   const app = await open("./Projects.fixture.tsx",{platform:"windows",width:1000,height:920});
   await app.press("id:start");
@@ -1628,8 +1651,14 @@ test("shared Start offers role-aware creation and empty search without local mac
   expect(app.texts().some(t=>t.includes("matching sessions"))).toBe(false);
   await app.type("id:global-search-input","app");
   expect(app.texts().some(t=>t.toLowerCase()==="2 matching sessions")).toBe(true);
-  await app.press("id:workspace-page-close-btn");
+  await app.press("id:workspace-dialog-close");
   expect(app.layout("id:start-search")!.hidden).toBe(false);
+  await app.press("id:start-search");
+  await app.type("id:global-search-input","app");
+  await app.press("id:search-hit-b");
+  expect(app.layout("id:global-search-input")).toBeNull();
+  expect(app.layout("id:start-search")).toBeNull();
+  expect(app.texts()).toContain("Selected: b");
 });
 
 test("a peer rename updates an untouched project name but preserves an edit in progress", async () => {
@@ -1904,8 +1933,9 @@ test("1:1 Visual Parity Headless UI: Sidebar collapse, Workspace Pages, DraftPan
 
   // 2. Navigate Workspace Pages via Tauri entry points (Search button, Archived nav, + Projects)
   await app.press("id:sidebar-search-page-btn");
-  expect(app.texts()).toContain("Search conversations");
+  expect(app.texts()).toContain("Search all chats");
   await app.press("id:search-facet-vendor:claude");
+  await app.press("id:workspace-dialog-close");
   await app.press("id:add-project-btn");
   expect(app.texts()).toContain("New project");
   expect(app.texts()).toContain("One machine, as many folders as you like");

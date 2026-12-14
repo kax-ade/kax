@@ -74,7 +74,7 @@ export function LaunchNotes(props:{
   }
   effect(()=>{
     if (done || !store.settingsLoaded() || store.settingsOpen() || store.pluginsOpen() ||
-        store.commandPaletteOpen() || store.machineSettingsTarget() || store.projectDialog()) return;
+        store.commandPaletteOpen() || store.machineSettingsTarget() || store.projectDialog() || store.workspaceDialog()) return;
     let cancelled=false;
     cleanup(()=>{cancelled=true;});
     async function check() {

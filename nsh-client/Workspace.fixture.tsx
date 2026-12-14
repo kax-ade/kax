@@ -1,7 +1,7 @@
 import { mount, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { KaxClient, RelayFleetClient } from "kax-native";
-import { WorkspacePageHost } from "./src/components/pages/WorkspacePageHost";
+import { WorkspaceSettingsPage } from "./src/components/pages/WorkspaceSettingsPage";
 import { MachineSettingsDialog } from "./src/components/MachineSettingsDialog";
 import { RelayOfflineBar } from "./src/components/RelayOfflineBar";
 import { createKaxStore } from "./src/store";
@@ -80,7 +80,7 @@ mount(() => {
   store.openWorkspacePage("workspaceSettings");
   return <View class="flex-1">
     <RelayOfflineBar store={store}/>
-    <WorkspacePageHost store={store}/>
+    <WorkspaceSettingsPage store={store}/>
     <MachineSettingsDialog store={store}/>
     <Text>{log()}</Text>
     <Button testID="outage" onPress={()=>emit(JSON.stringify({type:"nsh.relay.state",state:"disconnected"}))}><Text>Outage</Text></Button>

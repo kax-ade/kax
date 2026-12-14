@@ -1,7 +1,7 @@
 import { mount, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { ChatList } from "./src/components/ChatList";
-import { WorkspacePageHost } from "./src/components/pages/WorkspacePageHost";
+import { WorkspaceSettingsPage } from "./src/components/pages/WorkspaceSettingsPage";
 import { createKaxStore } from "./src/store";
 import { DEFAULT_SETTINGS, normalizeSettings } from "./src/settings";
 
@@ -71,6 +71,6 @@ mount(()=>{
         history()==="pending"?[rows[11],rows[7]]:[...rows,
         {...rows[11],machineId:"b",cwd:"/Remote",sessionId:"r",title:"Older remote chat"}]}}/>
     </View> : null}
-    <WorkspacePageHost store={view}/>
+    <WorkspaceSettingsPage store={view}/>
   </View>;
 });

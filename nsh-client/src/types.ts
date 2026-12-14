@@ -12,7 +12,8 @@ export type ThemePreference = "system" | "light" | "dark";
 
 export type DiffLayoutPreference = "split" | "unified";
 
-export type WorkspacePageId = "home" | "workspaceSettings" | "search" | "projects" | "newProject" | "importProjects" | "archived" | "plugins";
+export type WorkspacePageId = "home" | "projects" | "newProject" | "importProjects" | "archived";
+export type WorkspaceDialogId = "workspaceSettings" | "search" | "plugins";
 
 export type SettingsSection =
   | "appearance"

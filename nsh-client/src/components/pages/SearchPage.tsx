@@ -3,7 +3,7 @@ import { Button, Input } from "nsh/base";
 import type { KaxStore } from "../../store";
 import type { SessionSummary } from "../../types";
 import { Icon } from "../../ui/icons";
-import { EYEBROW, formatRelativeTime, PAGE_TITLE } from "../../ui/tokens";
+import { EYEBROW, formatRelativeTime } from "../../ui/tokens";
 import { basenameOf } from "../../workspace";
 import { sessionDisplayTitle } from "../ChatList";
 
@@ -130,7 +130,6 @@ export function SearchPage(props: { store: KaxStore }) {
     <Scroll class="flex-1 bg-background" contentClass="p-6 items-center">
       <View class="w-full max-w-3xl gap-4">
         <View class="gap-1">
-          <Text class={PAGE_TITLE}>Search conversations</Text>
           <Text class="text-muted-foreground text-xs">
             Filter by text or tokens like `vendor:claude`, `machine:local`, `status:approval`.
           </Text>
@@ -142,6 +141,7 @@ export function SearchPage(props: { store: KaxStore }) {
             <Icon name="search" size={14} tone="muted" />
             <Input
               testID="global-search-input"
+              autoFocus
               class="flex-1 bg-transparent text-foreground text-sm"
               placeholder="Search titles, paths, and loaded transcript text..."
               value={query()}

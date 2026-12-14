@@ -2,7 +2,7 @@ import { mount, signal, Text, View } from "nsh";
 import type { KaxClient, RelayFleetClient } from "kax-native";
 import { createKaxStore } from "./src/store";
 import { Sidebar } from "./src/components/Sidebar";
-import { WorkspacePageHost } from "./src/components/pages/WorkspacePageHost";
+import { WorkspaceDialogHost, WorkspacePageHost } from "./src/components/pages/WorkspacePageHost";
 
 mount(()=>{
   const requests=signal<string[]>([]);
@@ -29,6 +29,7 @@ mount(()=>{
     <View class="flex-1">
       <Text>{requests().join("|")}</Text>
       {store.activeWorkspacePage()?<WorkspacePageHost store={store}/>:null}
+      <WorkspaceDialogHost store={store}/>
     </View>
   </View>;
 });

@@ -407,6 +407,8 @@ sidebar. The machine selector is the second row, with a search button on its rig
 Search, the **Plugin Store** and **Workspace settings** open as dialogs over whatever you were
 looking at. **Archived** opens in the main panel, like **Projects**.
 Press **Esc** or the **×** to close one, and you are back where you were.
+For example, if you open Search while creating a project, closing Search keeps the name and
+folders you have entered. Choosing a search result instead takes you to that chat.
 
 You can move the window by dragging the empty part of the list's top row (the logo included) or
 any empty part of the workspace rail on the far left.

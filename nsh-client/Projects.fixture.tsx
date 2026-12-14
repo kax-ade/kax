@@ -1,7 +1,7 @@
 import { mount, Text, View, signal } from "nsh";
 import { Button } from "nsh/base";
 import { ChatList } from "./src/components/ChatList";
-import { WorkspacePageHost } from "./src/components/pages/WorkspacePageHost";
+import { WorkspaceDialogHost, WorkspacePageHost } from "./src/components/pages/WorkspacePageHost";
 import { ProjectSettings } from "./src/components/pages/ProjectSettings";
 import type { ProjectInfo } from "./src/types";
 import { createKaxStore } from "./src/store";
@@ -114,6 +114,7 @@ mount(() => {
       },
     };
   return <View class="flex-1">
+    {store.selectedSessionId()?<Text>{"Selected: "+store.selectedSessionId()}</Text>:null}
     <Button testID="start" onPress={()=>{
       manage.set(true);
       existing.set(true);
@@ -166,6 +167,7 @@ mount(() => {
       selectSession:id=>actions.update(prev=>[...prev,"opened:"+id]),
     }} />
     </View>}
+    <WorkspaceDialogHost store={managed}/>
     {store.projectDialog() ? <ProjectSettings store={managed} /> : null}
   </View>;
 });

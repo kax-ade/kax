@@ -3,7 +3,7 @@ import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { currentWindow, Window } from "nsh/desktop";
 import { CommandPalette } from "./src/components/CommandPalette";
 import { MachineSettingsDialog } from "./src/components/MachineSettingsDialog";
-import { WorkspacePageHost } from "./src/components/pages/WorkspacePageHost";
+import { WorkspaceDialogHost, WorkspacePageHost } from "./src/components/pages/WorkspacePageHost";
 import { PluginsModal } from "./src/components/PluginsModal";
 import { ReferenceColumn } from "./src/components/ReferenceColumn";
 import { SessionColumn } from "./src/components/SessionColumn";
@@ -122,6 +122,7 @@ export function KaxApp() {
       )}
 
       {/* Native Dialog Overlays */}
+      <WorkspaceDialogHost store={store}/>
       <CommandPalette store={store} />
       <SettingsModal store={store} />
       {store.projectDialog() ? <ProjectSettings store={store} /> : null}

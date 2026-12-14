@@ -82,6 +82,7 @@ import type {
   TranscriptEntry,
   VendorName,
   WorkspacePageId,
+  WorkspaceDialogId,
 } from "./types";
 import {
   basenameOf,
@@ -137,6 +138,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const settingsSection = signal<SettingsSection>("appearance");
   const pluginsOpen = signal<boolean>(false);
   const activeWorkspacePage = signal<WorkspacePageId | null>(null);
+  const workspaceDialog = signal<WorkspaceDialogId | null>(null);
   const projectDialog = signal<{ entry: ProjectEntry; section: "General" | "Folders" | "Permissions" | "add" } | null>(null);
   const draftLocationMenu = signal<"folder" | "project" | null>(null);
   const projectFromDraft = signal<{key: string; machine: string; workspace: string} | null>(null);
@@ -1284,7 +1286,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
             pendingProject.finish(pendingProject.removed);
           }
           batch(()=>vetFolders(Array.isArray(msg.importableFolders) ? msg.importableFolders : []));
-          if (localSessions().length && !draftMode() && !selectedSessionId() && !activeWorkspacePage()) {
+          if (localSessions().length && !draftMode() && !selectedSessionId() && !activeWorkspacePage() && !workspaceDialog()) {
             const first = filteredSessions()[0];
             if (first) selectSession(first.sessionId);
           }
@@ -1361,7 +1363,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
           if (
             (!current || !sessions().some((s) => s.sessionId === current)) &&
             !draftMode() &&
-            activeWorkspacePage() === null
+            activeWorkspacePage() === null && !workspaceDialog()
           ) {
             if (activeTopLevel.length > 0) {
               selectSession(activeTopLevel[0].sessionId);
@@ -1713,6 +1715,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const prevId = selectedSessionId();
     batch(() => {
       activeWorkspacePage.set(null);
+      workspaceDialog.set(null);
+      projectDialog.set(null);
       draftMode.set(false);
       modelPickerOpen.set(false);
       if (prevId !== sessionId) {
@@ -1809,7 +1813,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       if (workspaceCreateRevision()===revision) workspaceCreateRevision.set(null);
     }
   }
-  function openWorkspacePage(page: WorkspacePageId, fromDraft = false, invite=false) {
+  function openWorkspacePage(page: WorkspacePageId | WorkspaceDialogId, fromDraft = false, invite=false) {
     batch(() => {
       if (page === "workspaceSettings") {
         const filter = machineFilter();
@@ -1823,19 +1827,38 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
           url: remote ? relayUrl() : daemonUrl(),
         });
       }
-      projectFromDraft.set(fromDraft ? {key:draftKey(),machine:draftMachine(),workspace:shared.selected()} : null);
       draftLocationMenu.set(null);
-      if (page === "plugins") {
-        refreshPlugins();
+      if (page === "search" || page === "plugins" || page === "workspaceSettings") {
+        if (page === "plugins") refreshPlugins();
+        projectDialog.set(null);
+        workspaceDialog.set(page);
+        return;
       }
+      workspaceDialog.set(null);
+      projectFromDraft.set(fromDraft ? {key:draftKey(),machine:draftMachine(),workspace:shared.selected()} : null);
       activeWorkspacePage.set(page);
       if (page === "home" && !shared.selected()) worktrees.list();
     });
   }
 
+  function closeWorkspaceDialog() {
+    if (!workspaceDialog()) return;
+    workspaceDialog.set(null);
+    // A roster can arrive behind the overlay. Only resume automatic selection
+    // when there's still nothing underneath it.
+    if (activeWorkspacePage() || draftMode() || activeSession()) return;
+    const first=filteredSessions()[0];
+    if (first) selectSession(first.sessionId);
+    else if (registryReady) openNewChatDraft();
+  }
+
   function closeWorkspacePage() {
-    projectFromDraft.set(null);
-    activeWorkspacePage.set(shared.selected() && !selectedSessionId() && !draftMode() ? "home" : null);
+    batch(()=>{
+      workspaceDialog.set(null);
+      projectDialog.set(null);
+      projectFromDraft.set(null);
+      activeWorkspacePage.set(shared.selected() && !selectedSessionId() && !draftMode() ? "home" : null);
+    });
   }
 
   function openSettings(section: SettingsSection = "appearance") {
@@ -1974,6 +1997,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     draftError.set(null);
     batch(() => {
       activeWorkspacePage.set(null);
+      workspaceDialog.set(null);
       draftLocationMenu.set(null);
       projectFromDraft.set(null);
       draftWorkspace = shared.selected();
@@ -3276,6 +3300,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     settingsSection,
     pluginsOpen,
     activeWorkspacePage,
+    workspaceDialog,
+    closeWorkspaceDialog,
     machineSettingsTarget,
     sidebarHidden,
     summaryOpen,

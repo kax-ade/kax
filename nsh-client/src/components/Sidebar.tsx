@@ -245,7 +245,7 @@ export function Sidebar(props: { store: KaxStore }) {
             </Tooltip>
           }
           class={
-            store.activeWorkspacePage() === "search"
+            store.workspaceDialog() === "search"
               ? "w-8 h-8 rounded-md bg-accent items-center justify-center"
               : "w-8 h-8 rounded-md hover:bg-accent items-center justify-center"
           }
@@ -254,7 +254,7 @@ export function Sidebar(props: { store: KaxStore }) {
           <Icon
             name="search"
             size={15}
-            tone={store.activeWorkspacePage() === "search" ? "foreground" : "muted"}
+            tone={store.workspaceDialog() === "search" ? "foreground" : "muted"}
           />
         </Button>
       </View>

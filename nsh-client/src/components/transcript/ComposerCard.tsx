@@ -187,7 +187,7 @@ export function ComposerCard(props: { store: KaxStore }) {
   const inputFocused = signal(false);
   effect(() => {
     if (!inputFocused() || store.draftMode() || store.branch.intent() || store.settingsOpen() ||
-        store.pluginsOpen() || store.commandPaletteOpen() || store.activeWorkspacePage()) return;
+        store.pluginsOpen() || store.commandPaletteOpen() || store.activeWorkspacePage() || store.workspaceDialog()) return;
     const menu = slashMatches().length || people().length || mentionMatches().length;
     if (!menu && (!isRunning() || store.decisionBlock())) return;
     return keymap.bind("escape", () => {
