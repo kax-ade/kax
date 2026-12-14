@@ -51,8 +51,13 @@ mount(() => {
       if (machineId === "offline") throw new Error("unavailable");
       return JSON.stringify(permissions);
     },
-    machineAccess:async()=>JSON.stringify([{machineId:"Desktop",permission:"write",shared:permissions.shared},
+    machineAccess:async()=>JSON.stringify([{machineId:"Desktop",permission:"write",shared:permissions.shared,manage:true},
       {machineId:"other",permission:"write"}]),
+    renameMachine:async(machineId:string,name:string|null,url:string,user:string)=>{
+      if (user!=="me" || url!=="https://workspace.invalid") throw Error("Wrong account");
+      log.set("rename:"+machineId+":"+name);
+      return JSON.stringify({machineId,name:name ?? "Workstation",defaultName:"Workstation",nameOverridden:name!==null});
+    },
     setMachinePermissions:async(machine:string,raw:string)=>{
       const action=JSON.parse(raw);
       if (action.roles) permissions.roles=action.roles;
@@ -81,7 +86,8 @@ mount(() => {
   store.relayUrl.set("https://workspace.invalid");
   store.relayAccountId.set("alice");
   store.relayState.set("connected");
-  store.remoteMachines.set(["Desktop","other","offline"].map(machineId=>({machineId,name:machineId,online:true,capabilities:[]})));
+  store.remoteMachines.set(["Desktop","other","offline"].map(machineId=>({machineId,name:machineId,online:true,capabilities:[],
+    defaultName:machineId==="Desktop"?"Workstation":machineId,nameOverridden:machineId==="Desktop"})));
   store.shared.workspaces.set([workspace]);
   store.shared.selected.set(workspace.workspaceId);
   store.openWorkspacePage("workspaceSettings");
@@ -91,6 +97,8 @@ mount(() => {
     <MachineSettingsDialog store={store}/>
     <Text>{log()}</Text>
     <Button testID="load-sharing" onPress={()=>void store.shared.loadAccess()}><Text>Load sharing</Text></Button>
+    <Button testID="peer-machine" onPress={()=>setTimeout(()=>store.remoteMachines.update(rows=>rows.map(m=>
+      m.machineId==="Desktop"?{...m,name:"Peer change"}:m)),1500)}><Text>Peer rename</Text></Button>
     <Button testID="finish-sharing" onPress={()=>finishShare?.()}><Text>Finish</Text></Button>
     <Button testID="fail-sharing" onPress={()=>{failShare=true;finishShare?.();}}><Text>Fail</Text></Button>
     <Button testID="machine-marks" onPress={()=>{

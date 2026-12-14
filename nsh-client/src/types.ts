@@ -240,6 +240,8 @@ export interface RelayAccountSummary {
 }
 
 export interface RemoteMachineInfo {
+  defaultName?: string;
+  nameOverridden?: boolean;
   plugins?: DaemonInfo["plugins"];
   adapters?: import("../../packages/protocol/src/binding").MachineCapability[];
   machineId: string;

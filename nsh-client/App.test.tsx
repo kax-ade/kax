@@ -1382,6 +1382,44 @@ test("workspace machines keep refused writes out of the grid and prevent edits a
   expect(writes).toBe(1);
 });
 
+test("machine name overrides keep an unsaved edit during a roster refresh",async()=>{
+  const app=await open("./Workspace.fixture.tsx",{platform:"windows",width:1100,height:1020,clock:{}});
+  await app.press("id:workspace-nav-machines");
+  await app.press("id:load-sharing");
+  await app.press("id:peer-machine");
+  await app.press("id:machine-permissions-Desktop");
+  await app.press("id:machine-nav-general");
+  await app.type("id:machine-name"," North");
+  await app.wait(1700);
+  expect(app.texts()).toContain("Peer change · Machine settings");
+  expect(app.value("id:machine-name")).toBe("Desktop North");
+});
+
+test("machine name overrides require manage even for writers and reset to the relay default",async()=>{
+  const app=await open("./Workspace.fixture.tsx",{platform:"windows",width:1100,height:1020});
+  await app.press("id:workspace-nav-machines");
+  await app.press("id:load-sharing");
+  await app.press("id:machine-permissions-other");
+  await app.press("id:machine-nav-general");
+  expect(app.texts()).toContain("Only the machine's owner and this workspace's admins can rename it.");
+  expect(app.enabled("id:rename-machine")).toBe(false);
+  await app.press("id:machine-settings-close-btn");
+  await app.press("id:machine-permissions-Desktop");
+  await app.press("id:machine-nav-general");
+  expect(app.value("id:machine-name")).toBe("Desktop");
+  expect(app.enabled("id:rename-machine")).toBe(false);
+  await app.press("id:reset-machine-name");
+  await app.waitUntil(()=>app.value("id:machine-name")==="Workstation");
+  expect(app.texts()).toContain("rename:Desktop:null");
+  expect(app.layout("id:reset-machine-name")).toBeNull();
+  await app.type("id:machine-name"," East  ");
+  await app.press("id:rename-machine");
+  await app.waitUntil(()=>app.texts().includes("Workstation East · Machine settings"));
+  expect(app.value("id:machine-name")).toBe("Workstation East");
+  await app.press("id:machine-settings-close-btn");
+  expect(app.texts()).toContain("Workstation East");
+});
+
 test("machine sharing rechecks ownership and trust before submitting an owner write",async()=>{
   const {store,relay}=connectedStore();
   const url="https://workspace.invalid";

@@ -486,6 +486,27 @@ impl RelayFleetClient {
             Some(serde_json::json!({ "userId": user_id }))).await
     }
 
+    /// Set or clear a workspace override. The daemon's own name is untouched.
+    pub async fn rename_machine(
+        this: Instance<Self>, id: String, name: Option<String>, expected_url: String, expected_user: String,
+    ) -> Result<String, String> {
+        if !this.with(|c| c.active.as_ref().is_some_and(|fleet|
+            fleet.relay_url == expected_url && fleet.user_id == expected_user)) {
+            return Err("The active relay account changed.".into());
+        }
+        let name = name.map(|s| s.trim().to_owned());
+        if name.as_deref() == Some("") {
+            return Err("Machine name is required.".into());
+        }
+        let result = Self::org_request(this, "PATCH", format!("/machines/{}", route_id(&id)?),
+            Some(serde_json::json!({ "name": name }))).await?;
+        let row: MachineInfo = serde_json::from_str(&result).map_err(|_| "Invalid machine response.")?;
+        if row.machine_id != id || row.name.trim().is_empty() {
+            return Err("Machine changed.".into());
+        }
+        Ok(result)
+    }
+
     /// List machine permissions as resolved for the connected identity.
     pub async fn machine_access(this: Instance<Self>) -> Result<String, String> {
         Self::org_request(this, "GET", "/machines/access".into(), None).await

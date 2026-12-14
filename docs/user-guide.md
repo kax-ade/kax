@@ -2859,6 +2859,12 @@ The machines listed under each person come from permission reports you can read.
 machine belongs to someone else or a report could not be loaded, the page tells you how
 many were omitted.
 
+### Naming a machine in NSH
+
+In the machine settings dialog, open **General** to change **Name in this workspace**.
+Only the owner and workspace admins can rename a machine. **Reset to default**
+restores the machine's own name and follows future changes to that name.
+
 ### Sharing a machine
 
 Being in a workspace does not, by itself, let somebody use your machines. Sharing is explicit:

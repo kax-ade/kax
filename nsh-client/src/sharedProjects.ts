@@ -20,6 +20,7 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
   const permissions = signal<Record<string,MachinePermission> | null>(null);
   // The relay omits shared for non-owners. False is an owner's private machine.
   const sharing=signal(new Map<string,boolean>());
+  const manageable=signal(new Set<string>());
   const accessError = signal("");
   const checkingAccess = signal(false);
   const machineAccess = (id:string) => {
@@ -42,6 +43,7 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
       batch(()=>{
         permissions.set(Object.fromEntries(rows.map(row => [row.machineId,row.permission])));
         sharing.set(owned);
+        manageable.set(new Set(rows.filter(row=>row.manage===true).map(row=>row.machineId)));
         accessError.set("");
       });
     } catch (err) {
@@ -49,6 +51,7 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
       batch(()=>{
         permissions.set({});
         sharing.set(new Map());
+        manageable.set(new Set());
         accessError.set(String(err));
       });
     } finally {
@@ -70,6 +73,7 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
     offline.set(keepSnapshot);
     permissions.set(null);
     sharing.set(new Map());
+    manageable.set(new Set());
     checkingAccess.set(false);
     removedOnHost.clear();
     accessError.set("");
@@ -338,5 +342,5 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
     return result.path;
   }
   return {workspaces,selected,error,clear,refresh,create,add,settle,edit,workspaceEditor,writableMachine,loadAccess,permissions,accessError,
-    machineAccess,checkingAccess,sharing};
+    machineAccess,checkingAccess,sharing,manageable};
 }

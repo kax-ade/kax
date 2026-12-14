@@ -1,5 +1,6 @@
 import { LocalPermissions, MachinePermissions } from "./MachinePermissions";
 import { MachineAccessNotice } from "./MachineAccess";
+import { MachineName } from "./MachineName";
 import { PromptSettings } from "./PromptSettings";
 import { Scroll, Text, View } from "nsh";
 import { Button, Dialog } from "nsh/base";
@@ -45,6 +46,11 @@ const MACHINE_NAV: {
 export function MachineSettingsDialog(props: { store: KaxStore }) {
   const { store } = props;
   const req = () => store.machineSettingsTarget();
+  const displayName=()=>{
+    const r=req();
+    if (!r?.relay || r.relay.accountId!==store.relayAccountId() || r.relay.url!==store.relayUrl()) return r?.machineName;
+    return store.remoteMachines().find(m=>m.machineId===r.machineId)?.name ?? r.machineName;
+  };
   const frame = settingsFrame();
 
   function setSection(section: MachineSettingsSection) {
@@ -87,7 +93,7 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
         <View class="flex-row items-center gap-2">
           <Icon name="monitor" size={14} tone="muted" />
           <Text testID="machine-settings-title" class="text-foreground text-sm font-semibold">
-            {req() ? `${req()!.machineName} · Machine settings` : "Machine settings"}
+            {req() ? `${displayName()} · Machine settings` : "Machine settings"}
           </Text>
         </View>
         <Button
@@ -140,11 +146,12 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
           {req()?.section === "general" ? (
             <View class="gap-3">
               <Text class={SECTION_LABEL}>MACHINE IDENTITY</Text>
+              {req()?.relay ? <MachineName store={store} request={req()!}/> : null}
               <View class="p-3.5 rounded-md bg-card border border-border gap-2">
                 <View class="flex-row items-center justify-between">
                   <Text class="text-muted-foreground text-xs">Display Name</Text>
                   <Text class="text-foreground text-xs font-medium">
-                    {req()?.machineName || "Local"}
+                    {displayName() || "Local"}
                   </Text>
                 </View>
                 <View class="flex-row items-center justify-between">

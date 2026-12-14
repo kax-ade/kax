@@ -1941,6 +1941,25 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       else if (machineId) relayClient.reconnectProject(machineId,projectId);
     } catch(e) { projectActionError.set(String(e)); }
   }
+  async function renameMachine(req:MachineSettingsRequest,name:string|null) {
+    const revision=relayRevision;
+    const {relay,machineId}=req;
+    const user=relayClient.relayUserId;
+    const current=()=>!!relay?.url && !!relay.accountId && relay.accountId===relayAccountId() &&
+      user===relayClient.relayUserId && relay.url===relayUrl() && revision===relayRevision && relayState()==="connected";
+    const original=remoteMachines().find(m=>m.machineId===machineId);
+    if (!relay?.url || !user || !current() || machineSettingsTarget()?.relay!==relay ||
+      !original?.defaultName || !shared.manageable().has(machineId) || (name!==null && !name.trim())) {
+      throw Error("This machine is no longer editable.");
+    }
+    const row:RemoteMachineInfo=JSON.parse(await relayClient.renameMachine(machineId,name,relay.url,user));
+    if (!current() || !remoteMachines().some(m=>m.machineId===machineId)) return false;
+    if (row.machineId!==machineId || !row.name?.trim()) throw Error("Unexpected machine response.");
+    remoteMachines.update(ms=>ms.map(m=>m.machineId!==machineId ? m :
+      {...m,name:row.name,defaultName:row.defaultName,nameOverridden:row.nameOverridden}));
+    return true;
+  }
+
   function openMachineSettings(
     machineId?: string,
     section: MachineSettingsSection = "general",
@@ -3355,6 +3374,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     closeWorkspacePage,
     openSettings,
     openMachineSettings,
+    renameMachine,
     reconnectProject,
     projectActionError,
     grantEditor,
