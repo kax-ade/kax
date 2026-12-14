@@ -15,6 +15,7 @@ import { AppearanceOptions } from "./SettingsModal";
 import { NodeRuntimeSettings } from "./NodeRuntimeSettings";
 import { LocalImport, smallButton } from "./pages/NewProjectPage";
 import { ProviderIcon, providerLabel } from "../ui/ProviderIcon";
+import { ProviderModels } from "./ProviderModels";
 
 const t=settings.quickSetup;
 const pages=quickSetupPages("full");
@@ -40,6 +41,10 @@ export function QuickSetup(props:{store:KaxStore}) {
   const vendor=signal<VendorName>(saved.vendor??"claude");
   const node=signal<NodeRuntimeResolutionMsg|undefined>(undefined);
   const providers=signal<MachineProvidersResultMsg["providers"]|undefined>(undefined);
+  const refresh=signal(0);
+  const providerBusy=signal(false);
+  const setup={machineId,vendor,refresh,onRead:(rows:MachineProvidersResultMsg["providers"]|undefined)=>providers.set(rows),
+    onBusy:(busy:boolean)=>providerBusy.set(busy)};
   const error=signal("");
   const checking=signal(false);
   const nodeBusy=signal(false);
@@ -52,7 +57,7 @@ export function QuickSetup(props:{store:KaxStore}) {
     agent:!!providers() && configured(vendor()),import:true});
   const firstMissing=()=>pages.find(p=>!done()[p]);
   const selectable=(p:QuickSetupPage)=>pages.slice(0,pages.indexOf(p)).every(before=>done()[before]);
-  const mutating=()=>nodeBusy() || sandboxBusy() || store.importing();
+  const mutating=()=>nodeBusy() || sandboxBusy() || providerBusy() || store.importing();
   const busy=()=>mutating() || checking();
   const canChat=()=>!firstMissing() && vendorSelectable(machine(),providers(),vendor()).selectable;
   let initialized=false;
@@ -177,18 +182,21 @@ export function QuickSetup(props:{store:KaxStore}) {
       </View>:null}
       {page()==="node"?<NodeRuntimeSettings store={store} request={{machineId:"local",machineName:"Local",section:"node"}}
         onChange={(resolution,pending)=>{if (resolution || !pending) node.set(resolution);nodeBusy.set(pending);}}/>:null}
-      {page()==="agent"?<View class="gap-2" role="radiogroup">
+      {page()==="agent"?<View class="gap-3">
+        <View class="gap-2 flex-row flex-wrap" role="radiogroup">
         {vendors.map(v=><Button role="radio" accessibilityState={{checked:vendor()===v}} disabled={busy()}
-          testID={"setup-agent-"+v} class={"rounded-md flex-row gap-3 p-3 items-center hover:bg-accent "+(vendor()===v?"bg-row-selected":"")}
+          testID={"setup-agent-"+v} class={"rounded-md flex-row gap-2 p-3 flex-1 items-center border border-border hover:bg-accent "+(vendor()===v?"bg-row-selected":"")}
           onPress={()=>vendor.set(v)}>
           <ProviderIcon vendor={v}/>
           <Text class="text-sm text-foreground">{providerLabel(v)}</Text>
           <Text class="text-xs text-muted-foreground flex-1">{status(v).reason || ({
             verified:t.authenticated,configured:"Configured",missing:t.missing,unknown:machine().capabilities.includes(v)?t.unknown:t.missing,
-            broken:"Connection failed","no-credential":"Sign in with the agent CLI, then check again.",
+            broken:"Connection failed","no-credential":"Configure authentication below, then test the connection.",
           })[status(v).state]}</Text>
         </Button>)}
-        <Button class={smallButton+" self-start"} disabled={busy()} onPress={()=>check()}><Text class="text-xs text-foreground">{t.refresh}</Text></Button>
+        </View>
+        <Button class={smallButton+" self-start"} disabled={busy()} onPress={()=>refresh.update(n=>n+1)}><Text class="text-xs text-foreground">{t.refresh}</Text></Button>
+        {machineId()?<ProviderModels store={store} setup={setup}/>:null}
       </View>:null}
     </Scroll>:null}
     {visited()?<View class={page()==="import"?"flex-1":"hidden"}><LocalImport store={store} setup
@@ -201,7 +209,7 @@ export function QuickSetup(props:{store:KaxStore}) {
         <Button testID="setup-finish" class={smallButton} disabled={busy() || !!firstMissing()} onPress={()=>check(true)}>
           <Text class="text-xs text-foreground">{t.workspace}</Text>
         </Button>
-        {canChat()?<Button class={smallButton} disabled={busy()} onPress={()=>check(true,true)}>
+        {canChat()?<Button testID="setup-chat" class={smallButton} disabled={busy()} onPress={()=>check(true,true)}>
           <Text class="text-xs text-foreground">{store.draftText()?t.resumeDraft:"New chat"}</Text>
         </Button>:null}
       </>:<Button testID="setup-next" class={smallButton} disabled={busy() || !done()[page()] || !selectable(page())}

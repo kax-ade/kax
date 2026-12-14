@@ -182,12 +182,16 @@ function authEditor(s:State) {
     if (probe.state==="fail") return t.testFail.replace("{{route}}",probe.route).replace("{{reason}}",probe.error??"");
     return t.testUntested;
   });
-  return {data,label,name,baseUrl,models,token,adding,asking,probing,locked,error,report,write,add,discover,save,probe,verdict};
+  return {data,label,name,baseUrl,models,token,adding,asking,probing,saving,locked,error,report,write,add,discover,save,probe,verdict};
 }
 
-export function ProviderAuth(props:{state:State}) {
+export function ProviderAuth(props:{state:State;onBusy?:(busy:boolean)=>void}) {
   const s=props.state;
   const a=authEditor(s);
+  if (props.onBusy) {
+    effect(()=>props.onBusy?.(a.saving() || a.probing() || !!a.asking()));
+    cleanup(()=>props.onBusy?.(false));
+  }
   const {data,label,locked}=a;
   const file=()=>providerCan(s.vendor(),"readsSettingsFile");
   const show=computed(()=>!!data());

@@ -1,4 +1,5 @@
-import { computed, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, signal, Text, untracked, View } from "nsh";
+import { MachineProvidersResult, type MachineProvidersResultMsg } from "../../../packages/protocol/src/events";
 import { ProviderExecutableSection, providerPrograms } from "./ProviderExecutable";
 import { Button, Tooltip } from "nsh/base";
 import { canHideModel } from "../../../packages/client/src/components/machine/modelEntries";
@@ -20,11 +21,24 @@ const tips={cli:t.tagCliTitle,upstream:t.tagUpstreamTitleBare,custom:t.tagCustom
 const badges={claude:t.familyBadgeClaude,codex:t.familyBadgeCodex,gemini:t.familyBadgeGemini,other:t.familyBadgeOther};
 const hint=(text:string)=><Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{text}</Text></Tooltip>;
 
-export function ProviderModels(props:{store:KaxStore}) {
+type SetupTarget={
+  machineId:()=>string|undefined;
+  vendor:()=>VendorName;
+  onRead:(providers:MachineProvidersResultMsg["providers"]|undefined)=>void;
+  onBusy:(busy:boolean)=>void;
+  refresh:()=>number;
+};
+
+export function ProviderModels(props:{store:KaxStore;setup?:SetupTarget}) {
   const store=props.store;
-  const vendor=signal<VendorName>("claude");
+  const selected=signal<VendorName>("claude");
+  const vendor=props.setup?.vendor??selected;
   const name=(text:string)=>text.replaceAll("{{vendor}}",providerLabel(vendor()));
   const target=computed(()=>{
+    if (props.setup) {
+      const id=props.setup.machineId();
+      return id && id===store.daemonInfo()?.machineId?{id,origin:"local"} as const:undefined;
+    }
     const r=store.machineSettingsTarget();
     if (!r || r.section!=="providers") return;
     if (r.relay ? r.relay.url!==store.relayUrl() || r.relay.accountId!==store.relayAccountId()
@@ -33,8 +47,27 @@ export function ProviderModels(props:{store:KaxStore}) {
     return {id:store.modelSettingsKey(origin,r.machineId),origin} as const;
   });
   const programs=providerPrograms(store,target,vendor);
-  const hasProgram=computed(()=>!!target());
   const editor=modelSettings(programs);
+  const authBusy=signal(false);
+  const setup=props.setup;
+  if (setup) {
+    effect(()=>setup.onBusy(authBusy() || programs.writing() || programs.reading() || editor.busy()==="write"));
+    cleanup(()=>setup.onBusy(false));
+    let revision=untracked(setup.refresh);
+    effect(()=>{
+      const next=setup.refresh();
+      if (next!==revision) {
+        revision=next;
+        untracked(programs.read);
+      }
+    });
+    effect(()=>{
+      const parsed=MachineProvidersResult.safeParse(programs.providerReply());
+      const rows=parsed.success && target() && !programs.error()?parsed.data.providers:undefined;
+      untracked(()=>setup.onRead(rows));
+    });
+  }
+  const hasProgram=computed(()=>!!target());
   const entries=editor.entries;
   const off=()=>store.settings().hiddenModelSources[vendor()]??[];
   const hidden=()=>store.settings().hiddenModels[target()?.id??""]?.[vendor()]??[];
@@ -50,12 +83,12 @@ export function ProviderModels(props:{store:KaxStore}) {
     if (host) store.updateSettings({hiddenModels:withHiddenModels(store.settings().hiddenModels,host.id,vendor(),ids)});
   }
   return <View class="gap-3">
-    <View class="flex-row flex-wrap gap-1">
-      {vendors.map(v=><Button testID={"models-"+v} selected={vendor()===v} onPress={()=>vendor.set(v)}
+    {!setup?<View class="flex-row flex-wrap gap-1">
+      {vendors.map(v=><Button testID={"models-"+v} selected={vendor()===v} onPress={()=>selected.set(v)}
         class="flex-row gap-1.5 px-2 py-1.5 items-center hover:bg-accent selected:bg-accent rounded-md">
         <ProviderIcon vendor={v}/><Text class="text-xs text-foreground font-medium">{providerLabel(v)}</Text>
       </Button>)}
-    </View>
+    </View>:null}
     {hasProgram()?<ProviderExecutableSection state={programs}/>:null}
     {programs.error() && !programs.program()?<View class="gap-2">
       <Text role="alert" class="text-xs text-destructive">{machine.providers.readFailed.replace("{{message}}",programs.error)}</Text>
@@ -68,7 +101,7 @@ export function ProviderModels(props:{store:KaxStore}) {
     {!target()?<Text class="text-xs text-muted-foreground">Waiting for this machine to connect.</Text>:
     programs.blocked()?<Text class="text-xs text-muted-foreground">{name(machine.providers.executable.configureFirst)}</Text>:
     <View class="bg-card rounded-md border border-border p-3 gap-2">
-      {programs.loaded()?<ProviderAuth state={programs}/>:null}
+      {programs.loaded()?<ProviderAuth state={programs} onBusy={setup?value=>authBusy.set(value):undefined}/>:null}
       <ModelHeading editor={editor}/>
       {entries().length?<View class="flex-row flex-wrap gap-1.5 items-center">
         <Text class="text-xs text-muted-foreground">{t.sourceFilterLabel}</Text>

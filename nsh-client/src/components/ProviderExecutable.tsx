@@ -27,6 +27,7 @@ export function providerPrograms(store:KaxStore,host:()=>Host|undefined,vendor:(
     return !!p && (p.state===undefined?!p.path:p.state==="missing" || p.state==="rejected");
   });
   const writing=signal(false);
+  const reading=signal(false);
   const loaded=signal(false);
   const providerReply=signal<Record<string,unknown>|null>(null);
   const error=signal("");
@@ -46,12 +47,14 @@ export function providerPrograms(store:KaxStore,host:()=>Host|undefined,vendor:(
   function finish(message="") {
     clearTimeout(timer);
     request="";
+    reading.set(false);
     writing.set(false);
     error.set(message);
   }
   function read() {
     const h=host();
-    if (!h || !key || key!==identity()) return;
+    if (!h || !key || key!==identity() || writing()) return;
+    reading.set(true);
     clearTimeout(timer);
     error.set("");
     try {
@@ -151,7 +154,7 @@ export function providerPrograms(store:KaxStore,host:()=>Host|undefined,vendor:(
     } catch(e) {if (ticket===generation) error.set(String(e));}
     finally {if (ticket===generation) browsing.set(false);}
   }
-  return {store,host,vendor,program,blocked,writing,locked,remote,method,path,draft,write,browse,browsing,picked,error,loaded,read,providerReply};
+  return {store,host,vendor,program,blocked,writing,reading,locked,remote,method,path,draft,write,browse,browsing,picked,error,loaded,read,providerReply};
 }
 
 export function ProviderExecutableSection(props:{state:ReturnType<typeof providerPrograms>}) {

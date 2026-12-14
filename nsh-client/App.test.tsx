@@ -1462,6 +1462,36 @@ test("sandbox in quick setup holds navigation and escape through the readiness c
   expect(app.enabled("id:setup-next")).toBe(true);
 });
 
+test("quick setup targets provider settings at the chosen agent and drops another agent's key draft",async()=>{
+  const app=await open("./QuickSetup.fixture.tsx",{platform:"windows",width:1100,height:920,clock:{}});
+  await app.press("id:setup-launch-home");
+  await app.wait(80);
+  await app.press("id:setup-step-agent");
+  await app.wait(80);
+  expect(app.texts()).toContain("What Antigravity sessions will use");
+  await app.press("id:setup-next");
+  expect(app.layout("id:setup-chat")).toBeNull();
+  await app.press("id:setup-back");
+  await app.wait(80);
+  await app.press("id:auth-test");
+  expect(app.enabled("id:setup-next")).toBe(false);
+  expect(app.enabled("id:setup-agent-claude")).toBe(false);
+  await app.wait(80);
+  expect(app.texts()).toContain("A test message worked via cli · today");
+  await app.press("id:setup-agent-claude");
+  await app.wait(80);
+  expect(app.texts()).toContain("What Claude sessions will use");
+  expect(app.enabled("id:setup-next")).toBe(false);
+  await app.press("id:auth-open");
+  await app.type("id:auth-token","dummy");
+  await app.press("id:setup-agent-gemini");
+  await app.wait(80);
+  await app.press("id:auth-open");
+  expect(app.value("id:auth-token")).toBe("");
+  await app.press("id:setup-next");
+  expect(app.enabled("id:setup-chat")).toBe(true);
+});
+
 test("quick setup stays open when a previous requirement fails at completion",async()=>{
   const app=await open("./QuickSetup.fixture.tsx",{platform:"windows",width:1100,height:920,clock:{}});
   await app.press("id:break-later");
@@ -1503,6 +1533,7 @@ test("quick setup suggests only ordinary folders and remembers manual choices be
   expect(app.texts()).toContain("Import selected folders (1)");
   await app.press("id:import-folder-0");
   await app.press("id:setup-back");
+  await app.waitUntil(()=>app.enabled("id:setup-next"));
   await app.press("id:setup-next");
   expect(app.enabled("id:import-selected")).toBe(false);
   await app.press("id:setup-finish");

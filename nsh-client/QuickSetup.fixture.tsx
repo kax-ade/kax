@@ -8,6 +8,11 @@ import { createKaxStore } from "./src/store";
 mount(()=>{
   let emit!:(raw:string)=>void;
   let good=true;
+  let tested=false;
+  const snapshot=()=>({type:"machine.providers.result",providers:[
+    {vendor:"gemini",mode:"cli",profiles:[],probe:{state:tested?"pass":"unprobed",route:"cli",checkedAt:"today"}},
+    {vendor:"claude",mode:"cli",profiles:[],reference:{entries:[]}},
+  ],models:[]});
   let count=0;
   function answer(response:object) {
     const requestId="request-"+(++count);
@@ -23,7 +28,13 @@ mount(()=>{
         node:system,system,systemError:null,managed:null,minimumMajor:20,managedVersion:"24",
         configured:good?null:{path:"/bad",error:"Invalid executable",version:null}}});
     },
-    readProviders:()=>answer({type:"machine.providers.result",providers:[],models:[]}),
+    readProviders:()=>answer(snapshot()),
+    providerControl:()=>"unused",
+    providerAuth:(id:string,vendor:string,raw:string)=>{
+      if (id!=="home" || vendor!=="gemini" || JSON.parse(raw).action!=="probe") throw Error("Unexpected setup change");
+      tested=true;
+      return answer(snapshot());
+    },
   } as unknown as KaxClient,{onEvent:()=>{}} as unknown as RelayFleetClient);
   store.connectionState.set("connected");
   let installed=false;
