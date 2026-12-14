@@ -198,6 +198,8 @@ pub mod computer_use;
 pub mod credential_vault;
 pub mod daemon;
 pub mod daemon_identity;
+pub mod desktop_login;
+pub mod device_auth;
 pub mod discovery;
 pub mod environment;
 pub mod executables;

@@ -141,6 +141,8 @@ async fn fetch_relay_machines(
 /// and `RelayTransportClient`.
 #[class]
 pub struct RelayFleetClient {
+    login: Option<Arc<kaxd::desktop_login::Grant>>,
+    login_revision: u64,
     active: Option<ActiveRelayFleet>,
     pending: Arc<Mutex<PendingRequests>>,
     on_event_cb: Option<Callback<String>>,
@@ -235,10 +237,56 @@ impl RelayFleetClient {
     /// Creates a disconnected multi-machine relay client.
     pub fn new() -> Self {
         Self {
+            login: None,
+            login_revision: 0,
             active: None,
             pending: Arc::new(Mutex::new(PendingRequests::default())),
             on_event_cb: None,
         }
+    }
+
+    /// Invalidate the outstanding grant, including requests still in flight.
+    pub fn cancel_login(&mut self) {
+        self.login_revision = self.login_revision.wrapping_add(1);
+        self.login = None;
+    }
+
+    /// Start browser approval; only return its public URL, user code and poll interval.
+    pub async fn begin_login(this: Instance<Self>, relay: String) -> Result<String, String> {
+        let revision = this.with_mut(|c| {
+            c.cancel_login();
+            c.login_revision
+        });
+        let grant = kaxd::desktop_login::Grant::start(&DaemonHttpTransport::new(), relay).await?;
+        this.with_mut(|c| {
+            if c.login_revision != revision {
+                return Err("Sign-in cancelled.".into());
+            }
+            let public = grant.public_request();
+            c.login = Some(Arc::new(grant));
+            Ok(public)
+        })
+    }
+
+    /// Return the saved account ID on approval, or null while still waiting.
+    pub async fn poll_login(this: Instance<Self>) -> Result<Option<String>, String> {
+        let grant = this.with(|c| c.login.clone()).ok_or("Sign-in cancelled.")?;
+        let dir = resolve_state_dir(None);
+        let http = DaemonHttpTransport::new();
+        let Some(account) = grant.poll(&http, &dir).await? else {
+            return Ok(None);
+        };
+        let result = this.with_mut(|c| {
+            if !c.login.as_ref().is_some_and(|active| Arc::ptr_eq(active, &grant)) {
+                return Err("Sign-in cancelled.".into());
+            }
+            c.cancel_login();
+            account.save(&dir).map(Some)
+        });
+        if result.is_err() {
+            account.discard(&http).await;
+        }
+        result
     }
 
     /// Read the authenticated account's workspaces, projects and checkouts.

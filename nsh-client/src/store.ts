@@ -3568,6 +3568,19 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     disconnect,
     refresh,
     reloadRelayAccounts,
+    serverLogin: {
+      begin: (url:string) => relayClient.beginLogin(url),
+      poll: () => relayClient.pollLogin(),
+      cancel: () => relayClient.cancelLogin(),
+      finish: async (accountId:string) => {
+        reloadRelayAccounts();
+        if (!relayAccounts().some(a=>a.accountId===accountId && !a.signedOut))
+          throw Error("The saved server could not be loaded.");
+        await connectRelay(accountId,true);
+        if (relayState()!=="connected" || relayAccountId()!==accountId)
+          throw Error("Could not connect to the saved server.");
+      },
+    },
     connectRelay,
     disconnectRelay,
     signOut,

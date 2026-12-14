@@ -46,6 +46,7 @@ mount(()=>{
   } as unknown as RelayFleetClient);
   store.relayUrl.set("https://workspace.invalid");
   store.relayAccountId.set("one");
+  store.officialRelay=()=>"";
   store.relayAccounts.set(["one","two","three","out"].map(accountId=>({
     accountId,userId:"user-"+accountId,displayName:accountId==="three"?"Jules":"Alex",
     relayUrl:"https://workspace.invalid",signedOut:accountId==="out",hasSecretKey:true,
@@ -62,6 +63,7 @@ mount(()=>{
     <WorkspaceRail store={store}/>
     <View testID="fixture-sidebar" class="w-[280px]"><Sidebar store={store}/></View>
     <View class="flex-1">
+      <Button testID="no-servers" onPress={()=>store.relayAccounts.set([])}><Text>Clear accounts</Text></Button>
       <Button testID="many-workspaces" onPress={()=>store.shared.workspaces.set([north,
         ...Array.from({length:24},(_,i)=>({...north,workspaceId:String(i),name:"Team "+i}))])}>
         <Text>Load more workspaces</Text>

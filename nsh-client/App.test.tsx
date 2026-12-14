@@ -1630,6 +1630,55 @@ test("workspace archive settings require raw consent, preserve exact quota and b
   expect(app.texts()).toContain("Recovery posture");
 });
 
+test("join server opens from the corner without a saved account and rejects an invalid address",async()=>{
+  const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:980,height:700});
+  await app.press("id:no-servers");
+  await app.press("id:rail-servers");
+  expect(app.texts()).toContain("No servers yet");
+  await app.press("id:server-join");
+  await app.type("id:join-address","kax://join?code=other");
+  await app.press("id:join-check");
+  expect(app.texts()).toContain("That invite link does not name a server.");
+});
+
+test("join server binds cleartext consent to the checked address and verifies the product again",async()=>{
+  const app=await open("./JoinServer.fixture.tsx",{platform:"windows",width:980,height:700});
+  await app.type("id:join-address","http://lab.invalid");
+  await app.press("id:join-check");
+  await app.waitFor("id:join-accept-http");
+  await app.type("id:join-address","/other");
+  expect(app.layout("id:join-accept-http")).toBeNull();
+  await app.press("id:join-check");
+  await app.waitFor("id:join-accept-http");
+  await app.press("id:join-accept-http");
+  await app.waitUntil(()=>app.texts().includes("lab.invalid answered, but it isn't a KAX relay."));
+});
+
+test("join server shows the checked browser code, switches after approval and cancels on restart",async()=>{
+  const app=await open("./JoinServer.fixture.tsx",{platform:"windows",width:980,height:700});
+  await app.type("id:join-address","kax://join?relay=https%3A%2F%2Fserver.invalid");
+  await app.press("id:join-check");
+  await app.press("id:join-browser");
+  await app.waitUntil(()=>app.texts().includes("https://server.invalid/device?user_code=ABCD"));
+  expect(app.texts()).toContain("ABCD");
+  await app.press("id:join-reset");
+  await app.wait(1150);
+  expect(app.texts()).not.toContain("connected:demo");
+  await app.press("id:join-check");
+  await app.press("id:join-browser");
+  await app.waitUntil(()=>app.texts().includes("connected:demo"));
+});
+
+test("join server ignores a late successful probe after the address changes",async()=>{
+  const app=await open("./JoinServer.fixture.tsx",{platform:"windows",width:980,height:700});
+  await app.type("id:join-address","slow.invalid");
+  await app.press("id:join-check");
+  await app.type("id:join-address",".test");
+  await app.wait(650);
+  expect(app.layout("id:join-address")).not.toBeNull();
+  expect(app.layout("id:join-browser")).toBeNull();
+});
+
 test("server menu distinguishes matching identities and only dials when changing servers",async()=>{
   const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1000,height:670});
   await app.press("id:rail-servers");

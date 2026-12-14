@@ -2263,6 +2263,11 @@ daemon's access checks.
 In the **NSH client**, open **Servers** near the bottom of the rail to switch
 between saved accounts or open the current server’s web dashboard. When two
 accounts have the same name on the same server, the menu also shows their user IDs.
+To add a server, choose **Join a server...**. Enter a relay address or paste a
+server invite if prompted. Choose **Continue in browser** and check that the
+code in your browser matches the one shown in NSH before approving. If your
+browser didn’t open, choose **Open browser**. Choose **Start again** to cancel
+the current request. Use the Tauri client for phone, password or recovery setup.
 NSH keeps each account’s cached chats and unsent drafts separate in memory until you close the app.
 **Sign out** clears the selected account’s cached chats and drafts on this device.
 It keeps your archive keys, machine connections and running sessions. If the server

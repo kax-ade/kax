@@ -4,6 +4,7 @@ import { connection } from "../../../packages/client/src/i18n/catalogs/en/connec
 import type { KaxStore } from "../store";
 import type { RelayAccountSummary } from "../types";
 import { Icon, MenuCheck } from "../ui/icons";
+import { JoinServer } from "./JoinServer";
 import { MENU_ITEM_CLASS, MENU_POPUP_CLASS, MENU_SEP_CLASS, TOOLTIP_CLASS } from "../ui/tokens";
 
 const labels = connection.serverMenu;
@@ -20,6 +21,7 @@ export function ServerMenu(props: { store: KaxStore; hold: (open: boolean) => vo
   const dashboardError = () => current() && current()!.accountId === failedDashboard()
     ? labels.openFailed.replace("{{url}}", host(current()!)) : "";
   const open = signal(false);
+  const joining = signal(false);
   const signOutNotice = signal("");
   const tooltip = () => current() ? host(current()!) + " · " + current()!.displayName : labels.triggerTitleNone;
 
@@ -40,7 +42,7 @@ export function ServerMenu(props: { store: KaxStore; hold: (open: boolean) => vo
   function setOpen(value: boolean) {
     if (!value) signOutNotice.set("");
     open.set(value);
-    props.hold(value);
+    props.hold(value || joining());
   }
 
   function select(account: RelayAccountSummary) {
@@ -67,7 +69,7 @@ export function ServerMenu(props: { store: KaxStore; hold: (open: boolean) => vo
     }
   }
 
-  return <Menu placement="right" align="end" offset={8}
+  return <><Menu placement="right" align="end" offset={8}
     open={open()} onOpenChange={e => setOpen(e.open)}
     popupClass={"w-64 " + MENU_POPUP_CLASS}
     trigger={<Button testID="rail-servers" accessibilityLabel={labels.triggerAria}
@@ -93,6 +95,11 @@ export function ServerMenu(props: { store: KaxStore; hold: (open: boolean) => vo
       </MenuItem>;
     })}
     <MenuSeparator class={MENU_SEP_CLASS}/>
+    <MenuItem testID="server-join" class={MENU_ITEM_CLASS} accessibilityLabel={labels.joinAria}
+      disabled={store.relayBusy()} onSelect={() => { joining.set(true); props.hold(true); }}>
+      <Icon name="plus" size={14} tone="muted"/>
+      <Text class="text-xs text-popover-foreground">{labels.join}</Text>
+    </MenuItem>
     <MenuItem class={MENU_ITEM_CLASS} onSelect={() => store.openSettings("account")}>
       <Icon name="settings" size={14} tone="muted"/>
       <Text class="text-xs text-popover-foreground">Account settings</Text>
@@ -110,5 +117,7 @@ export function ServerMenu(props: { store: KaxStore; hold: (open: boolean) => vo
     </MenuItem> : null}
     {signOutNotice() || dashboardError() || store.relayError() ?
       <Text class="px-2 text-xs text-destructive">{signOutNotice() || dashboardError() || store.relayError()}</Text> : null}
-  </Menu>;
+  </Menu>
+    {joining() ? <JoinServer store={store} close={() => { joining.set(false); props.hold(open()); }}/> : null}
+  </>;
 }
