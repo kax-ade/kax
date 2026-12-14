@@ -1131,6 +1131,19 @@ impl MultiMachineTransport {
         true
     }
 
+    /// Project IDs can collide across hosts. Recheck only the selected checkout.
+    pub fn reconnect_project_on(&self, machine_id: &str, project_id: &str) -> bool {
+        use kax_protocol::generated::ProjectReconnectCmd;
+        let Some(client) = self.member(machine_id) else {
+            return false;
+        };
+        client.send(&ClientCommand::ProjectReconnectCmd(ProjectReconnectCmd {
+            project_id: project_id.to_owned(),
+            r#type: ProjectReconnectCmd::TYPE.to_owned(),
+        }));
+        true
+    }
+
     fn send_to(&self, machine_id: &str, command: &ClientCommand) {
         if let Some(client) = self.member(machine_id) {
             client.send(command);

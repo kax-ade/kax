@@ -50,6 +50,7 @@ export interface ProjectGroup {
   id: string;
   label: string;
   sessions: SessionSummary[];
+  sessionCount: number;
   remaining: number;
   pages: number;
 }
@@ -82,14 +83,14 @@ export function sessionList(store: KaxStore, batches: Record<string, number>) {
     if (folders.length || !entry.folders.length) {
       const cwd = root.path || root.repoRoot || "";
       map.set(key, {entry, folders, key, id: root.projectId || root.id || cwd || key,
-        label: root.name || basenameOf(cwd), sessions: [], remaining: 0, pages: 1});
+        label: root.name || basenameOf(cwd), sessions: [], sessionCount:0, remaining: 0, pages: 1});
     }
     for (const folder of entry.folders.filter(split)) {
       const id = folderKey(key, folder);
       const name = basenameOf(folder.path || folder.repoRoot || "") || folder.name;
       const label = folder.sharedId && folder.machineId
         ? store.machineDisplayName(folder.machineId, "relay") + " · " + name : name;
-      map.set(id, {entry, folders: [folder], key: id, id, label, sessions: [], remaining: 0, pages: 1});
+      map.set(id, {entry, folders: [folder], key: id, id, label, sessions: [], sessionCount:0, remaining: 0, pages: 1});
     }
   }
   const times = new Map<SessionSummary, number>();
@@ -98,6 +99,8 @@ export function sessionList(store: KaxStore, batches: Record<string, number>) {
     if (!folder) continue;
     const root = projectKey(projectRoot(folder, projects));
     if (hidden.has(root)) continue;
+    const group=map.get(split(folder) ? folderKey(root,folder) : root);
+    if (group) group.sessionCount++;
     const view = chatView(store, s.machineId);
     const span = machineSessionWindowSpan(view.window);
     const created = Date.parse(s.startedAt ?? "") || 0;
@@ -109,7 +112,7 @@ export function sessionList(store: KaxStore, batches: Record<string, number>) {
       pinned.push(s);
       continue;
     }
-    map.get(split(folder) ? folderKey(root, folder) : root)?.sessions.push(s);
+    group?.sessions.push(s);
   }
   const compare = (a: SessionSummary, b: SessionSummary) => times.get(b)! - times.get(a)!;
   for (const group of map.values()) {

@@ -2271,6 +2271,11 @@ machines. Switching workspaces or machines clears this undo action.
 **Hide projects with no local folder** hides shared projects without a checkout
 on this computer when its workspace binding can be identified.
 
+In a chat row’s **…** menu, choose **Rename**. Press Enter to save or Escape
+to cancel. In the project’s **…** menu, select a machine to open its permissions.
+If a checkout is unreachable or requires credentials, the project card and menu
+offer **Reconnect** or **Sign in** for that checkout.
+
 In NSH, **New chat** lets you choose the project, then a registered folder on the selected
 machine. Clearing the folder keeps the project selected. Up to four shortcuts below the
 composer show other recently used folders on this machine.

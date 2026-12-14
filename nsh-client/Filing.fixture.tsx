@@ -1,29 +1,56 @@
-import { mount, View } from "nsh";
-import type { KaxClient } from "kax-native";
+import { mount, Text, View } from "nsh";
+import { Button } from "nsh/base";
+import type { KaxClient, RelayFleetClient } from "kax-native";
 import { DEFAULT_SETTINGS } from "./src/settings";
 import { createKaxStore } from "./src/store";
 import { Sidebar } from "./src/components/Sidebar";
 
 mount(()=>{
   let receive!:(raw:string)=>void;
+  let remote!:(raw:string)=>void;
   const rows=["Review the build","Check the logs","Compare release notes"].map((name,i)=>({
     sessionId:"test-"+i,machineId:"local",vendor:"codex",name,title:name,state:"dead",
     cwd:"/repo",modifiedAt:new Date(Date.now()-[45,32,12][i]*86400000).toISOString(),lastSeq:1,
   }));
   let seq=0;
   const store=createKaxStore({
+    attachSession(){},
     onEvent(fn:typeof receive) {receive=fn;},
+    renameSession(sessionId:string,name:string) {
+      const requestId="name-"+(++seq);
+      const summary={...rows.find(r=>r.sessionId===sessionId),name,userNamed:true};
+      setTimeout(()=>receive(JSON.stringify({type:"session.lifecycle",sessionId,requestId,change:"created",summary})),0);
+      return requestId;
+    },
     setDone(sessionId:string,done:boolean) {
       const requestId="file-"+(++seq);
       const summary={...rows.find(r=>r.sessionId===sessionId),done};
       setTimeout(()=>receive(JSON.stringify({type:"session.lifecycle",sessionId,requestId,change:"created",summary})),0);
       return requestId;
     },
-  } as unknown as KaxClient);
+  } as unknown as KaxClient,{onEvent(fn:typeof remote){remote=fn;}} as unknown as RelayFleetClient);
   store.settings.set(DEFAULT_SETTINGS);
   store.connectionState.set("connected");
   store.draftMode.set(true);
   receive(JSON.stringify({type:"project.list.result",projects:[{machineId:"local",projectId:"test",name:"Example project",path:"/repo"}]}));
   receive(JSON.stringify({type:"session.list.result",sessions:rows}));
-  return <View class="flex-1 bg-background"><View class="w-[300px] flex-1"><Sidebar store={store}/></View></View>;
+  function workspace() {
+    store.relayState.set("connected");
+    const machines=["Alpha","Beta"].map(name=>({name,machineId:name,online:true,capabilities:[]}));
+    store.remoteMachines.set(machines);
+    const createdAt="2026-01-01";
+    const checkouts=machines.map(({machineId})=>({machineId,projectId:"demo",daemonProjectId:"checkout",
+      path:"/demo",checkoutId:machineId,createdAt}));
+    store.shared.workspaces.set([{workspaceId:"team",role:"owner",name:"Team",projects:[
+      {projectId:"demo",workspaceId:"team",name:"Example project",checkouts,createdAt}]}]);
+    for (const {machineId} of machines) remote(JSON.stringify({type:"project.list.result",sourceMachineId:machineId,
+      projects:[{machineId,projectId:"checkout",name:"Example project",path:"/demo",
+        health:machineId==="Alpha"?"unreachable":"unauthenticated"}]}));
+    store.shared.selected.set("team");
+  }
+  return <View class="flex-1 bg-background"><View class="w-[300px] flex-1"><Sidebar store={store}/></View>
+    <Button testID="switch-team" onPress={workspace}><Text>Team view</Text></Button>
+    {store.selectedSessionId()?<Text>{"Selected "+store.selectedSessionId()}</Text>:null}
+    {store.machineSettingsTarget()?<Text>{store.machineSettingsTarget()?.machineId+" "+store.machineSettingsTarget()?.section}</Text>:null}
+  </View>;
 });

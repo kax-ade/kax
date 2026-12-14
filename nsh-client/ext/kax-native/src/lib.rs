@@ -867,6 +867,16 @@ impl KaxClient {
         Ok(())
     }
 
+    /// Recheck the repository provider on this machine.
+    pub fn reconnect_project(&self, project_id: String) -> Result<(), String> {
+        use kax_protocol::generated::ProjectReconnectCmd;
+        self.active_transport()?.send(&ClientCommand::ProjectReconnectCmd(ProjectReconnectCmd {
+            project_id,
+            r#type: ProjectReconnectCmd::TYPE.to_owned(),
+        }));
+        Ok(())
+    }
+
     /// Unregister a folder without deleting files.
     pub fn remove_project(&self, project_id: String) -> Result<(), String> {
         use kax_protocol::generated::ProjectRemoveCmd;

@@ -159,6 +159,8 @@ export interface MachineModel {
 }
 
 export interface ProjectInfo {
+  health?: import("../../packages/protocol/src/vcs").ProjectInfo["health"];
+  origin?: "local"|"relay";
   vcs?: import("../../packages/protocol/src/vcs").ProjectInfo["vcs"];
   workspaceId?: string;
   sharedId?: string;

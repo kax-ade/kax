@@ -487,6 +487,15 @@ impl RelayFleetClient {
         Self::org_request(this, "DELETE", format!("/checkouts/{}", route_id(&id)?), None).await
     }
 
+    /// Recheck the repository provider on the selected machine.
+    pub fn reconnect_project(&self, machine_id: String, project_id: String) -> Result<(), String> {
+        let (pool, _) = self.pool()?;
+        if !pool.reconnect_project_on(&machine_id, &project_id) {
+            return Err("The selected machine is not connected.".into());
+        }
+        Ok(())
+    }
+
     /// Remove a registration on one machine. Never retract its checkout on a mere send.
     pub async fn unregister_folder(
         this: Instance<Self>,

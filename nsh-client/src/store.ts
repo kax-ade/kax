@@ -498,7 +498,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const projects = computed<ProjectInfo[]>(() => {
     if (shared.selected()) {
       const workspace = shared.workspaces().find(w => w.workspaceId === shared.selected());
-      return workspace ? sharedFolders(workspace) : [];
+      return workspace ? sharedFolders(workspace).map(folder=>{
+        if (!folder.machineId) return folder;
+        const known=relayProjects().find(p=>p.machineId===folder.machineId &&
+          (folder.projectId ? p.projectId===folder.projectId : p.path && pathKey(p.path)===pathKey(folder.path || "")));
+        return {...folder,origin:"relay" as const,health:known?.health,projectId:known?.projectId ?? folder.projectId};
+      }) : [];
     }
     const filter = machineFilter();
     const local = localProjects().map(p => {
@@ -1007,12 +1012,16 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       }
 
       case "project.lifecycle": {
-        if (msg.change === "health") break;
-        const project = msg.project as ProjectInfo;
-        if (!project?.projectId) break;
+        const project = {...msg.project as ProjectInfo,origin};
+        if (!project.projectId || (origin==="relay" && (!project.machineId || project.machineId!==msg.sourceMachineId))) break;
+        if (msg.change === "health") {
+          const roster=origin==="local"?localProjects:relayProjects;
+          roster.update(rows=>rows.map(p=>p.machineId===project.machineId && p.projectId===project.projectId
+            ? {...p,health:project.health} : p));
+          break;
+        }
         const removed = msg.change === "removed";
         if (origin === "relay") {
-          if (project.machineId !== msg.sourceMachineId) break;
           relayProjects.update(rows => {
             const rest = rows.filter(p => p.machineId !== project.machineId || p.projectId !== project.projectId);
             return removed ? rest : [...rest, project];
@@ -1063,7 +1072,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         break;
       }
       case "project.list.result": {
-        const list = Array.isArray(msg.projects) ? (msg.projects as ProjectInfo[]) : [];
+        const list = Array.isArray(msg.projects) ? (msg.projects as ProjectInfo[])
+          .filter(p=>origin==="local" || (!!p.machineId && p.machineId===msg.sourceMachineId))
+          .map(p=>({...p,origin})) : [];
         if (origin === "local") {
           registryReady = true;
           localProjects.set(list);
@@ -1084,9 +1095,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
             }
           }
         } else {
-          const ids = new Set(list.map(p => p.machineId));
-          if (typeof msg.sourceMachineId === "string") ids.add(msg.sourceMachineId);
-          relayProjects.update(prev => [...prev.filter(p => !ids.has(p.machineId)), ...list]);
+          relayProjects.update(prev => [...prev.filter(p => p.machineId!==msg.sourceMachineId), ...list]);
         }
         break;
       }
@@ -1562,6 +1571,30 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         const w = shared.workspaces().find(row=>row.workspaceId===id);
         return !w || !!w.pinnedPrivate || !!w.trustUnknown || w.trustMode==="private";
       },shared.loadAccess);
+  }
+  const projectActionError=signal("");
+  effect(()=>{
+    namespace("relay");
+    shared.selected();
+    machineFilter();
+    projectActionError.set("");
+  });
+  function reconnectProject(folder:ProjectInfo) {
+    const {machineId,projectId,origin}=folder;
+    if (!origin || (!machineId && origin==="relay") || !projectId) return;
+    const known=(origin==="local"?localProjects:relayProjects)().find(p=>
+      p.machineId===machineId && p.projectId===projectId && pathKey(p.path ?? "")===pathKey(folder.path ?? ""));
+    if (!known) {
+      projectActionError.set("The checkout has changed. Refresh the project before reconnecting.");
+      return;
+    }
+    projectActionError.set("");
+    try {
+      const offline=machineOffline(origin,machineId ?? "local");
+      if (offline) throw Error(offline);
+      if (origin==="local") localClient.reconnectProject(projectId);
+      else if (machineId) relayClient.reconnectProject(machineId,projectId);
+    } catch(e) { projectActionError.set(String(e)); }
   }
   function openMachineSettings(
     machineId?: string,
@@ -2919,6 +2952,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     closeWorkspacePage,
     openSettings,
     openMachineSettings,
+    reconnectProject,
+    projectActionError,
     grantEditor,
     closeMachineSettings,
     toggleSidebar,

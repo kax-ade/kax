@@ -1736,6 +1736,7 @@ function connectedStore() {
     let receive: (raw: string) => void;
     return {
       relayUserId: "me",
+      reconnectProject(...args:string[]) {calls.push([origin,"reconnect",...args].join(":"));},
       setDone(...args:unknown[]) {calls.push([origin,"done",...args].join(":"));return "file-"+calls.length;},
       renameSession(...args:unknown[]) {calls.push([origin,"name",...args].join(":"));return "name-"+calls.length;},
       recoveryId:()=>"operation-"+(rewinds.length+1),
@@ -1836,6 +1837,68 @@ test("bulk done and the project sidebar resolve a local checkout only for a uniq
   expect(store.filing.preview().length).toBe(0);
   store.daemonInfo.set({bindings:[binding,{...binding,machineId:"b"}]});
   expect(names()).toEqual(["a","b"]);
+});
+
+test("sidebar actions distinguish broken checkouts and open the selected host's permissions",async()=>{
+  const app=await open("./Filing.fixture.tsx",{platform:"windows",width:970,height:820});
+  await app.press("id:switch-team");
+  await app.press("id:project-menu-"+JSON.stringify(["shared","team","demo"]));
+  expect(app.texts()).toContain("Reconnect · Alpha");
+  expect(app.texts()).toContain("Sign in · Beta");
+  await app.press("id:project-permissions-Beta");
+  expect(app.texts()).toContain("Beta permissions");
+});
+
+test("sidebar actions isolate project health and permissions across same-id machines",()=>{
+  const {store,relay,calls}=connectedStore();
+  store.remoteMachines.update(ms=>[...ms,{...ms[0],machineId:"b",name:"Beta"}]);
+  const project={machineId:"a",projectId:"alpha",path:"/repo",name:"Alpha",health:"unreachable"};
+  const result=(sourceMachineId:string,projects:object[])=>relay.emit({type:"project.list.result",sourceMachineId,projects});
+  const health=(sourceMachineId:string,value:string)=>relay.emit({type:"project.lifecycle",change:"health",
+    sourceMachineId,project:{...project,health:value}});
+  result("b",[{...project,name:"Injected"}]);
+  expect(store.projects()[0].name).toBe("Alpha");
+  health("b","unauthenticated");
+  expect(store.projects()[0].health).toBeUndefined();
+  health("a","unreachable");
+  expect(store.projects()[0].health).toBe("unreachable");
+  store.reconnectProject({...store.projects()[0],path:"/repo/"});
+  expect(calls).toEqual(["relay:reconnect:a:alpha"]);
+  health("a","ok");
+  expect(store.projects()[0].health).toBe("ok");
+  store.selectedSessionId.set(null);
+  store.settings.set({...DEFAULT_SETTINGS,machineSessionViews:{a:{sort:"activity",window:"7d",groupBy:"project",pageSize:10}}});
+  const group=sessionList(store,{}).groups[0];
+  expect(group.sessions.length).toBe(0);
+  expect(group.sessionCount).toBe(1);
+});
+
+test("sidebar actions rename in place, cancel without saving, and keep named chats out of bulk review",async()=>{
+  const app=await open("./Filing.fixture.tsx",{platform:"windows",width:970,height:820});
+  const edit=async()=>{
+    await app.hover("id:session-row-test-0");
+    await app.press("id:session-menu-test-0");
+    await app.press("id:rename-session-test-0");
+    expect(app.value("id:rename-input-test-0")).toBe("Review the build");
+  };
+  await edit();
+  await app.type("id:rename-input-test-0","Cancelled");
+  await app.keyboard.press("escape");
+  await app.wait(50);
+  expect(app.texts()).toContain("Review the build");
+  await app.keyboard.press("enter");
+  await app.wait(50);
+  expect(app.texts()).toContain("Selected test-0");
+  await edit();
+  await app.keyboard.press("mod+a");
+  await app.type("id:rename-input-test-0","Release candidate");
+  await app.keyboard.press("enter");
+  await app.wait(50);
+  expect(app.texts()).toContain("Release candidate");
+  await app.press("id:projects-menu-btn");
+  await app.press("id:chat-list-bulk-done");
+  await app.press("id:bulk-days-30");
+  expect(app.texts()).toContain("Mark 1 chat done");
 });
 
 test("bulk done shows the exact review list, resets on cancel and restores a local batch",async()=>{

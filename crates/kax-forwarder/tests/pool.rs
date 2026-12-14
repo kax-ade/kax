@@ -354,11 +354,17 @@ async fn removing_a_registration_reaches_only_the_selected_machine() {
     let before_b = b.sent().len();
 
     assert!(pool.remove_project_on("m-b", "project-1"));
+    assert!(pool.reconnect_project_on("m-b", "project-1"));
+    assert!(!pool.reconnect_project_on("missing", "project-1"));
     assert!(!pool.remove_project_on("missing", "project-1"));
     assert_eq!(a.sent().len(), before_a);
-    assert_eq!(b.sent().len(), before_b + 1);
+    assert_eq!(b.sent().len(), before_b + 2);
     assert!(matches!(
         b.sent().last(),
+        Some(ClientCommand::ProjectReconnectCmd(cmd)) if cmd.project_id == "project-1"
+    ));
+    assert!(matches!(
+        b.sent().get(before_b),
         Some(ClientCommand::ProjectRemoveCmd(cmd)) if cmd.project_id == "project-1"
     ));
 }
