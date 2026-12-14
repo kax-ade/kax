@@ -18,6 +18,8 @@ import { Icon, MenuCheck } from "../ui/icons";
 import { settingsFrame, SettingsSectionPicker } from "./SettingsSectionPicker";
 import { STALL_MINUTES_OPTIONS } from "../../../packages/client/src/components/transcript/stallTiming";
 import { settings as labels } from "../../../packages/client/src/i18n/catalogs/en/settings";
+import { LOCALES } from "../../../packages/client/src/i18n/locale";
+import { languageLabel, settingsLabels } from "../locale";
 import {
   ICON_BTN_24,
   MENU_ITEM_CLASS, MENU_POPUP_CLASS,
@@ -34,17 +36,19 @@ const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: "about", label: "About" },
 ];
 
-const THEME_OPTIONS: { id: ThemePreference; label: string }[] = [
-  { id: "system", label: "System" },
-  { id: "light", label: "Light" },
-  { id: "dark", label: "Dark" },
+const THEME_OPTIONS: { id: ThemePreference; label: "modeSystem"|"modeLight"|"modeDark" }[] = [
+  { id: "system", label: "modeSystem" },
+  { id: "light", label: "modeLight" },
+  { id: "dark", label: "modeDark" },
 ];
 
 export function AppearanceOptions(props:{store:KaxStore}) {
   const store=props.store;
+  const locale=()=>store.settings().locale;
+  const t=()=>settingsLabels(locale()).appearance;
   return <>
     <View class="gap-1">
-      <Text class="text-muted-foreground text-xs">Theme</Text>
+      <Text class="text-muted-foreground text-xs">{t().theme}</Text>
       <Menu placement="bottom" align="start" offset={4}
         popupClass={`w-64 ${MENU_POPUP_CLASS}`}
         trigger={
@@ -63,16 +67,31 @@ export function AppearanceOptions(props:{store:KaxStore}) {
       </Menu>
     </View>
     <View class="gap-1">
-      <Text class="text-muted-foreground text-xs">Mode</Text>
+      <Text class="text-muted-foreground text-xs">{t().mode}</Text>
       <View class="flex-row gap-1">
         {THEME_OPTIONS.map(opt => (
           <Button testID={`settings-theme-${opt.id}`}
             class={store.settings().theme === opt.id ? "h-8 px-3 justify-center rounded-md bg-primary" : "h-8 px-3 justify-center rounded-md bg-accent hover:bg-row-selected"}
             onPress={() => store.updateSettings({ theme: opt.id })}>
-            <Text class={store.settings().theme === opt.id ? "text-primary-foreground text-xs font-medium" : "text-foreground text-xs font-medium"}>{opt.label}</Text>
+            <Text class={store.settings().theme === opt.id ? "text-primary-foreground text-xs font-medium" : "text-foreground text-xs font-medium"}>{t()[opt.label]}</Text>
           </Button>
         ))}
       </View>
+    </View>
+    <View class="gap-1">
+      <Text class="text-muted-foreground text-xs">{t().language}</Text>
+      <Menu placement="bottom" align="start" offset={4} popupClass={"w-64 "+MENU_POPUP_CLASS}
+        trigger={<Button testID="settings-language" accessibilityLabel={t().languageAria}
+          class="h-8 rounded-sm px-2 border border-input hover:bg-accent flex-row items-center justify-between">
+          <Text class="text-foreground text-sm">{languageLabel(locale(),locale())}</Text>
+          <Icon name="chevronDown" size={14}/>
+        </Button>}>
+        {(["system",...LOCALES] as const).map(choice=>
+          <MenuItem testID={"language-"+choice} class={MENU_ITEM_CLASS} onSelect={()=>store.updateSettings({locale:choice})}>
+            <MenuCheck selected={locale()===choice}/>
+            <Text class="text-popover-foreground text-sm">{languageLabel(choice,locale())}</Text>
+          </MenuItem>)}
+      </Menu>
     </View>
   </>;
 }

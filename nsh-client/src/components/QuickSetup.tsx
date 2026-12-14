@@ -8,7 +8,7 @@ import { agentStatus } from "../../../packages/client/src/components/home/setupS
 import { vendorSelectable } from "../../../packages/client/src/components/draft/vendorSelectable";
 import { initialQuickSetupPage, quickSetupPages, type QuickSetupPage } from "../../../packages/client/src/store/quickSetup";
 import { nodeRuntimeReady } from "../../../packages/client/src/components/settings/nodeSource";
-import { settings } from "../../../packages/client/src/i18n/catalogs/en/settings";
+import { settingsLabels, setupActions } from "../locale";
 import type { KaxStore } from "../store";
 import type { VendorName } from "../types";
 import { AppearanceOptions } from "./SettingsModal";
@@ -17,20 +17,21 @@ import { LocalImport, smallButton } from "./pages/NewProjectPage";
 import { ProviderIcon, providerLabel } from "../ui/ProviderIcon";
 import { ProviderModels } from "./ProviderModels";
 
-const t=settings.quickSetup;
 const pages=quickSetupPages("full");
 const vendors:VendorName[]=["claude","codex","gemini"];
 export function QuickSetupButton(props:{store:KaxStore;source:"home"|"daemon"}) {
   const store=props.store;
+  const t=()=>settingsLabels(store.settings().locale).quickSetup;
   return <Button testID={"setup-launch-"+props.source} class={smallButton+" self-start"}
     disabled={store.importing() || !!store.shared.selected()}
     onPress={()=>{store.closeMachineSettings();store.setupOpen.set(true);}}>
-    <Text class="text-xs font-medium text-foreground">{["pending","deferred"].includes(store.settings().quickSetup.state)?t.resume:t.full}</Text>
+    <Text class="text-xs font-medium text-foreground">{["pending","deferred"].includes(store.settings().quickSetup.state)?t().resume:t().full}</Text>
   </Button>;
 }
 
 export function QuickSetup(props:{store:KaxStore}) {
   const store=props.store;
+  const t=()=>settingsLabels(store.settings().locale).quickSetup;
   const saved=store.settings().quickSetup;
   const machineId=()=>store.connectionState()==="connected"?store.daemonInfo()?.machineId:undefined;
   const machine=()=>({
@@ -45,7 +46,12 @@ export function QuickSetup(props:{store:KaxStore}) {
   const providerBusy=signal(false);
   const setup={machineId,vendor,refresh,onRead:(rows:MachineProvidersResultMsg["providers"]|undefined)=>providers.set(rows),
     onBusy:(busy:boolean)=>providerBusy.set(busy)};
-  const error=signal("");
+  const actions=()=>setupActions(store.settings().locale);
+  const problem=signal<string|{key:"stale"|"completionChanged"}>("");
+  const error=()=>{
+    const value=problem();
+    return typeof value==="string"?value:t()[value.key];
+  };
   const checking=signal(false);
   const nodeBusy=signal(false);
   const sandboxBusy=signal(false);
@@ -89,7 +95,7 @@ export function QuickSetup(props:{store:KaxStore}) {
   cleanup(keymap.bind("escape",()=>close(),{when:"always",forFocus:true}));
   function check(finish=false,chat=false) {
     cancel();
-    error.set("");
+    problem.set("");
     const id=machineId();
     if (!id) {
       if (page()!=="appearance" || (!initialized && saved.lastPage && saved.lastPage!=="appearance")) navigate("engine");
@@ -98,10 +104,10 @@ export function QuickSetup(props:{store:KaxStore}) {
     try {
       const runtime=store.machineNode("local",id,"read",null,null);
       const profiles=store.readSetupProviders(id);
-      const timer=setTimeout(()=>{cancel();error.set(t.stale);},20000);
+      const timer=setTimeout(()=>{cancel();problem.set({key:"stale"});},20000);
       job={id,node:runtime,providers:profiles,finish,chat,timer};
       checking.set(true);
-    } catch (cause) {error.set(String(cause));}
+    } catch (cause) {problem.set(String(cause));}
   }
   cleanup(store.watchSetup((_,msg)=>{
     const current=job;
@@ -110,7 +116,7 @@ export function QuickSetup(props:{store:KaxStore}) {
     if (!part || !msg.requestId) return;
     if (msg.type==="session.event") {
       const ev=msg.event as {kind?:string;data?:{message?:string}}|undefined;
-      if (ev?.kind==="error") {cancel();error.set(ev.data?.message || t.stale);}
+      if (ev?.kind==="error") {cancel();problem.set(ev.data?.message || {key:"stale"});}
       return;
     }
     if (part==="node") {
@@ -133,7 +139,7 @@ export function QuickSetup(props:{store:KaxStore}) {
     if (current.finish) {
       if (firstMissing() || (current.chat && !canChat())) {
         navigate(firstMissing()??"agent");
-        error.set(t.completionChanged);
+        problem.set({key:"completionChanged"});
       } else close(true,current.chat);
     }
   }));
@@ -152,35 +158,35 @@ export function QuickSetup(props:{store:KaxStore}) {
   });
   effect(()=>{if (store.shared.selected()) store.setupOpen.set(false);});
 
-  return <Dialog open testID="quick-setup" accessibilityLabel={t.full} backdropClass="bg-black/50"
+  return <Dialog open testID="quick-setup" accessibilityLabel={t().full} backdropClass="bg-black/50"
     class="m-auto w-[900px] max-w-[96%] h-[680px] max-h-[94%] rounded-lg bg-background border border-border overflow-hidden">
     <View class="p-3 border-b border-divider flex-row items-center gap-2 flex-wrap">
       {pages.map((p,i)=><Button testID={"setup-step-"+p} class={smallButton+(page()===p?" bg-row-selected":"")}
         disabled={busy() || !selectable(p)} selected={page()===p} onPress={()=>navigate(p)}>
-        <Text class="text-xs text-foreground">{(done()[p] && (p!=="import" || visited())?"✓":i+1)+"  "+t[p]}</Text>
+        <Text class="text-xs text-foreground">{(done()[p] && (p!=="import" || visited())?"✓":i+1)+"  "+t()[p]}</Text>
       </Button>)}
       <View class="flex-1"/>
       <Button testID="setup-later" class={smallButton} disabled={mutating()} onPress={()=>close()}>
-        <Text class="text-xs text-foreground">{t.later}</Text>
+        <Text class="text-xs text-foreground">{t().later}</Text>
       </Button>
     </View>
     <View class="px-6 pt-4 gap-1">
-      <Text class="text-foreground text-lg font-semibold">{t[page()]}</Text>
-      <Text class="text-muted-foreground text-xs">{t[`${page()}Lead` as const]}</Text>
-      {checking()?<Text class="text-xs text-muted-foreground">{t.checking}</Text>:null}
+      <Text class="text-foreground text-lg font-semibold">{t()[page()]}</Text>
+      <Text class="text-muted-foreground text-xs">{t()[`${page()}Lead` as const]}</Text>
+      {checking()?<Text class="text-xs text-muted-foreground">{t().checking}</Text>:null}
       {error() || !selectable(page())?<View class="flex-row gap-2 items-center">
-        <Text class="text-xs text-destructive flex-1" role="alert">{error() || t.prerequisite}</Text>
-        <Button class={smallButton} disabled={busy()} onPress={()=>check()}><Text class="text-xs text-foreground">{t.refresh}</Text></Button>
+        <Text class="text-xs text-destructive flex-1" role="alert">{error() || t().prerequisite}</Text>
+        <Button class={smallButton} disabled={busy()} onPress={()=>check()}><Text class="text-xs text-foreground">{t().refresh}</Text></Button>
       </View>:null}
     </View>
     {page()!=="import"?<Scroll class="flex-1" contentClass="gap-4 p-6">
       {page()==="appearance"?<AppearanceOptions store={store}/>:null}
       {page()==="engine"?<View class="gap-3">
-        <Text class="text-sm text-foreground">{machineId()?"Local daemon · "+(store.daemonInfo()?.kaxVersion??""):store.connectionError()||settings.connection.nodeNoEngine}</Text>
-        <Text class="text-xs text-muted-foreground">{t.process+": "+(store.daemonInfo()?.pid??"—")}</Text>
-        <Text class="text-xs text-muted-foreground">{t.stateDirectory+": "+(store.daemonInfo()?.stateDir??store.lockSummary()?.stateDir??"—")}</Text>
+        <Text class="text-sm text-foreground">{machineId()?actions().local+" · "+(store.daemonInfo()?.kaxVersion??""):store.connectionError()||settingsLabels(store.settings().locale).connection.nodeNoEngine}</Text>
+        <Text class="text-xs text-muted-foreground">{t().process+": "+(store.daemonInfo()?.pid??"—")}</Text>
+        <Text class="text-xs text-muted-foreground">{t().stateDirectory+": "+(store.daemonInfo()?.stateDir??store.lockSummary()?.stateDir??"—")}</Text>
         <Button class={smallButton+" self-start"} disabled={busy()} onPress={()=>machineId()?check():void store.connect()}>
-          <Text class="text-xs text-foreground">{machineId()?t.refresh:"Reconnect Local"}</Text>
+          <Text class="text-xs text-foreground">{machineId()?t().refresh:actions().reconnect}</Text>
         </Button>
         <DaemonAddress store={store} setup/>
         {platform.os==="windows"?<SandboxSection store={store} onBusyChange={value=>sandboxBusy.set(value)}/>:null}
@@ -195,12 +201,12 @@ export function QuickSetup(props:{store:KaxStore}) {
           <ProviderIcon vendor={v}/>
           <Text class="text-sm text-foreground">{providerLabel(v)}</Text>
           <Text class="text-xs text-muted-foreground flex-1">{status(v).reason || ({
-            verified:t.authenticated,configured:"Configured",missing:t.missing,unknown:machine().capabilities.includes(v)?t.unknown:t.missing,
-            broken:"Connection failed","no-credential":"Configure authentication below, then test the connection.",
+            verified:t().authenticated,configured:t().installed,missing:t().missing,unknown:machine().capabilities.includes(v)?t().unknown:t().missing,
+            broken:actions().failed,"no-credential":actions().missing,
           })[status(v).state]}</Text>
         </Button>)}
         </View>
-        <Button class={smallButton+" self-start"} disabled={busy()} onPress={()=>refresh.update(n=>n+1)}><Text class="text-xs text-foreground">{t.refresh}</Text></Button>
+        <Button class={smallButton+" self-start"} disabled={busy()} onPress={()=>refresh.update(n=>n+1)}><Text class="text-xs text-foreground">{t().refresh}</Text></Button>
         {machineId()?<ProviderModels store={store} setup={setup}/>:null}
       </View>:null}
     </Scroll>:null}
@@ -208,17 +214,17 @@ export function QuickSetup(props:{store:KaxStore}) {
       locked={()=>checking() || page()!=="import" || !machineId()}/></View>:null}
     <View class="flex-row gap-2 items-center p-4 border-t border-divider">
       {page()!=="appearance"?<Button testID="setup-back" class={smallButton} disabled={busy()}
-        onPress={()=>navigate(pages[pages.indexOf(page())-1])}><Text class="text-xs text-foreground">{t.back}</Text></Button>:null}
+        onPress={()=>navigate(pages[pages.indexOf(page())-1])}><Text class="text-xs text-foreground">{t().back}</Text></Button>:null}
       <View class="flex-1"/>
       {page()==="import"?<>
         <Button testID="setup-finish" class={smallButton} disabled={busy() || !!firstMissing()} onPress={()=>check(true)}>
-          <Text class="text-xs text-foreground">{t.workspace}</Text>
+          <Text class="text-xs text-foreground">{t().workspace}</Text>
         </Button>
         {canChat()?<Button testID="setup-chat" class={smallButton} disabled={busy()} onPress={()=>check(true,true)}>
-          <Text class="text-xs text-foreground">{store.draftText()?t.resumeDraft:"New chat"}</Text>
+          <Text class="text-xs text-foreground">{store.draftText()?t().resumeDraft:actions().newChat}</Text>
         </Button>:null}
       </>:<Button testID="setup-next" class={smallButton} disabled={busy() || !done()[page()] || !selectable(page())}
-        onPress={()=>navigate(pages[pages.indexOf(page())+1])}><Text class="text-xs text-foreground">{t.next}</Text></Button>}
+        onPress={()=>navigate(pages[pages.indexOf(page())+1])}><Text class="text-xs text-foreground">{t().next}</Text></Button>}
     </View>
   </Dialog>;
 }

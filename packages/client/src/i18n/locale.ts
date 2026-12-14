@@ -59,10 +59,10 @@ export function resolveLocale(setting: LocaleSetting, tags: readonly string[]): 
 
 /** The host's preferred tags, most-preferred first, in whatever environment we are in. */
 export function hostLanguageTags(): readonly string[] {
-  if (typeof navigator === "undefined") return [];
+  const nav = (globalThis as { navigator?: { languages?: readonly string[]; language?: string } }).navigator;
+  if (!nav) return [];
   // `languages` is the ordered list and the one to prefer; `language` is the single fallback that
   // jsdom and older webviews expose. Neither is guaranteed, hence the guards.
-  const nav = navigator as Navigator & { languages?: readonly string[]; language?: string };
   if (nav.languages && nav.languages.length > 0) return nav.languages;
   return nav.language ? [nav.language] : [];
 }

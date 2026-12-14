@@ -3,6 +3,7 @@ import { applyKaxTheme, isKaxThemeId } from "./theme";
 import type { AppSettings, DiffLayoutPreference, ThemePreference } from "./types";
 import { loadMachineSessionViews } from "../../packages/client/src/store/machineSessionView";
 import { parseQuickSetup } from "../../packages/client/src/store/quickSetup";
+import { isLocaleSetting } from "../../packages/client/src/i18n/locale";
 import { parseRegistryUrl } from "../../packages/client/src/plugins/registryUrl";
 import { loadEffortByVendor } from "../../packages/client/src/components/effort";
 import { loadHiddenModelSources, loadHiddenModels } from "../../packages/client/src/components/modelSources";
@@ -13,6 +14,7 @@ export const SETTINGS_STORAGE_KEY = "kax.settings.v1";
 
 export const DEFAULT_SETTINGS: AppSettings = {
   quickSetup:parseQuickSetup(null),
+  locale:"system",
   localDisplayName:"Kax Native Shell",
   theme: "system",
   themePreset: "alaya-lab",
@@ -64,6 +66,7 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
     ...(Array.isArray(raw.installedPlugins)?{installedPlugins:raw.installedPlugins.filter(id=>typeof id==="string" && id)}:{}),
     ...(typeof raw.catalogCheckedAt==="string"?{catalogCheckedAt:raw.catalogCheckedAt}:{}),
     quickSetup:parseQuickSetup(raw.quickSetup),
+    locale:isLocaleSetting(raw.locale)?raw.locale:"system",
     ...(typeof raw.daemonAddress==="string" && raw.daemonAddress.trim()?{daemonAddress:raw.daemonAddress}:{}),
     localDisplayName:typeof raw.localDisplayName==="string" && raw.localDisplayName.trim() ?
       raw.localDisplayName.trim():DEFAULT_SETTINGS.localDisplayName,

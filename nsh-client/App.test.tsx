@@ -229,6 +229,8 @@ test("LocalGit, RelayAccounts, and NativePlugins native modules return valid str
 
 test("Phase 5 settings normalization, theme cycling, and approval notification routing", () => {
   expect(normalizeSettings(null)).toEqual(DEFAULT_SETTINGS);
+  expect(normalizeSettings({locale:"ja"}).locale).toBe("ja");
+  expect(normalizeSettings(JSON.parse('{"locale":"unsupported"}')).locale).toBe("system");
   const queries=Array.from({length:12},(_,i)=>"from:me "+i);
   expect(normalizeSettings({recentSearches:["  "," from:me 0 ",...queries]}).recentSearches).toEqual(queries.slice(0,10));
   expect(normalizeSettings({stallMinutes:0}).stallMinutes).toBe(0);
@@ -250,6 +252,7 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
     }),
   ).toEqual({
     quickSetup:{version:1,state:"legacy"},
+    locale:"system",
     localDisplayName:"Kax Native Shell",
     theme: "dark",
     themePreset: "quiet-editorial",
@@ -1446,6 +1449,31 @@ test("sandbox failed removal clears confirmation and preserves the failure when 
   expect(app.texts()).toContain("Could not remove");
   expect(app.texts()).toContain("Log unavailable");
   expect(app.layout("id:sandbox-confirm")).toBeNull();
+});
+
+test("appearance language follows system changes until an explicit choice overrides them",async()=>{
+  const app=await open("./QuickSetup.fixture.tsx",{platform:"windows",width:1100,height:920,clock:{},locale:"en-US"});
+  await app.press("id:setup-launch-home");
+  await app.wait(80);
+  await app.setLocaleSettings({languages:["ja-JP"]});
+  expect(app.texts()).toContain("後で設定");
+  expect(app.texts()).toContain("システム (日本語)");
+  expect(app.texts()).toContain("テーマ");
+  expect(app.texts()).toContain("表示モード");
+  await app.press("id:settings-language");
+  await app.setLocaleSettings({languages:["en-GB"]});
+  expect(app.texts()).toContain("System (English)");
+  await app.press("id:language-zh-CN");
+  expect(app.texts()).toContain("稍后设置");
+  await app.setLocaleSettings({languages:["en-US"]});
+  expect(app.texts()).toContain("语言");
+  await app.press("id:setup-later");
+  expect(app.texts()).toContain("继续设置");
+  await app.press("id:setup-launch-home");
+  await app.wait(80);
+  await app.press("id:settings-language");
+  await app.press("id:language-system");
+  expect(app.texts()).toContain("Set up later");
 });
 
 test("first run quick setup distinguishes a missing settings file from an upgrade and never interrupts existing work",async()=>{

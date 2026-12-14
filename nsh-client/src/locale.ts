@@ -1,0 +1,31 @@
+import { localeSettings } from "nsh";
+import { LOCALE_LABELS, resolveLocale, type LocaleSetting } from "../../packages/client/src/i18n/locale";
+import { settings as en } from "../../packages/client/src/i18n/catalogs/en/settings";
+import { settings as ja } from "../../packages/client/src/i18n/catalogs/ja/settings";
+import { settings as zh } from "../../packages/client/src/i18n/catalogs/zh-CN/settings";
+
+const catalogs={en,ja,"zh-CN":zh};
+
+// Native wizard actions outside the shared settings catalog.
+const actions={
+  en:{newChat:"New chat",local:"Local daemon",reconnect:"Reconnect Local",failed:"Connection failed",
+    missing:"Configure authentication below, then test the connection."},
+  ja:{newChat:"新しいチャット",local:"ローカルデーモン",reconnect:"ローカルに再接続",failed:"接続に失敗しました",
+    missing:"下で認証を設定し、接続をテストしてください。"},
+  "zh-CN":{newChat:"新建对话",local:"本地守护进程",reconnect:"重新连接本机",failed:"连接失败",
+    missing:"请在下方配置身份验证，然后测试连接。"},
+};
+
+export function setupActions(locale:LocaleSetting) {
+  return actions[resolveLocale(locale,localeSettings().languages)];
+}
+
+export function settingsLabels(locale:LocaleSetting) {
+  return catalogs[resolveLocale(locale,localeSettings().languages)];
+}
+
+export function languageLabel(choice:LocaleSetting,locale:LocaleSetting) {
+  if (choice!=="system") return LOCALE_LABELS[choice];
+  const host=resolveLocale("system",localeSettings().languages);
+  return settingsLabels(locale).appearance.modeSystem+" ("+LOCALE_LABELS[host]+")";
+}

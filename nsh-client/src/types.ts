@@ -61,6 +61,7 @@ export interface AppSettings {
   daemonAddress?:string;
   quickSetup:import("../../packages/client/src/store/quickSetup").QuickSetupProgress;
   localDisplayName: string;
+  locale: import("../../packages/client/src/i18n/locale").LocaleSetting;
   theme: ThemePreference;
   themePreset: KaxThemeId;
   notificationsEnabled: boolean;
