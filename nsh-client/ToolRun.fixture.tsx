@@ -114,7 +114,8 @@ mount(() => {
         push("tool_result",{toolCallId:"media",output:JSON.stringify([
           {type:"text",text:"Capture complete"},
           {type:"image",mimeType:"image/png",data:pixel},
-          {type:"image",source:{type:"base64",media_type:"image/png",data:pixel}},
+          {type:"image",source:{type:"base64",media_type:"image/png",
+            data:"iVBORw0KGgoAAAANSUhEUgAAACAAAAASCAYAAAA6yNxSAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAABkSURBVEhL7c7BDYAgEERR2qArS7EDS8fM9YsbGY1kEw7vQtjML7XubabCh7+tgLwB7dgu+OcJK4DDbyKGAzjYw5tIrgAO3eFdZChAONbDm0i+AOGgOy5WgHDYGRc74CsrYHrACQhC/HZ8EQZVAAAAAElFTkSuQmCC"}},
         ])});
         push("tool_call",{id:"gen",name:"image_generation",input:{}});
         push("tool_result",{toolCallId:"gen",output:"out.png"});

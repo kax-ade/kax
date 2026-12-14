@@ -29,6 +29,17 @@ export interface PlaceholderReferenceTab {
   title: string;
 }
 
+/** A snapshot of the bytes the viewer already read. Never serialized. */
+export interface ImageReferenceTab {
+  kind: "image";
+  id: string;
+  title: string;
+  owner: string;
+  origin: "local" | "relay";
+  path?: string;
+  url: string;
+}
+
 export interface FileReferenceTab {
   kind: "file";
   id: string;
@@ -100,6 +111,7 @@ export type ReferenceTab =
   | {kind:"mcp";id:"mcp";title:string}
   | PlaceholderReferenceTab
   | FileReferenceTab
+  | ImageReferenceTab
   | DiffReferenceTab
   | ReviewReferenceTab
   | TerminalReferenceTab
@@ -251,6 +263,10 @@ export function switchSessionWorkspace(
 
   const remembered = incomingSessionId ? nextMemory[incomingSessionId] : undefined;
   if (remembered && remembered.tabs.length > 0) {
+    // Transfer ownership to the live column. Keeping a second reference here
+    // would retain even closed tabs (and their image bytes) until we switch again.
+    nextMemory = { ...nextMemory };
+    delete nextMemory[incomingSessionId!];
     return {
       nextMemory,
       nextState: {

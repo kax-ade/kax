@@ -98,6 +98,7 @@ test("Workspace invariants I2-I4, subagent tabs, transient placeholder, cap 12, 
   const swap2 = switchSessionWorkspace(swap1.nextMemory, swap1.nextState, "s2", "s1");
   expect(swap2.nextState.tabs.map((t) => t.id)).toEqual([a.id, sub.id]);
   expect(swap2.nextState.activeTabId).toBe(sub.id);
+  expect(swap2.nextMemory.s1).toBeUndefined();
 
   // I3: closing remaining tabs collapses Reference Column
   state = closeReferenceTab(swap2.nextState, sub.id);
@@ -5284,6 +5285,57 @@ test("embedded media reads on the chat machine, retries the clip and leaves remo
   expect(app.layout("id:looping-out/my clip.mp4")).not.toBeNull();
   await app.press("id:image-inline-out.png-0");
   expect(app.texts()).toContain("out.png");
+});
+
+test("image pane distinguishes revised files and inline bytes and rejects stale accounts",()=>{
+  const {store,roster}=connectedStore();
+  store.draftMode.set(false);
+  const owner=store.imageOwner();
+  const first="data:image/png;base64,AAAA";
+  const second="data:image/png;base64,AAAB";
+  expect(store.openImage(owner,"out.png",first,"out.png")).toBe(true);
+  store.openImage(owner,"out.png",second,"out.png");
+  store.openImage(owner,"out.png",first);
+  store.openImage(owner,"out.png",second);
+  store.openImage(owner,"out.png",first,"/repo/out.png");
+  expect(store.referenceState().tabs.length).toBe(4);
+  expect(store.activeReferenceTab()?.id).toBe("image-1");
+  roster({cwd:"/elsewhere"});
+  expect(store.imageOwner()).toBe(owner);
+  store.relayAccountId.set("different");
+  expect(store.openImage(owner,"out.png",first)).toBe(false);
+  expect(store.referenceState().tabs.length).toBe(0);
+});
+
+test("image pane opens the selected lightbox image, toggles zoom and closes",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1040,height:1050});
+  await app.press("id:images");
+  await app.press("id:tool-run-toggle-tc-1");
+  await app.press("id:tool-toggle-tc-3");
+  await app.press("id:image-tc-3-0");
+  await app.keyboard.press("right");
+  await app.press("id:lightbox-open-tab");
+  expect(app.texts()).toContain("mcp__browser__capture #2");
+  expect(app.texts()).not.toContain("2 of 2");
+  expect(app.texts()).toContain("Actual size");
+  await app.press("id:image-pane-picture");
+  expect(app.texts()).toContain("Fit to window");
+  await app.press("id:image-pane-zoom");
+  expect(app.texts()).toContain("Actual size");
+  await app.press("id:ref-close-image-1");
+  expect(app.layout("id:workspace-reference-column")).toBeNull();
+});
+
+test("image pane opens the authorized file from the tile with its resolved path",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1040,height:1050});
+  await app.press("id:images");
+  await app.press("id:tool-run-toggle-tc-1");
+  await app.press("id:tool-toggle-tc-5");
+  await app.wait(70);
+  await app.hover("id:image-tc-5-0");
+  await app.press("id:image-tab-tc-5-0");
+  expect(app.texts()).toContain("/repo/out.png");
+  expect(app.layout("id:image-pane-picture")).not.toBeNull();
 });
 
 test("tool images open lazily, step through the lightbox and resolve generated paths on the source",async()=>{

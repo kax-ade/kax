@@ -1754,6 +1754,11 @@ between the images in that row (or the turn's thumbnails), and Esc or a click ou
 Choose **Open in new tab** on an image or in the larger view to keep it open in a Kax tab.
 The larger view places its toolbar below the desktop window controls.
 
+In NSH, hover over a thumbnail or open the larger view to find **Open in new tab**.
+Click the picture in the tab to switch between **Actual size** and **Fit to window**.
+The tab keeps the version you saw, even if the agent replaces the file. Image tabs
+are not restored after you quit the app.
+
 An image stored on the machine is read from that machine with your own access. If your role on a
 shared machine does not let you read that file, you see "No permission to read this image" in its
 place. If the file is not there, the tile shows the full path it looked for. An image hosted on a

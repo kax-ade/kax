@@ -18,6 +18,7 @@ import { Icon } from "../ui/icons";
 import { ICON_BTN_24, MENU_ITEM_CLASS, MENU_POPUP_CLASS } from "../ui/tokens";
 import { WindowControls } from "./chrome/WindowControls";
 import { ToolDiff } from "./transcript/ToolDiff";
+import { ImagePane } from "./transcript/ToolImages";
 import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
 import { misc } from "../../../packages/client/src/i18n/catalogs/en/misc";
 import { search } from "../../../packages/client/src/i18n/catalogs/en/search";
@@ -514,7 +515,7 @@ export function ReferenceColumn(props: { store: KaxStore }) {
                 >
                   <Icon
                     name={
-                      tab.kind === "file"
+                      tab.kind === "image" ? "eye" : tab.kind === "file"
                         ? "fileCode"
                         : tab.kind === "diff"
                           ? "gitBranch"
@@ -534,7 +535,8 @@ export function ReferenceColumn(props: { store: KaxStore }) {
                         : "text-muted-foreground text-xs max-w-[160px] truncate"
                     }
                   >
-                    {dirty() ? `${tab.title} *` : tab.title}
+                    {tab.kind==="image" && tab.owner!==store.imageOwner() ? session.images.unavailable :
+                      dirty() ? `${tab.title} *` : tab.title}
                   </Text>
                 </Button>
                 <Button
@@ -573,6 +575,8 @@ export function ReferenceColumn(props: { store: KaxStore }) {
         {(() => {
           const active = store.activeReferenceTab();
           if (!active) return null;
+          if (active.kind==="image") return active.owner===store.imageOwner()?<ImagePane tab={active}/>:
+            <Text class="text-sm text-muted-foreground">{session.images.unavailable}</Text>;
           if (active.kind === "placeholder") {
             return <PlaceholderTabView store={store} />;
           }

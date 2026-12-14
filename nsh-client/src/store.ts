@@ -3629,15 +3629,51 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }
   }
 
+  let nextImageTab=0;
+  function imageOwner() {
+    const s=activeSession();
+    return s?.origin ? JSON.stringify([s.origin==="local"?fileScope("local"):null,transcriptKey(s)]) : undefined;
+  }
+  // A workspace or cwd change does not change the reader. Switching accounts
+  // or replacing the local endpoint does, including for background chats.
+  for (const origin of ["local","relay"] as const) {
+    let previous:string|undefined;
+    effect(()=>{
+      const scope=origin==="local"?fileScope(origin):namespace(origin);
+      const changed=previous!==undefined && previous!==scope;
+      previous=scope;
+      if (!changed) return;
+      function clear(state:ReferenceColumnState) {
+        return state.tabs.reduce((next,t)=>t.kind==="image" && t.origin===origin?
+          closeReferenceTab(next,t.id):next,state);
+      }
+      referenceState.update(clear);
+      referenceMemory.update(memory=>Object.fromEntries(Object.entries(memory).map(([key,state])=>[key,clear(state)])));
+    });
+  }
+  function openImage(owner:string|undefined,title:string,url:string,file?:string) {
+    const origin=activeSession()?.origin;
+    if (!origin || !owner || owner!==imageOwner() || !url) return false;
+    const path=file ? parseFileTarget(file,activeSession()?.cwd)?.path : undefined;
+    if (file && !path) return false;
+    // Compare all bytes, not a filename, truncated data key or hash. A tool
+    // may overwrite the same path between turns. Keep bytes out of tab IDs.
+    referenceState.update(st=>{
+      const match=st.tabs.find(t=>t.kind==="image" && t.owner===owner && t.path===path && t.url===url);
+      return openReferenceTab(st,match ?? {
+        kind:"image",id:"image-"+(++nextImageTab),origin,owner,title,path,url,
+      });
+    });
+    return true;
+  }
   async function readChatImage(path:string) {
     const s=activeSession();
     const target=parseFileTarget(path,s?.cwd);
     if (!s?.origin || !target || machineOffline(s.origin,s.machineId)) throw Error(session.images.unavailable);
-    const key=namespace(s.origin);
+    const key=imageOwner();
     const client=s.origin==="relay"?relayClient:localClient;
     const reply=JSON.parse(await client.readFile(s.machineId,target.path,true));
-    if (key!==namespace(s.origin) || !activeSession() || transcriptKey(s)!==transcriptKey(activeSession()!))
-      throw Error(session.images.unavailable);
+    if (key!==imageOwner()) throw Error(session.images.unavailable);
     if (reply.error || !reply.content) throw Error(reply.error || session.images.failed);
     return reply.content as string;
   }
@@ -3652,7 +3688,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     draft:id=>openNewChatDraft(undefined,id,undefined,"relay"),
   });
   return {
-    readChatImage,
+    readChatImage,imageOwner,openImage,
     checkFile:probes.check,
     onFileAction:(listener:MachineListener)=>{
       fileActionListeners.add(listener);
