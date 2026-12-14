@@ -29,6 +29,7 @@ mount(()=>{
   const store=createKaxStore(fake(false) as unknown as KaxClient,fake(true) as unknown as RelayFleetClient);
   store.daemonInfo.set({machineId:"desk",kaxVersion:"0.2.25"});
   store.connectionState.set("connected");
+  store.settings.set({...store.settings(),remoteFeaturesExperiment:true});
   store.relayState.set("connected");
   store.remoteMachines.set([{machineId:"worker",name:"Worker",online:true,capabilities:[]}]);
   store.shared.permissions.set({worker:"write"});

@@ -16,6 +16,8 @@ import { NodeRuntimeSettings } from "./NodeRuntimeSettings";
 import { LocalImport, smallButton } from "./pages/NewProjectPage";
 import { ProviderIcon, providerLabel } from "../ui/ProviderIcon";
 import { ProviderModels } from "./ProviderModels";
+import { EXPERIMENTAL_VENDORS } from "../../../packages/client/src/components/machine/sections";
+import { ExperimentalBadge } from "./ExperimentalBadge";
 
 const pages=quickSetupPages("full");
 const vendors:VendorName[]=["claude","codex","gemini"];
@@ -199,7 +201,10 @@ export function QuickSetup(props:{store:KaxStore}) {
           testID={"setup-agent-"+v} class={"rounded-md flex-row gap-2 p-3 flex-1 items-center border border-border hover:bg-accent "+(vendor()===v?"bg-row-selected":"")}
           onPress={()=>vendor.set(v)}>
           <ProviderIcon vendor={v}/>
-          <Text class="text-sm text-foreground">{providerLabel(v)}</Text>
+          <View class="gap-0.5 items-start">
+            <Text class="text-sm text-foreground">{providerLabel(v)}</Text>
+            {EXPERIMENTAL_VENDORS.has(v)?<ExperimentalBadge store={store}/>:null}
+          </View>
           <Text class="text-xs text-muted-foreground flex-1">{status(v).reason || ({
             verified:t().authenticated,configured:t().installed,missing:t().missing,unknown:machine().capabilities.includes(v)?t().unknown:t().missing,
             broken:actions().failed,"no-credential":actions().missing,

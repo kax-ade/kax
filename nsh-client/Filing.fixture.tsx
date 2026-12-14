@@ -35,6 +35,7 @@ mount(()=>{
   receive(JSON.stringify({type:"project.list.result",projects:[{machineId:"local",projectId:"test",name:"Example project",path:"/repo"}]}));
   receive(JSON.stringify({type:"session.list.result",sessions:rows}));
   function workspace() {
+    store.settings.set({...store.settings(),remoteFeaturesExperiment:true});
     store.relayState.set("connected");
     const machines=["Alpha","Beta"].map(name=>({name,machineId:name,online:true,capabilities:[]}));
     store.remoteMachines.set(machines);

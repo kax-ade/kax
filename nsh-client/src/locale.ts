@@ -3,8 +3,16 @@ import { LOCALE_LABELS, resolveLocale, type LocaleSetting } from "../../packages
 import { settings as en } from "../../packages/client/src/i18n/catalogs/en/settings";
 import { settings as ja } from "../../packages/client/src/i18n/catalogs/ja/settings";
 import { settings as zh } from "../../packages/client/src/i18n/catalogs/zh-CN/settings";
+import { machine as machineEn } from "../../packages/client/src/i18n/catalogs/en/machine";
+import { machine as machineJa } from "../../packages/client/src/i18n/catalogs/ja/machine";
+import { machine as machineZh } from "../../packages/client/src/i18n/catalogs/zh-CN/machine";
 
 const catalogs={en,ja,"zh-CN":zh};
+const machines={en:machineEn,ja:machineJa,"zh-CN":machineZh};
+
+export function experimentalVendor(locale:LocaleSetting,label:string) {
+  return machines[resolveLocale(locale,localeSettings().languages)].providers.experimentalVendor.replaceAll("{{vendor}}",label);
+}
 
 // Native wizard actions outside the shared settings catalog.
 const actions={

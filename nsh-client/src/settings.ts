@@ -42,6 +42,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   pinnedProjects: [],
   hideProjectsWithoutLocalFolder: false,
   turnLockExperiment: false,
+  remoteFeaturesExperiment: false,
   projectNames: {},
   lastChatLocations: {},
   showAutomatedSessions: false,
@@ -125,6 +126,7 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
     showAutomatedSessions: raw.showAutomatedSessions === true,
     hideProjectsWithoutLocalFolder: raw.hideProjectsWithoutLocalFolder === true,
     turnLockExperiment: raw.turnLockExperiment === true,
+    remoteFeaturesExperiment: raw.remoteFeaturesExperiment === true,
     machineSessionViews: loadMachineSessionViews(raw.machineSessionViews),
     lastChatLocations: loadDraftLocations(raw.lastChatLocations),
     railAutoHide:

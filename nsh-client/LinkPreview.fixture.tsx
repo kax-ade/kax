@@ -18,6 +18,7 @@ mount(()=>{
       return "r";
     }};
   const store=createKaxStore(undefined,relay as unknown as RelayFleetClient);
+  store.settings.set({...store.settings(),remoteFeaturesExperiment:true});
   store.relayState.set("connected");
   store.remoteMachines.set([{machineId:"m",name:"West",capabilities:[],online:true}]);
   store.activeSession=()=>({sessionId:"s",machineId:"m",origin:"relay",lastSeq:1,vendor:"codex",cwd:"/repo"});

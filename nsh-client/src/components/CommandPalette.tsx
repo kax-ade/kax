@@ -154,14 +154,16 @@ export function CommandPalette(props: { store: KaxStore }) {
         group: "Navigation",
         shortcut: "mod+3",
       },
-      {
+    ];
+    if (store.settings().remoteFeaturesExperiment) {
+      list.push({
         id: "nav:fleet",
         label: "Show Multi-Machine Fleet Sidebar",
         keywords: ["relay", "remote", "machines", "e2e"],
         group: "Navigation",
         shortcut: "mod+4",
-      },
-    ];
+      });
+    }
 
     for (const sess of store.listed()) {
       const title = sess.title || sess.name || sess.sessionId.slice(0, 12);

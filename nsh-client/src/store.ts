@@ -1,4 +1,4 @@
-import { batch, computed, effect, localeSettings, openUrl, signal } from "nsh";
+import { batch, computed, effect, localeSettings, openUrl, signal, untracked } from "nsh";
 import { replyLanguageForMessage } from "../../packages/client/src/store/replyLanguage";
 import { attachmentReference, foldAttachmentPaths, type PendingAttachment } from "./attachments";
 import { rewindState } from "./rewind";
@@ -1833,8 +1833,23 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     },
   };
 
+  const remoteEnabled=computed(()=>settingsStore.settings().remoteFeaturesExperiment);
+  let wasRemoteEnabled=false;
+  effect(()=>{
+    const previous=wasRemoteEnabled;
+    wasRemoteEnabled=remoteEnabled();
+    if (!previous || wasRemoteEnabled) return;
+    untracked(()=>{
+      if (viewingRelay() || (draftMode()?spawnOrigin():activeSession()?.origin)==="relay") switchWorkspace("local");
+      if (sidebarTab()==="fleet") sidebarTab.set("sessions");
+      if (!disconnecting() && (dialing() || relayLost() || relayState()!=="disconnected")) {
+        void disconnectRelay().catch(err=>relayError.set(String(err)));
+      }
+    });
+  });
+
   async function connectRelay(accountId?: string, openServer = false, reauthenticate = false) {
-    if (relayBusy()) return;
+    if (!remoteEnabled() || relayBusy()) return;
     if (!reauthenticate && accountId && relayState()==="connected" && accountId===relayAccountId()) return;
     dialing.set(true);
     const revision=++relayRevision;
@@ -1924,26 +1939,25 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     avatarReads.clear();
     selfPicture.set(null);
     if (pending?.origin === "relay") finishSpawn("Connection changed. Your message was not sent.");
-    shared.clear();
     publishEvents();
+    batch(() => {
+      shared.clear();
+      relayState.set("disconnected");
+      relayLost.set(false);
+      lastRoster.set(null);
+      remoteMachines.set([]);
+      clearRelayPlugins();
+      relaySessions.set([]);
+      relayProjects.set([]);
+      dialFailures.set({});
+      if (machineFilter() !== "all" && machineFilter() !== "local") {
+        machineFilter.set("all");
+      }
+    });
     try {
       await relayClient.disconnect();
     } finally {
       disconnecting.set(false);
-      publishEvents();
-      batch(() => {
-        relayState.set("disconnected");
-        relayLost.set(false);
-        lastRoster.set(null);
-        remoteMachines.set([]);
-        clearRelayPlugins();
-        relaySessions.set([]);
-        relayProjects.set([]);
-        dialFailures.set({});
-        if (machineFilter() !== "all" && machineFilter() !== "local") {
-          machineFilter.set("all");
-        }
-      });
     }
   }
 
@@ -2745,7 +2759,11 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   });
   const taskOutput = taskOutputReader(activeSession,activeReferenceTab,machineOffline,localClient,relayClient);
   localClient.onEvent((raw) => handleIncomingEvent("local", raw));
-  relayClient.onEvent((raw) => handleIncomingEvent("relay", raw));
+  relayClient.onEvent((raw) => {
+    if (remoteEnabled() && !disconnecting() && (relayState()==="connected" || relayState()==="connecting")) {
+      handleIncomingEvent("relay", raw);
+    }
+  });
 
   const draftBlock = computed(() => machineWriteBlock(spawnOrigin(), spawnMachineId()) ??
     (recovery.unsupported() ? "The saved provider is unavailable. Choose a provider to continue." : null));

@@ -59,6 +59,7 @@ mount(()=>{
   const store=createKaxStore(machine("local") as unknown as KaxClient,machine("relay") as unknown as RelayFleetClient);
   store.connectionState.set("connected");
   store.daemonInfo.set({machineId:"desk"});
+  store.settings.set({...store.settings(),remoteFeaturesExperiment:true});
   store.relayState.set("connected");
   store.relayAccountId.set("server");
   store.relayUrl.set("https://example.invalid");

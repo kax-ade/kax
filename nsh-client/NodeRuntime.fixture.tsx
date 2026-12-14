@@ -84,6 +84,7 @@ mount(() => {
   store.daemonInfo.set({machineId:"home"});
   store.relayUrl.set("https://example.invalid");
   store.relayAccountId.set("me");
+  store.settings.set({...store.settings(),remoteFeaturesExperiment:true});
   store.relayState.set("connected");
   store.remoteMachines.set(["owner","guest"].map(machineId=>({machineId,name:machineId,online:true,capabilities:[]})));
   return <View class="flex-1">

@@ -25,6 +25,7 @@ mount(()=>{
   } as unknown as KaxClient,{onEvent:(f:typeof remote)=>{remote=f;},readFile:async()=>JSON.stringify({content:pixel})} as unknown as RelayFleetClient);
   const pixel="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
   store.connectionState.set("connected");
+  store.settings.set({...store.settings(),remoteFeaturesExperiment:true});
   store.relayState.set("connected");
   store.remoteMachines.set([{machineId:"worker",name:"Worker",online:true,capabilities:[]}]);
   remote(JSON.stringify({type:"session.list.result",sourceMachineId:"worker",sessions:[

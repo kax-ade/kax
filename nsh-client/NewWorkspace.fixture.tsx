@@ -53,6 +53,7 @@ mount(()=>{
     orgTree:async()=>JSON.stringify({workspaces:[north,{...north,workspaceId:"two",name:created}]}),
     workspaceInvite:async()=>"[]",
   } as unknown as RelayFleetClient);
+  store.settings.set({...store.settings(),remoteFeaturesExperiment:true});
   store.relayUrl.set("https://workspace.invalid");
   store.engine.poll=async()=>{};
   store.relayAccountId.set("one");

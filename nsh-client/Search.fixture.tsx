@@ -35,6 +35,7 @@ mount(()=>{
       reply(machineId,"unopened "+machineId);
     },
   } as unknown as RelayFleetClient);
+  store.settings.set({...store.settings(),remoteFeaturesExperiment:true});
   store.relayState.set("connected");
   store.remoteMachines.set(["a","b","c"].map(machineId=>({machineId,name:machineId,online:machineId!=="c",capabilities:[]})));
   const fixture={...store,listed:()=>["a","b","c"].map(machineId=>({

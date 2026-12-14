@@ -118,6 +118,7 @@ mount(() => {
   store.relayAccountId.set("alice");
   store.relayAccounts.set([{accountId:"alice",relayUrl:"https://workspace.invalid",userId:"me",
     signedOut:false,hasSecretKey:true,displayName:"Alice"}]);
+  store.settings.set({...store.settings(),remoteFeaturesExperiment:true});
   store.relayState.set("connected");
   store.remoteMachines.set(["Desktop","other","offline"].map(machineId=>({machineId,name:machineId,online:true,capabilities:[],
     defaultName:machineId==="Desktop"?"Workstation":machineId,nameOverridden:machineId==="Desktop"})));

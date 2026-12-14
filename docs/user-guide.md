@@ -45,7 +45,9 @@ Settings: no server button, no **+**, and no relay accounts under **Settings > A
 it on brings all of that back, and everything in [Working with other people](#3-working-with-other-people)
 assumes it is on. Switching it off again takes the window back to this machine and hides your
 servers; it does not sign you out or forget them. The browser build is a relay client and has no
-such switch.
+such switch. In NSH, enable this setting even if you saved a server in an earlier build.
+Turning it off disconnects the relay. To reconnect, turn it back on and choose your saved
+account under **Settings > Account**.
 
 Set your local display name in **Settings > Account > Local workspace > Display name**.
 Saving updates the name shown in local session presence immediately and keeps it for the next

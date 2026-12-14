@@ -414,6 +414,7 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
     pinnedProjects: [],
     hideProjectsWithoutLocalFolder: false,
     turnLockExperiment: false,
+    remoteFeaturesExperiment: false,
     projectNames: {},
     lastChatLocations: {},
     showAutomatedSessions: false,
@@ -1708,6 +1709,7 @@ test("quick setup targets provider settings at the chosen agent and drops anothe
   await app.press("id:setup-step-agent");
   await app.wait(80);
   expect(app.texts()).toContain("What Antigravity sessions will use");
+  expect(app.texts()).toContain("Experimental");
   await app.press("id:setup-next");
   expect(app.layout("id:setup-chat")).toBeNull();
   await app.press("id:setup-back");
@@ -2819,6 +2821,7 @@ test("coding-provider accounts reject wrong-source and wrong-machine replies and
   expect(app.texts().includes("Team relay")).toBe(false);
   expect(app.texts().join(" ")).toContain("account request timed out");
   await app.press("id:models-gemini");
+  expect(app.texts().join(" ")).toContain("support is experimental");
   expect(app.layout("id:account-refresh")).toBeNull();
 });
 
@@ -3220,6 +3223,72 @@ test("server menu slow reply respects a later switch to Local",async()=>{
   await app.press("id:rail-local-btn");
   await app.waitFor("id:rail-workspace-studio");
   expect(app.layout("id:workspace-home")).toBeNull();
+});
+
+test("remote experiment hides saved accounts without signing out",async()=>{
+  const app=await open("./Account.fixture.tsx",{platform:"windows",width:1050,height:820});
+  expect(app.layout("id:rail-fleet-btn")!==null).toBe(true);
+  expect(app.layout("id:signin-request-one")!==null).toBe(true);
+  await app.press("id:settings-nav-experiments");
+  expect(app.texts()).toContain("Remote workspaces");
+  expect(app.texts()).toContain("Experimental");
+  await app.press("id:remote-features-switch");
+  await app.press("id:settings-nav-account");
+  expect(app.layout("id:signin-request-one")).toBeNull();
+  expect(app.layout("id:rail-fleet-btn")).toBeNull();
+  expect(app.texts().includes("Join server")).toBe(false);
+  await app.press("id:settings-nav-experiments");
+  await app.press("id:remote-features-switch");
+  await app.press("id:settings-nav-account");
+  expect(app.layout("id:signin-request-one")!==null).toBe(true);
+});
+
+test("remote experiment restores local navigation and ignores late relay events",async()=>{
+  const {store,relay,roster}=connectedStore();
+  let dials=0;
+  let disconnects=0;
+  Object.assign(relay,{disconnect:async()=>{disconnects++;},connectAccount:async()=>{dials++;return "{}";}});
+  store.selectSession("chat");
+  store.openSettings("experiments");
+  await store.loadSettings(async()=>JSON.stringify({remoteFeaturesExperiment:"true"}));
+  expect(disconnects).toBe(1);
+  expect(store.machineFilter()).toBe("local");
+  expect(store.settingsOpen()).toBe(true);
+  expect(store.selectedSessionId()).toBeNull();
+  roster();
+  expect(store.sessions().length).toBe(0);
+  await store.connectRelay("one",true);
+  expect(dials).toBe(0);
+  await store.loadSettings(async()=>JSON.stringify({remoteFeaturesExperiment:true}));
+  expect(store.settings().remoteFeaturesExperiment).toBe(true);
+  expect(dials).toBe(0);
+});
+
+test("remote experiment returns a draft behind Projects to Local",()=>{
+  const {store,relay}=connectedStore();
+  Object.assign(relay,{disconnect:async()=>{}});
+  store.selectedSessionId.set(null);
+  store.openNewChatDraft("/repo","a",undefined,"relay");
+  store.openWorkspacePage("projects");
+  store.settings.set({...store.settings(),remoteFeaturesExperiment:false});
+  expect(store.spawnOrigin()).toBe("local");
+  expect(store.machineFilter()).toBe("local");
+});
+
+test("remote experiment rejects a pending server switch after disable and re-enable",async()=>{
+  const {store,relay}=connectedStore();
+  let finish!:(raw:string)=>void;
+  Object.assign(relay,{disconnect:async()=>{},connectAccount:()=>new Promise<string>(resolve=>{finish=resolve;})});
+  store.switchWorkspace("local");
+  store.draftText.set("Unsent local draft");
+  const pending=store.connectRelay("second",true);
+  store.settings.set({...store.settings(),remoteFeaturesExperiment:false});
+  store.settings.set({...store.settings(),remoteFeaturesExperiment:true});
+  finish(JSON.stringify({accountId:"second",machines:[{machineId:"late"}]}));
+  await pending;
+  expect(store.relayState()).toBe("disconnected");
+  expect(store.remoteMachines()).toEqual([]);
+  expect(store.draftText()).toBe("Unsent local draft");
 });
 
 test("server menu holds selection until the roster settles and respects opening Settings",async()=>{
@@ -4436,6 +4505,7 @@ function connectedStore(draftStorage?:Parameters<typeof createKaxStore>[2]) {
   const local = fake("local");
   const relay = fake("relay");
   const store = createKaxStore(local as unknown as KaxClient, relay as unknown as RelayFleetClient,draftStorage);
+  store.settings.set({...store.settings(),remoteFeaturesExperiment:true});
   store.connectionState.set("connected");
   store.relayState.set("connected");
   store.remoteMachines.set([{machineId:"a", name:"Alpha", online:true, capabilities:[]}]);
@@ -4774,7 +4844,7 @@ test("keyboard lease requires a viewer and accepts an unchanged response as the 
   store.draftMode.set(false);
   relay.relayUserId="";
   roster({status:"running"});
-  store.settings.set({...DEFAULT_SETTINGS,turnLockExperiment:true});
+  store.settings.set({...store.settings(),turnLockExperiment:true});
   const lease=store.keyboard;
   lease.request();
   expect(calls).toEqual([]);
@@ -4801,7 +4871,7 @@ test("keyboard lease protects a new holder, disallows observer acquisition but p
     holder:userId?{userId,name:userId}:null,expiresAt:new Date(Date.now()+60000).toISOString()});
   turn("Avery");
   expect(lease.visible()).toBe(false);
-  store.settings.set({...DEFAULT_SETTINGS,turnLockExperiment:true});
+  store.settings.set({...store.settings(),turnLockExperiment:true});
   expect(lease.visible()).toBe(true);
   turn("me","b");
   expect(lease.turn()?.holder?.name).toBe("Avery");
@@ -4962,7 +5032,7 @@ test("bulk done and the project sidebar resolve a local checkout only for a uniq
   }))}]);
   store.shared.selected.set("w");
   store.relayUrl.set("https://example.com/");
-  store.settings.set({...DEFAULT_SETTINGS,hideProjectsWithoutLocalFolder:true});
+  store.settings.set({...store.settings(),hideProjectsWithoutLocalFolder:true});
   store.remoteMachines.update(ms=>[...ms,{...ms[0],machineId:"b"}]);
   const names=()=>sessionList(store,{}).groups.map(g=>g.label);
   expect(names()).toEqual(["a","b"]);
@@ -5008,7 +5078,7 @@ test("sidebar actions isolate project health and permissions across same-id mach
   health("a","ok");
   expect(store.projects()[0].health).toBe("ok");
   store.selectedSessionId.set(null);
-  store.settings.set({...DEFAULT_SETTINGS,machineSessionViews:{a:{sort:"activity",window:"7d",groupBy:"project",pageSize:10}}});
+  store.settings.set({...store.settings(),machineSessionViews:{a:{sort:"activity",window:"7d",groupBy:"project",pageSize:10}}});
   const group=sessionList(store,{}).groups[0];
   expect(group.sessions.length).toBe(0);
   expect(group.sessionCount).toBe(1);
@@ -6463,7 +6533,7 @@ test("waiting agents route Stop to the running parent and reject stale or read-o
 test("workspace chat list options distinguish live responses from replay on attached and occupied sessions", () => {
   const {store,relay,roster} = connectedStore();
   store.selectedSessionId.set(null);
-  store.settings.set({...DEFAULT_SETTINGS,machineSessionViews:{
+  store.settings.set({...store.settings(),machineSessionViews:{
     a:{sort:"activity" as const,window:"7d" as const,groupBy:"project" as const,pageSize:10},
   }});
   const count = () => sessionList(store,{}).groups[0].sessions.length;

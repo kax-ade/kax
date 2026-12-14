@@ -87,6 +87,7 @@ export interface AppSettings {
   pinnedProjects: string[];
   hideProjectsWithoutLocalFolder: boolean;
   turnLockExperiment: boolean;
+  remoteFeaturesExperiment: boolean;
   projectNames: Record<string, string>;
   lastChatLocations: import("../../packages/client/src/store/draftLocations").DraftLocations;
   showAutomatedSessions: boolean;

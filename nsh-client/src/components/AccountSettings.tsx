@@ -138,14 +138,21 @@ function LocalProfile(props:{store:KaxStore}) {
 
 export function AccountSettings(props:{store:KaxStore}) {
   const store=props.store;
+  return <View class="gap-3">
+    <LocalProfile store={store}/>
+    {store.settings().remoteFeaturesExperiment?<ServerAccounts store={store}/>:null}
+  </View>;
+}
+
+function ServerAccounts(props:{store:KaxStore}) {
+  const store=props.store;
   const joining=signal<string|null>(null);
   const approving=signal<RelayAccountSummary|null>(null);
   effect(()=>{
     const account=approving();
     if (account && !signedIn(store,account)) approving.set(null);
   });
-  return <View class="gap-3">
-    <LocalProfile store={store}/>
+  return <>
     {store.relayAccounts().map(account=>
       <View class="p-3.5 rounded-md bg-card border border-border gap-3">
         <View class="flex-row items-center gap-3">
@@ -179,5 +186,5 @@ export function AccountSettings(props:{store:KaxStore}) {
     {joining()!==null?<JoinServer store={store} initialRelayUrl={joining()!} close={()=>joining.set(null)}/>:null}
     {approving() ?
       <ApproveSignIn store={store} account={approving()!} close={()=>approving.set(null)}/>:null}
-  </View>;
+  </>;
 }

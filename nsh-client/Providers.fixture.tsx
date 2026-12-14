@@ -34,6 +34,7 @@ mount(()=>{
     {vendor:"codex",id:"codex",label:"Codex local",origin:"cli"},
   ];
   store.daemonInfo.set({machineId:"laptop"});
+  store.settings.set({...store.settings(),remoteFeaturesExperiment:true});
   store.relayState.set("connected");
   store.shared.permissions.set({lab:"read"});
   store.connectionState.set("connected");

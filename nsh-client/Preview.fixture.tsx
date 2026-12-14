@@ -22,6 +22,7 @@ mount(()=>{
   store.activeSession=selected;
   store.activeSessionSubagents=()=>selected()?[{...selected()!,sessionId:"child",title:"Check permissions",parentSessionId:"s"}]:[];
   store.connectionState.set("connected");
+  store.settings.set({...store.settings(),remoteFeaturesExperiment:true});
   store.relayState.set("connected");
   store.remoteMachines.set([{machineId:"west",name:"West",online:true,capabilities:[]}]);
   store.openPreviewPlaceholder();

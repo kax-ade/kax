@@ -89,6 +89,7 @@ mount(()=>{
     if (mode()==="slow") await new Promise<void>(resolve=>setTimeout(resolve,800));
     return "D:/Apps/claude.exe";
   }});
+  store.settings.set({...store.settings(),remoteFeaturesExperiment:true});
   store.relayState.set("connected");
   store.relayAccountId.set("account");
   store.relayUrl.set("https://relay.invalid");

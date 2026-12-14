@@ -62,7 +62,14 @@ export function WorkspaceRail(props: { store: KaxStore }) {
   const isLocalSelected = () =>
     !store.shared.selected() && (store.machineFilter() === "all" || store.machineFilter() === "local");
 
-  const hasRemote = () => store.shared.workspaces().length > 0 || store.relayState() === "connected";
+  const remote = () => store.settings().remoteFeaturesExperiment;
+  const hasRemote = () => remote() && (store.shared.workspaces().length > 0 || store.relayState() === "connected");
+  effect(()=>{
+    if (!remote()) {
+      adding.set(false);
+      serversOpen.set(false);
+    }
+  });
 
   const pendingNotifications = () => {
     const out: { sessionId: string; sessionTitle: string; toolName: string; summary: string }[] = [];
@@ -167,7 +174,7 @@ export function WorkspaceRail(props: { store: KaxStore }) {
             </Scroll>
           </>
         ) : null}
-        <View class="pt-2 shrink-0 items-center">
+        {remote()?<View class="pt-2 shrink-0 items-center">
           <Button
             testID="rail-fleet-btn"
             accessibilityLabel={project.workspaceRail.addWorkspaceAria}
@@ -177,8 +184,8 @@ export function WorkspaceRail(props: { store: KaxStore }) {
           >
             <Icon name="plus" size={16} tone="muted" />
           </Button>
-        </View>
-        {adding() ? <WorkspaceDialog store={store} close={() => adding.set(false)} /> : null}
+        </View>:null}
+        {remote() && adding() ? <WorkspaceDialog store={store} close={() => adding.set(false)} /> : null}
       </View>
 
       <View class="w-full shrink-0 flex-col items-center gap-1 pt-2">
@@ -280,7 +287,7 @@ export function WorkspaceRail(props: { store: KaxStore }) {
           </View>
         </Popover>
 
-        <ServerMenu store={store} hold={open => serversOpen.set(open)} />
+        {remote()?<ServerMenu store={store} hold={open => serversOpen.set(open)} />:null}
         <View class="my-1.5 h-[1px] w-8 shrink-0 bg-accent" />
         <Button
           testID="rail-pin"

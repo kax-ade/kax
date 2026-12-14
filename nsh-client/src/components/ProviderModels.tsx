@@ -14,6 +14,9 @@ import { ProviderIcon, providerLabel } from "../ui/ProviderIcon";
 import { TOOLTIP_CLASS } from "../ui/tokens";
 import { ProviderAccounts } from "./ProviderAccounts";
 import { ProviderAuth } from "./ProviderAuth";
+import { ExperimentalBadge } from "./ExperimentalBadge";
+import { experimentalVendor } from "../locale";
+import { EXPERIMENTAL_VENDORS } from "../../../packages/client/src/components/machine/sections";
 
 const t=machine.providers.models;
 const labels={cli:t.tagCli,upstream:t.tagUpstream,custom:t.tagCustom};
@@ -92,6 +95,10 @@ export function ProviderModels(props:{store:KaxStore;setup?:SetupTarget}) {
         class="flex-row gap-1.5 px-2 py-1.5 items-center hover:bg-accent selected:bg-accent rounded-md">
         <ProviderIcon vendor={v}/><Text class="text-xs text-foreground font-medium">{providerLabel(v)}</Text>
       </Button>)}
+    </View>:null}
+    {EXPERIMENTAL_VENDORS.has(vendor())?<View class="flex-row items-start gap-2">
+      <ExperimentalBadge store={store}/>
+      <Text class="flex-1 text-xs text-muted-foreground">{experimentalVendor(store.settings().locale,providerLabel(vendor()))}</Text>
     </View>:null}
     {hasProgram()?<ProviderExecutableSection state={programs}/>:null}
     {programs.error() && !programs.program()?<View class="gap-2">

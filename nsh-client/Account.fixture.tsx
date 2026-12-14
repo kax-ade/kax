@@ -2,6 +2,7 @@ import { mount, signal, Text, View } from "nsh";
 import type { KaxClient, RelayFleetClient } from "kax-native";
 import { createKaxStore } from "./src/store";
 import { SettingsModal } from "./src/components/SettingsModal";
+import { WorkspaceRail } from "./src/components/WorkspaceRail";
 
 mount(()=>{
   let attempts=0, reads=0;
@@ -61,6 +62,11 @@ mount(()=>{
     displayName:"Alex",signedOut:false,hasSecretKey:true}]);
   store.openSettings("account");
   store.connectionState.set("connected");
-  store.settings.set({...store.settings(),localDisplayName:"Alex"});
-  return <View class="flex-1"><Text>{"Hello: "+hello()}</Text><SettingsModal store={store}/></View>;
+  store.settings.set({...store.settings(),localDisplayName:"Alex",remoteFeaturesExperiment:true});
+  store.updateSettings=patch=>{
+    store.settings.set({...store.settings(),...patch});
+    return store.settings();
+  };
+  return <View class="flex-1 flex-row"><WorkspaceRail store={store}/>
+    <Text>{"Hello: "+hello()}</Text><SettingsModal store={store}/></View>;
 });

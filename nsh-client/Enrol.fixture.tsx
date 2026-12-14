@@ -12,6 +12,7 @@ mount(()=>{
   store.connectionState.set("connected");
   store.relayUrl.set("https://relay.test");
   store.relayAccountId.set("a");
+  store.settings.set({...store.settings(),remoteFeaturesExperiment:true});
   store.relayState.set("connected");
   store.shared.workspaces.set(["Studio","Kax"].map(name=>({name,workspaceId:name,role:"member" as const,
     projects:[],trustMode:"trusted" as const,trustUnknown:false,pinnedPrivate:false})));

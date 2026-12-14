@@ -21,6 +21,7 @@ import { settings as labels } from "../../../packages/client/src/i18n/catalogs/e
 import { LOCALES, LOCALE_LABELS, resolveLocale } from "../../../packages/client/src/i18n/locale";
 import { REPLY_LANGUAGES, REPLY_LANGUAGE_LABELS, type ReplyLanguageSetting } from "../../../packages/client/src/store/replyLanguage";
 import { languageLabel, settingsLabels } from "../locale";
+import { ExperimentalBadge } from "./ExperimentalBadge";
 import {
   ICON_BTN_24,
   MENU_ITEM_CLASS, MENU_POPUP_CLASS,
@@ -164,6 +165,7 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
   })();
 
   const activeSection = () => store.settingsSection();
+  const experiments=()=>settingsLabels(store.settings().locale).experiments;
   const frame = settingsFrame();
   const activeLabel = () =>
     SECTIONS.find((s) => s.id === activeSection())?.label ?? "Appearance";
@@ -455,15 +457,32 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
             store.settingsOpen() ? <AccountSettings store={store}/> : null
           ) : activeSection() === "experiments" ? (
             <View class="gap-3">
-              <Text class={SECTION_LABEL}>WORKSPACE BEHAVIOR</Text>
+              <Text class="text-muted-foreground text-xs">{experiments().lead}</Text>
               <View class="p-3.5 rounded-md bg-card border border-border gap-3">
-                <View class="flex-row items-center justify-between gap-3">
-                  <View class="flex-1">
-                    <Text class="text-foreground text-xs font-medium">{labels.experiments.turnLock}</Text>
-                    <Text class="text-muted-foreground text-[11px]">{labels.experiments.turnLockHint}</Text>
+                <View class="flex-row items-start justify-between gap-3">
+                  <View class="flex-1 gap-1">
+                    <View class="flex-row flex-wrap items-center gap-2">
+                      <Text class="text-foreground text-xs font-medium">{experiments().remoteFeatures}</Text>
+                      <ExperimentalBadge store={store}/>
+                    </View>
+                    <Text class="text-muted-foreground text-[11px]">{experiments().remoteFeaturesHint}</Text>
+                  </View>
+                  <Switch checked={store.settings().remoteFeaturesExperiment} testID="remote-features-switch"
+                    accessibilityLabel={experiments().remoteFeaturesAria}
+                    trackClass="w-10 h-5 rounded-full bg-muted checked:bg-primary p-0.5 justify-center"
+                    thumbClass="w-4 h-4 rounded-full bg-background checked:translate-x-5"
+                    onChange={e=>store.updateSettings({remoteFeaturesExperiment:e.checked})}/>
+                </View>
+                <View class="flex-row items-start justify-between gap-3">
+                  <View class="flex-1 gap-1">
+                    <View class="flex-row flex-wrap items-center gap-2">
+                      <Text class="text-foreground text-xs font-medium">{experiments().turnLock}</Text>
+                      <ExperimentalBadge store={store}/>
+                    </View>
+                    <Text class="text-muted-foreground text-[11px]">{experiments().turnLockHint}</Text>
                   </View>
                   <Switch checked={store.settings().turnLockExperiment} testID="turn-lock-switch"
-                    accessibilityLabel={labels.experiments.turnLockAria}
+                    accessibilityLabel={experiments().turnLockAria}
                     trackClass="w-10 h-5 rounded-full bg-muted checked:bg-primary p-0.5 justify-center"
                     thumbClass="w-4 h-4 rounded-full bg-background checked:translate-x-5"
                     onChange={e=>store.updateSettings({turnLockExperiment:e.checked})}/>
