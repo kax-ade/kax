@@ -2543,6 +2543,16 @@ test("workspace general defaults to the active workspace and sends only the inte
   expect(app.texts()).toContain('["second","South Star",null,null]');
 });
 
+test("history search repeats the shortcut to reopen filters after dismissing them",async()=>{
+  const app=await open("./Search.fixture.tsx",{platform:"windows",width:1100,height:820});
+  await app.type("id:global-search-input","old");
+  await app.keyboard.press("escape");
+  expect(app.layout("id:search-option-machine")).toBeNull();
+  await app.keyboard.press("mod+shift+f");
+  await app.waitFor("id:search-option-machine");
+  expect(app.value("id:global-search-input")).toBe("old");
+});
+
 test("history search removes one filter without touching a quoted phrase or its duplicate",async()=>{
   const app=await open("./Search.fixture.tsx",{platform:"windows",width:1100,height:820});
   await app.type("id:global-search-input",'"from:me" from:me has:code from:me');
@@ -2699,6 +2709,7 @@ test("shared Start offers role-aware creation and empty search without local mac
   expect(app.layout("id:start-search")!.hidden).toBe(false);
   await app.press("id:start-search");
   await app.type("id:global-search-input","app");
+  await app.keyboard.press("escape");
   await app.press("id:search-hit-b");
   expect(app.layout("id:global-search-input")).toBeNull();
   expect(app.layout("id:start-search")).toBeNull();
@@ -3057,6 +3068,7 @@ test("1:1 Visual Parity Headless UI: Sidebar collapse, Workspace Pages, DraftPan
   // 2. Navigate Workspace Pages via Tauri entry points (Search button, Archived nav, + Projects)
   await app.press("id:sidebar-search-page-btn");
   expect(app.texts()).toContain("Search all chats");
+  await app.keyboard.press("escape");
   await app.press("id:search-facet-vendor:claude");
   await app.press("id:workspace-dialog-close");
   await app.press("id:add-project-btn");

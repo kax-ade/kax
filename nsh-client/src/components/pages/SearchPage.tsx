@@ -115,6 +115,30 @@ export function SearchPage(props: { store: KaxStore }) {
   cleanup(()=>clearTimeout(placement));
   const blocked=()=>store.commandPaletteOpen() || store.settingsOpen() || store.machineSettingsTarget() ||
     store.projectDialog() || store.pluginsOpen();
+  const pendingSelection=signal<string|null>(null);
+  effect(()=>{
+    const value=pendingSelection();
+    if (blocked() || (value!==null && value!==query())) {
+      clearTimeout(placement);
+      pendingSelection.set(null);
+      return;
+    }
+    if (!inputFocused() || value===null) return;
+    pendingSelection.set(null);
+    placement=setTimeout(()=>{
+      if (!blocked() && query()===value && inputFocused()) input?.setSelection(0,value.length);
+    },0);
+  });
+  effect(()=>{
+    if (blocked()) return;
+    return keymap.bind("mod+shift+f",()=>{
+      clearTimeout(placement);
+      input?.focus();
+      pendingSelection.set(query());
+      choice.set(-1);
+      dismissed.set(false);
+    },{when:"always",forFocus:true});
+  });
   function dismiss(){dismissed.set(true);choice.set(-1);}
   function accept(index:number){
     const row=suggestions()[index];
@@ -126,7 +150,7 @@ export function SearchPage(props: { store: KaxStore }) {
     input?.focus();
     clearTimeout(placement);
     placement=setTimeout(()=>{
-      if (query()===next.text && inputFocused()) input?.setSelection(next.caret);
+      if (!blocked() && query()===next.text && inputFocused()) input?.setSelection(next.caret);
     },0);
   }
   effect(()=>{
@@ -262,7 +286,7 @@ export function SearchPage(props: { store: KaxStore }) {
         </View>
 
         {/* Query Bar + Sort */}
-        <View class="flex-row items-center gap-2">
+        <View class="relative flex-row items-center gap-2 z-20">
           <View class="flex-1 flex-row items-center gap-2 px-3 py-1.5 rounded-lg bg-card border border-input/60">
             <Icon name="search" size={14} tone="muted" />
             <Input
@@ -313,17 +337,17 @@ export function SearchPage(props: { store: KaxStore }) {
               </Button>
             ))}
           </View>
-        </View>
-
-        {suggestions().length?<View class="rounded-md border border-border bg-card p-1">
-          <Text class={EYEBROW}>{suggestions()[0]?.id.startsWith("option-")?search.options.heading:search.tokens.suggestionsAria}</Text>
-          {suggestions().map((item,index)=><View role="option" focusable={false} testID={"search-"+item.id}
+        {suggestions().length?<Scroll role="listbox" accessibilityLabel={suggestions()[0]?.id.startsWith("option-")?search.options.heading:search.tokens.suggestionsAria}
+          class="absolute top-full left-0 right-0 mt-1 z-20 max-h-72 rounded-md border border-border bg-card shadow-sm" contentClass="p-1">
+          {suggestions()[0]?.id.startsWith("option-")?<Text class={EYEBROW}>{search.options.heading}</Text>:null}
+          {suggestions().map((item,index)=><View role="option" focusable={false} testID={"search-"+item.id} accessibilityState={{selected:index===highlight()}}
             class={"h-7 px-2 flex-row items-center gap-3 rounded "+(index===highlight()?"bg-accent":"hover:bg-row-hover")}
             onPress={()=>accept(index)}>
             <Text class="text-xs font-medium text-foreground">{item.label}</Text>
             <Text class="text-xs text-muted-foreground truncate flex-1">{item.hint||""}</Text>
           </View>)}
-        </View>:null}
+        </Scroll>:null}
+        </View>
         {chips().length?<View class="flex-row flex-wrap gap-1">
           {chips().map((chip,index)=><Button testID={"search-remove-"+index}
             accessibilityLabel={hints.removeAria.replace("{{token}}",()=>chip.text)}

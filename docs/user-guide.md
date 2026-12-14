@@ -411,6 +411,7 @@ For example, if you open Search while creating a project, closing Search keeps t
 folders you have entered. Choosing a search result instead takes you to that chat.
 
 In NSH, typing previews matches from the current chat list and loaded messages.
+Press **Ctrl+Shift+F** (macOS: **Cmd+Shift+F**) again to select the current query and replace it.
 Pick a filter and a suggested value, or use the arrow keys and **Enter**. Remove
 an individual filter with its **×**. **Escape** dismisses suggestions, then clears
 the query, then closes search. Press **Enter**
