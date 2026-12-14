@@ -2272,7 +2272,11 @@ the one shown in NSH before approving. If your browser didn’t open, choose
 To use **Sign in with your phone**, scan the QR code in the signed-in KAX phone
 app or enter the sign-in code. Compare the six digits on both devices before
 approving. If the request expires or is denied, choose **Get a new code** to retry.
-Use the Tauri client for registration or recovery setup.
+If the server supports email sign-in, choose **Create account**, enter your email
+and display name, and confirm a password of at least eight characters. Wait for
+the verification check if shown. If asked, confirm your email using the link the
+server sends, then return to **Sign in**. Otherwise NSH signs you in automatically.
+Use the Tauri client for recovery setup.
 NSH keeps each account’s cached chats and unsent drafts separate in memory until you close the app.
 **Sign out** clears the selected account’s cached chats and drafts on this device.
 It keeps your archive keys, machine connections and running sessions. If the server

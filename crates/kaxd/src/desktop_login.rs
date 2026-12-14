@@ -8,6 +8,16 @@ use std::path::Path;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use url::Url;
 
+pub mod registration;
+
+fn check_origin(relay: &str) -> Result<(), String> {
+    let url = Url::parse(relay).map_err(|_| "Invalid server origin.")?;
+    if !matches!(url.scheme(), "http" | "https") || url.origin().ascii_serialization() != relay {
+        return Err("Invalid server origin.".into());
+    }
+    Ok(())
+}
+
 pub struct Grant {
     relay: String,
     keys: kax_crypto::SigningKeyPairB64,
@@ -123,11 +133,7 @@ impl Grant {
     /// # Errors
     /// Refuses non-origin addresses, failed challenges and invalid grants.
     pub async fn start(http: &dyn HttpTransport, relay: String) -> Result<Self, String> {
-        let url = Url::parse(&relay).map_err(|e| e.to_string())?;
-        if !matches!(url.scheme(), "http" | "https") || url.origin().ascii_serialization() != relay
-        {
-            return Err("Invalid server origin.".into());
-        }
+        check_origin(&relay)?;
         let keys = kax_crypto::generate_signing_key_pair();
         let proof = key_proof(
             http,
@@ -214,10 +220,7 @@ pub async fn password_login(
     email: &str,
     password: &str,
 ) -> Result<Approved, String> {
-    let url = Url::parse(relay).map_err(|_| "Invalid server origin.")?;
-    if !matches!(url.scheme(), "http" | "https") || url.origin().ascii_serialization() != relay {
-        return Err("Invalid server origin.".into());
-    }
+    check_origin(relay)?;
     let response = post_json(
         http,
         &format!("{relay}/auth/login"),

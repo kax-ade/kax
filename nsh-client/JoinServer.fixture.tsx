@@ -20,6 +20,22 @@ mount(()=>{
   let server="";
   let polls=0;
   const store={officialRelay:()=>"",serverLogin:{
+    cancelProof:()=>{},
+    proof:async(url:string)=>{
+      if (!url.includes("proof.old.invalid")) return "null";
+      if (++attempts===1) throw Error("Unavailable");
+      if (attempts===3) await new Promise(resolve=>setTimeout(resolve,400));
+      return JSON.stringify({payload:"proof"+attempts,expiresAt:Date.now()+60000});
+    },
+    register:async(url:string,email:string,password:string,name:string,proof:string)=>{
+      if (email!=="member@example.org" || password!=="short123" || name!=="Member") throw Error("Unexpected registration");
+      if (url.includes("late.old.invalid")) await new Promise(resolve=>setTimeout(resolve,450));
+      if (url.includes("proof.old.invalid")) {
+        if (proof==="proof2") return "stale";
+        if (proof!=="proof3") throw Error("Wrong proof");
+      }
+      return url.includes("verify.old.invalid")?"verify":"created";
+    },
     begin:async(url:string)=>{
       server=url;
       const userCode=url.includes("server.invalid")?"ABCD":"ABCD1234";
@@ -29,6 +45,8 @@ mount(()=>{
     poll:async()=>server.includes("deny.invalid")?["denied","expired","approved:demo"][polls++]:
       server.includes("limit.invalid")?"rate-limited":"approved:demo",
     password:async(url:string,email:string,password:string)=>{
+      if (url.includes("created.old.invalid")) throw Error("Offline");
+      if (url.endsWith(".old.invalid") && password==="short123") return "member";
       if (url!=="https://old.invalid" || email!=="member@example.org" || password!=="pass") throw Error("Wrong destination");
       return "member";
     },

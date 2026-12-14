@@ -3,7 +3,8 @@ import { Button, Dialog, Input } from "nsh/base";
 import { shellInfo } from "nsh/updater";
 import { signin } from "../../../packages/client/src/i18n/catalogs/en/signin";
 import { parseServerInvite } from "../../../packages/client/src/relay/invite";
-import { isInsecureRelayUrl, probeRelay, type RelayProbe } from "../../../packages/client/src/relay/version";
+import { probeRelay, type RelayProbe } from "../../../packages/client/src/relay/version";
+import { ServerCredentials, ServerLegal } from "./ServerCredentials";
 import { withRequestTimeout } from "../../../packages/client/src/relay/timeout";
 import { AuthConfigResponse } from "../../../packages/protocol/src/relay";
 import type { KaxStore } from "../store";
@@ -14,7 +15,6 @@ import { PhoneApproval, type ApprovalRequest } from "./PhoneApproval";
 const t = signin.relayStep;
 const d = signin.dialog;
 const c = signin.credentialsStep;
-const field = "h-9 px-3 text-sm text-foreground rounded-md border border-input";
 const label = "text-xs font-medium text-foreground";
 const muted = "text-xs text-muted-foreground";
 const button = "h-8 px-3 rounded-md bg-primary hover:bg-primary/90 items-center justify-center disabled:opacity-40";
@@ -40,8 +40,6 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;fetchImpl?:typeo
   const error = signal("");
   const resolved = signal("");
   const config = signal<AuthConfigResponse | null | undefined>(undefined);
-  const email = signal("");
-  const password = signal("");
   const entering = signal(false);
   let discovery:AbortController|undefined;
   const request = signal<ApprovalRequest|null>(null);
@@ -57,8 +55,6 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;fetchImpl?:typeo
     revision++;
     clearTimeout(timer);
     discovery?.abort();
-    password.set("");
-    email.set("");
     entering.set(false);
     if (resolved()) login.cancel();
   }
@@ -105,25 +101,14 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;fetchImpl?:typeo
     }
   }
 
-  const canSignIn = () => !!(config()?.localLoginEnabled && resolved() && !busy() && email().trim() && password());
-  async function signIn() {
-    if (!canSignIn()) return;
-    const id = ++revision;
-    busy.set(true);
+  function startSubmission() {
     entering.set(true);
     error.set("");
-    try {
-      const account = await login.password(resolved(),email().trim(),password());
-      if (id!==revision) return;
-      password.set("");
-      await finish(id,account);
-    } catch (err) {
-      if (id!==revision) return;
-      busy.set(false);
-      error.set(err instanceof Error ? err.message : signin.clerk.failed);
-    } finally {
-      if (id===revision) entering.set(false);
-    }
+    const id=++revision;
+    return {
+      finish: async (account:string)=>{if (id===revision) await finish(id,account);},
+      done: ()=>{if (id===revision) entering.set(false);},
+    };
   }
 
   async function launch(url:string) {
@@ -142,9 +127,8 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;fetchImpl?:typeo
   }
 
   async function begin(byPhone=false) {
-    if (busy() || !resolved()) return;
+    if (busy() || entering() || !resolved()) return;
     const id = ++revision;
-    password.set("");
     phone.set(byPhone);
     terminal.set(null);
     retryAfter.set(0);
@@ -258,24 +242,13 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;fetchImpl?:typeo
               <Text class="text-xs text-primary-foreground">{signin.clerk.retry}</Text>
             </Button>
           </> : null}
-        {config()?.clerkEnabled ? <Button testID="join-browser" class={button} disabled={busy()} onPress={()=>void begin()}>
+        {config()?.clerkEnabled ? <Button testID="join-browser" class={button} disabled={busy() || entering()} onPress={()=>void begin()}>
           <Text class="text-xs text-primary-foreground">{signin.clerk.continue}</Text>
         </Button> : null}
-        {config()?.localLoginEnabled && (!busy() || entering()) ? <View class="gap-2">
-          {isInsecureRelayUrl(resolved()) ? <Text class="text-xs text-warn" role="alert">
-            {c.cleartextWarning.replace(/<\/?(emph|url)>/g,"").replace("{{relayUrl}}",resolved())}
-          </Text> : null}
-          <Text class={label}>{c.emailLabel}</Text>
-          <Input testID="join-email" class={field} accessibilityLabel={c.emailAria} autoComplete="email"
-            disabled={busy()} value={email()} onChange={e=>email.set(e.value)}/>
-          <Text class={label}>{c.passwordLabel}</Text>
-          <Input testID="join-password" class={field} accessibilityLabel={c.passwordAria} masked autoComplete="current-password"
-            disabled={busy()} value={password()} onChange={e=>password.set(e.value)} onSubmit={()=>void signIn()}/>
-          <Button testID="join-submit" class={button} disabled={!canSignIn()} onPress={()=>void signIn()}>
-            <Text class="text-xs text-primary-foreground">{busy()?c.busyCta:c.signInCta}</Text>
-          </Button>
-        </View> : null}
-        {config() && !busy() ? <Button testID="join-phone" class={link} onPress={()=>void begin(true)}>
+        {config()?.localLoginEnabled && !busy() ? <ServerCredentials
+          login={login} relay={resolved()} official={official} start={startSubmission}/> : null}
+        {config() && !config()?.localLoginEnabled ? <ServerLegal relay={resolved()} official={official} consent={false}/> : null}
+        {config() && !busy() && !entering() ? <Button testID="join-phone" class={link} onPress={()=>void begin(true)}>
           <Text class={label}>{signin.phone.trigger}</Text>
         </Button> : null}
         {request() ? <>

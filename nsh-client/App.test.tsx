@@ -1654,6 +1654,72 @@ test("join server binds cleartext consent to the checked address and verifies th
   await app.waitUntil(()=>app.texts().includes("lab.invalid answered, but it isn't a KAX relay."));
 });
 
+async function registrationForm(host:string) {
+  const app=await open("./JoinServer.fixture.tsx",{platform:"windows",width:980,height:940});
+  await app.type("id:join-address",host);
+  await app.press("id:join-check");
+  await app.press("id:join-register");
+  await app.type("id:join-email"," member@example.org ");
+  await app.type("id:join-name"," Member ");
+  return app;
+}
+
+test("join server registration defers validation, requires confirmation and waits for email",async()=>{
+  const app=await registrationForm("verify.old.invalid");
+  await app.type("id:join-password","short");
+  expect(app.texts()).not.toContain("Too short. Choose a password of at least 8 characters.");
+  await app.type("id:join-confirm","short123");
+  expect(app.texts()).toContain("Too short. Choose a password of at least 8 characters.");
+  expect(app.texts()).toContain("The two passwords don't match.");
+  expect(app.enabled("id:join-submit")).toBe(false);
+  await app.type("id:join-password","123");
+  await app.press("id:join-submit");
+  await app.waitUntil(()=>app.texts().includes("Check your email"));
+  expect(app.texts()).not.toContain("connected:member");
+  await app.press("id:join-return");
+  expect(app.layout("id:join-confirm")).toBeNull();
+  await app.press("id:join-submit");
+  await app.waitUntil(()=>app.texts().includes("connected:member"));
+});
+
+test("join server registration retries failed verification and refreshes refused proof without resubmitting",async()=>{
+  const app=await registrationForm("proof.old.invalid");
+  await app.type("id:join-password","short123");
+  await app.type("id:join-confirm","short123");
+  expect(app.enabled("id:join-submit")).toBe(false);
+  await app.press("id:join-retry-proof");
+  await app.waitUntil(()=>app.texts().includes("Verified"));
+  await app.press("id:join-submit");
+  await app.waitUntil(()=>app.texts().includes("The verification check expired. It is being redone; try again in a moment."));
+  await app.waitUntil(()=>app.texts().includes("Verified"));
+  expect(app.texts()).not.toContain("The verification check expired. It is being redone; try again in a moment.");
+  expect(app.texts()).not.toContain("connected:member");
+  await app.press("id:join-submit");
+  await app.waitUntil(()=>app.texts().includes("connected:member"));
+});
+
+test("join server registration ignores late creation after returning to the address step",async()=>{
+  const app=await registrationForm("late.old.invalid");
+  await app.type("id:join-password","short123");
+  await app.type("id:join-confirm","short123");
+  await app.press("id:join-submit");
+  await app.press("id:join-reset");
+  await app.wait(650);
+  expect(app.layout("id:join-address")).not.toBeNull();
+  expect(app.texts()).not.toContain("connected:member");
+});
+
+test("join server registration directs an already created account to sign-in when automatic login fails",async()=>{
+  const app=await registrationForm("created.old.invalid");
+  await app.type("id:join-password","short123");
+  await app.type("id:join-confirm","short123");
+  await app.press("id:join-submit");
+  await app.waitUntil(()=>app.texts().includes("Account created"));
+  expect(app.layout("id:join-submit")).toBeNull();
+  await app.press("id:join-return");
+  expect(app.layout("id:join-confirm")).toBeNull();
+});
+
 test("join server offers password login for older servers and accepts existing short passwords",async()=>{
   const app=await open("./JoinServer.fixture.tsx",{platform:"windows",width:980,height:700});
   await app.type("id:join-address","old.invalid");

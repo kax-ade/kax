@@ -143,6 +143,7 @@ async fn fetch_relay_machines(
 pub struct RelayFleetClient {
     login: Option<Arc<kaxd::desktop_login::Grant>>,
     login_revision: u64,
+    registration_cancel: Arc<std::sync::atomic::AtomicBool>,
     active: Option<ActiveRelayFleet>,
     pending: Arc<Mutex<PendingRequests>>,
     on_event_cb: Option<Callback<String>>,
@@ -239,6 +240,7 @@ impl RelayFleetClient {
         Self {
             login: None,
             login_revision: 0,
+            registration_cancel: Arc::default(),
             active: None,
             pending: Arc::new(Mutex::new(PendingRequests::default())),
             on_event_cb: None,
@@ -247,8 +249,33 @@ impl RelayFleetClient {
 
     /// Invalidate the outstanding grant, including requests still in flight.
     pub fn cancel_login(&mut self) {
+        self.cancel_registration_proof();
         self.login_revision = self.login_revision.wrapping_add(1);
         self.login = None;
+    }
+
+    /// Leaving the form must not cancel a newly started phone or browser grant.
+    pub fn cancel_registration_proof(&mut self) {
+        self.registration_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Check for an optional registration challenge and solve off the UI thread.
+    pub async fn registration_proof(this: Instance<Self>, relay: String) -> Result<String, String> {
+        let cancel = this.with_mut(|c| {
+            c.cancel_registration_proof();
+            c.registration_cancel = Arc::default();
+            c.registration_cancel.clone()
+        });
+        kaxd::desktop_login::registration::prepare(&DaemonHttpTransport::new(), &relay, cancel).await
+    }
+
+    /// Register without persisting a login before email confirmation.
+    pub async fn register_account(
+        relay: String, email: String, password: String, name: String, proof: String,
+    ) -> Result<String, String> {
+        kaxd::desktop_login::registration::register(
+            &DaemonHttpTransport::new(), &relay, &email, &password, &name, &proof,
+        ).await
     }
 
     /// Register the device after password sign-in. Only return the saved account ID.
