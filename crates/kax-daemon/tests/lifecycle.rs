@@ -945,6 +945,88 @@ fn process_occupant() -> SessionOccupant {
 }
 
 #[tokio::test]
+async fn importable_folders_count_one_repository_without_publishing_unregistered_worktrees() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("Blue Sky");
+    let sub = repo.join("src");
+    let external = temp.path().join("linked");
+    let gitdir = repo.join(".git").join("worktrees").join("linked");
+    for folder in [&gitdir, &sub, &external] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::fs::write(gitdir.join("commondir"), "../..\n").unwrap();
+    std::fs::write(
+        external.join(".git"),
+        format!("gitdir: {}\n", gitdir.display()),
+    )
+    .unwrap();
+    let roots = Arc::new(Mutex::new(Vec::new()));
+    let registry = roots.clone();
+    let h = Harness::build(HarnessOptions {
+        registered_folders: Some(Arc::new(move || registry.lock().unwrap().clone())),
+        ..HarnessOptions::default()
+    });
+    for (id, cwd) in [("root", &repo), ("sub", &sub), ("linked", &external)] {
+        h.manager.register_deferred_mirror(
+            id,
+            "local",
+            Vendor::Claude,
+            &cwd.to_string_lossy(),
+            factory(h.adapter.clone()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            SessionStatus::Running,
+        );
+    }
+    let folders = h.manager.importable_folders();
+    assert_eq!(folders.len(), 1);
+    assert_eq!(folders[0].path, repo.display().to_string());
+    assert_eq!(folders[0].name, "Blue Sky");
+    assert_eq!(folders[0].session_count, 3);
+    let listed = || async {
+        let replies = Sink::new();
+        h.manager
+            .handle(
+                ClientCommand::SessionList(kax_protocol::generated::SessionList {
+                    r#type: "session.list".into(),
+                }),
+                &ctx("desktop", None, &replies),
+            )
+            .await;
+        let events = replies.events();
+        let [DaemonEvent::SessionListResult(result)] = events.as_slice() else {
+            panic!("expected session list");
+        };
+        let mut ids = result
+            .sessions
+            .iter()
+            .map(|s| s.session_id.clone())
+            .collect::<Vec<_>>();
+        ids.sort();
+        ids
+    };
+    assert!(listed().await.is_empty());
+    assert!(h.manager.search_roster().is_empty());
+    roots
+        .lock()
+        .unwrap()
+        .push((repo.display().to_string(), "project".into()));
+    assert!(h.manager.importable_folders().is_empty());
+    assert_eq!(listed().await, ["root", "sub"]);
+    assert_eq!(h.manager.search_roster().len(), 2);
+    // The daemon adds known worktree paths with their existing project's id.
+    roots
+        .lock()
+        .unwrap()
+        .push((external.display().to_string(), "project".into()));
+    assert_eq!(listed().await, ["linked", "root", "sub"]);
+    assert_eq!(h.manager.search_roster().len(), 3);
+}
+
+#[tokio::test]
 async fn only_registered_folders_are_listed() {
     let roots = Arc::new(Mutex::new(Vec::new()));
     let registry = roots.clone();

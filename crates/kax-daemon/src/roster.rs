@@ -69,13 +69,29 @@ impl SessionManager {
                 {
                     continue;
                 }
-                let Some(path) = key(&s.cwd) else { continue };
-                let Some(name) = Path::new(&s.cwd).file_name().and_then(|n| n.to_str()) else {
-                    continue;
+                // Registration resolves Git subdirectories and linked worktrees to
+                // their main checkout. Aggregate by that same root, without
+                // widening session visibility: that still requires a registered
+                // cwd or a known worktree. Validate the original path first.
+                let Some(cwd) = key(&s.cwd) else { continue };
+                let (folder_path, path) = if let Some(repo) = s.repo_root.as_deref() {
+                    let Some(path) = key(repo) else { continue };
+                    if scope.contains(repo) {
+                        continue;
+                    }
+                    (repo, path)
+                } else {
+                    (s.cwd.as_str(), cwd)
                 };
+                // Even a filesystem root needs a label so the picker can explain
+                // why the normal folder vetting rules refuse it.
+                let name = Path::new(folder_path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(folder_path);
                 let folder = folders.entry(path).or_insert_with(|| Folder {
                     machine_id: s.machine_id.clone(),
-                    path: s.cwd.clone(),
+                    path: folder_path.to_owned(),
                     name: name.to_owned(),
                     session_count: 0,
                     last_active_at: String::new(),

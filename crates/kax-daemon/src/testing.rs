@@ -110,7 +110,7 @@ impl EventQueue {
 
     /// Take the stream half. Only the first caller gets it, which is the property the manager relies
     /// on — exactly one pump per registration.
-    #[must_use]
+    #[must_use = "only the first caller receives the registration's event stream"]
     pub fn take_stream(&self) -> crate::adapter::EventStream {
         let rx = self.rx.lock().unwrap().take();
         match rx {
