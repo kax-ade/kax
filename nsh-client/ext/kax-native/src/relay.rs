@@ -1088,6 +1088,14 @@ impl RelayFleetClient {
         Ok(client_msg_id)
     }
 
+    /// Keep the copy on the machine that owns the transcript.
+    pub fn keep_copy(&self, session_id: String) -> Result<String, String> {
+        let (pool, _) = self.pool()?;
+        let (id, command) = crate::keep_copy_command(session_id);
+        SessionTransport::send(pool.as_ref(), &command);
+        Ok(id)
+    }
+
     /// Unlock a suspended conversation after confirmation. Does not start a turn.
     pub fn resume_session(&self, session_id: String) -> Result<String, String> {
         let (pool, _) = self.pool()?;

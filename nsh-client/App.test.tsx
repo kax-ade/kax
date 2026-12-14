@@ -1722,6 +1722,7 @@ function connectedStore() {
       refreshMcp(id:string,restart:boolean) { calls.push(origin+":"+id+":"+(restart?"restart":"refresh")); },
       grantRole(id:string,user:string,role:string) { calls.push([origin,id,user,role].join(":")); },
       resumeSession(id:string) {calls.push(origin+":resume:"+id); return "resume-1";},
+      keepCopy(id:string) {calls.push(origin+":copy:"+id); return "copy-"+calls.length;},
       setPermissionMode() { calls.push(origin + ":mode"); },
       decidePermission(machine:string) { calls.push(origin + ":decide:" + machine); },
       answerQuestion(machine:string,id:string,req:string) {calls.push([origin,machine,id,req].join(":"));},
@@ -1766,6 +1767,51 @@ function connectedStore() {
   store.selectedSessionId.set("chat");
   return {store, calls, local, relay, summary, roster, branches, recipients};
 }
+
+test("cleanup warning offers a copy, allows retry after refusal and remembers dismissal", async () => {
+  const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1000,height:900});
+  expect(app.layout("id:cleanup-threat-hint")).toBeNull();
+  await app.press("id:cleanup");
+  expect(app.texts()).toContain("Claude will delete this transcript in 1 day — keep a copy?");
+  await app.press("id:cleanup-threat-keep-copy");
+  expect(app.texts()).toContain("Saving copy…");
+  await app.press("id:copy-failed");
+  expect(app.texts()).toContain("Vault unavailable");
+  await app.press("id:cleanup-threat-keep-copy");
+  expect(app.texts()).toContain("Saving copy…");
+  await app.press("id:cleanup-threat-dismiss");
+  await app.press("id:cleanup");
+  expect(app.layout("id:cleanup-threat-hint")).toBeNull();
+});
+
+test("cleanup warning binds copy requests to a writable, resting chat on its own machine", () => {
+  const {store,calls,relay,roster} = connectedStore();
+  store.draftMode.set(false);
+  const risk = {vendor:"claude",cleanupThreat:{daysLeft:0}};
+  roster(risk);
+  expect(store.cleanupHint()).toBeNull();
+  roster({...risk,state:"dead"});
+  const key = store.cleanupHint()!.key;
+  store.shared.permissions.set({a:"read"});
+  store.keepCopy(key);
+  expect(calls.length).toBe(0);
+  store.shared.permissions.set({a:"write"});
+  relay.emit({type:"session.list.result",sourceMachineId:"b",sessions:[
+    {...risk,sessionId:"chat",machineId:"b",state:"dead",cwd:"/repo",lastSeq:0}]});
+  store.keepCopy(key);
+  expect(calls.length).toBe(0);
+  relay.emit({type:"session.list.result",sourceMachineId:"b",sessions:[]});
+  store.keepCopy(key);
+  store.keepCopy(key);
+  expect(calls).toEqual(["relay:copy:chat"]);
+  relay.emit({type:"session.event",sourceMachineId:"b",sessionId:"chat",requestId:"copy-1",
+    seq:-1,event:{kind:"error",data:{message:"Another machine"}}});
+  expect(store.cleanupHint()?.pending).toBe(true);
+  roster({vendor:"claude",state:"dead"});
+  expect(store.cleanupHint()).toBeNull();
+  store.keepCopy(key);
+  expect(calls.length).toBe(1);
+});
 
 test("session loop cannot be revived by replaying the first event after it is cleared", () => {
   const loop = (seq:number,status:string) => ({type:"session.event" as const,seq,sessionId:"chat",ts:"",event:{kind:"loop",

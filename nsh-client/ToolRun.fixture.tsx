@@ -8,12 +8,14 @@ import type { KaxClient } from "kax-native";
 mount(() => {
   let emit!: (raw:string) => void;
   let refreshes = 0;
+  let copyCount = 0;
   let schedule = {mode:"interval",everySeconds:300};
   let prompt = "Check the build";
   function reportLoop(status:string) {
     push("loop",{source:"kax",status,prompt,schedule,fires:2,maxFires:5,setBy:"Alex"});
   }
   const store = createKaxStore({
+    keepCopy() {return "copy-"+(++copyCount);},
     setLoop(id:string,text:string,seconds:number) {
       if (id !== "fixture") return;
       prompt = text;
@@ -51,6 +53,13 @@ mount(() => {
     <View class="flex-1">
       <View class="flex-row flex-wrap gap-2">
       <Button testID="connect" onPress={()=>store.connectionState.set("connected")}><Text>Connect</Text></Button>
+      <Button testID="cleanup" onPress={()=>{
+        store.connectionState.set("connected");
+        emit(JSON.stringify({type:"session.list.result",sessions:[{sessionId:"fixture",machineId:"local",
+          state:"dead",cwd:"/repo",vendor:"claude",lastSeq:1,cleanupThreat:{daysLeft:0.4}}]}));
+      }}><Text>Cleanup</Text></Button>
+      <Button testID="copy-failed" onPress={()=>emit(JSON.stringify({type:"session.event",sessionId:"fixture",
+        requestId:"copy-1",seq:-1,event:{kind:"error",data:{message:"Vault unavailable"}}}))}><Text>Retry</Text></Button>
       <Button testID="loops" onPress={()=>{
         store.connectionState.set("connected");
         emit(JSON.stringify({type:"session.commands",sessionId:"fixture",commands:[{name:"loop",source:"kax"}]}));

@@ -2364,6 +2364,11 @@ On a completed shell step, **Open command in the right panel** shows the command
 full recorded output and exit code when available. If a batch returned only
 combined output, look on the first operation for that output.
 
+If Claude is about to delete a resting conversation, **Keep a copy** saves
+the transcript in the owning machine’s vault. The warning clears when that
+machine reports the copy. Dismissing the warning hides it for the rest of
+this app session without saving anything.
+
 Hover a chat in the sidebar to check which program started it and when it
 was last active. When the agent reports context usage, the composer shows the
 percentage and token counts. At 60% it suggests a new chat. Dismissing the

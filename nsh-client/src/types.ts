@@ -168,6 +168,7 @@ export interface ProjectInfo {
 export interface SessionSummary {
   mode?: import("../../packages/protocol/src/binding").SessionMode;
   suspension?: import("../../packages/protocol/src/events").SessionSummary["suspension"];
+  cleanupThreat?: import("../../packages/protocol/src/events").SessionSummary["cleanupThreat"];
   branchedFrom?: import("../../packages/protocol/src/events").SessionSummary["branchedFrom"];
   occupant?: {kind:"process" | "unnamed"; pid?:number; processName?:string; procStart?:string; cwd?:string};
   worktreeId?: string;

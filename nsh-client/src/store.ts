@@ -734,7 +734,6 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const roster = activeViewers();
     const me = viewerId();
     return !!s && s.state==="alive" && !writeBlock(s) && !!me && viewer.userId!==me &&
-      (s.origin!=="relay" || !relaySessions().some(row=>row.sessionId===s.sessionId && row.machineId!==s.machineId)) &&
       roster.includes(viewer) && roster.some(v=>v.userId===me && v.role==="owner");
   }
   function grantViewerRole(viewer:PresenceViewer,role:"owner"|"observer"|"collaborator") {
@@ -1218,6 +1217,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
           const target = sessions().find(s => s.sessionId === ev.sessionId && s.origin === origin &&
             (origin === "local" || s.machineId === msg.sourceMachineId));
           if (target && takeover.refused(target, msg.requestId, ev.event.data ?? undefined)) break;
+          if (target && copyStatus().get(transcriptKey(target))?.request === msg.requestId) {
+            finishCopy(transcriptKey(target),String(ev.event.data?.message || spawn.sendFailure.keepCopy));
+            break;
+          }
           const key = resumeIdentity(target);
           if (key && resumes().get(key)?.request === msg.requestId) {
             finishResume(key,String(ev.event.data?.message || "Could not resume this chat."));
@@ -1766,8 +1769,14 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       (origin === "relay" && !shared.writableMachine(machine) ? "You need write access to this machine." : null);
   }
 
-  function writeBlock(sess: SessionSummary | null | undefined, resuming = false) {
+  function writeBlock(sess: SessionSummary | null | undefined, resuming = false, route:"session"|"machine"="session") {
     if (!sess?.origin) return session.sessionPanel.composerNotLoaded;
+    // The relay addresses session commands by ID. A deduplicated sidebar row
+    // alone cannot tell the transport which copy to change.
+    if (route==="session" && sess.origin==="relay" && relaySessions().some(row=>
+      row.sessionId===sess.sessionId && row.machineId!==sess.machineId)) {
+      return "Two machines reported this chat ID. Reconnect the intended machine before making changes.";
+    }
     const userId = sess.origin === "relay" ? relayClient.relayUserId : "local-nsh";
     if (viewersFor(sess).some(v => v.userId === userId && v.role === "observer")) {
       return session.sessionPanel.composerObserver;
@@ -1779,6 +1788,54 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (!resuming && sess.suspension) return sess.suspension.reason === "rewound"
       ? session.rewind.suspended : session.providerFork.suspended;
     return sess.state === "alive" || sess.state === "dead" ? null : session.sessionPanel.composerNotLoaded;
+  }
+
+  // A copy lives in the transcript owner's vault, even when viewed over the relay.
+  const dismissedThreats = signal(new Set<string>());
+  type CopyStatus = {request:string;timer:ReturnType<typeof setTimeout>;error?:undefined} |
+    {request?:undefined;error:string};
+  const copyStatus = signal(new Map<string,CopyStatus>());
+  function finishCopy(key:string,error?:string) {
+    const current = copyStatus().get(key);
+    if (current?.request) clearTimeout(current.timer);
+    const next = new Map(copyStatus());
+    if (error) next.set(key,{error});
+    else next.delete(key);
+    copyStatus.set(next);
+  }
+  // On success the daemon sends a lifecycle event; the refreshed roster no
+  // longer carries cleanupThreat. Don't infer success from a send alone.
+  effect(()=>{
+    if (!copyStatus().size) return;
+    const threatened = new Set(sessions().filter(s=>s.state==="dead" && s.cleanupThreat).map(transcriptKey));
+    for (const key of copyStatus().keys()) if (!threatened.has(key)) finishCopy(key);
+  });
+  const cleanupHint = computed(()=>{
+    const chat = activeSession();
+    if (draftMode() || chat?.state!=="dead" || !chat.cleanupThreat) return null;
+    const key = transcriptKey(chat);
+    if (dismissedThreats().has(key)) return null;
+    const status = copyStatus().get(key);
+    return {key,days:Math.max(0,Math.ceil(chat.cleanupThreat.daysLeft)),
+      writable:!writeBlock(chat,true),pending:!!status?.request,error:status?.error};
+  });
+  function dismissThreat(key:string) {
+    dismissedThreats.update(prev=>new Set(prev).add(key));
+    finishCopy(key);
+  }
+  function keepCopy(key:string) {
+    const hint = cleanupHint();
+    const chat = activeSession();
+    if (!chat || hint?.key!==key || !hint.writable || hint.pending) return;
+    try {
+      const request = (chat.origin==="relay"?relayClient:localClient).keepCopy(chat.sessionId);
+      const timer = setTimeout(()=>{
+        if (copyStatus().get(key)?.request===request) finishCopy(key,"Could not confirm the copy. Try again.");
+      },30000);
+      copyStatus.update(prev=>new Map(prev).set(key,{request,timer}));
+    } catch (err) {
+      finishCopy(key,err instanceof Error && err.message.trim() ? err.message : spawn.sendFailure.keepCopy);
+    }
   }
 
   const resumeIdentity = (s?:SessionSummary|null) => s?.suspension
@@ -1882,8 +1939,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   function writeSession(
     sess: SessionSummary | null | undefined,
     dispatch: (id: string, remote: boolean) => void,
+    route:"session"|"machine"="session",
   ) {
-    const reason = writeBlock(sess);
+    const reason = writeBlock(sess,false,route);
     if (!sess || reason) {
       workspaceNotice.set(reason);
       return false;
@@ -2099,7 +2157,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const s = activeSession();
     if (s?.state === "occupied") return session.sessionPanel.decisionOccupied;
     if (!s || s.status !== "running") return session.sessionPanel.decisionSessionEnded;
-    const reason = writeBlock(s);
+    const reason = writeBlock(s,false,"machine");
     return reason === session.sessionPanel.composerObserver ? session.sessionPanel.decisionObserver : reason;
   });
   function promptIdentity(p: ReturnType<typeof permission> | ReturnType<typeof question>) {
@@ -2118,7 +2176,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const owner = activeSession();
     if (!owner || !writeSession(owner, (id, remote) => remote
       ? relayClient.decidePermission(owner.machineId,id,requestId,decision,"once")
-      : localClient.decidePermission(id,requestId,decision,"once",null))) return;
+      : localClient.decidePermission(id,requestId,decision,"once",null),"machine")) return;
     waitForReply(target);
   }
 
@@ -2134,7 +2192,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const payload = JSON.stringify(reply);
     if (!writeSession(owner, (id, remote) => remote
       ? relayClient.answerQuestion(owner.machineId,id,requestId,payload)
-      : localClient.answerQuestion(id,requestId,payload))) return;
+      : localClient.answerQuestion(id,requestId,payload),"machine")) return;
     waitForReply(target);
   }
 
@@ -2788,6 +2846,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     composerBlock,
     takeover,
     resumeSession, resumeKey, resuming, resumeError,
+    cleanupHint, dismissThreat, keepCopy,
     branch,
     draftBlock,
     spawning,

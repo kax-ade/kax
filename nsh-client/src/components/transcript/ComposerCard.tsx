@@ -2,6 +2,7 @@ import { computed, effect, keymap, Scroll, signal, Text, View } from "nsh";
 import { Button, Dialog, Input, Menu, MenuItem, Tooltip } from "nsh/base";
 import { parseSlashInput } from "../../../../packages/client/src/components/transcript/slashCommands";
 import { OccupiedNotice } from "./OccupiedNotice";
+import { CleanupThreatHint } from "./CleanupThreatHint";
 import { ContextMeter, LongConversationHint } from "./ContextMeter";
 import { ContextControls } from "./ContextControls";
 import { QueueStrip } from "./QueueStrip";
@@ -209,6 +210,7 @@ export function ComposerCard(props: { store: KaxStore }) {
   return (
     <View class="relative px-4 pb-2 pt-1.5 bg-background items-center">
       <View class="relative w-full max-w-[800px]">
+        <CleanupThreatHint store={store}/>
         {store.activeTranscriptDisplay().usage ? <LongConversationHint store={store}/> : null}
         {store.queue.entries().length ? <QueueStrip store={store}/> : null}
         {store.sendFailure() ? (

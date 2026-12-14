@@ -1079,6 +1079,13 @@ impl KaxClient {
         Ok(client_msg_id)
     }
 
+    /// Capture the vendor transcript in the daemon's local vault.
+    pub fn keep_copy(&self, session_id: String) -> Result<String, String> {
+        let (id, command) = keep_copy_command(session_id);
+        self.active_transport()?.send(&command);
+        Ok(id)
+    }
+
     /// Unlock a suspended conversation after confirmation. Does not start a turn.
     pub fn resume_session(&self, session_id: String) -> Result<String, String> {
         let client = self.active_transport()?;
@@ -1467,6 +1474,17 @@ impl KaxClient {
     }
 }
 
+fn keep_copy_command(session_id: String) -> (String, ClientCommand) {
+    use kax_protocol::generated::SessionKeepCopy;
+    let id = format!("copy-{}", uuid::Uuid::new_v4());
+    let command = ClientCommand::SessionKeepCopy(SessionKeepCopy {
+        session_id,
+        request_id: Some(id.clone()),
+        r#type: SessionKeepCopy::TYPE.to_owned(),
+    });
+    (id, command)
+}
+
 fn resume_command(session_id: String) -> (String, ClientCommand) {
     use kax_protocol::generated::SessionResume;
     let id = format!("resume-{}", uuid::Uuid::new_v4());
@@ -1738,6 +1756,16 @@ mod tests {
         let mentions = super::parse_mentions(raw).unwrap();
         assert_eq!(mentions[0].relay_url.as_deref(), Some("https://example.org"));
         assert!(super::parse_mentions("[{}]").is_err());
+    }
+
+    #[test]
+    fn transcript_vault_requests_are_correlated_and_session_scoped() {
+        let (id, cmd) = super::keep_copy_command("chat".into());
+        assert_ne!(id, super::keep_copy_command("chat".into()).0);
+        assert_eq!(
+            serde_json::to_value(cmd).unwrap(),
+            serde_json::json!({"type":"session.keepCopy","sessionId":"chat","requestId":id})
+        );
     }
 
     #[test]
