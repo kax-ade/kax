@@ -143,6 +143,8 @@ export interface DaemonInfo {
   unavailable?: import("../../packages/protocol/src/binding").VendorUnavailable[];
   capabilities?: string[];
   kaxVersion?: string;
+  protocolVersion?: string;
+  build?: {commit:string;committedAt:string};
   machineId?: string;
   pid?: number;
   port?: number;

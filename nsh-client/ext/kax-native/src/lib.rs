@@ -11,6 +11,7 @@ mod git;
 mod upload;
 mod assistance;
 mod branch;
+mod diagnostics;
 mod plugins;
 mod relay;
 mod tool_batch;
@@ -163,6 +164,13 @@ pub struct LocalDaemon;
 
 #[module]
 impl LocalDaemon {
+    /// Read only the default local daemon's recent log for the diagnostics preview.
+    pub async fn diagnostics_snapshot() -> Result<String, String> {
+        tokio::task::spawn_blocking(diagnostics::snapshot)
+            .await
+            .map_err(|_| "Could not read diagnostics".to_string())?
+    }
+
     /// Save a displayed chat image at a user-selected local destination.
     pub async fn save_chat_image(mime: String, payload: String) -> Result<(), String> {
         let ext = match mime.as_str() {

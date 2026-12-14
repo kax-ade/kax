@@ -798,6 +798,36 @@ test("response header folds the work while retaining the answer", async () => {
   expect(app.texts()).toContain("One change");
 });
 
+test("diagnostics freezes logs until refresh and copies only the edited preview",async()=>{
+  const app=await open("./Diagnostics.fixture.tsx",{platform:"windows",width:1060,height:820});
+  await app.press("id:diagnostics-open");
+  const initial=app.value("id:diagnostics-preview")!;
+  expect(initial.includes("loading...")).toBe(true);
+  await app.waitUntil(()=>!!app.layout("id:diagnostics-refresh"));
+  expect(app.value("id:diagnostics-preview")).toBe(initial);
+  expect(app.clipboardItem()).toBeNull();
+  await app.press("id:diagnostics-refresh");
+  const loaded=app.value("id:diagnostics-preview")!;
+  expect(loaded.includes("ready")).toBe(true);
+  expect(loaded.includes("secret")).toBe(false);
+  expect(loaded.includes("/home/person")).toBe(false);
+  await app.type("id:diagnostics-preview","Reviewed");
+  const edited=app.value("id:diagnostics-preview");
+  expect(edited).not.toBe(loaded);
+  expect(app.layout("id:diagnostics-refresh")).toBeNull();
+  await app.press("id:diagnostics-copy");
+  await app.waitUntil(()=>app.texts().includes("Copied. Paste it into your bug report."));
+  expect(app.clipboardItem()?.text).toBe(edited);
+  await app.type("id:diagnostics-preview"," changed");
+  expect(app.texts().includes("Copied. Paste it into your bug report.")).toBe(false);
+  await app.press("id:diagnostics-close");
+  expect(app.layout("id:diagnostics-preview")).toBeNull();
+  await app.press("id:diagnostics-open");
+  await app.press("id:diagnostics-refresh");
+  expect(app.value("id:diagnostics-preview")!.includes("kax daemon logs --lines 50")).toBe(true);
+  expect(app.value("id:diagnostics-preview")!.includes("ready")).toBe(false);
+});
+
 test("provider endpoint replies require the requested machine and latest read",()=>{
   const {store,relay,local}=connectedStore();
   let count=0;

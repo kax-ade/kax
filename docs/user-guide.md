@@ -3299,6 +3299,10 @@ home directory are masked — but masking is not perfect, and the error screen d
 home directory at all, so read it and remove anything you would rather not share. KAX sends no
 crash reports of its own. From the command line, `kax --version` and
 `kax daemon logs --lines 50` cover most of the same ground.
+In NSH, opening the preview starts a read of the local daemon log. Choose
+**Refresh: newer details arrived** to replace the preview with the updated
+report, including up to 50 recent lines. Refresh also replaces any edits,
+so make your final edits before pressing **Copy**.
 Issues go to <https://github.com/kax-ade/kax/issues>.
 
 ### Native writer custody during Git operations

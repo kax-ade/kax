@@ -1,4 +1,5 @@
 import { openUrl, Scroll, signal, Text, View } from "nsh";
+import { CopyDiagnostics } from "./CopyDiagnostics";
 import { Button, Dialog, Menu, MenuItem, Switch } from "nsh/base";
 import {
   checkForUpdate,
@@ -530,6 +531,7 @@ export function SettingsModal(props: { store: KaxStore }) {
                     </Text>
                   </Button>
                 ) : null}
+                <CopyDiagnostics store={store} version={runtimeShell.version||"dev"}/>
               </View>
             </View>
           )}
