@@ -100,6 +100,7 @@ import {
   createPlaceholderTab,
   diffTabId,
   fileTabId,
+  isMarkdown,
   openReferenceTab,
   REFERENCE_CAP,
   subagentTabId,
@@ -3108,6 +3109,28 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
 
   let nextFileRead=0;
+  const fileScope=(origin:"local"|"relay")=>origin==="local" ?
+    JSON.stringify(["local",settingsStore.settings().daemonAddress ?? ""]) :
+    JSON.stringify([namespace(origin),shared.selected()]);
+  const sameFileMachine=(tab:FileReferenceTab)=>tab.scope===fileScope(tab.origin) &&
+    !machineOffline(tab.origin,tab.machineId);
+  function setMarkdownMode(mode:"source"|"preview"|"sideBySide") {
+    const tab=activeReferenceTab();
+    if (!isMarkdown(tab)) return;
+    if (mode==="sideBySide") {
+      workspaceNotice.set("Side by side needs a column the buddy layout does not have. Use Open Preview to render it in place.");
+      return;
+    }
+    updateReferenceTab(tab.id,current=>current===tab?{...tab,markdownMode:mode,
+      targetLine:mode==="preview"?null:tab.targetLine}:current);
+  }
+  async function readDocumentImage(tab:FileReferenceTab,path:string) {
+    if (!sameFileMachine(tab)) throw Error(session.images.unavailable);
+    const client=tab.origin==="local"?localClient:relayClient;
+    const result=JSON.parse(await client.readFile(tab.machineId,path,true));
+    if (!sameFileMachine(tab) || !result.content || result.error) throw Error(session.images.unavailable);
+    return result.content as string;
+  }
   async function openFileInReference(
     path: string,
     targetLine?: number,
@@ -3121,17 +3144,20 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       (origin === "local" && connectionState() === "connected");
     if (!path || !canRead) return;
 
-    const id = fileTabId(JSON.stringify([namespace(origin),machineId,path]));
+    const scope=fileScope(origin);
+    const id = fileTabId(JSON.stringify([scope,machineId,path]));
     const existing = referenceState().tabs.find((t) => t.id === id);
     if (existing && existing.kind === "file" && !existing.loading && !existing.error) {
       referenceState.update((st) =>
-        openReferenceTab(st, { ...existing, targetLine: targetLine ?? existing.targetLine }),
+        openReferenceTab(st, { ...existing, targetLine: targetLine ?? existing.targetLine,
+          markdownMode:targetLine?"source":existing.markdownMode }),
       );
       return;
     }
 
     const loadingTab: FileReferenceTab = {
       readId:++nextFileRead,
+      scope,markdownMode:targetLine?"source":"preview",
       kind: "file",
       id,
       title: basenameOf(path),
@@ -3200,7 +3226,11 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
   async function saveFileTab(tabId: string) {
     const tab = referenceState().tabs.find((t) => t.id === tabId);
-    if (!tab || tab.kind !== "file" || tab.isBinary) return;
+    if (!tab || tab.kind !== "file" || tab.isBinary || tab.loading || tab.error || savingFileId()) return;
+    if (!sameFileMachine(tab)) {
+      fileStatusMessage.set("Reconnect to the original machine to save this file.");
+      return;
+    }
 
     batch(() => {
       savingFileId.set(tabId);
@@ -3217,11 +3247,11 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       } else {
         batch(() => {
           updateReferenceTab(tabId, (t) =>
-            t.kind === "file"
+            t.kind === "file" && t.readId===tab.readId
               ? {
                   ...t,
-                  savedContent: t.content,
-                  bytes: typeof res.bytes === "number" ? res.bytes : t.content.length,
+                  savedContent: tab.content,
+                  bytes: typeof res.bytes === "number" ? res.bytes : tab.content.length,
                 }
               : t,
           );
@@ -3998,6 +4028,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     selectReferenceTab,
     closeTab,
     openLinkInReference,
+    sameFileMachine,readDocumentImage,setMarkdownMode,
     openFileInReference,
     updateFileTabContent,
     saveFileTab,

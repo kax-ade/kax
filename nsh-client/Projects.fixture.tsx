@@ -171,6 +171,7 @@ mount(() => {
       store.openWorkspacePage("projects");
     }}><Text>Existing</Text></Button>
     <Button testID="shared" onPress={() => {
+      store.relayState.set("connected");
       store.remoteMachines.set(["a","b"].map(machineId => ({machineId,name:machineId==="a"?"Alpha":"Beta",online:true,capabilities:[]})));
       fake.workspaces.set([workspace]);
       fake.selected.set("studio");

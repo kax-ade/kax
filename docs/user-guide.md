@@ -1497,6 +1497,10 @@ In NSH, open **Split Editor** to see the chat’s subagents, including those
 that have finished. Choose a file on the chat’s machine to open it beside
 the conversation. **Search all chats** works even before you open a chat.
 
+Markdown files open in **Preview**. Choose **Source** to edit, then return
+to **Preview** to check changes before saving. Links to a specific line open
+the source. The two-column layout uses the same tab for both views.
+
 In NSH, hover over a GitHub issue, pull request or commit link in a reply to
 preview it when the chat machine has the GitHub preview service enabled.
 The preview uses the item URL without query parameters or fragments. Clicking

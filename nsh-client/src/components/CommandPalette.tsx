@@ -1,6 +1,7 @@
 import { computed, Text, View } from "nsh";
 import { Command, Dialog, type CommandEntry, type CommandGroup, type CommandItem } from "nsh/base";
 import type { KaxStore } from "../store";
+import { isMarkdown } from "../workspace";
 
 /**
  * Phase 5 Command Palette (`Mod+K`), powered natively by `nsh/base` `<Command>`
@@ -18,6 +19,11 @@ export function CommandPalette(props: { store: KaxStore }) {
     const theme = store.settings().theme;
 
     const list: CommandItem[] = [
+      ...(isMarkdown(activeTab)?[
+        {id:"markdown:source",label:"Markdown: Open Source",group:"Actions"},
+        {id:"markdown:preview",label:"Markdown: Open Preview",group:"Actions"},
+        {id:"markdown:sideBySide",label:"Markdown: Open Preview to the Side",group:"Actions"},
+      ]:[]),
       {
         id: "action:new-chat",
         label: "New Chat",
@@ -193,6 +199,11 @@ export function CommandPalette(props: { store: KaxStore }) {
       return;
     }
     switch (id) {
+      case "markdown:source":
+      case "markdown:preview":
+      case "markdown:sideBySide":
+        store.setMarkdownMode(id==="markdown:source"?"source":id==="markdown:preview"?"preview":"sideBySide");
+        break;
       case "action:new-chat":
         store.openNewChatDraft();
         break;

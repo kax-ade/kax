@@ -28,6 +28,7 @@ import { RemoteFolderPicker, type RemoteTarget } from "./pages/RemoteFolderPicke
 import { outputLines } from "../../../packages/client/src/components/transcript/tool-line";
 import {
   isTabDirty,
+  isMarkdown,
   type DiffReferenceTab,
   type FileReferenceTab,
   type ReviewReferenceTab,
@@ -37,6 +38,7 @@ import {
 
 import { McpPanel } from "./McpPanel";
 import { ShellPanel } from "./ShellPanel";
+import { MarkdownDocument, MarkdownModes } from "./MarkdownDocument";
 
 function CommandPreview(props: {details: Extract<ReviewReferenceTab["scope"], {kind:"command"}>["details"]}) {
   const d = props.details;
@@ -151,14 +153,15 @@ function FileTabView(props: { store: KaxStore; tab: () => FileReferenceTab }) {
           {tab().targetLine ? `${tab().path}:${tab().targetLine}` : tab().path}
         </Text>
         <View class="flex-row items-center gap-1.5">
+          {isMarkdown(tab())?<MarkdownModes store={store} tab={tab()}/>:null}
           {tab().origin === "relay" ? (
             <View class="px-1.5 py-0.5 rounded bg-accent">
               <Text class="text-primary-ink text-[11px] font-medium">E2E Remote</Text>
             </View>
           ) : null}
-          <View class="px-1.5 py-0.5 rounded bg-muted">
+          {!isMarkdown(tab())?<View class="px-1.5 py-0.5 rounded bg-muted">
             <Text class="text-muted-foreground text-[11px] font-mono">{tab().language}</Text>
-          </View>
+          </View>:null}
           {store.fileStatusMessage() ? (
             <Text class="text-muted-foreground text-xs">{store.fileStatusMessage()}</Text>
           ) : null}
@@ -195,6 +198,8 @@ function FileTabView(props: { store: KaxStore; tab: () => FileReferenceTab }) {
         <View class="flex-1 items-center justify-center p-6">
           <Text class="text-destructive text-xs">{tab().error}</Text>
         </View>
+      ) : isMarkdown(tab()) && tab().markdownMode!=="source" ? (
+        <MarkdownDocument store={store} tab={tab()}/>
       ) : (
         <Editor
           testID="reference-code-editor"

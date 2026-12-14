@@ -3352,6 +3352,44 @@ test("workspace rail prevents duplicate names and sends the selected trust mode"
   await app.waitUntil(()=>app.texts().includes("create:private"));
 });
 
+test("markdown document keeps later edits dirty and cannot write to a different account",async()=>{
+  const {store,relay}=connectedStore();
+  const sent:string[]=[];
+  let done!:(raw:string)=>void;
+  Object.assign(relay,{
+    readFile:async()=>JSON.stringify({path:"/notes.md",content:"initial",bytes:7,isBinary:false}),
+    writeFile:(_m:string,_p:string,content:string)=>new Promise<string>(resolve=>{sent.push(content);done=resolve;}),
+  });
+  store.relayAccountId.set("first");
+  await store.openFileInReference("/notes.md",undefined,"relay","a");
+  const id=store.activeReferenceTab()!.id;
+  store.updateFileTabContent(id,"first edit");
+  const saving=store.saveFileTab(id);
+  store.updateFileTabContent(id,"later edit");
+  done("{}");
+  await saving;
+  const tab=store.activeReferenceTab();
+  expect(tab?.kind==="file" && tab.savedContent).toBe("first edit");
+  expect(tab?.kind==="file" && tab.content).toBe("later edit");
+  store.relayAccountId.set("second");
+  await store.saveFileTab(id);
+  expect(sent).toEqual(["first edit"]);
+});
+
+test("markdown document previews the unsaved source on the same machine without another read",async()=>{
+  const app=await open("./Preview.fixture.tsx",{platform:"windows",width:1000,height:720});
+  await app.press("id:open-md");
+  await app.waitFor("id:markdown-document");
+  expect(app.texts()).toContain("Release notes");
+  await app.press("id:markdown-source");
+  await app.waitFor("id:reference-code-editor");
+  await app.press("id:edit-md");
+  await app.press("id:markdown-preview");
+  await app.waitUntil(()=>app.texts().includes("Revised notes"));
+  expect(app.texts()).toContain("Save *");
+  expect(app.texts()).toContain("Reads: 1");
+});
+
 test("split preview scopes same paths by host and discards late replies after reopening",async()=>{
   const {store,local,relay}=connectedStore();
   const path="/repo/code.ts";

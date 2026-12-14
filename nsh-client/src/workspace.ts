@@ -43,6 +43,8 @@ export interface FileReferenceTab {
   isBinary: boolean;
   targetLine?: number | null;
   readId?: number;
+  scope?: string;
+  markdownMode?: "source"|"preview";
   loading?: boolean;
   error?: string | null;
 }
@@ -123,6 +125,10 @@ export function createPlaceholderTab(): PlaceholderReferenceTab {
 
 export function fileTabId(path: string): string {
   return `file:${path}`;
+}
+
+export function isMarkdown(tab: ReferenceTab|null): tab is FileReferenceTab {
+  return tab?.kind==="file" && !tab.isBinary && !tab.loading && !tab.error && /\.md$/i.test(tab.path);
 }
 
 export function diffTabId(cwd: string, path: string | null): string {
