@@ -2260,7 +2260,10 @@ daemon's access checks.
   project. The **Projects** section lists only projects created in that workspace. Registering a
   folder locally does not make it a shared project or list its chats under a project there.
 
-In the **NSH client**, connect a saved relay account and select a workspace by its
+In the **NSH client**, open **Servers** near the bottom of the rail to switch
+between saved accounts or open the current server’s web dashboard. When two
+accounts have the same name on the same server, the menu also shows their user IDs.
+After connecting, select a workspace by its
 initials on the left rail. Hover to see its full name. Each workspace appears once,
 even if it spans several machines. Use the sidebar to choose a machine.
 **Start** offers **Search all chats** and, if your role allows it,

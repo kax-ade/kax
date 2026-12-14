@@ -174,8 +174,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const relayLost=signal(false);
   const lastRoster=signal<number|null>(null);
   let relayRevision=0;
-  let dialing=false;
-  let disconnecting=false;
+  let navigationRevision=0;
+  const dialing=signal(false);
+  const disconnecting=signal(false);
+  const relayBusy=()=>dialing() || disconnecting() || relayState()==="connecting";
   const relayUrl = signal<string | null>(null);
   const relayAccountLabel = signal<string | null>(null);
   const relayAccountId = signal<string | null>(null);
@@ -1118,7 +1120,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       }
 
       case "nsh.relay.state": {
-        if (msg.state === "disconnected" && !disconnecting && relayState()==="connected") {
+        if (msg.state === "disconnected" && !disconnecting() && relayState()==="connected") {
           clearCatalogs("relay");
           if (pending?.origin === "relay") finishSpawn("Relay disconnected.");
           relayRevision++;
@@ -1601,9 +1603,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     },
   };
 
-  async function connectRelay(accountId?: string) {
-    if (dialing || disconnecting) return;
-    dialing=true;
+  async function connectRelay(accountId?: string, openServer = false) {
+    if (relayBusy()) return;
+    if (accountId && relayState()==="connected" && accountId===relayAccountId()) return;
+    dialing.set(true);
     const revision=++relayRevision;
     const retry=relayLost() && !!accountId && relayAccountId()===accountId;
     if (pending?.origin === "relay") finishSpawn("Connection changed. Your message was not sent.");
@@ -1612,6 +1615,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       relayState.set("connecting");
       relayAccountId.set(accountId ?? null);
       if (!retry) {
+        if (shared.selected() || (machineFilter() !== "local" && machineFilter() !== "all") ||
+            activeSession()?.origin === "relay") switchWorkspace("local");
+        relayAccountLabel.set(null);
         if (spawnFailure()?.origin==="relay") spawnFailure.set(null);
         relayLost.set(false);
         lastRoster.set(null);
@@ -1624,6 +1630,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       relayError.set(null);
     });
     try {
+      const navigation = navigationRevision;
       const raw = await relayClient.connectAccount(accountId ?? null, null);
       if (revision!==relayRevision) {
         await relayClient.disconnect();
@@ -1655,6 +1662,11 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         relayError.set(null);
       });
       if (!retry) await Promise.all([shared.refresh(), shared.loadAccess()]);
+      // A late server roster must not replace a newer Local, page or chat choice.
+      if (openServer && navigation === navigationRevision && revision === relayRevision &&
+          accountId === relayAccountId() && relayState() === "connected") {
+        switchWorkspace("all", shared.workspaces()[0]?.workspaceId);
+      }
     } catch (err) {
       if (revision!==relayRevision) return;
       if (retry) {
@@ -1667,14 +1679,14 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         relayError.set(err instanceof Error ? err.message : String(err));
       });
     } finally {
-      dialing=false;
+      dialing.set(false);
     }
   }
 
   async function disconnectRelay() {
     clearCatalogs("relay");
     if (spawnFailure()?.origin==="relay") spawnFailure.set(null);
-    disconnecting=true;
+    disconnecting.set(true);
     relayRevision++;
     if (pending?.origin === "relay") finishSpawn("Connection changed. Your message was not sent.");
     shared.clear();
@@ -1682,7 +1694,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     try {
       await relayClient.disconnect();
     } finally {
-      disconnecting=false;
+      disconnecting.set(false);
       publishEvents();
       batch(() => {
         relayState.set("disconnected");
@@ -1722,6 +1734,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   // -------------------------------------------------------------------------
 
   function selectSession(sessionId: string, attached = false) {
+    navigationRevision++;
     finishSpawn("Chat changed before creation completed. Your message was not sent.");
     publishEvents();
     const prevId = selectedSessionId();
@@ -1858,6 +1871,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }
   }
   function openWorkspacePage(page: WorkspacePageId | WorkspaceDialogId, fromDraft = false, invite=false) {
+    navigationRevision++;
     batch(() => {
       if (page === "workspaceSettings") {
         const filter = machineFilter();
@@ -1906,6 +1920,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
 
   function openSettings(section: SettingsSection = "appearance") {
+    navigationRevision++;
     batch(() => {
       machineSettingsTarget.set(null);
       settingsSection.set(section);
@@ -2086,6 +2101,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
 
   function openNewChatDraft(explicitCwd?: string, explicitMachineId?: string, entry?: ProjectEntry, origin?: "local" | "relay") {
+    navigationRevision++;
     finishSpawn(null);
     draftError.set(null);
     batch(() => {
@@ -3302,6 +3318,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     daemonInfo,
     lockSummary,
     relayAccounts,
+    relayBusy,
     outage,
     relayState,
     relayReconnecting:()=>relayState()==="connecting" && relayLost(),

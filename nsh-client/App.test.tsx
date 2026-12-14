@@ -1630,6 +1630,68 @@ test("workspace archive settings require raw consent, preserve exact quota and b
   expect(app.texts()).toContain("Recovery posture");
 });
 
+test("server menu distinguishes matching identities and only dials when changing servers",async()=>{
+  const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1000,height:670});
+  await app.press("id:rail-servers");
+  expect(app.texts()).toContain("as Alex · user-one");
+  expect(app.texts()).toContain("as Alex · user-two");
+  expect(app.texts()).toContain("as Jules");
+  expect(app.layout("id:server-out")).toBeNull();
+  await app.press("id:server-one");
+  expect(app.texts().join(" ")).not.toContain("dial:");
+  await app.press("id:rail-servers");
+  await app.press("id:server-two");
+  await app.waitUntil(()=>app.texts().includes("dial:two"));
+  await app.waitFor("id:workspace-home");
+});
+
+test("server menu slow reply respects a later switch to Local",async()=>{
+  const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1000,height:670});
+  await app.press("id:rail-servers");
+  await app.press("id:server-three");
+  await app.press("id:rail-local-btn");
+  await app.waitFor("id:rail-workspace-studio");
+  expect(app.layout("id:workspace-home")).toBeNull();
+});
+
+test("server menu holds selection until the roster settles and respects opening Settings",async()=>{
+  const {store,relay}=connectedStore();
+  let resolve!:(value:string)=>void;
+  let dialing=0;
+  Object.assign(relay,{
+    connectAccount:async(accountId:string)=>{
+      dialing++;
+      return JSON.stringify({accountId,relayUrl:"https://workspace.invalid",machines:[]});
+    },
+    orgTree:()=>new Promise<string>(done=>{resolve=done;}),
+  });
+  const pending=store.connectRelay("two",true);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(store.relayState()).toBe("connected");
+  expect(store.relayBusy()).toBe(true);
+  await store.connectRelay("other");
+  expect(dialing).toBe(1);
+  store.openSettings("account");
+  resolve(JSON.stringify({workspaces:[{workspaceId:"new",name:"New",role:"owner",projects:[]}]}));
+  await pending;
+  expect(store.relayBusy()).toBe(false);
+  expect(store.settingsOpen()).toBe(true);
+  expect(store.shared.selected()).toBe("");
+});
+
+test("server menu reconnect guard preserves the selected workspace in Settings",async()=>{
+  const {store,relay}=connectedStore();
+  let dials=0;
+  Object.assign(relay,{connectAccount:async()=>{dials++;throw Error("Unexpected redial");}});
+  store.relayState.set("connected");
+  store.relayAccountId.set("one");
+  store.shared.selected.set("studio");
+  await store.connectRelay("one");
+  expect(dials).toBe(0);
+  expect(store.shared.selected()).toBe("studio");
+});
+
 test("workspace rail scrolls long rosters without losing Add or Settings",async()=>{
   const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1000,height:500});
   const y=(id:string)=>app.layout("id:"+id)!.y;

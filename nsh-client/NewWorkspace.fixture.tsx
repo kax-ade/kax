@@ -12,6 +12,11 @@ mount(()=>{
   let created="";
   const store=createKaxStore({onEvent:()=>{}} as unknown as KaxClient,{
     onEvent:()=>{},relayUserId:"me",relayUrl:"https://workspace.invalid",
+    connectAccount:async(accountId:string)=>{
+      requests.update(rows=>[...rows,"dial:"+accountId]);
+      if (accountId==="three") await new Promise(resolve=>setTimeout(resolve,500));
+      return JSON.stringify({accountId,relayUrl:"https://workspace.invalid",displayName:"Alex"});
+    },
     workspaceAdmission:async(raw:string,url:string,user:string)=>{
       if (url!=="https://workspace.invalid" || user!=="me") throw Error("Wrong account");
       const action=JSON.parse(raw);
@@ -35,6 +40,10 @@ mount(()=>{
   } as unknown as RelayFleetClient);
   store.relayUrl.set("https://workspace.invalid");
   store.relayAccountId.set("one");
+  store.relayAccounts.set(["one","two","three","out"].map(accountId=>({
+    accountId,userId:"user-"+accountId,displayName:accountId==="three"?"Jules":"Alex",
+    relayUrl:"https://workspace.invalid",signedOut:accountId==="out",hasSecretKey:true,
+  })));
   store.relayState.set("connected");
   store.remoteMachines.set(["east","west"].map(machineId=>({machineId,name:machineId,capabilities:[],online:true})));
   store.shared.workspaces.set([north]);

@@ -2,6 +2,7 @@ import { effect, keymap, platform, Scroll, signal, Text, View } from "nsh";
 import { currentWindow } from "nsh/desktop";
 import { Button, Popover, Tooltip } from "nsh/base";
 import { WorkspaceDialog } from "./WorkspaceDialog";
+import { ServerMenu } from "./ServerMenu";
 import { project } from "../../../packages/client/src/i18n/catalogs/en/project";
 import { initials } from "../../../packages/client/src/lib/initials";
 import type { KaxStore } from "../store";
@@ -25,7 +26,8 @@ export function WorkspaceRail(props: { store: KaxStore }) {
   const revealed = signal(false);
   const hovered = signal(false);
   const focused = signal(false);
-  const held = () => inboxOpen() || adding();
+  const serversOpen = signal(false);
+  const held = () => inboxOpen() || adding() || serversOpen();
   const hide = () => {
     revealed.set(false);
     hovered.set(false);
@@ -278,6 +280,8 @@ export function WorkspaceRail(props: { store: KaxStore }) {
           </View>
         </Popover>
 
+        <ServerMenu store={store} hold={open => serversOpen.set(open)} />
+        <View class="my-1.5 h-[1px] w-8 shrink-0 bg-accent" />
         <Button
           testID="rail-pin"
           accessibilityLabel={autoHide() ? project.workspaceRail.keepRailOpenAria : project.workspaceRail.autoHideRailAria}

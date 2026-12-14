@@ -419,7 +419,7 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
                     </View>
                     <Button
                       class="px-3 py-1 rounded-md bg-primary hover:bg-primary/90"
-                      disabled={acc.signedOut}
+                      disabled={acc.signedOut || store.relayBusy()}
                       onPress={() => void store.connectRelay(acc.accountId)}
                     >
                       <Text class="text-primary-foreground text-xs font-medium">
