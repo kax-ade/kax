@@ -13,6 +13,40 @@ use serde::{Deserialize, Serialize};
 
 use crate::resolve_state_dir;
 
+fn catalog_url(base: &str) -> Result<String, String> {
+    let url = url::Url::parse(base).map_err(|_| "Invalid registry URL")?;
+    if base.len() > 2048
+        || !matches!(url.scheme(), "https" | "http")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err("Invalid registry URL".into());
+    }
+    Ok(format!(
+        "{}/registry/v1/plugins",
+        url.as_str().trim_end_matches('/')
+    ))
+}
+
+#[test]
+fn registry_reads_are_fixed_routes_without_credentials_or_queries() {
+    assert_eq!(
+        catalog_url("https://registry.invalid/base/").unwrap(),
+        "https://registry.invalid/base/registry/v1/plugins"
+    );
+    for base in [
+        "file:///tmp",
+        "https://user@registry.invalid",
+        "https://registry.invalid?q=1",
+        "http://localhost/#bad",
+    ] {
+        assert!(catalog_url(base).is_err());
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 struct MinimalPluginManifest {
     id: Option<String>,
@@ -228,6 +262,22 @@ pub struct NativePlugins;
 
 #[module]
 impl NativePlugins {
+    /// Read the chosen registry's public catalog without credentials or redirects.
+    pub async fn catalog(base: String) -> Result<String, String> {
+        use kaxd::http::{DaemonHttpTransport, DownloadLimits};
+        let url = catalog_url(&base)?;
+        let limits = DownloadLimits {
+            max_bytes: 4 * 1024 * 1024,
+            timeout: std::time::Duration::from_secs(10),
+        };
+        let bytes = DaemonHttpTransport::new()
+            .download(&url, limits)
+            .await
+            .map_err(|e| e.to_string())?;
+        // Empty input, like any other invalid JSON, is a malformed catalog, not a network error.
+        Ok(String::from_utf8(bytes).unwrap_or_default())
+    }
+
     /// Scans `<stateDir>/plugins` for daemon manifests and `.nshpkg` UI extension bundles.
     pub fn list_installed_packages(state_dir: Option<String>) -> String {
         let dir = resolve_state_dir(state_dir.as_deref()).join("plugins");

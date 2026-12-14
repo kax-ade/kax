@@ -3,6 +3,7 @@ import { applyKaxTheme, isKaxThemeId } from "./theme";
 import type { AppSettings, DiffLayoutPreference, ThemePreference } from "./types";
 import { loadMachineSessionViews } from "../../packages/client/src/store/machineSessionView";
 import { parseQuickSetup } from "../../packages/client/src/store/quickSetup";
+import { parseRegistryUrl } from "../../packages/client/src/plugins/registryUrl";
 import { loadEffortByVendor } from "../../packages/client/src/components/effort";
 import { loadHiddenModelSources, loadHiddenModels } from "../../packages/client/src/components/modelSources";
 import { loadSummaryCardSections, loadSummarySubagents } from "../../packages/client/src/components/summary/summaryModel";
@@ -57,7 +58,11 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
   if (!raw || typeof raw !== "object") {
     return { ...DEFAULT_SETTINGS };
   }
+  const registry=typeof raw.registryUrl==="string"?parseRegistryUrl(raw.registryUrl):undefined;
   return {
+    ...(registry?.ok?{registryUrl:registry.url}:{}),
+    ...(Array.isArray(raw.installedPlugins)?{installedPlugins:raw.installedPlugins.filter(id=>typeof id==="string" && id)}:{}),
+    ...(typeof raw.catalogCheckedAt==="string"?{catalogCheckedAt:raw.catalogCheckedAt}:{}),
     quickSetup:parseQuickSetup(raw.quickSetup),
     ...(typeof raw.daemonAddress==="string" && raw.daemonAddress.trim()?{daemonAddress:raw.daemonAddress}:{}),
     localDisplayName:typeof raw.localDisplayName==="string" && raw.localDisplayName.trim() ?

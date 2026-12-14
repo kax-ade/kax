@@ -1112,6 +1112,12 @@ selected, the list includes every plugin returned by your registry. A newer comp
 release offers **Update** on the existing row, including for bundled packages. Built-in providers
 update with KAX; sideloaded packages stay under your control.
 
+In NSH, choose a machine in **Plugins** to browse its packages alongside the registry.
+Searching and switching machines reuse the current catalog. Choose **Refresh** to retry a
+failed read. To change the source, edit **Registry URL** in the local machine’s **Daemon**
+settings. NSH currently supports browsing the catalog; use the Tauri client to install or
+update packages.
+
 Bundled plugins offer **Disable** while enabled and **Enable** while disabled; they cannot be
 uninstalled. Other installed plugins offer **Disable** and **Uninstall** separately. Disabling a
 plugin keeps it installed so you can enable it again, including plugins that open an editor tab.

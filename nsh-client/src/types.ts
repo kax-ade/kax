@@ -55,6 +55,9 @@ export interface SessionOutputItem {
 }
 
 export interface AppSettings {
+  installedPlugins?:string[];
+  registryUrl?:string;
+  catalogCheckedAt?:string;
   daemonAddress?:string;
   quickSetup:import("../../packages/client/src/store/quickSetup").QuickSetupProgress;
   localDisplayName: string;

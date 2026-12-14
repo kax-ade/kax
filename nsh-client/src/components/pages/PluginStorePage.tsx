@@ -1,9 +1,11 @@
-import { computed, Scroll, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
+import { workspace } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
+import { DEFAULT_INSTALLED_PLUGINS } from "../../../../packages/client/src/plugins/corePlugins";
+import { Button, Input, Menu, MenuItem, Tooltip } from "nsh/base";
 import type { KaxStore } from "../../store";
 import type { MachinePluginState } from "../../types";
 import { Icon } from "../../ui/icons";
-import { EYEBROW, PAGE_TITLE, SECTION_LABEL } from "../../ui/tokens";
+import { MENU_ITEM_CLASS, MENU_POPUP_CLASS, TOOLTIP_CLASS, EYEBROW, PAGE_TITLE, SECTION_LABEL } from "../../ui/tokens";
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -32,43 +34,71 @@ function lifecycleTone(plugin: MachinePluginState): { bg: string; text: string }
  */
 export function PluginStorePage(props: { store: KaxStore }) {
   const { store } = props;
-  const search = signal<string>("");
-  const kindFilter = signal<string>("all");
-
-  const allEntries = computed<{ machineId: string; plugin: MachinePluginState }[]>(() => {
-    const out: { machineId: string; plugin: MachinePluginState }[] = [];
-    for (const [machineId, list] of Object.entries(store.machinePlugins())) {
-      for (const plugin of list) {
-        out.push({ machineId, plugin });
-      }
-    }
-    return out;
+  const t=workspace.pluginStore;
+  const catalog=store.catalog;
+  let base="";
+  effect(()=>{
+    const next=catalog.url();
+    if (next===base) return;
+    base=next;
+    untracked(()=>void catalog.check());
   });
-
-  const availableKinds = computed<string[]>(() => {
-    const set = new Set<string>();
-    for (const { plugin } of allEntries()) {
-      for (const c of plugin.manifest.contributions ?? []) {
-        if (c.kind) set.add(c.kind);
-      }
-    }
-    return ["all", ...[...set].sort()];
+  const search = signal("");
+  const chosen = signal("");
+  const local = () => store.daemonInfo()?.machineId || "local";
+  const machines = computed(() => [...new Set([local(), ...store.remoteMachines().map(m => m.machineId)])]);
+  const machine = computed(() => {
+    const ids = machines();
+    return [chosen(), store.machineFilter(), store.activeSession()?.machineId].find(id => id && ids.includes(id)) || local();
   });
-
-  const filteredEntries = computed(() => {
-    const q = search().trim().toLowerCase();
-    const kf = kindFilter();
-    return allEntries().filter(({ plugin }) => {
-      if (kf !== "all") {
-        const hasKind = (plugin.manifest.contributions ?? []).some((c) => c.kind === kf);
-        if (!hasKind) return false;
-      }
-      if (!q) return true;
-      const hay = `${plugin.manifest.name} ${plugin.manifest.id} ${plugin.manifest.description ?? ""}`.toLowerCase();
-      return hay.includes(q);
-    });
+  const machineName = () => store.machineDisplayName(machine());
+  const kind = signal("all");
+  const installedOnly = signal(false);
+  const officialOnly = signal(false);
+  const kinds: Record<string,string> = {
+    agentProvider:t.kindAgentProvider, editor:t.kindEditor, panelView:t.kindPanelView,
+    panelSection:t.kindPanelSection, widget:t.kindWidget, theme:t.kindTheme, service:t.kindService,
+  };
+  const roster = computed(() => {
+    const rows = Object.hasOwn(store.machinePlugins(),machine()) ? store.machinePlugins()[machine()]! : [];
+    return [...new Map(rows.map(row => [row.manifest.id,row])).values()];
   });
-
+  const available = computed(() => Object.keys(kinds).filter(k =>
+    roster().some(row => row.manifest.contributions?.some(c => c.kind === k))));
+  const activeKind = () => available().includes(kind()) ? kind() : "all";
+  const entries = computed(() => {
+    const snapshot = catalog.snapshot();
+    return new Map((snapshot?.ok ? snapshot.entries : []).map(entry => [entry.id,entry]));
+  });
+  const installed = computed(() => new Set(store.settings().installedPlugins));
+  const official = (id:string) => (roster().some(p=>p.manifest.id===id) && DEFAULT_INSTALLED_PLUGINS.includes(id)) ||
+    (id.startsWith("kax.") && entries().get(id)?.publisher === "kax");
+  const allIds = computed(() => [...new Set([...roster().map(row => row.manifest.id), ...entries().keys()])]);
+  const eligible = (id:string) => (!installedOnly() || installed().has(id)) && (!officialOnly() || official(id));
+  const needle = () => search().trim().toLocaleLowerCase();
+  const filteredEntries = computed(() => roster().filter(({manifest:m}) => {
+    const cs = m.contributions ?? [];
+    if (!eligible(m.id) || (activeKind() !== "all" && !cs.some(c => c.kind === activeKind()))) return false;
+    return [m.name,m.id,m.description,entries().get(m.id)?.publisher,
+      ...cs.flatMap(c => [c.title,c.label,c.kind && kinds[c.kind]])].join("\n").toLocaleLowerCase().includes(needle());
+  }));
+  const loading = () => catalog.loading() === catalog.url();
+  const problem = () => {
+    const s = catalog.snapshot();
+    return s && !s.ok ? s.error.message : "";
+  };
+  const matches = computed(() => {
+    if (activeKind() !== "all") return [];
+    const known = new Set(roster().map(p => p.manifest.id));
+    return [...entries().values()].filter(e => !known.has(e.id) && eligible(e.id)
+      && [e.id,e.displayName,e.publisher,e.description].join("\n").toLocaleLowerCase().includes(needle()));
+  });
+  function pill(id:string,label:()=>string,selected:()=>boolean,press:()=>void) {
+    return <Button testID={"plugin-"+id} onPress={press}
+      class={"px-3 py-1 rounded-full border "+(selected()?"bg-foreground border-foreground":"border-border hover:bg-row-hover")}>
+      <Text class={"text-xs "+(selected()?"text-background":"text-foreground")}>{label()}</Text>
+    </Button>;
+  }
   const inventory = () => store.localPluginInventory();
 
   return (
@@ -76,77 +106,67 @@ export function PluginStorePage(props: { store: KaxStore }) {
       <View class="w-full max-w-3xl gap-5">
         <View class="flex-row items-center justify-between gap-3">
           <View class="gap-0.5">
-            <Text class={PAGE_TITLE}>Plugins & Native Extensions</Text>
-            <Text class="text-muted-foreground text-xs">
-              Daemon Rust/out-of-process plugins (`machine.plugins.read`) + signed `.nshpkg` native UI bundles
-            </Text>
+            <Text class={PAGE_TITLE}>{t.title}</Text>
           </View>
           <Button
             testID="plugin-store-refresh-btn"
             class="px-2.5 py-1.5 rounded-md bg-card border border-border hover:bg-row-hover flex-row items-center gap-1.5"
-            onPress={() => store.refreshPlugins()}
+            onPress={() => {store.refreshPlugins();void catalog.check(true);}}
           >
             <Icon name="refresh" size={13} tone="muted" />
             <Text class="text-foreground text-xs">Refresh</Text>
           </Button>
         </View>
 
-        {/* Search & Contribution Kind Filters */}
+        <View class="gap-2">
+          <Text class="text-sm text-muted-foreground">{t.lead.replace("{{machine}}",machineName)}</Text>
+          {machines().length>1?<View class="flex-row gap-2 items-center">
+            <Text class="text-xs text-muted-foreground">{t.machinePicker}</Text>
+            <Menu placement="bottom" popupClass={MENU_POPUP_CLASS+" w-56"}
+              trigger={<Button testID="plugin-machine" accessibilityLabel={t.machinePickerAria}
+                class="flex-row gap-2 items-center px-3 py-1 border border-border rounded-md">
+                <Text class="text-xs text-foreground">{machineName()}</Text><Icon name="chevronDown" size={12}/>
+              </Button>}>
+              {machines().map(id=><MenuItem testID={"plugin-machine-"+id} class={MENU_ITEM_CLASS} onSelect={()=>chosen.set(id)}>
+                <Text class="text-xs text-popover-foreground">{store.machineDisplayName(id)}</Text>
+              </MenuItem>)}
+            </Menu>
+          </View>:null}
+          {store.searchOffline(machine()===local()?"local":"relay",machine())?
+            <Text class="text-xs text-muted-foreground">{t.offline.replace("{{machine}}",machineName)}</Text>:null}
+        </View>
+        <View class="flex-row flex-wrap gap-1.5">
+          {["all",...available()].map(k=>pill("kind-"+k,()=>k==="all"?t.filterAll:kinds[k]!,()=>activeKind()===k,()=>kind.set(k)))}
+          {pill("installed",()=>t.installed+" · "+allIds().filter(id=>installed().has(id)).length,installedOnly,()=>installedOnly.set(!installedOnly()))}
+          {pill("official",()=>t.official+" · "+allIds().filter(official).length,officialOnly,()=>officialOnly.set(!officialOnly()))}
+        </View>
         <View class="gap-2">
           <View class="flex-row items-center gap-2 px-3 py-1.5 rounded-lg bg-card border border-input/60">
             <Icon name="search" size={14} tone="muted" />
             <Input
               testID="plugin-store-search-input"
               class="flex-1 bg-transparent text-foreground text-sm"
-              placeholder="Filter plugins by name, id, or description..."
+              placeholder={t.searchPlaceholder} accessibilityLabel={t.searchPlaceholder}
               value={search()}
               onChange={(e) => search.set(e.value)}
             />
           </View>
 
-          <View class="flex-row flex-wrap gap-1.5">
-            {availableKinds().map((kind) => (
-              <Button
-                class={
-                  kindFilter() === kind
-                    ? "px-2.5 py-1 rounded-full bg-primary"
-                    : "px-2.5 py-1 rounded-full bg-card border border-border hover:bg-row-hover"
-                }
-                onPress={() => kindFilter.set(kind)}
-              >
-                <Text
-                  class={
-                    kindFilter() === kind
-                      ? "text-primary-foreground text-[11px] font-medium"
-                      : "text-foreground text-[11px]"
-                  }
-                >
-                  {kind === "all" ? `All (${allEntries().length})` : kind}
-                </Text>
-              </Button>
-            ))}
-          </View>
         </View>
-
-        {/* Active Daemon Plugins */}
         <View class="gap-2">
-          <Text class={SECTION_LABEL}>
-            {`Active Daemon Plugins (${filteredEntries().length})`}
-          </Text>
-
-          {filteredEntries().length === 0 ? (
-            <View class="p-4 rounded-lg bg-card border border-border gap-1">
-              <Text class="text-foreground text-xs font-medium">
-                {allEntries().length === 0
-                  ? "No plugin roster received yet"
-                  : "No plugins match the current filter"}
-              </Text>
-              <Text class="text-muted-foreground text-xs">
-                Connect to local `kaxd` or an E2E relay machine to inspect loaded providers and plugins.
-              </Text>
-            </View>
-          ) : (
-            filteredEntries().map(({ machineId, plugin }) => {
+          {loading()?<Text class="text-sm text-muted-foreground">{t.catalogLoading}</Text>:
+            problem()?<View tooltip={<Tooltip class={TOOLTIP_CLASS}>
+              <Text class="text-xs text-popover-foreground">{problem()}</Text>
+            </Tooltip>}><Text class="text-sm text-muted-foreground">{t.catalogUnreachable}</Text></View>:null}
+          {!loading() && !matches().length && !filteredEntries().length?
+            needle() || installedOnly() || officialOnly() || activeKind()!=="all" ?
+            <View class="gap-2 items-center py-4">
+              <Text class="text-sm text-muted-foreground">{needle()?t.noMatches.replace("{{query}}",()=>search().trim()):t.noMatchesKind}</Text>
+              <Button testID="plugin-clear" class="border border-border rounded-md px-3 py-1" onPress={()=>{
+                search.set("");kind.set("all");installedOnly.set(false);officialOnly.set(false);
+              }}><Text class="text-xs text-foreground">{t.clearFilters}</Text></Button>
+            </View>:problem()?null:<Text class="text-sm text-muted-foreground">{t.catalogEmpty}</Text>:null}
+          {filteredEntries().map(plugin => {
               const tone = lifecycleTone(plugin);
               const contribKinds = Array.from(
                 new Set(
@@ -188,9 +208,11 @@ export function PluginStorePage(props: { store: KaxStore }) {
                     </View>
                     <View class="px-1.5 py-0.5 rounded bg-accent">
                       <Text class="text-muted-foreground text-[11px]">
-                        {store.machineDisplayName(machineId)}
+                        {machineName()}
                       </Text>
                     </View>
+                    {official(plugin.manifest.id)?<Text class="text-xs text-primary-ink">{t.official}</Text>:null}
+                    {installed().has(plugin.manifest.id)?<Text class="text-xs text-muted-foreground">{t.installed}</Text>:null}
                     {contribKinds.map((kind) => (
                       <View class="px-1.5 py-0.5 rounded bg-accent">
                         <Text class="text-primary-ink text-[11px]">{kind}</Text>
@@ -205,12 +227,23 @@ export function PluginStorePage(props: { store: KaxStore }) {
                   ) : null}
                 </View>
               );
-            })
-          )}
+            })}
+          {matches().map(entry=><View class="p-3 rounded-md border border-border flex-row items-start gap-3">
+            <Icon name="plug" size={16} tone="muted"/>
+            <View class="flex-1 gap-1">
+              <View class="flex-row items-center gap-2 flex-wrap">
+                <Text class="text-sm text-foreground font-medium">{entry.displayName}</Text>
+                <Text class="text-xs text-muted-foreground">{"v"+entry.latest.version}</Text>
+                {official(entry.id)?<Text class="text-xs text-primary-ink">{t.official}</Text>:null}
+                {installed().has(entry.id)?<Text class="text-xs text-muted-foreground">{t.installed}</Text>:null}
+              </View>
+              <Text class="text-xs text-muted-foreground">{entry.id+" · "+t.catalogPublisher.replace("{{publisher}}",()=>entry.publisher)}</Text>
+              {entry.description?<Text class="text-xs text-muted-foreground">{entry.description}</Text>:null}
+            </View>
+          </View>)}
         </View>
-
         {/* Native UI Packages (.nshpkg) */}
-        <View class="gap-2 pt-3 border-t border-divider">
+        {machine()===local()?<View class="gap-2 pt-3 border-t border-divider">
           <Text class={SECTION_LABEL}>Native UI Packages (.nshpkg) & Local Disk Inventory</Text>
           <View class="p-3.5 rounded-lg bg-card border border-border gap-2">
             <Text class={EYEBROW}>{inventory().pluginsDir || "~/.kax/plugins"}</Text>
@@ -263,7 +296,7 @@ export function PluginStorePage(props: { store: KaxStore }) {
               </View>
             )}
           </View>
-        </View>
+        </View>:null}
       </View>
     </Scroll>
   );

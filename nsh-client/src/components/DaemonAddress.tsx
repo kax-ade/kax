@@ -3,6 +3,7 @@ import { Button, Input } from "nsh/base";
 import { settings } from "../../../packages/client/src/i18n/catalogs/en/settings";
 import type { KaxStore } from "../store";
 import { Icon } from "../ui/icons";
+import { RegistryUrl } from "./RegistryUrl";
 
 const t=settings.connection;
 
@@ -28,6 +29,7 @@ export function DaemonAddress(props:{store:KaxStore;setup?:boolean}) {
     {store.connectionError() && (!props.setup || store.connectionState()==="connected")?
       <Text role="alert" class="text-xs text-destructive">{store.connectionError()}</Text>:null}
     {!props.setup?<View class="gap-1">
+      <RegistryUrl store={store}/>
       <Text class="text-xs font-medium text-muted-foreground">{t.storageHeading}</Text>
       <Text class="text-xs text-muted-foreground">{t.storageLocal}</Text>
       <Text class="text-xs text-muted-foreground">{t.storageRelay}</Text>

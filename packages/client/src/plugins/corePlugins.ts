@@ -6,3 +6,5 @@ export const CORE_PLUGIN_IDS: readonly string[] = [
   ...corePluginPackages,
   ...PROVIDER_IDS.map((id) => `kax.${id}`),
 ];
+
+export const DEFAULT_INSTALLED_PLUGINS: readonly string[] = ["kax.zero-theme", "kax.desktop-pet", ...CORE_PLUGIN_IDS];

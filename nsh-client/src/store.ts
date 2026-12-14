@@ -45,6 +45,9 @@ import {
 } from "kax-native";
 import { parseFileTarget } from "./links";
 import { createSettingsStore } from "./settings";
+import { createCatalog } from "./catalog";
+import { MachinePluginState as PluginRow } from "../../packages/protocol/src/plugins";
+import { DEFAULT_INSTALLED_PLUGINS } from "../../packages/client/src/plugins/corePlugins";
 import { cliEffortLevels, effortLevelsFor, effortOffered, effortToSend, isEffortWord, modelDefaultEffort } from "../../packages/client/src/components/effort";
 import { taskOutputReader } from "./taskOutput";
 import { rememberSectionFold } from "../../packages/client/src/components/summary/summaryModel";
@@ -141,6 +144,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     catch (e) { localNameProblem.set(e instanceof Error?e.message:String(e)); }
   }
   const settingsStore = createSettingsStore(publishName);
+  const catalog=createCatalog(settingsStore.settings,settingsStore.update);
 
   // UI overlays, workspace pages & layout toggles (1:1 Tauri parity)
   const commandPaletteOpen = signal<boolean>(false);
@@ -172,6 +176,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
   // Phase 6 plugins state
   const machinePlugins = signal<Record<string, MachinePluginState[]>>({});
+  function clearRelayPlugins() {
+    const local = daemonInfo()?.machineId || "local";
+    machinePlugins.update(rows => Object.hasOwn(rows,local) ? {[local]:rows[local]!} : {});
+  }
   const localPluginInventory = signal<NativePluginInventory>(readInitialPluginInventory());
 
   // Local daemon state
@@ -1273,6 +1281,15 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
       case "daemon.info.result": {
         if (origin === "local") {
+          const previous = daemonInfo()?.machineId || "local";
+          const next = typeof msg.machineId==="string" && msg.machineId || "local";
+          if (previous!==next) machinePlugins.update(rows=>{
+            const updated={...rows};
+            delete updated[previous];
+            delete updated[next];
+            if (previous==="local" && rows.local) updated[next]=rows.local;
+            return updated;
+          });
           daemonInfo.set(msg as unknown as DaemonInfo);
         }
         break;
@@ -1287,13 +1304,17 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       }
 
       case "machine.plugins.result": {
-        const mid =
-          typeof msg.machineId === "string" && msg.machineId
-            ? msg.machineId
-            : origin === "local"
-              ? daemonInfo()?.machineId || "local"
-              : "remote";
-        const plugins = Array.isArray(msg.plugins) ? (msg.plugins as MachinePluginState[]) : [];
+        const mid = origin==="local" ? daemonInfo()?.machineId || "local" : msg.sourceMachineId;
+        if (typeof mid!=="string" || !mid || !Array.isArray(msg.plugins)) break;
+        if (origin==="relay" && (mid==="local" || mid===daemonInfo()?.machineId ||
+          !remoteMachines().some(m=>m.machineId===mid))) break;
+        const parsed = PluginRow.array().safeParse(msg.plugins);
+        if (!parsed.success) break;
+        const plugins = parsed.data;
+        if (!settingsStore.settings().installedPlugins) {
+          const enabled=plugins.filter(plugin=>plugin.enabled).map(plugin=>plugin.manifest.id);
+          settingsStore.update({installedPlugins:[...new Set([...DEFAULT_INSTALLED_PLUGINS,...enabled])]});
+        }
         machinePlugins.update((prev) => ({ ...prev, [mid]: plugins }));
         break;
       }
@@ -1744,6 +1765,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         lastRoster.set(null);
         relayUrl.set(relayAccounts().find(a => a.accountId === accountId)?.relayUrl ?? null);
         remoteMachines.set([]);
+        clearRelayPlugins();
         shared.clear();
         relayProjects.set([]);
         relaySessions.set([]);
@@ -1824,6 +1846,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         relayLost.set(false);
         lastRoster.set(null);
         remoteMachines.set([]);
+        clearRelayPlugins();
         relaySessions.set([]);
         relayProjects.set([]);
         dialFailures.set({});
@@ -3674,6 +3697,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     requestNotificationPermission: settingsStore.requestNotificationPermission,
     machinePlugins,
     localPluginInventory,
+    catalog,
     loadedPluginCount,
     refreshPlugins,
     transcripts,

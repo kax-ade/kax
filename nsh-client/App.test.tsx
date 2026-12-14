@@ -2270,6 +2270,109 @@ test("account picture handles a failed upload and uses the server preview after 
   expect(app.layout("id:remove-picture-one")).toBeNull();
 });
 
+test("registry catalog seeds installs only once and clears relay rosters on disconnect",async()=>{
+  const {store,local,relay}=connectedStore();
+  Object.assign(relay,{disconnect:async()=>{}});
+  const roster=(id:string)=>({type:"machine.plugins.result",machineId:"local",
+    plugins:[{enabled:true,manifest:{id,name:id,version:"1.0.0",engines:{kax:"*"},contributions:[],permissions:[]}}]});
+  local.emit(roster("demo.first"));
+  local.emit({type:"daemon.info.result",machineId:"desktop"});
+  expect(store.machinePlugins().desktop?.[0].manifest.id).toBe("demo.first");
+  local.emit({...roster("ignored"),plugins:[{enabled:true}]});
+  relay.emit({...roster("demo.second"),sourceMachineId:"a"});
+  expect(store.settings().installedPlugins).toContain("demo.first");
+  expect(store.settings().installedPlugins).toContain("kax.core");
+  expect(store.settings().installedPlugins?.includes("demo.second")).toBe(false);
+  expect(store.machinePlugins().a[0].manifest.id).toBe("demo.second");
+  await store.disconnectRelay();
+  expect(Object.keys(store.machinePlugins())).toEqual(["desktop"]);
+  expect(store.machinePlugins().desktop[0].manifest.id).toBe("demo.first");
+});
+
+test("registry catalog merges only the selected machine, with independent installed and official filters",async()=>{
+  const app=await open("./Registry.fixture.tsx",{platform:"windows",width:1100,height:920,clock:{}});
+  await app.wait(1700);
+  expect(app.texts()).toContain("Official · 1");
+  expect(app.texts()).toContain("Old source");
+  expect(app.texts().includes("Duplicate")).toBe(false);
+  expect(app.texts().includes("Worker copy")).toBe(false);
+  expect(app.texts().includes("No plugin roster received yet")).toBe(false);
+  await app.press("id:plugin-machine");
+  await app.press("id:plugin-machine-worker");
+  expect(app.texts()).toContain("Worker copy");
+  expect(app.texts().includes("Old source")).toBe(false);
+  expect(app.texts()).toContain("Official · 2");
+  expect(app.texts()).toContain("Installed · 1");
+  await app.press("id:plugin-official");
+  expect(app.texts().includes("Community")).toBe(false);
+  expect(app.texts()).toContain("Worker copy");
+  await app.press("id:plugin-installed");
+  expect(app.texts()).toContain("Core");
+  expect(app.texts().includes("Worker copy")).toBe(false);
+  expect(app.texts()).toContain("Reads 1");
+});
+
+test("registry catalog distinguishes failures from empty results and allows retry without remount loops",async()=>{
+  const app=await open("./Registry.fixture.tsx",{platform:"windows",width:1100,height:920,clock:{}});
+  expect(app.texts()).toContain("Reading the registry…");
+  await app.press("id:offline");
+  await app.wait(60);
+  expect(app.texts()).toContain("The registry could not be reached.");
+  await app.type("id:plugin-store-search-input","absent");
+  expect(app.texts()).toContain("No plugins match “absent”.");
+  await app.press("id:plugin-clear");
+  expect(app.value("id:plugin-store-search-input")).toBe("");
+  await app.press("id:toggle");
+  await app.press("id:toggle");
+  expect(app.texts()).toContain("Reads 2");
+  await app.press("id:plugin-store-refresh-btn");
+  await app.wait(60);
+  expect(app.texts()).toContain("Reads 3");
+  await app.press("id:malformed");
+  await app.wait(60);
+  expect(app.texts()).toContain("Error: malformed");
+  await app.press("id:empty");
+  await app.wait(60);
+  expect(app.texts()).toContain("The registry lists no packages yet.");
+});
+
+test("registry catalog ignores the old source, debounces edits and reuses results when reopened",async()=>{
+  const app=await open("./Registry.fixture.tsx",{platform:"windows",width:1100,height:920,clock:{}});
+  await app.press("id:settings");
+  await app.type("id:registry-url","/next");
+  await app.wait(350);
+  expect(app.texts()).toContain("Reads 1");
+  await app.wait(300);
+  expect(app.texts()).toContain("Reads 2");
+  await app.press("id:machine-settings-close-btn");
+  await app.wait(1800);
+  expect(app.texts()).toContain("Updated source");
+  expect(app.texts().includes("Old source")).toBe(false);
+  await app.press("id:toggle");
+  await app.press("id:toggle");
+  expect(app.texts()).toContain("Reads 2");
+  await app.type("id:plugin-store-search-input","missing");
+  expect(app.texts().includes("Updated source")).toBe(false);
+  expect(app.texts()).toContain("Reads 2");
+});
+
+test("registry catalog discards an invalid URL but commits a valid draft when leaving settings",async()=>{
+  const app=await open("./Registry.fixture.tsx",{platform:"windows",width:1100,height:920,clock:{}});
+  await app.press("id:settings");
+  await app.type("id:registry-url","?q=bad");
+  await app.wait(650);
+  expect(app.texts().join(" ")).toContain("Remove any username");
+  await app.press("id:machine-settings-close-btn");
+  expect(app.texts()).toContain("Reads 1");
+  await app.press("id:settings");
+  expect(app.value("id:registry-url")).toBe("https://registry.invalid");
+  await app.type("id:registry-url","/two");
+  await app.press("id:machine-settings-close-btn");
+  await app.wait(80);
+  expect(app.texts()).toContain("Reads 2");
+  expect(app.texts()).toContain("Updated source");
+});
+
 test("daemon address edits only affect the next local connection and clearing restores discovery",async()=>{
   const {store,local}=connectedStore();
   const calls:(string|null)[]=[];

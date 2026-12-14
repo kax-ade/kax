@@ -81,7 +81,7 @@ import {
 import type { SelectionMemoryState } from "@kax/protocol";
 import { readPluginWidgetPrefs, type PluginWidgetPrefs } from "../workbench/pluginWidgets.js";
 import { migratedPluginId, migratedPluginThemeId } from "../plugins/builtinPluginIds.js";
-import { CORE_PLUGIN_IDS } from "../plugins/corePlugins.js";
+import { CORE_PLUGIN_IDS, DEFAULT_INSTALLED_PLUGINS } from "../plugins/corePlugins.js";
 import { clearWorkbenchProblem, reportWorkbenchProblem } from "../workbench/problems.js";
 import {
   clearDraft,
@@ -3175,7 +3175,7 @@ export const GIT_PANEL_PLUGIN_ID = "kax.git-panel";
  * uninstalled comes back. Git and the core set are added once to an existing set by the settings loader
  * (`gitPanelDefaultVersion`, `corePluginDefaultVersion`) for the reasons above.
  */
-export const DEFAULT_INSTALLED_PLUGINS: readonly string[] = ["kax.zero-theme", "kax.desktop-pet", ...CORE_PLUGIN_IDS];
+export { DEFAULT_INSTALLED_PLUGINS };
 
 export function createSessionStore(options: {
   servers?: JoinedServer[];
