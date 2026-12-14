@@ -2294,6 +2294,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     machineId?: string,
     section: MachineSettingsSection = "general",
     origin?: "local"|"relay",
+    vendor?:VendorName,
   ) {
     const mid = machineId || activeMachineId() || "local";
     const remote = origin ? origin==="relay" : mid!=="local" && mid!==daemonInfo()?.machineId;
@@ -2303,7 +2304,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       if (section === "plugins") {
         refreshPlugins();
       }
-      machineSettingsTarget.set({ machineId: mid, machineName: mname, section:remote && ["daemon","sandbox"].includes(section)?"general":section,
+      machineSettingsTarget.set({ machineId: mid, machineName: mname, vendor, section:remote && ["daemon","sandbox"].includes(section)?"general":section,
         relay:remote ? {accountId:relayAccountId(),url:relayUrl()} : undefined });
     });
   }

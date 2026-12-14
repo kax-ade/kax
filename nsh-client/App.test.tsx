@@ -5287,6 +5287,28 @@ test("embedded media reads on the chat machine, retries the clip and leaves remo
   expect(app.texts()).toContain("out.png");
 });
 
+test("home environment retests only the failing agent and refreshes the configured runtime",async()=>{
+  const app=await open("./Environment.fixture.tsx",{platform:"windows",width:1000,height:1250});
+  await app.wait(100);
+  expect(app.texts()).toContain("Service refused the test message");
+  expect(app.layout("id:home-new-chat-btn")).toBeNull();
+  await app.press("id:register");
+  expect(app.texts()).toContain("Codex ready · 1 folder");
+  expect(app.enabled("id:home-new-chat-btn")).toBe(true);
+  expect(app.texts()).toContain("Invalid executable");
+  await app.press("id:env-node");
+  expect(app.texts()).toContain("node");
+  await app.press("id:env-retest-codex");
+  await app.wait(120);
+  expect(app.texts()).toContain("home:codex:probe");
+  expect(app.texts()).not.toContain("Service refused the test message");
+  expect(app.texts()).toContain("Invalid executable");
+  await app.press("id:repair");
+  await app.press("id:home-check-again-btn");
+  await app.wait(100);
+  expect(app.texts()).not.toContain("Invalid executable");
+});
+
 test("home environment previews a key, handles a refused change, saves and undoes",async()=>{
   const app=await open("./Environment.fixture.tsx",{platform:"windows",width:1000,height:1100});
   await app.wait(80);

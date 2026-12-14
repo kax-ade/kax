@@ -35,6 +35,7 @@ export type MachineSettingsSection =
   | "plugins";
 
 export interface MachineSettingsRequest {
+  vendor?: VendorName;
   relay?: {accountId:string|null;url:string|null};
   machineId: string;
   machineName: string;

@@ -31,7 +31,11 @@ type SetupTarget={
 
 export function ProviderModels(props:{store:KaxStore;setup?:SetupTarget}) {
   const store=props.store;
-  const selected=signal<VendorName>("claude");
+  const selected=signal<VendorName>(store.machineSettingsTarget()?.vendor??"claude");
+  if (!props.setup) effect(()=>{
+    const target=store.machineSettingsTarget();
+    if(target?.section==="providers" && target.vendor) selected.set(target.vendor);
+  });
   const vendor=props.setup?.vendor??selected;
   const name=(text:string)=>text.replaceAll("{{vendor}}",providerLabel(vendor()));
   const target=computed(()=>{

@@ -5,6 +5,7 @@ import { createKaxStore } from "./src/store";
 
 mount(() => {
   const store = createKaxStore();
+  store.connectionState.set("connected");
   const calls = signal<string[]>([]);
   const row = (id:string) => ({worktreeId:id,projectId:"p",ref:id==="head"?"HEAD":id,path:"/repo/"+id,
     status:{state:"clean" as const,changedFiles:0},diskBytes:1000000,isPrimary:false,idle:true});

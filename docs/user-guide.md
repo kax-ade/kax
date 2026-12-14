@@ -283,8 +283,11 @@ opens, so a setup problem shows up before a chat fails on it. It lists what it f
 first, each with the engine's or the agent's own words beneath it and at most one button. An agent
 you simply have not installed is not reported while another one is installed.
 
-In NSH, Home shows the local engine's findings about agent configuration, MCP
-servers, unreachable endpoints and unavailable models. Review the file, setting
+In NSH, **This machine** shows setup until the local engine, Node.js, an agent
+and a registered folder are ready. **Check again** refreshes diagnostics.
+**Test again** sends a test message through the affected agent only. The
+engine checks agent configuration, MCP servers, unreachable endpoints and
+unavailable models. Review the file, setting
 and proposed value before choosing **Change it**. Home then shows the backup
 path and **Undo**. Hiding unavailable models affects only Kax's menus. The
 Projects controls appear when the local engine is connected.

@@ -8,12 +8,38 @@ mount(()=>{
   let emit!:(raw:string)=>void;
   let seq=0;
   let changed=false;
+  let tested=false;
+  let repaired=false;
+  const info=signal("");
+  function reply(body:object) {
+    const requestId="read-"+(++seq);
+    setTimeout(()=>emit(JSON.stringify({...body,requestId})),15);
+    return requestId;
+  }
+  function providers() {
+    return reply({type:"machine.providers.result",providers:[
+      {vendor:"codex",mode:"cli",profiles:[],probe:tested?{state:"pass",route:"cli"}:
+        {state:"fail",route:"cli",error:"Service refused the test message"}},
+    ],models:[]});
+  }
   const calls=signal<string[]>([]);
   const edit={action:"remove-key",target:"codex-config",path:["obsolete"],file:"/repo/config.toml",key:"obsolete",before:"true"};
   const undo={target:edit.target,path:edit.path,backup:"config.bak",written:"a".repeat(64)};
   const store=createKaxStore({
     onEvent(callback:typeof emit){emit=callback;},
     refresh(){},
+    machineNode(machineId:string) {
+      const system={path:"/bin/node",source:"system",version:"22.0"};
+      return reply({type:"machine.node.result",machineId,version:"v1",installing:false,resolution:{
+        node:system,system,systemError:null,managed:null,minimumMajor:20,managedVersion:"24",
+        configured:repaired?null:{path:"/bad/node",error:"Invalid executable",version:null}}});
+    },
+    readProviders:providers,
+    providerAuth:(id:string,vendor:string,raw:string)=>{
+      info.set([id,vendor,JSON.parse(raw).action].join(":"));
+      tested=true;
+      return providers();
+    },
     machineEnvironment(machineId:string,raw:string) {
       const body=JSON.parse(raw);
       const requestId="env-"+(++seq);
@@ -46,6 +72,12 @@ mount(()=>{
   store.connectionState.set("connected");
   return <View class="flex-1">
     <Text>{calls().join(",")}</Text>
+    <Text>{info()}</Text>
+    <Text>{store.machineSettingsTarget()?.section??""}</Text>
+    <Button testID="repair" onPress={()=>{repaired=true;}}><Text>Repair</Text></Button>
+    <Button testID="register" onPress={()=>store.localProjects.set([{machineId:"home",projectId:"p",name:"Repo",path:"/repo"}])}>
+      <Text>Register</Text>
+    </Button>
     <Button testID="disconnect" onPress={()=>store.connectionState.set("disconnected")}><Text>Disconnect</Text></Button>
     <LocalHomePage store={{...store,updateSettings:patch=>{
       const next={...store.settings(),...patch};
