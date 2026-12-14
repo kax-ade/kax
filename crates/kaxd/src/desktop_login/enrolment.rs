@@ -342,6 +342,114 @@ pub(super) async fn provision(
     }
 }
 
+/// Recover a persisted device. Reauthenticate for every attempt so a
+/// previously failed poll or expired login token never strands the dialog.
+/// # Errors
+/// Returns transport errors and rejects a changed account. A wrong code
+/// or key returns false, as does an approval that has not arrived yet.
+pub async fn recover(
+    dir: &std::path::Path,
+    http: std::sync::Arc<dyn HttpTransport>,
+    id: &str,
+    method: &str,
+    input: String,
+    current: impl Fn() -> bool,
+) -> Result<bool, String> {
+    let account = super::paths::resolve_named_account(dir, Some(id), None)
+        .map_err(|_| "Account unavailable.")?;
+    if account.signed_out || account.account_id != id {
+        return Err("Account unavailable.".into());
+    }
+    if let (Some(public), Some(secret)) = (&account.recovery_public_key, &account.usk) {
+        // A background approval may have completed just before manual entry.
+        if crypto::signing_key_matches_public_key(secret, public) {
+            return Ok(current());
+        }
+    }
+    let rest = kax_forwarder::rest::RelayRest::new(
+        account.relay_url.clone(),
+        account.user_id.clone(),
+        account.public_key.clone(),
+        account.secret_key.clone(),
+        http.clone(),
+    );
+    let token = match rest.authenticate().await {
+        Ok(token) => token,
+        Err(_) if method == "key" => String::new(),
+        Err(_) => return Err("Could not verify this device.".into()),
+    };
+    let session = Session {
+        origin: &account.relay_url,
+        token: &token,
+        http: http.as_ref(),
+    };
+    unlock_device(dir, &session, &account, method, input, current).await
+}
+
+async fn unlock_device(
+    dir: &std::path::Path,
+    session: &Session<'_>,
+    account: &Account,
+    method: &str,
+    input: String,
+    current: impl Fn() -> bool,
+) -> Result<bool, String> {
+    let id = account.device_id.as_deref().ok_or("Missing device id.")?;
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    {
+        return Err("Invalid device id.".into());
+    }
+    let public = account
+        .recovery_public_key
+        .as_deref()
+        .ok_or("Missing account recovery key.")?;
+    let secret = match method {
+        "approval" => session.approved(account, id, public).await?,
+        "code" => {
+            let response = session
+                .read::<kax_protocol::generated::RecoveryCodeWrapResponse>("recovery/code-wrap")
+                .await?
+                .ok_or("Recovery code unavailable.")?;
+            if response.recovery_public_key != public {
+                return Err("The recovery key changed. Sign in again.".into());
+            }
+            let wrap = parse_wrap(&response.recovery_code_wrap)
+                .ok_or("Cannot read the recovery code backup.")?;
+            let code = zeroize::Zeroizing::new(input);
+            tokio::task::spawn_blocking(move || crypto::open_with_recovery_code(&wrap, &code))
+                .await
+                .map_err(|_| "Could not open recovery backup.")?
+        }
+        "key" => Some(input),
+        _ => return Err("Unknown recovery method.".into()),
+    };
+    let Some(secret) = secret.filter(|key| crypto::signing_key_matches_public_key(key, public))
+    else {
+        return Ok(false);
+    };
+    let mut saved = account.clone();
+    saved.usk = Some(secret.clone());
+    saved.recovery_secret_key = Some(secret.clone());
+    super::paths::save_checked_account(dir, &saved, || {
+        if !current()
+            || super::membership(dir, &account.relay_url, &account.user_id)?.as_ref()
+                != Some(account)
+        {
+            return Err("Account changed during recovery.".to_owned());
+        }
+        Ok(())
+    })?;
+    // As in Tauri, an offline device still keeps its verified root; the
+    // next sign-in retries certification.
+    if !session.token.is_empty() {
+        let _ = session.certify(&saved, id, public, &secret).await;
+    }
+    Ok(true)
+}
+
 pub(super) async fn restore(
     http: &dyn HttpTransport,
     account: &mut Account,
@@ -546,6 +654,71 @@ mod tests {
                 assert!(!receipt.path.exists());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn recovery_accepts_only_the_bound_root_and_a_live_unchanged_membership() {
+        use super::super::paths;
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let root = crypto::generate_signing_key_pair();
+        let mut account = fixture();
+        account.account_id = paths::account_id_for(&account.relay_url, &account.user_id);
+        account.recovery_public_key = Some(root.public_key.clone());
+        paths::append_account(dir, &account).unwrap();
+        let http = Reply {
+            public: Some(root.public_key.clone()),
+            approval: None,
+        };
+        let session = Session {
+            http: &http,
+            origin: &account.relay_url,
+            token: "temporary",
+        };
+        let wrong = crypto::generate_signing_key_pair().secret_key;
+        assert!(
+            !unlock_device(dir, &session, &account, "key", wrong, || true)
+                .await
+                .unwrap()
+        );
+        assert!(unlock_device(
+            dir,
+            &session,
+            &account,
+            "key",
+            root.secret_key.clone(),
+            || false
+        )
+        .await
+        .is_err());
+        let mut changed = account.clone();
+        changed.display_name = "changed elsewhere".into();
+        paths::append_account(dir, &changed).unwrap();
+        assert!(unlock_device(
+            dir,
+            &session,
+            &account,
+            "key",
+            root.secret_key.clone(),
+            || true
+        )
+        .await
+        .is_err());
+        assert_eq!(paths::read_accounts(dir), vec![changed.clone()]);
+        assert!(unlock_device(
+            dir,
+            &session,
+            &changed,
+            "key",
+            root.secret_key.clone(),
+            || true
+        )
+        .await
+        .unwrap());
+        assert_eq!(
+            paths::read_accounts(dir).pop().unwrap().usk,
+            Some(root.secret_key)
+        );
     }
 
     #[tokio::test]

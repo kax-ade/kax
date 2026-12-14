@@ -144,6 +144,7 @@ pub struct RelayFleetClient {
     login: Option<Arc<kaxd::desktop_login::Grant>>,
     login_revision: u64,
     registration_cancel: Arc<std::sync::atomic::AtomicBool>,
+    recovery_cancel: Arc<std::sync::atomic::AtomicBool>,
     active: Option<ActiveRelayFleet>,
     pending: Arc<Mutex<PendingRequests>>,
     on_event_cb: Option<Callback<String>>,
@@ -241,6 +242,7 @@ impl RelayFleetClient {
             login: None,
             login_revision: 0,
             registration_cancel: Arc::default(),
+            recovery_cancel: Arc::default(),
             active: None,
             pending: Arc::new(Mutex::new(PendingRequests::default())),
             on_event_cb: None,
@@ -249,6 +251,7 @@ impl RelayFleetClient {
 
     /// Invalidate the outstanding grant, including requests still in flight.
     pub fn cancel_login(&mut self) {
+        self.recovery_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         self.cancel_registration_proof();
         self.login_revision = self.login_revision.wrapping_add(1);
         self.login = None;
@@ -262,6 +265,17 @@ impl RelayFleetClient {
     /// Clear only the matching device's pending recovery acknowledgment.
     pub fn acknowledge_code(&self, id: String, code: String) -> Result<(), String> {
         kaxd::desktop_login::acknowledge(&resolve_state_dir(None), &id, &code)
+    }
+
+    /// Verify an approval, code or key against this membership's root.
+    pub async fn recover_device(this: Instance<Self>, id: String, method: String, value: String) -> Result<bool, String> {
+        let cancel = this.with_mut(|c| {
+            c.recovery_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            c.recovery_cancel=Arc::default();
+            c.recovery_cancel.clone()
+        });
+        kaxd::desktop_login::recover(&resolve_state_dir(None), Arc::new(DaemonHttpTransport::new()),
+            &id, &method, value, || !cancel.load(std::sync::atomic::Ordering::Relaxed)).await
     }
 
     /// Check for an optional registration challenge and solve off the UI thread.

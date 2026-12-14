@@ -2280,9 +2280,11 @@ On first sign-in, NSH sets up recovery. If your account key could not be backed
 up using a password, save the recovery code shown and choose **I saved it**.
 If you close the dialog first, sign in again on this device to see the code.
 NSH keeps an encrypted copy on this device until you acknowledge it.
-When you sign in on another machine, NSH can unlock an existing account key
-with your password or pick up an approval already issued for this device. Use
-the Tauri client to enter a recovery code.
+When you sign in on another machine, NSH tries to unlock the account key with
+your password. If it needs approval, compare the six digits with the ones on
+an already signed-in machine before approving. You can also enter your recovery
+code or paste an exported recovery key. **Continue without recovery** leaves
+the device without the account key and may prevent access to session data.
 NSH keeps each account’s cached chats and unsent drafts separate in memory until you close the app.
 **Sign out** clears the selected account’s cached chats and drafts on this device.
 It keeps your archive keys, machine connections and running sessions. If the server

@@ -23,6 +23,14 @@ mount(()=>{
   const member=JSON.stringify({accountId:"member",recoveryCode:null});
   const store={officialRelay:()=>"",serverLogin:{
     refresh:()=>{},
+    recover:async(id:string,method:string,value:string)=>{
+      if (id!=="existing") throw Error("Incorrect account");
+      if (method==="approval") {
+        if (server.includes("approve.invalid") && polls++===0) throw Error("Network interrupted");
+        return server.includes("approve.invalid");
+      }
+      return method==="code" && value==="ABCD-EFGH-JKLM-NPQR";
+    },
     acknowledge:(id:string,code:string)=>{
       if (id!=="new" || code!=="ABCD-EFGH-JKLM-NPQR") throw Error("Wrong acknowledgment");
     },
@@ -49,6 +57,7 @@ mount(()=>{
         interval:1,keyFingerprint:"123-456",expiresAt:Date.now()+60000});
     },
     poll:async()=>server.includes("deny.invalid")?["denied","expired",approved][polls++]:
+      /recover.invalid|approve.invalid/.test(server)?'approved:{"accountId":"existing","verification":"567-890"}':
       server.includes("fresh.invalid")?'approved:{"accountId":"new","recoveryCode":"ABCD-EFGH-JKLM-NPQR"}':
       server.includes("limit.invalid")?"rate-limited":approved,
     password:async(url:string,email:string,password:string)=>{
@@ -58,7 +67,10 @@ mount(()=>{
       return member;
     },
     cancel:()=>{},
-    finish:async(id:string)=>{done.set("connected:"+id);},
+    finish:async(id:string)=>{
+      if (server.includes("retry.recover.invalid") && attempts++===0) throw Error("Offline");
+      done.set("connected:"+id);
+    },
   }} as unknown as KaxStore;
   return <View class="flex-1 bg-background"><Text>{done()}</Text>
     <JoinServer store={store} close={()=>{}} fetchImpl={fetchImpl} launch={async()=>{}}/></View>;

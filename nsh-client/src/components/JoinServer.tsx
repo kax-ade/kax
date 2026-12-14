@@ -11,6 +11,7 @@ import type { KaxStore } from "../store";
 import { Icon } from "../ui/icons";
 import { ICON_BTN_24 } from "../ui/tokens";
 import { PhoneApproval, type ApprovalRequest } from "./PhoneApproval";
+import { RecoverDevice } from "./RecoverDevice";
 
 const t = signin.relayStep;
 const d = signin.dialog;
@@ -43,6 +44,7 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;fetchImpl?:typeo
   const config = signal<AuthConfigResponse | null | undefined>(undefined);
   const entering = signal(false);
   const firstDevice=signal<{accountId:string;recoveryCode:string}|null>(null);
+  const recovering=signal<{accountId:string;verification:string}|null>(null);
   const copied=signal("");
   let discovery:AbortController|undefined;
   const request = signal<ApprovalRequest|null>(null);
@@ -96,6 +98,12 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;fetchImpl?:typeo
   async function finish(id:number,raw:string) {
     if (id!==revision) return;
     const saved=JSON.parse(raw);
+    if (saved.verification) {
+      recovering.set(saved);
+      busy.set(false);
+      login.refresh();
+      return;
+    }
     if (saved.recoveryCode) {
       firstDevice.set(saved);
       busy.set(false);
@@ -114,13 +122,16 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;fetchImpl?:typeo
   }
 
   async function connect(id:number,account:string) {
+    error.set("");
     try {
       await login.finish(account);
       if (id===revision) props.close();
+      return true;
     } catch {
-      if (id!==revision) return;
+      if (id!==revision) return false;
       busy.set(false);
       error.set("Account saved. Open Servers to retry the connection.");
+      return false;
     }
   }
 
@@ -244,7 +255,11 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;fetchImpl?:typeo
       </Button>
     </View>
     <Scroll class="shrink" contentClass="gap-4 p-5">
-      {firstDevice() ? <View class="p-4 gap-3 border border-border rounded-md">
+      {recovering()?<>
+        <RecoverDevice accountId={recovering()!.accountId} verification={recovering()!.verification} login={login}
+          complete={()=>connect(revision,recovering()!.accountId)}/>
+        {error()?<Text role="alert" class="text-xs text-destructive">{error()}</Text>:null}
+      </>:firstDevice() ? <View class="p-4 gap-3 border border-border rounded-md">
         <Text class="text-sm text-foreground font-semibold">{recovery.saveTitle}</Text>
         <Text class={muted}>{recovery.saveBody}</Text>
         <View selectable class="p-3 border border-border rounded-md">
@@ -329,10 +344,10 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;fetchImpl?:typeo
           <Text class="text-xs text-primary-foreground">{busy()?t.checking:!custom()?t.retryCta:warning()?t.differentAddress:t.submitCta}</Text>
         </Button> : null}
       </>}
-      {resolved() && !firstDevice() ? <Button testID="join-reset" class={link} onPress={()=>switchAddress(custom())}>
+      {resolved() && !firstDevice() && !recovering() ? <Button testID="join-reset" class={link} onPress={()=>switchAddress(custom())}>
         <Text class={muted}>{d.startAgain}</Text>
       </Button> : null}
-      {official && !firstDevice() ? <Button testID="join-switch" class={link} onPress={()=>switchAddress(!custom())}>
+      {official && !firstDevice() && !recovering() ? <Button testID="join-switch" class={link} onPress={()=>switchAddress(!custom())}>
         <Text class={muted}>{custom()?d.useOfficialRelay:d.useCustomRelay}</Text>
       </Button> : null}
     </Scroll>

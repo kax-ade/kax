@@ -9,7 +9,7 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use url::Url;
 
 mod enrolment;
-pub use enrolment::acknowledge;
+pub use enrolment::{acknowledge, recover};
 pub mod registration;
 
 fn check_origin(relay: &str) -> Result<(), String> {
@@ -44,10 +44,14 @@ pub enum LoginPoll {
 
 // Same domain and high 20 bits as the phone's deviceKeyFingerprint.
 fn fingerprint(public_key: &str) -> Result<String, String> {
+    verification_digits("kax-device-auth-fp ", public_key)
+}
+
+fn verification_digits(domain: &str, public_key: &str) -> Result<String, String> {
     use sha2::{Digest, Sha512};
     let key = kax_crypto::b64_decode(public_key).map_err(|_| "Invalid device key.")?;
     let digest = Sha512::new()
-        .chain_update(b"kax-device-auth-fp ")
+        .chain_update(domain.as_bytes())
         .chain_update(key)
         .finalize();
     let bits = u32::from_be_bytes([0, digest[0], digest[1], digest[2]]) >> 4;
@@ -112,7 +116,17 @@ impl Approved {
                 } else {
                     enrolment::pending_code(dir, http, &self.account, &self.token).await
                 };
-                code.map(|code| serde_json::json!({"accountId":id,"recoveryCode":code}).to_string())
+                code.and_then(|code| {
+                    let verification = if self.account.recovery_public_key.is_some() && self.account.usk.is_none() {
+                        Some(verification_digits(
+                            &format!("kax-device-sas {} ", self.account.user_id),
+                            &self.account.public_key,
+                        )?)
+                    } else {
+                        None
+                    };
+                    Ok(serde_json::json!({"accountId":id,"recoveryCode":code,"verification":verification}).to_string())
+                })
             }
             Err(error) => Err(error.clone()),
         };

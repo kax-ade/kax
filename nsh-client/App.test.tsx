@@ -1749,6 +1749,53 @@ test("join server offers phone approval even when browser and password login are
   expect(app.texts()).not.toContain("connected:demo");
 });
 
+async function recoveryScreen(host:string) {
+  const app=await open("./JoinServer.fixture.tsx",{platform:"windows",width:980,height:840});
+  await app.type("id:join-address",host);
+  await app.press("id:join-check");
+  await app.press("id:join-phone");
+  await app.waitFor("id:recover-code");
+  return app;
+}
+
+test("join server recovery rejects ambiguous exports and accepts an uppercase recovery code",async()=>{
+  const app=await recoveryScreen("recover.invalid");
+  expect(app.texts()).toContain("567-890");
+  await app.press("id:recover-key");
+  expect(app.enabled("id:recover-submit")).toBe(false);
+  await app.type("id:recover-input","Recovery key: invalid Recovery key: other");
+  await app.press("id:recover-submit");
+  expect(app.texts()).toContain("That text holds more than one recovery key. Paste one exported file, once.");
+  await app.press("id:recover-switch");
+  await app.type("id:recover-input","abcd-efgh-jklm-npqr");
+  await app.press("id:recover-submit");
+  await app.waitUntil(()=>app.texts().includes("connected:existing"));
+});
+
+test("join server recovery retries a failed connection without asking for the key again",async()=>{
+  const app=await recoveryScreen("retry.recover.invalid");
+  await app.press("id:recover-code");
+  await app.type("id:recover-input","ABCD-EFGH-JKLM-NPQR");
+  await app.press("id:recover-submit");
+  await app.waitFor("id:recover-retry");
+  expect(app.layout("id:recover-input")).toBeNull();
+  await app.press("id:recover-retry");
+  await app.waitUntil(()=>app.texts().includes("connected:existing"));
+});
+
+test("join server recovery can skip and explains the effect on session access",async()=>{
+  const app=await recoveryScreen("recover.invalid");
+  expect(app.texts().some(text=>text.includes("Skipping keeps you signed in"))).toBe(true);
+  await app.press("id:recover-skip");
+  await app.waitUntil(()=>app.texts().includes("connected:existing"));
+});
+
+test("join server recovery retries transient approval errors and completes once approved",async()=>{
+  const app=await recoveryScreen("approve.invalid");
+  await app.waitUntil(()=>app.texts().includes("Network interrupted"));
+  await app.waitUntil(()=>app.texts().includes("connected:existing"));
+});
+
 test("join server holds the first device at the one-time code until acknowledgement",async()=>{
   const app=await open("./JoinServer.fixture.tsx",{platform:"windows",width:980,height:840});
   await app.type("id:join-address","fresh.invalid");
