@@ -798,6 +798,48 @@ test("response header folds the work while retaining the answer", async () => {
   expect(app.texts()).toContain("One change");
 });
 
+test("about defers update notes, shows unseen versions then full history and records once on dismissal",async()=>{
+  const app=await open("./ReleaseNotes.fixture.tsx",{platform:"windows",width:1060,height:820});
+  expect(app.layout("id:about-issues")).toBeNull();
+  expect(app.layout("id:about-terms")).toBeNull();
+  expect(app.layout("id:history-close")).toBeNull();
+  await app.press("id:settings-close-btn");
+  await app.waitUntil(()=>app.texts().includes("What's new in 2.0.0"));
+  expect(app.texts().includes("2.0.0 · 2026-02-02")).toBe(true);
+  expect(app.texts().includes("1.0.0 · 2026-01-01")).toBe(false);
+  await app.press("id:history-full");
+  await app.waitUntil(()=>app.texts().includes("The changelog could not be loaded."));
+  expect(app.texts().includes("2.0.0 · 2026-02-02")).toBe(true);
+  await app.press("id:history-full");
+  await app.waitUntil(()=>app.texts().includes("1.0.0 · 2026-01-01"));
+  expect(app.texts().includes("Saved: 2.0.0")).toBe(false);
+  await app.press("id:history-close");
+  await app.waitUntil(()=>app.texts().includes("Saved: 2.0.0"));
+  await app.press("id:reopen");
+  await app.press("id:settings-close-btn");
+  expect(app.layout("id:history-close")).toBeNull();
+  expect(app.texts().includes("Saved: 2.0.0")).toBe(true);
+});
+
+test("about opens release history, retries failed notices and shows the official URL on browser failure",async()=>{
+  const app=await open("./Diagnostics.fixture.tsx",{platform:"windows",width:1060,height:820});
+  await app.press("id:about-history");
+  await app.waitUntil(()=>app.texts().includes("1.0.0 · 2026-01-01"));
+  await app.press("id:history-close");
+  await app.press("id:about-issues");
+  await app.waitUntil(()=>app.texts().some(s=>s.includes("https://example.test/known-issues")));
+  await app.press("id:about-privacy");
+  await app.waitUntil(()=>app.texts().some(s=>s.includes("https://example.test/privacy")));
+  await app.press("id:about-copy-url");
+  expect(app.clipboardItem()?.text).toBe("https://example.test/privacy");
+  await app.press("id:about-notices");
+  await app.waitUntil(()=>app.texts().includes("The third-party notices could not be loaded."));
+  await app.press("id:about-notices");
+  await app.waitUntil(()=>app.texts().includes("Licence text"));
+  await app.press("id:about-notices");
+  expect(app.texts().includes("Licence text")).toBe(false);
+});
+
 test("feedback requires review again after editing and exports the selected redacted diagnostics",async()=>{
   const app=await open("./Diagnostics.fixture.tsx",{platform:"windows",width:1060,height:820});
   await app.press("id:feedback-open");

@@ -7,7 +7,14 @@ mount(()=>{
   const store=createKaxStore();
   store.openSettings("about");
   let reads=0;
+  let attempts=0;
   const fixture={...store,
+    officialRelay:()=>"https://example.test/path",
+    thirdPartyNotices:async()=>{
+      if (!attempts++) throw Error();
+      return "Licence text";
+    },
+    changelog:async()=>"## [1.0.0] — 2026-01-01\nRelease",
     redactionHome:()=>"/home/person",
     feedbackScreenshot:async()=>null,
     saveFeedback:async(report:string)=>{
@@ -24,7 +31,7 @@ mount(()=>{
   }};
   return <Window id="diagnostics" defaultSize={{width:1060,height:820}}>
     <View class="flex-1 bg-background">
-      <SettingsModal store={fixture}/>
+      <SettingsModal store={fixture} openExternal={async()=>false}/>
     </View>
   </Window>;
 });

@@ -8,6 +8,7 @@ import { PluginsModal } from "./src/components/PluginsModal";
 import { ReferenceColumn } from "./src/components/ReferenceColumn";
 import { SessionColumn } from "./src/components/SessionColumn";
 import { SettingsModal } from "./src/components/SettingsModal";
+import { LaunchNotes } from "./src/components/ReleaseNotes";
 import { ProjectSettings } from "./src/components/pages/ProjectSettings";
 import { Sidebar } from "./src/components/Sidebar";
 import { WorkspaceRail } from "./src/components/WorkspaceRail";
@@ -126,6 +127,7 @@ export function KaxApp() {
       {store.projectDialog() ? <ProjectSettings store={store} /> : null}
       <MachineSettingsDialog store={store} />
       <PluginsModal store={store} />
+      <LaunchNotes store={store} />
     </View>
   );
 }

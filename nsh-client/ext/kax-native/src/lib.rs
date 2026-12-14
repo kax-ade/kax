@@ -165,6 +165,21 @@ pub struct LocalDaemon;
 
 #[module]
 impl LocalDaemon {
+    /// Release history bundled with this client, available offline.
+    pub async fn changelog() -> String {
+        include_str!("../../../../CHANGELOG.md").to_owned()
+    }
+
+    /// Third-party licences bundled with this client.
+    pub async fn third_party_notices() -> String {
+        include_str!("../../../../THIRD_PARTY_NOTICES").to_owned()
+    }
+
+    /// Build-time official relay, independent of the selected account.
+    pub fn official_relay() -> String {
+        option_env!("KAX_OFFICIAL_RELAY_URL").unwrap_or_default().to_owned()
+    }
+
     /// Home path for redaction, independent of log access or a custom state directory.
     pub fn redaction_home() -> String {
         home_dir().to_string_lossy().into_owned()

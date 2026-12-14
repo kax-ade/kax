@@ -1,6 +1,7 @@
 import { openUrl, Scroll, signal, Text, View } from "nsh";
 import { CopyDiagnostics } from "./CopyDiagnostics";
 import { Feedback } from "./Feedback";
+import { AboutLinks, Notices } from "./About";
 import { Button, Dialog, Menu, MenuItem, Switch } from "nsh/base";
 import {
   checkForUpdate,
@@ -64,7 +65,7 @@ const KEYBINDINGS_LIST: { action: string; chord: string }[] = [
 const stallLabel = (minutes:number)=>minutes===0 ? labels.notifications.stallOff :
   labels.notifications.stallAfter.replace("{{minutes}}",String(minutes));
 
-export function SettingsModal(props: { store: KaxStore }) {
+export function SettingsModal(props: { store: KaxStore; openExternal?:(url:string)=>Promise<boolean> }) {
   const { store } = props;
   const updateStatus = signal<string | null>(null);
   const checkingUpdate = signal<boolean>(false);
@@ -532,8 +533,10 @@ export function SettingsModal(props: { store: KaxStore }) {
                     </Text>
                   </Button>
                 ) : null}
+                <AboutLinks store={store} openExternal={props.openExternal}/>
                 <CopyDiagnostics store={store} version={runtimeShell.version||"dev"}/>
                 <Feedback store={store} version={runtimeShell.version||"dev"}/>
+                <Notices store={store}/>
               </View>
             </View>
           )}

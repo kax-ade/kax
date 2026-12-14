@@ -370,6 +370,10 @@ To read them again, open **Settings › About › What's new** for the full hist
 The same changelog is on the download page, under the download buttons and on its **Full
 changelog** page. The notes are in English.
 
+In the native NSH client, **What's new** and **Show third-party notices** both work offline.
+Builds configured with an official relay also link to known issues, beta terms and the privacy
+notice for that host. If the browser cannot open a link, About displays its URL.
+
 ### Resizing and hiding the session list
 
 Drag the right edge of the session list to make it wider or narrower (240 to 560 pixels). In a
