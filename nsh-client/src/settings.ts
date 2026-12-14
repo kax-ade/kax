@@ -18,6 +18,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   editorSoftWrap: false,
   defaultDiffLayout: "split",
   sidebarWidth: 308,
+  recentSearches: [],
   autoRegisterFolders: false,
   autoRegisterChosen: false,
   autoRegisteredFolders: [],
@@ -55,6 +56,9 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
   }
   return {
     theme: isTheme(raw.theme) ? raw.theme : DEFAULT_SETTINGS.theme,
+    recentSearches:Array.isArray(raw.recentSearches)
+      ? [...new Set(raw.recentSearches.filter(s=>typeof s==="string").map(s=>s.trim()).filter(Boolean))].slice(0,10)
+      : [],
     themePreset: isKaxThemeId(raw.themePreset)
       ? raw.themePreset
       : DEFAULT_SETTINGS.themePreset,

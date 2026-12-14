@@ -153,7 +153,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const folds = settingsStore.settings().summaryFolds;
     settingsStore.update({summaryFolds:rememberSectionFold(folds,id,!folds[id])});
   }
-  const recentSearches = signal<string[]>([]);
+  const recentSearches = () => settingsStore.settings().recentSearches;
 
   // Phase 6 plugins state
   const machinePlugins = signal<Record<string, MachinePluginState[]>>({});
@@ -1944,11 +1944,11 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   function rememberSearch(query: string) {
     const trimmed = query.trim();
     if (!trimmed) return;
-    recentSearches.update((prev) => [trimmed, ...prev.filter((q) => q !== trimmed)].slice(0, 8));
+    if (trimmed!==recentSearches()[0]) settingsStore.update({recentSearches:[trimmed,...recentSearches()]});
   }
 
   function clearRecentSearches() {
-    recentSearches.set([]);
+    settingsStore.update({recentSearches:[]});
   }
 
   const filing=sessionFiling({

@@ -14,6 +14,8 @@ export function historySearch(store:KaxStore,query:()=>string,sort:()=>SortMode,
   const running=signal(false);
   const submitted=signal(false);
   const answered=signal(false);
+  const stopped=signal(false);
+  const searched=signal("");
   const notices=signal<string[]>([]);
   const hits=signal<Hit[]>([]);
   const sorted=computed(()=>sortHits(hits(),sort()));
@@ -46,6 +48,7 @@ export function historySearch(store:KaxStore,query:()=>string,sort:()=>SortMode,
     cancel();
     submitted.set(false);
     answered.set(false);
+    stopped.set(false);
     hits.set([]);
     notices.set([]);
   }
@@ -55,6 +58,7 @@ export function historySearch(store:KaxStore,query:()=>string,sort:()=>SortMode,
   function run(text:string,hasFacet:boolean,invalid?:string) {
     reset();
     submitted.set(true);
+    searched.set(query());
     if (invalid) return notify("Unknown or incomplete filter: "+invalid);
     const current=generation;
     const all=hosts();
@@ -105,5 +109,9 @@ export function historySearch(store:KaxStore,query:()=>string,sort:()=>SortMode,
         });
     }
   }
-  return {run,submitted,running,answered,notices,sorted,stop:()=>{cancel();answered.set(false);notify("Search stopped.");}};
+  return {run,submitted,running,answered,stopped,searched,notices,sorted,stop:()=>{
+    cancel();
+    answered.set(false);
+    stopped.set(true);
+  }};
 }

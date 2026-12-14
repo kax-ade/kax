@@ -416,6 +416,9 @@ or **Search** to include history from registered chats you haven't opened. For e
 that were offline or could only search part of their history. **Stop** keeps results already received.
 Use **Narrow by** to add a machine, conversation or sender filter. The counts reflect the
 results shown, and choosing a conversation uses its ID even when two chats share a title.
+Use the arrow keys to move between results and **Enter** to open the selected chat.
+The ten most recent queries are saved in local settings. Select a query to run it again,
+or choose **Clear** beside **Recent searches** to remove them. Results are not saved.
 
 You can move the window by dragging the empty part of the list's top row (the logo included) or
 any empty part of the workspace rail on the far left.

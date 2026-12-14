@@ -60,6 +60,7 @@ export interface AppSettings {
   editorSoftWrap: boolean;
   defaultDiffLayout: DiffLayoutPreference;
   sidebarWidth: number;
+  recentSearches: string[];
   autoRegisterFolders: boolean;
   autoRegisterChosen: boolean;
   autoRegisteredFolders: string[];

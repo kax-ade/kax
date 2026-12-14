@@ -1,4 +1,4 @@
-import { computed, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, keymap, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Button, Input, Tooltip } from "nsh/base";
 import type { KaxStore } from "../../store";
 import type { SessionSummary } from "../../types";
@@ -64,6 +64,10 @@ export function SearchPage(props: { store: KaxStore }) {
       (f.status!=="approval" || !!store.transcripts()[s.sessionId]?.approvals.length);
   }));
   const history=historySearch(store,query,sortMode,eligible);
+  const showHints=()=>!history.running() && !history.sorted().length &&
+    (!query().trim() || history.submitted());
+  const hints=search.tokens;
+  const empty=search.empty;
   function submit() {
     const raw=query();
     const parts=slices(raw);
@@ -74,6 +78,32 @@ export function SearchPage(props: { store: KaxStore }) {
     history.run(text,!!(filters().vendor || filters().status),invalid?.text);
   }
   const groups=computed(()=>groupBySession(history.sorted()));
+  const rows=computed(()=>groups().flatMap(group=>group.hits));
+  type Row=ReturnType<typeof rows>[number];
+  const refs=new WeakMap<Row,ViewRef>();
+  const inputFocused=signal(false);
+  const activeRow=signal<Row|null>(null);
+  function move(index:number) {
+    const row=rows()[index];
+    if (!row) return;
+    const target=refs.get(row);
+    activeRow.set(row);
+    target?.focus();
+    target?.reveal({vertical:"nearest",animated:false});
+  }
+  effect(()=>{
+    const visible=rows();
+    const selected=activeRow();
+    if (!visible.length || store.commandPaletteOpen() || store.settingsOpen() || store.machineSettingsTarget()) return;
+    if (!selected || !visible.includes(selected))
+      return keymap.bind("down",()=>move(0),{when:inputFocused()?"always":"notEditing",forFocus:true});
+    const index=visible.indexOf(selected);
+    return keymap.bind({down:()=>move(index+1),up:()=>move(index-1),
+      enter:()=>activate(selected),space:()=>activate(selected)},{when:"notEditing",forFocus:true});
+  });
+  function activate(hit:Row) {
+    if (store.listed().some(s=>s.machineId===hit.machineId && s.sessionId===hit.sessionId)) store.selectSession(hit.sessionId);
+  }
   const facets=computed(()=>computeFacets(history.sorted(),{machineName:store.machineDisplayName}));
   const narrow=(key:string,value:string)=>{
     const text=key+":"+(/\s/.test(value)?'"'+value+'"':value);
@@ -178,6 +208,8 @@ export function SearchPage(props: { store: KaxStore }) {
             <Icon name="search" size={14} tone="muted" />
             <Input
               testID="global-search-input"
+              onFocus={()=>inputFocused.set(true)}
+              onBlur={()=>inputFocused.set(false)}
               autoFocus
               class="flex-1 bg-transparent text-foreground text-sm"
               placeholder={search.panel.placeholder}
@@ -250,37 +282,54 @@ export function SearchPage(props: { store: KaxStore }) {
           })}
         </View>
 
-        {/* Recent Searches */}
-        {store.recentSearches().length > 0 && !query().trim() ? (
+        {!query().trim()&&!history.submitted()?<View class="gap-1">
+          <Text class="text-sm text-foreground">{empty.idle}</Text>
+          <Text class="text-xs text-muted-foreground">{empty.idleHint}</Text>
+        </View>:null}
+        {history.stopped()?<View class="gap-1">
+          <Text class="text-sm text-foreground">{empty.stopped}</Text>
+          {!history.sorted().length?<Text class="text-xs text-muted-foreground">
+            {empty.stoppedHint.replace("{{query}}",history.searched)}
+          </Text>:null}
+        </View>:null}
+        {showHints()&&history.answered()?<View class="gap-1">
+          <Text class="text-sm text-foreground">{history.notices().length?"No matches in the history searched.":
+            empty.noResults.replace("{{query}}",history.searched)}</Text>
+          <Text class="text-xs text-muted-foreground">{empty.noResultsHint}</Text>
+        </View>:null}
+        {store.recentSearches().length > 0 && showHints() ? (
           <View class="gap-1.5">
             <View class="flex-row items-center justify-between">
-              <Text class={EYEBROW}>Recent searches</Text>
-              <Button class="px-1.5 py-0.5 rounded hover:bg-row-hover" onPress={() => store.clearRecentSearches()}>
-                <Text class="text-muted-foreground text-[11px]">Clear</Text>
+              <Text class={EYEBROW}>{empty.recentHeading}</Text>
+              <Button testID="recent-clear" accessibilityLabel={empty.recentClearAria}
+                class="px-1.5 py-0.5 rounded hover:bg-row-hover" onPress={() => store.clearRecentSearches()}>
+                <Text class="text-muted-foreground text-[11px]">{empty.recentClear}</Text>
               </Button>
             </View>
-            <View class="flex-row flex-wrap gap-1.5">
-              {store.recentSearches().map((recent) => (
-                <Button
-                  class="px-2.5 py-1 rounded-md bg-accent hover:bg-row-selected"
-                  onPress={() => query.set(recent)}
+            <View class="gap-0.5">
+              {store.recentSearches().map((recent,i) => (
+                <Button testID={"recent-query-"+i} accessibilityLabel={empty.recentApplyAria.replace("{{query}}",()=>recent)}
+                  class="px-2 py-1 rounded-md hover:bg-row-selected"
+                  onPress={() => {query.set(recent);submit();}}
                 >
-                  <Text class="text-foreground text-xs">{recent}</Text>
+                  <Text class="text-foreground font-mono text-xs truncate">{recent}</Text>
                 </Button>
               ))}
             </View>
           </View>
         ) : null}
 
+        {showHints()?<View class="gap-1">
+          <Text class={EYEBROW}>{hints.heading}</Text>
+          {[hints.machine,hints.session,hints.from,hints.date,hints.has,hints.phrase].map(text=>
+            <Text class="text-xs text-muted-foreground">{text}</Text>)}
+        </View>:null}
         {/* Results */}
         {history.submitted()?<View class="gap-2">
           {history.running()?<Text class="text-xs text-muted-foreground">{search.panel.searching}</Text>:null}
           {history.notices().map(text=><Text class="text-xs text-muted-foreground">{text}</Text>)}
           {history.sorted().length?<Text class={EYEBROW}>{history.sorted().length===1?search.panel.resultCountOne:
-            search.panel.resultCount.replace("{{count}}",String(history.sorted().length))}</Text>:
-            !history.running()&&history.answered()?<Text class="text-sm text-foreground">
-              {history.notices().length?"No matches in the history searched.":"No matching conversations"}
-            </Text>:null}
+            search.panel.resultCount.replace("{{count}}",String(history.sorted().length))}</Text>:null}
           {history.sorted().length?<View class="gap-1">
             <Text class="text-xs font-medium text-foreground">{search.facets.heading}</Text>
             {facetGroups.map(f=><View class="flex-row flex-wrap items-center gap-1">
@@ -303,16 +352,17 @@ export function SearchPage(props: { store: KaxStore }) {
               <Text class="text-xs text-muted-foreground">{store.machineDisplayName(group.machineId)+" · "+group.vendor}</Text>
             </View>
             {group.cwd?<Text class="text-xs text-muted-foreground">{group.cwd}</Text>:null}
-            {group.hits.map((hit,i)=><Button testID={"history-hit-"+group.sessionId+"-"+i}
+            {group.hits.map((hit,i)=><View testID={"history-hit-"+group.sessionId+"-"+i}
+              role="button" focusable ref={node=>{if (node) refs.set(hit,node);}}
+              onFocus={()=>activeRow.set(hit)}
+              onBlur={()=>{if (activeRow()===hit) activeRow.set(null);}}
               accessibilityLabel={search.results.openHitAria.replace(/{{(session|n|excerpt)}}/g,(_,key)=>
                 key==="session"?group.sessionName||group.sessionId:key==="n"?String(i+1):hitSnippet(hit))}
-              class="p-2 rounded-md hover:bg-row-hover gap-1" onPress={()=>{
-                if (store.listed().some(s=>s.machineId===hit.machineId && s.sessionId===hit.sessionId)) store.selectSession(hit.sessionId);
-              }}>
+              class="p-2 rounded-md hover:bg-row-hover focus-visible:bg-accent gap-1" onPress={()=>activate(hit)}>
               <Text class="text-xs text-muted-foreground">{[author(hit.author),formatRelativeTime(hit.ts),...hit.has].join(" · ")}</Text>
               <Text class="text-xs text-foreground">{highlightParts(hit.excerpt,hit.ranges).map(part=>
                 <Text class={part.hit?"bg-primary/25 font-semibold":""}>{part.text}</Text>)}</Text>
-            </Button>)}
+            </View>)}
           </View>)}
         </View>:query().trim() ? <View class="gap-1.5">
           <Text class={EYEBROW}>{`${results().length} matching sessions`}</Text>

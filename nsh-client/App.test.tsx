@@ -226,6 +226,8 @@ test("LocalGit, RelayAccounts, and NativePlugins native modules return valid str
 
 test("Phase 5 settings normalization, theme cycling, and approval notification routing", () => {
   expect(normalizeSettings(null)).toEqual(DEFAULT_SETTINGS);
+  const queries=Array.from({length:12},(_,i)=>"from:me "+i);
+  expect(normalizeSettings({recentSearches:["  "," from:me 0 ",...queries]}).recentSearches).toEqual(queries.slice(0,10));
   expect(normalizeSettings({stallMinutes:0}).stallMinutes).toBe(0);
   expect(normalizeSettings({stallMinutes:-5}).stallMinutes).toBe(10);
   expect(
@@ -248,6 +250,7 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
     themePreset: "quiet-editorial",
     editorFontSize: 18,
     sidebarWidth: 240,
+    recentSearches: [],
     editorSoftWrap: true,
     defaultDiffLayout: "unified",
     notificationsEnabled: false,
@@ -1647,6 +1650,30 @@ test("history search refuses a misspelled status instead of searching every chat
   await app.press("id:search-submit");
   expect(app.texts()).toContain("Unknown or incomplete filter: status:typo");
   expect(app.texts().some(s=>s.startsWith("search a"))).toBe(false);
+});
+
+test("history search arrow keys cross result groups and Enter opens the focused chat",async()=>{
+  const app=await open("./Search.fixture.tsx",{platform:"windows",width:1100,height:820});
+  await app.type("id:global-search-input",'"blue sky" from:me');
+  await app.keyboard.press("enter");
+  await app.waitUntil(()=>app.texts().includes("unopened b"));
+  await app.keyboard.press("down");
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  expect(app.texts()).toContain("Selected b-chat");
+});
+
+test("history search shows syntax, repeats a recent query after zero matches, then clears it",async()=>{
+  const app=await open("./Search.fixture.tsx",{platform:"windows",width:1100,height:820});
+  expect(app.texts()).toContain("machine:name - only that machine");
+  await app.type("id:global-search-input","machine:a absent");
+  await app.press("id:search-submit");
+  await app.waitUntil(()=>app.texts().includes("Nothing matched machine:a absent."));
+  await app.press("id:recent-query-0");
+  await app.waitUntil(()=>app.texts().includes("search a,search a"));
+  await app.press("id:recent-clear");
+  expect(app.layout("id:recent-query-0")).toBeNull();
+  expect(app.texts()).toContain("Nothing matched machine:a absent.");
 });
 
 test("history search Stop cancels the active requests without showing zero matches",async()=>{
