@@ -64,6 +64,8 @@ export type IconName =
   | "user"
   | "flask"
   | "fileEdit"
+  | "filePlus"
+  | "fileMinus"
   | "wrench"
   | "check"
   | "pin"
@@ -149,6 +151,10 @@ const ICON_PATHS: Record<IconName, string> = {
     '<path d="M10 2v7.31M14 9.3V1.99M8.5 2h7M14 9.3a6.5 6.5 0 1 1-4 0"/>',
   fileEdit:
     '<path d="M12 22h6a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v10"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10.4 12.6a2 2 0 1 1 3 3L8 21l-4 1 1-4Z"/>',
+  filePlus:
+    '<path d="M12 22h6a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v10M14 2v5h6M2 19h8M6 15v8"/>',
+  fileMinus:
+    '<path d="M12 22h6a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v10M14 2v5h6M2 19h8"/>',
   wrench:
     '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',

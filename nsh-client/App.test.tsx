@@ -417,6 +417,71 @@ test("tool rows classify vendor commands, MCP and titled JavaScript without subs
   expect(describeToolCall({ ...call, toolName: "exec_command", text: '{"cmd":"git diff"}' }).command).toBe("git diff");
 });
 
+test("edit tools show a proposed diff and preserve its disclosure when refused", async () => {
+  const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1050,height:950});
+  await app.press("id:edit");
+  await app.press("id:tool-toggle-tc-3");
+  expect(app.texts()).toContain("This call has not finished, so these edits may not have been applied yet.");
+  expect(app.texts()).toContain("const title = 'Old';");
+  expect(app.texts()).toContain("const title = 'New';");
+  expect(app.texts().some(t=>t.includes("old_string"))).toBe(false);
+  await app.press("id:refuse-edit");
+  expect(app.texts()).toContain("This call failed or was refused, so none of these edits were applied.");
+  expect(app.texts()).toContain("Rejected");
+});
+
+test("edit tools show counts and open the applied call in Review after a reused wire id", async () => {
+  const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1050,height:950});
+  await app.press("id:edit");
+  await app.press("id:refuse-edit");
+  await app.press("id:edit");
+  await app.press("id:apply-edit");
+  expect(app.texts()).toContain("+1");
+  expect(app.texts()).toContain("−1");
+  await app.press("id:tool-review-tc-6");
+  expect(app.texts()).toContain("One tool call");
+  expect(app.texts()).toContain("const title = 'New';");
+  expect(app.texts().includes("This call failed or was refused, so none of these edits were applied.")).toBe(false);
+});
+
+test("edit tools show revealed context through unrelated session updates", async () => {
+  const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 1050, height: 950 });
+  await app.press("id:context");
+  await app.press("id:tool-review-tc-3");
+  expect(app.texts().includes("first context")).toBe(false);
+  await app.press("id:diff-fold-f0");
+  expect(app.texts()).toContain("first context");
+  await app.press("id:plan");
+  expect(app.texts()).toContain("first context");
+});
+
+test("edit tools show a refusal in an already open Review", async () => {
+  const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 1050, height: 950 });
+  await app.press("id:edit");
+  await app.press("id:tool-review-tc-3");
+  expect(app.texts()).toContain("This call has not finished, so these edits may not have been applied yet.");
+  await app.press("id:refuse-edit");
+  expect(app.texts()).toContain("This call failed or was refused, so none of these edits were applied.");
+});
+
+test("edit tools show independent files and focus the selected patch in Review", async () => {
+  const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 1050, height: 950 });
+  await app.press("id:patch");
+  expect(app.texts()).toContain("Created 2 files");
+  await app.press("id:tool-run-toggle-tc-3");
+  expect(app.texts()).toContain("Created");
+  expect(app.texts()).toContain("one.ts");
+  expect(app.texts()).toContain("two.ts");
+  expect(app.texts()).toContain("−0");
+  await app.press("id:tool-toggle-tc-3-1");
+  expect(app.texts()).toContain("second line");
+  expect(app.texts().includes("first line")).toBe(false);
+  await app.press("id:tool-review-tc-3-1");
+  expect(app.texts()).toContain("first line");
+  expect(app.texts()).toContain("second line");
+  expect(app.texts().indexOf("second line") < app.texts().indexOf("first line")).toBe(true);
+});
+
 test("streaming tool runs grow, settle, and retain manual expansion", async () => {
   const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 800, height: 500 });
   expect(app.texts()).toContain("git status");

@@ -13,6 +13,7 @@ import { eventsToMessages } from "../../packages/client/src/components/transcrip
 import { lifecycleKnown, sessionActivity } from "../../packages/client/src/components/transcript/activity";
 import { runningPlan } from "../../packages/client/src/components/transcript/board";
 import { isSubagentEvent } from "../../packages/client/src/store/subagents";
+import { sessionEdits } from "../../packages/client/src/diff/fileEdits";
 
 type WireEvent = Parameters<typeof eventsToMessages>[0][number];
 interface EventNode { event: WireEvent; previous?: EventNode }
@@ -34,6 +35,7 @@ export interface SessionTranscriptState {
   liveEventAt?: number;
   promptEvents?: WireEvent[];
   history?: EventNode;
+  editCache?: { value?: ReturnType<typeof sessionEdits> };
   entries: TranscriptEntry[];
   approvals: PendingApproval[];
   plan: PlanStep[];
@@ -541,6 +543,10 @@ export function reduceSessionEvent(
 
   return {
     history: { event: wire, previous: prev.history },
+    // Retain a single lazy result while text and activity stream. Even non-edit
+    // tool calls can change the ID assigned to the next edit.
+    editCache: kind === "tool_call" || kind === "tool_result" || kind === "user_message"
+      ? {} : prev.editCache,
     promptEvents: ["permission_request","permission_withdrawn","approval_resolved","agent_question","question_answered"].includes(kind)
       ? [...(prev.promptEvents ?? []),wire] : prev.promptEvents,
     entries,
@@ -629,6 +635,8 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
   const events: WireEvent[] = [];
   for (let node: EventNode | undefined = state.history; node; node = node.previous) events.push(node.event);
   events.reverse();
+  const cache = state.editCache ?? {};
+  const edits = () => cache.value ??= sessionEdits(events);
   const projection = projectTools(state, roundEnds, events);
   const dead = session?.state === "dead";
   const mirrorRunning = dead && session.tracked !== true && session.vendor === "gemini" && session.status === "running";
@@ -714,7 +722,7 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
   }
 
   flushTools();
-  if (!expanded) return { items, rounds, roundDisplayIndices, activity, plan, roundOpen };
+  if (!expanded) return { items, rounds, roundDisplayIndices, activity, plan, roundOpen, edits };
 
   // Fold after pairing results, so a hidden tool's output never becomes an
   // orphan. Navigation indexes must refer to the visible list, not raw events.
@@ -760,5 +768,5 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
     if (divider) visible.push(items[end - 1]);
   }
   if (plan || activity.kind !== "idle") visible.push({kind:"activity",id:"activity"});
-  return { items: visible, rounds, roundDisplayIndices: indices, activity, plan, roundOpen };
+  return { items: visible, rounds, roundDisplayIndices: indices, activity, plan, roundOpen, edits };
 }

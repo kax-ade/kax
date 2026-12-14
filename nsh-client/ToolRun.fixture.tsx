@@ -2,6 +2,7 @@ import { mount, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { createKaxStore } from "./src/store";
 import { SessionColumn } from "./src/components/SessionColumn";
+import { ReferenceColumn } from "./src/components/ReferenceColumn";
 import type { KaxClient } from "kax-native";
 
 mount(() => {
@@ -21,6 +22,25 @@ mount(() => {
   push("tool_call", { id: "1", name: "Bash", input: { command: "git status" } });
   return (
     <View class="flex-1">
+      <View class="flex-row gap-2">
+      <Button testID="edit" onPress={()=>{
+        push("user_message",{text:"Update the title"});
+        push("tool_call",{id:"edit",name:"Edit",input:{file_path:"/repo/header.ts",old_string:"const title = 'Old';",new_string:"const title = 'New';"}});
+      }}><Text>Edit file</Text></Button>
+      <Button testID="refuse-edit" onPress={()=>push("tool_result",{id:"edit",isError:true,output:"Rejected"})}><Text>Reject edit</Text></Button>
+      <Button testID="apply-edit" onPress={()=>push("tool_result",{id:"edit",output:"Updated"})}><Text>Apply edit</Text></Button>
+      <Button testID="patch" onPress={()=>{
+        push("user_message",{text:"Add two files"});
+        push("tool_call",{id:"patch",name:"apply_patch",input:{input:"*** Begin Patch\n*** Add File: src/one.ts\n+first line\n*** Add File: src/two.ts\n+second line\n*** End Patch"}});
+        push("tool_result",{id:"patch",output:"Success"});
+      }}><Text>Patch files</Text></Button>
+      <Button testID="context" onPress={()=>{
+        const context = "first context\nb\nc\nd\ne\nf\ng\n";
+        push("user_message",{text:"Change last line"});
+        push("tool_call",{id:"context",name:"Edit",input:{file_path:"a.ts",old_string:context+"old",new_string:context+"new"}});
+        push("tool_result",{id:"context",output:"Success"});
+      }}><Text>Context</Text></Button>
+      </View>
       <Button testID="plan" onPress={()=>{
         push("state_update",{state:"running"});
         push("plan",{entries:[{content:"Read files",status:"completed"},{content:"Run checks",status:"in_progress"}]});
@@ -55,7 +75,7 @@ mount(() => {
         push("tool_result", { id: "1", output: "clean", exitCode: 0 });
         push("tool_result", { id: "2", output: "unchanged", exitCode: 0 });
       }}><Text>Finish</Text></Button>
-      <SessionColumn store={store} />
+      {store.hasReferenceColumn()?<ReferenceColumn store={store}/> : <SessionColumn store={store} />}
     </View>
   );
 });

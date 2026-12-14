@@ -2039,6 +2039,23 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     await saveFileTab(tab.id);
   }
 
+  function openToolReview(callId: string, focus: number) {
+    const session = activeSession();
+    const edit = activeTranscriptDisplay().edits().byToolCall.get(callId)?.[focus];
+    if (!session || !edit) return;
+    const key = transcriptKey(session);
+    referenceState.update(st => openReferenceTab(st, {
+      kind: "review", id: JSON.stringify(["review", key]), transcriptKey: key,
+      callId, focus, title: "Review · " + basenameOf(edit.path),
+    }));
+  }
+
+  function toolReview(tab: Extract<ReferenceTab, {kind: "review"}>) {
+    const session = activeSession();
+    if (!session || transcriptKey(session) !== tab.transcriptKey) return undefined;
+    return activeTranscriptDisplay().edits().byToolCall.get(tab.callId);
+  }
+
   function openDiffInReference(
     relPath: string | null,
     explicitCwd?: string,
@@ -2518,6 +2535,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     saveFileTab,
     saveActiveFile,
     openDiffInReference,
+    openToolReview,
+    toolReview,
     toggleDiffLayout,
     refreshDiffTab,
     openSubagentInReference,

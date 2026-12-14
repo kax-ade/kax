@@ -1,4 +1,4 @@
-import { cleanup, effect, List, Scroll, Text, View } from "nsh";
+import { cleanup, effect, List, Scroll, signal, Text, View } from "nsh";
 import {
   Button,
   DiffView,
@@ -15,13 +15,38 @@ import type { TranscriptEntry } from "../types";
 import { Icon } from "../ui/icons";
 import { ICON_BTN_24 } from "../ui/tokens";
 import { WindowControls } from "./chrome/WindowControls";
+import { ToolDiff } from "./transcript/ToolDiff";
+import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
 import {
   isTabDirty,
   type DiffReferenceTab,
   type FileReferenceTab,
+  type ReviewReferenceTab,
   type SubagentReferenceTab,
   type TerminalReferenceTab,
 } from "../workspace";
+
+function ReviewTabView(props: { store: KaxStore; tab: ReviewReferenceTab }) {
+  const store = props.store;
+  // The shared edit parser returns the same array until this call changes.
+  // Isolate that signal so unrelated transcript updates don't reset the folds.
+  const current = signal<ReturnType<KaxStore["toolReview"]>>(undefined);
+  effect(() => current.set(store.toolReview(props.tab)));
+  const cwd = store.activeSession()?.cwd;
+  return <Scroll class="flex-1 bg-background" contentClass="p-3">
+    <View selectable class="gap-2">
+      <Text class="text-xs text-muted-foreground">{session.review.toolCall}</Text>
+      {(() => {
+        const edits = current();
+        if (!edits) return null;
+        if (!edits.length) return <Text class="text-sm text-muted-foreground">{session.review.noLines}</Text>;
+        const selected = edits[props.tab.focus];
+        const ordered = selected && props.tab.focus > 0 ? [selected, ...edits.filter(e => e !== selected)] : edits;
+        return <ToolDiff edits={ordered} cwd={cwd} review/>;
+      })()}
+    </View>
+  </Scroll>;
+}
 
 function FileTabView(props: { store: KaxStore; tab: () => FileReferenceTab }) {
   const { store, tab } = props;
@@ -447,6 +472,9 @@ export function ReferenceColumn(props: { store: KaxStore }) {
           }
           if (active.kind === "diff") {
             return <DiffTabView store={store} tab={() => active} />;
+          }
+          if (active.kind === "review") {
+            return <ReviewTabView store={store} tab={active}/>;
           }
           if (active.kind === "subagent") {
             return <SubagentTabView store={store} tab={() => active} />;

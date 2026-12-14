@@ -12,6 +12,8 @@ import type { ToolResultDetail } from "../../transcript";
 import type { TranscriptEntry } from "../../types";
 import { Icon, type IconName } from "../../ui/icons";
 import { TOOLTIP_CLASS } from "../../ui/tokens";
+import { editsOfToolCall, isEditToolName, splitDisplayPath } from "../../../../packages/client/src/diff/fileEdits";
+import { DiffCounts, ToolDiff } from "./ToolDiff";
 
 const labels = session.tool;
 const icons: Record<ToolKind, IconName> = {
@@ -85,6 +87,62 @@ function QuietToolCallRow(props: {
   const input = typeof params === "string" ? params : JSON.stringify(params, null, 2);
   const shell = desc.kind === "shell";
   const file = entry.filePath ?? desc.filePath;
+  const keepInput = ["Write","write_file","write_to_file"].includes(raw.toolName);
+  if (entry.toolCallId && isEditToolName(raw.toolName)) {
+    const callId = entry.toolCallId;
+    const fromSession = store.activeTranscriptDisplay().edits().byToolCall.get(callId);
+    const edits = fromSession ?? editsOfToolCall(callId, raw.toolName, args,
+      result && !result.batch ? {output: result.text, isError: result.isError} : undefined);
+    if (edits.length) {
+      const files = disclosureFor(entry).files;
+      return <View testID={"tool-row-" + entry.id} class="w-full">
+        {edits.map((edit, index) => {
+          const key = JSON.stringify([index, edit.path]);
+          const id = entry.id + (index ? "-" + index : "");
+          const open = () => files().has(key);
+          const verb = edit.change === "added" ? "created" : edit.change === "deleted" ? "deleted" : "edited";
+          return <View>
+            <View class="flex-row items-center gap-1">
+              <Button testID={"tool-toggle-" + id}
+                class="group flex-1 flex-row items-center gap-1.5 h-6 px-1 rounded-sm hover:bg-accent/60"
+                onPress={() => files.update(prev => {
+                  const next = new Set(prev);
+                  if (!next.delete(key)) next.add(key);
+                  return next;
+                })}>
+                <Icon name={running() ? "loader" : verb === "created" ? "filePlus" : verb === "deleted" ? "fileMinus" : "fileEdit"} size={14}/>
+                <Text class="text-foreground/80 text-xs">{(result?.batch ? labels.verbAttempted : running() ? labels.verbRunning : labels.verb)[verb]}</Text>
+                <View class="min-w-0 shrink" tooltip={<Tooltip placement="top" class={TOOLTIP_CLASS}>
+                  <View selectable><Text class="text-xs text-popover-foreground max-w-[420px]">{edit.path}</Text></View>
+                </Tooltip>}>
+                  <Text class="text-muted-foreground text-xs truncate group-hover:text-foreground">{splitDisplayPath(edit.path).name}</Text>
+                </View>
+                {outcome.failed ? <Text class="text-xs text-destructive opacity-0 group-hover:opacity-100">{labels.failed}</Text> : null}
+                <View class="opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100">
+                  <Icon name={open() ? "chevronDown" : "chevronRight"} size={14}/>
+                </View>
+              </Button>
+              {!open() && edit.status === "applied" && !result?.batch ?
+                <DiffCounts added={edit.stats.added} removed={edit.stats.removed}/> : null}
+              {fromSession ? <Button testID={"tool-review-" + id} accessibilityLabel={session.review.openDiff}
+                tooltip={<Tooltip placement="top" class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{session.review.openDiff}</Text></Tooltip>}
+                class="w-6 h-6 items-center justify-center rounded hover:bg-accent"
+                onPress={() => store.openToolReview(callId, index)}><Icon name="split" size={14}/></Button> : null}
+            </View>
+            {open() ? <View selectable class="mt-1 mb-1.5 gap-2">
+              <ToolDiff edits={[edit]} cwd={store.activeSession()?.cwd}/>
+              {keepInput && input ? <CappedText entry={entry} text={input}/> : null}
+              {outcome.failed && !result?.batch && outcome.output ? <CappedText entry={entry} text={outcome.output} output/> : null}
+            </View> : null}
+          </View>;
+        })}
+        {result?.batch === "combined" && result.text ? <View selectable>
+          <Text class="text-xs text-muted-foreground">{labels.combinedOutput}</Text>
+          <CappedText entry={entry} text={result.text} output/>
+        </View> : null}
+      </View>;
+    }
+  }
   const header = (activity: ToolDescription) => {
     if (activity.title) return activity.title;
     if (expanded() && activity.verb === "ran" && !activity.script) {
@@ -163,7 +221,7 @@ function QuietToolCallRow(props: {
 // across reducer updates; a weak key keeps the reader's choice for exactly the
 // lifetime of that transcript, even when two sessions have the same sequence.
 function disclosure() {
-  return { open: signal<boolean | null>(null), details: signal(false), input: signal(false), output: signal(false) };
+  return { open: signal<boolean | null>(null), details: signal(false), files: signal(new Set<string>()), input: signal(false), output: signal(false) };
 }
 const disclosures = new WeakMap<object, ReturnType<typeof disclosure>>();
 

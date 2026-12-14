@@ -61,6 +61,15 @@ export interface DiffReferenceTab {
   error?: string | null;
 }
 
+export interface ReviewReferenceTab {
+  kind: "review";
+  id: string;
+  title: string;
+  transcriptKey: string;
+  callId: string;
+  focus: number;
+}
+
 export interface TerminalReferenceTab {
   kind: "terminal";
   id: string;
@@ -86,6 +95,7 @@ export type ReferenceTab =
   | PlaceholderReferenceTab
   | FileReferenceTab
   | DiffReferenceTab
+  | ReviewReferenceTab
   | TerminalReferenceTab
   | SubagentReferenceTab;
 
