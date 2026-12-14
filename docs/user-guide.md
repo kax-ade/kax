@@ -2283,6 +2283,10 @@ Choose **Add project** from the project menu to create one and return to the dra
 **Add folder…** in the folder menu registers a folder and selects it for the chat.
 Both actions keep the prompt you typed.
 
+In NSH the new chat header names the machine. Its close button discards that
+draft and its attachments. If the machine refuses to start a chat, the sidebar
+keeps the reason visible until you dismiss it or try starting another chat.
+
 In NSH, open the workspace switcher above **New chat** and select **New
 workspace…** to create one on the connected relay. Enter the name and press
 Enter or **Create**. To invite someone to the selected shared workspace,

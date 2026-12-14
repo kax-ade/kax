@@ -3811,6 +3811,54 @@ test("observer, occupied, subagent and machine read-only sessions reject writes;
   expect(calls.join()).toBe("relay:resume,local:local");
 });
 
+test("draft header discards the selected draft and leaves the spawn refusal visible until dismissed",async()=>{
+  const app=await open("./DraftHeader.fixture.tsx",{platform:"windows",width:1120,height:820});
+  expect(app.texts()).toContain("New chat · Local");
+  await app.press("id:spawn-submit-btn");
+  await app.waitFor("id:spawn-failure-dismiss");
+  expect(app.value("id:draft-prompt-input")).toBe("Update the notes");
+  await app.press("id:draft-close");
+  expect(app.texts()).toContain("No session was started: Claude is unavailable in this project.");
+  await app.press("id:new-chat-btn");
+  expect(app.value("id:draft-prompt-input")).toBe("");
+  await app.press("id:spawn-failure-dismiss");
+  expect(app.layout("id:spawn-failure-dismiss")).toBeNull();
+});
+
+test("draft header rejects another machine's refusal and clears on retry without affecting a different draft",async()=>{
+  const {store,relay}=connectedStore();
+  store.openNewChatDraft("/local","local");
+  store.draftText.set("Private notes");
+  store.openNewChatDraft("/repo","a");
+  store.draftText.set("Summarize");
+  await store.spawnNewSession();
+  const refuse=(sourceMachineId:string)=>relay.emit({type:"session.event",requestId:"start",sessionId:"failed",
+    sourceMachineId,event:{kind:"error",data:{message:"Unavailable"}}});
+  refuse("b");
+  expect(store.spawnFailure()).toBeNull();
+  refuse("a");
+  expect(store.spawnFailure()?.reason).toBe("Unavailable");
+  await store.spawnNewSession();
+  expect(store.spawnFailure()).toBeNull();
+  refuse("a");
+  store.cancelDraft();
+  expect(store.draftText()).toBe("");
+  store.openNewChatDraft("/local","local");
+  expect(store.draftText()).toBe("Private notes");
+});
+
+test("draft header discard during a pending start never sends the prompt on a late acknowledgement",async()=>{
+  const {store,relay,summary,calls}=connectedStore();
+  store.openNewChatDraft("/repo","a");
+  store.draftText.set("Discard this");
+  await store.spawnNewSession();
+  store.cancelDraft();
+  relay.emit({type:"session.lifecycle",change:"created",sourceMachineId:"a",requestId:"start",
+    sessionId:"new",summary:{...summary,sessionId:"new"}});
+  expect(store.draftText()).toBe("");
+  expect(calls).toEqual(["relay:spawn"]);
+});
+
 test("first prompt waits for the selected machine, attaches on relay before roster, and only spawns once", async () => {
   const {store, calls, relay, summary} = connectedStore();
   store.openNewChatDraft("/repo","a");

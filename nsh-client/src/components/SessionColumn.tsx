@@ -530,7 +530,7 @@ export function SessionColumn(props: { store: KaxStore }) {
           </Button>
         ) : null}
 
-        {/* Inline-editable session title (or static "New chat" when in draft) */}
+        {/* A draft belongs to the machine selected for the new chat. */}
         {!store.draftMode() && store.activeSession() ? (
           <Input
             testID="active-session-title"
@@ -549,9 +549,11 @@ export function SessionColumn(props: { store: KaxStore }) {
         ) : (
           <Text
             testID="active-session-title"
+            style={{maxWidth:titleMaxWidth()}}
             class="text-foreground text-base font-semibold tracking-tight px-1 truncate"
           >
-            {store.draftMode() ? "New chat" : "Kax"}
+            {store.draftMode() ? spawn.draft.tabTitle.replace("{{machine}}",()=>
+              store.machineDisplayName(store.draftMachine(),store.spawnOrigin())) : "Kax"}
           </Text>
         )}
 
@@ -564,17 +566,21 @@ export function SessionColumn(props: { store: KaxStore }) {
           desktop={{ windowDrag: true }}
         />
 
-        {/* Right-side compact controls (responsive folding below 560px / 440px) */}
+        {store.draftMode()?<Button testID="draft-close" accessibilityLabel={spawn.draft.discard}
+          tooltip={<HeaderTooltip label={spawn.draft.discard}/>} class={ICON_BTN_24+" mr-2"}
+          onPress={store.cancelDraft}>
+          <Icon name="x" size={14} tone="muted"/>
+        </Button>:
         <View class="flex-row items-center gap-1 pr-2">
-          {!store.draftMode() && store.activeSession()?.suspension ?
+          {store.activeSession()?.suspension ?
             <View tooltip={<HeaderTooltip label={store.activeSession()?.suspension?.reason === "rewound" ?
               session.rewind.suspended : session.providerFork.suspended}/>}>
               <Text class="text-muted-foreground text-xs">{session.providerFork.suspendedLabel}</Text>
             </View> : null}
-          {!store.draftMode() && store.activeSession()?.branchedFrom ? <BranchOrigin store={store}/> : null}
+          {store.activeSession()?.branchedFrom ? <BranchOrigin store={store}/> : null}
 
           {/* SummaryToggle (`ListTodo` 24px ghost button) */}
-          {!store.draftMode() && store.activeSession() ? (
+          {store.activeSession() ? (
             <Button
               testID="summary-toggle-btn"
               accessibilityLabel="Toggle summary"
@@ -595,7 +601,7 @@ export function SessionColumn(props: { store: KaxStore }) {
           ) : null}
 
           {/* FolderOpen button (`SessionHeader.tsx:350`, folds into `...` below 560px) */}
-          {!compactHeader() && !store.draftMode() && store.activeSession()?.cwd ? (
+          {!compactHeader() && store.activeSession()?.cwd ? (
             <Button
               testID="open-files-btn"
               accessibilityLabel="Open workspace files"
@@ -640,7 +646,7 @@ export function SessionColumn(props: { store: KaxStore }) {
               </Button>
             }
           >
-            {compactHeader() && !store.draftMode() && store.activeSession()?.cwd ? (
+            {compactHeader() && store.activeSession()?.cwd ? (
               <MenuItem
                 class={MENU_ITEM_CLASS}
                 onSelect={() => {
@@ -684,7 +690,7 @@ export function SessionColumn(props: { store: KaxStore }) {
               <Text class="text-muted-foreground text-[10px]">Ctrl+J</Text>
             </MenuItem>
 
-            {!store.draftMode() && store.activeSession() ? (
+            {store.activeSession() ? (
               <>
                 <MenuSeparator class={MENU_SEP_CLASS} />
                 {store.branch.available() ? <MenuItem testID="session-branch" class={MENU_ITEM_CLASS}
@@ -723,7 +729,7 @@ export function SessionColumn(props: { store: KaxStore }) {
           {!narrowHeader() && store.activeViewers().length > 0 ? (
             <PresenceAvatars store={store}/>
           ) : null}
-        </View>
+        </View>}
 
         {/* Right-hand WindowControls when SessionColumn owns the top-right edge */}
         {!store.hasReferenceColumn() ? <WindowControls /> : null}

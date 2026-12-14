@@ -19,6 +19,7 @@ import { MachinePermissionIcon } from "./MachineAccess";
 import { ChatList } from "./ChatList";
 import { BulkDone } from "./BulkDone";
 import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
+import { spawn } from "../../../packages/client/src/i18n/catalogs/en/spawn";
 
 /**
  * Floating Sidebar card matching Tauri's `SessionSidebarFrame` + `SidebarHead` +
@@ -257,6 +258,15 @@ export function Sidebar(props: { store: KaxStore }) {
           />
         </Button>
       </View>
+
+      {store.spawnFailure()?<View role="alert" accessibilityLabel={spawn.spawnFailureNotice.ariaLabel}
+        class="mx-2 mb-2 rounded-md bg-destructive/10 px-3 py-2 flex-row items-start gap-2">
+        <Text class="flex-1 min-w-0 text-xs text-destructive">{spawn.spawnFailureNotice.noSession.replace("{{reason}}",
+          ()=>store.spawnFailure()?.reason ?? "")}</Text>
+        <Button testID="spawn-failure-dismiss" class="shrink-0 px-1 rounded hover:bg-accent" onPress={()=>store.spawnFailure.set(null)}>
+          <Text class="text-xs text-foreground">{spawn.spawnFailureNotice.dismiss}</Text>
+        </Button>
+      </View>:null}
 
       {/* Row 3: Exact 3-row WorkspaceNav (`New chat`, `Machine settings`, `Archived`) */}
       <View class="px-2 pb-2 gap-0.5">

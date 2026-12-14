@@ -396,6 +396,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const spawnOrigin = signal<"local" | "relay">("local");
   const spawning = signal(false);
   const draftError = signal<string | null>(null);
+  const spawnFailure=signal<{origin:"local"|"relay";reason:string}|null>(null);
   const draftKey = () => JSON.stringify([spawnOrigin(), spawnMachineId(), shared.selected()]);
   const draftAttachError = draftField<string | null>(draftKey, null);
   const draftFiles = draftField<PendingAttachment[]>(draftKey, []);
@@ -1411,7 +1412,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         }
         if (ev.event.kind === "error" && handleDelivery(origin, msg)) break;
         if (matchesSpawn(origin, msg) && ev.event.kind === "error") {
-          finishSpawn(String(ev.event.data?.message ?? "Could not start chat."));
+          const reason=String(ev.event.data?.message ?? "").trim();
+          spawnFailure.set({origin,reason:reason || "the daemon gave no reason"});
+          finishSpawn(reason || "Could not start chat.");
           break;
         }
         if (origin === "local" && ev.sessionId === "vcs" && ev.event.kind === "error" &&
@@ -1548,6 +1551,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       relayState.set("connecting");
       relayAccountId.set(accountId ?? null);
       if (!retry) {
+        if (spawnFailure()?.origin==="relay") spawnFailure.set(null);
         relayLost.set(false);
         lastRoster.set(null);
         relayUrl.set(relayAccounts().find(a => a.accountId === accountId)?.relayUrl ?? null);
@@ -1607,6 +1611,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
 
   async function disconnectRelay() {
+    if (spawnFailure()?.origin==="relay") spawnFailure.set(null);
     disconnecting=true;
     relayRevision++;
     if (pending?.origin === "relay") finishSpawn("Connection changed. Your message was not sent.");
@@ -1948,7 +1953,13 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
 
   function cancelDraft() {
+    if (!draftMode()) return;
     finishSpawn(null);
+    assistance.cancel();
+    draftText.set("");
+    draftFiles.set([]);
+    draftAttachError.set(null);
+    draftLocationMenu.set(null);
     draftError.set(null);
     draftMode.set(false);
     if (shared.selected() && !selectedSessionId() && !activeWorkspacePage()) openWorkspacePage("home");
@@ -1979,6 +1990,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const job: Spawn = { machine, origin, key: draftKey(), text: (initialPrompt ?? draftText()).trim() };
     job.effort = settingsStore.settings().effortByVendor[vendor];
     pending = job;
+    spawnFailure.set(null);
     spawning.set(true);
     draftError.set(null);
     try {
@@ -3264,6 +3276,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     draftBlock,
     spawning,
     draftError,
+    spawnFailure,
     draftFiles,
     draftMode,
     draftText,
