@@ -19,7 +19,7 @@ import type { SessionEventMsg, SessionSummary } from "@kax/protocol";
 import { aggregateEdits, sessionEdits, type FileChangeKind } from "../../diff/fileEdits.js";
 import { imagesOfToolCall } from "../transcript/turnImages.js";
 import { agentBoard, type AgentBoard, type SubagentStatus } from "../transcript/board.js";
-import type { SessionSubagent } from "../../hooks/useSessionSubagents.js";
+import type { SessionSubagent } from "../transcript/subagents.js";
 
 /** A full conversation, the card, their gap and a 1rem margin on each edge (16px root). */
 export const SUMMARY_CARD_BREAKPOINT_PX = 1144;

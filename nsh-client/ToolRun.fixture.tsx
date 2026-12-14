@@ -38,6 +38,7 @@ mount(() => {
     },
   } as unknown as KaxClient);
   store.selectedSessionId.set("fixture");
+  void store.loadSettings();
   const roster = JSON.stringify({type:"session.list.result",sessions:[
     {sessionId:"fixture",machineId:"local",vendor:"codex",cwd:"/repo",state:"alive",lastSeq:0}]});
   emit(roster);

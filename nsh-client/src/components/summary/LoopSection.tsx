@@ -4,7 +4,7 @@ import { cadenceKey, isTerminal, type LoopRow } from "../../../../packages/clien
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import type { KaxStore } from "../../store";
 import { Icon } from "../../ui/icons";
-import { EYEBROW, ICON_BTN_24, TOOLTIP_CLASS } from "../../ui/tokens";
+import { ICON_BTN_24, TOOLTIP_CLASS } from "../../ui/tokens";
 
 const t = session.automation;
 function period(seconds:number) {
@@ -27,15 +27,15 @@ function facts(row:LoopRow) {
 }
 
 export function LoopSection(props:{store:KaxStore;row:LoopRow}) {
-  const open = props.store.loopExpanded;
+  const open = ()=>!props.store.settings().summaryFolds.loop;
   const paused = ()=>props.row.status==="paused";
   const hint = (label:string)=><Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{label}</Text></Tooltip>;
   return <View class="gap-1.5 pt-2 border-t border-divider">
     <View class="flex-row items-center">
       <Button testID="loop-fold" class="flex-row flex-1 gap-1 items-center" accessibilityState={{expanded:open()}}
-        onPress={()=>open.update(value=>!value)}>
+        onPress={()=>props.store.toggleSummarySection("loop")}>
+        <Text class="text-xs text-muted-foreground font-medium flex-1">Loop</Text>
         <Icon name={open()?"chevronDown":"chevronRight"} size={12} tone="muted"/>
-        <Text class={EYEBROW}>Loop</Text>
       </Button>
       {props.store.canControlLoop(props.row)?<View class="flex-row">
         <Button testID={paused()?"loop-resume":"loop-pause"} class={ICON_BTN_24}

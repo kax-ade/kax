@@ -30,7 +30,7 @@ export function McpStrip(props:{store:KaxStore}) {
   </Button>;
 }
 
-function statusLabel(status:string) {
+export function statusLabel(status:string) {
   switch(status) {
     case "connected":return t.statusConnected;
     case "pending":return t.statusPending;

@@ -253,6 +253,7 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
     stallMinutes:10,
     autoRegisteredFolders: [],
     summaryCardDefaultOpen: false,
+    summaryFolds: {},
     railAutoHide: true,
     pinnedSessions: [],
     pinnedProjects: [],
@@ -1767,6 +1768,52 @@ function connectedStore() {
   store.selectedSessionId.set("chat");
   return {store, calls, local, relay, summary, roster, branches, recipients};
 }
+
+test("summary sections hide empty lists, remember folds and link sources to the MCP panel", async () => {
+  const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1450,height:1100});
+  await app.press("id:summary-toggle-btn");
+  expect(app.texts()).toContain("Core");
+  expect(app.texts()).toContain("No files written yet");
+  expect(app.layout("id:summary-plan")).toBeNull();
+  expect(app.layout("id:summary-subagents")).toBeNull();
+  await app.press("id:plan");
+  await app.press("id:summary-plan");
+  await app.press("id:summary-core");
+  expect(app.layout("id:summary-outputs")).toBeNull();
+  await app.press("id:summary-close-btn");
+  await app.press("id:summary-toggle-btn");
+  expect(app.layout("id:summary-outputs")).toBeNull();
+  await app.press("id:summary-core");
+  expect(app.layout("id:summary-plan-body")).toBeNull();
+  await app.press("id:tasks");
+  expect(app.texts()).toContain("Background commands");
+  await app.press("id:mcp");
+  await app.press("id:summary-source-Tracker");
+  expect(app.layout("id:mcp-panel")).not.toBeNull();
+});
+
+test("summary sections honor startup preferences and reveal more than five outputs", async () => {
+  const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1450,height:1100,
+    storage:{"kax.settings.v1":JSON.stringify({summaryCardDefaultOpen:true,summaryFolds:{outputs:true}})}});
+  expect(app.layout("id:summary-card")).not.toBeNull();
+  await app.press("id:patch");
+  await app.press("id:many");
+  expect(app.layout("id:summary-more-outputs")).toBeNull();
+  await app.press("id:summary-outputs");
+  await app.press("id:summary-more-outputs");
+  expect(app.texts()).toContain("Show fewer");
+  await app.press("id:summary-more-outputs");
+  expect(app.texts().includes("Show fewer")).toBe(false);
+});
+
+test("summary sections open completed edits in session Review", async () => {
+  const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1450,height:1000});
+  await app.press("id:summary-toggle-btn");
+  await app.press("id:edit");
+  await app.press("id:apply-edit");
+  await app.press("id:summary-output-/repo/header.ts");
+  expect(app.layout("id:review-scope")).not.toBeNull();
+});
 
 test("cleanup warning offers a copy, allows retry after refusal and remembers dismissal", async () => {
   const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1000,height:900});

@@ -35,6 +35,7 @@ import {
 } from "kax-native";
 import { parseFileTarget } from "./links";
 import { createSettingsStore } from "./settings";
+import { rememberSectionFold } from "../../packages/client/src/components/summary/summaryModel";
 import {
   buildTranscriptDisplay,
   emptyTranscriptState,
@@ -131,6 +132,11 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const machineSettingsTarget = signal<MachineSettingsRequest | null>(null);
   const sidebarHidden = signal<boolean>(false);
   const summaryOpen = signal<boolean>(false);
+  let summaryToggled = false;
+  function toggleSummarySection(id:string) {
+    const folds = settingsStore.settings().summaryFolds;
+    settingsStore.update({summaryFolds:rememberSectionFold(folds,id,!folds[id])});
+  }
   const recentSearches = signal<string[]>([]);
   const archivedSessionIds = signal<string[]>([]);
 
@@ -612,14 +618,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
   const waitingExpanded = signal(false);
   const tasksExpanded = signal(true);
-  const loopExpanded = signal(true);
   let tasksKey: string | undefined;
   effect(()=>{
     const current = activeSession();
     const key = current ? transcriptKey(current) : undefined;
     if (tasksKey !== key) {
       tasksExpanded.set(true);
-      loopExpanded.set(true);
     }
     tasksKey = key;
   });
@@ -1574,6 +1578,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
 
   function toggleSummary() {
+    summaryToggled = true;
     summaryOpen.update((v) => !v);
   }
 
@@ -2777,7 +2782,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     activeSessionSubagents,
     waitingExpanded,
     tasksExpanded,
-    loopExpanded,
+    toggleSummarySection,
     activeTranscript,
     activeTranscriptDisplay,
     toggleRound,
@@ -2825,7 +2830,11 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     settings: settingsStore.settings,
     settingsLoaded: settingsStore.loaded,
     notificationPermission: settingsStore.notificationPermission,
-    loadSettings: settingsStore.load,
+    loadSettings: async () => {
+      const loaded = await settingsStore.load();
+      if (!summaryToggled) summaryOpen.set(loaded.summaryCardDefaultOpen);
+      return loaded;
+    },
     updateSettings: settingsStore.update,
     resetSettings: settingsStore.reset,
     cycleTheme: settingsStore.cycleTheme,

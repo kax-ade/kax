@@ -15,6 +15,7 @@ import { eventsToMessages } from "../../packages/client/src/components/transcrip
 import { lifecycleKnown, sessionActivity } from "../../packages/client/src/components/transcript/activity";
 import { runningPlan } from "../../packages/client/src/components/transcript/board";
 import { screenInUse } from "../../packages/client/src/components/transcript/screen-in-use";
+import { sessionBoard, sessionOutputs } from "../../packages/client/src/components/summary/summaryModel";
 import { automationOf, type LoopRow } from "../../packages/client/src/components/transcript/automation";
 import { isSubagentEvent } from "../../packages/client/src/store/subagents";
 import { sessionEdits, type TurnEdits } from "../../packages/client/src/diff/fileEdits";
@@ -49,7 +50,7 @@ export interface SessionTranscriptState {
   promptEvents?: WireEvent[];
   history?: EventNode;
   taskCache?: {rows?:BackgroundTask[];minutes?:number};
-  editCache?: { value?: ReturnType<typeof sessionEdits> };
+  editCache?: { value?: ReturnType<typeof sessionEdits>; outputs?: ReturnType<typeof sessionOutputs> };
   entries: TranscriptEntry[];
   approvals: PendingApproval[];
   plan: PlanStep[];
@@ -680,6 +681,8 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
   events.reverse();
   const cache = state.editCache ?? {};
   const usage = contextUsageOf(events);
+  const board = () => sessionBoard(events);
+  const outputs = () => cache.outputs ??= sessionOutputs(events);
   const edits = () => cache.value ??= sessionEdits(events);
   const projection = projectTools(state, roundEnds, events);
   const dead = session?.state === "dead";
@@ -766,7 +769,7 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
   }
 
   flushTools();
-  if (!expanded) return { items, rounds, roundDisplayIndices, activity, plan, roundOpen, edits, usage };
+  if (!expanded) return { items, rounds, roundDisplayIndices, activity, plan, roundOpen, edits, usage, board, outputs };
 
   // Fold after pairing results, so a hidden tool's output never becomes an
   // orphan. Navigation indexes must refer to the visible list, not raw events.
@@ -835,5 +838,5 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
   const tool = screenInUse(events);
   if (tool !== undefined) visible.push({kind:"screen",id:"screen-control",tool});
   if (plan || activity.kind !== "idle") visible.push({kind:"activity",id:"activity"});
-  return { items: visible, rounds, roundDisplayIndices: indices, activity, plan, roundOpen, edits, usage };
+  return { items: visible, rounds, roundDisplayIndices: indices, activity, plan, roundOpen, edits, usage, board, outputs };
 }

@@ -2360,6 +2360,11 @@ that prompt every ten minutes. **Summary → Loop** shows the schedule, fire
 count and prompt. Pause, resume or stop a Kax loop from the section header,
 even when folded. Loops managed by another provider are read-only.
 
+In **Summary**, expand **Core** for tasks, subagents and outputs. Select a
+changed text file to see its edits in Review, or a server under **Sources**
+to open the MCP panel. Lists show five items at first. Folded sections stay
+folded when you reopen Summary.
+
 On a completed shell step, **Open command in the right panel** shows the command,
 full recorded output and exit code when available. If a batch returned only
 combined output, look on the first operation for that output.
