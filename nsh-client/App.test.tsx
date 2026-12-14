@@ -1961,6 +1961,18 @@ test("account approvals reject foreign links and review the fingerprint before a
   await app.waitUntil(()=>app.texts().includes("Sign-in approved"));
 });
 
+test("account picture handles a failed upload and uses the server preview after replace and remove",async()=>{
+  const app=await open("./Account.fixture.tsx",{platform:"windows",width:1050,height:820});
+  await app.press("id:picture-one");
+  await app.waitUntil(()=>app.texts().some(s=>s.includes("Upload refused")));
+  await app.press("id:picture-one");
+  await app.waitFor("id:remove-picture-one");
+  expect(app.texts()).toContain("Replace");
+  await app.press("id:remove-picture-one");
+  await app.waitUntil(()=>app.texts().includes("Upload a picture"));
+  expect(app.layout("id:remove-picture-one")).toBeNull();
+});
+
 test("local profile changes during a connection reach only the local daemon and survive reconnect",async()=>{
   const {store,local,relay}=connectedStore();
   const hello:string[]=[];
@@ -4330,6 +4342,41 @@ test("held mentions resolve current names only in the sending namespace and keep
   await app.press("id:mention-foreign-sam");
   expect(app.texts()).toContain("This person is not in this relay, so only the name they were mentioned under is known.");
   expect(app.layout("id:viewer-access")).toBeNull();
+});
+
+test("session profiles immediately show my first upload without refetching peers",async()=>{
+  const {store,relay}=connectedStore();
+  const a={accountId:"one",relayUrl:"https://example.invalid",userId:"me",displayName:"Alex",signedOut:false,hasSecretKey:true};
+  store.relayUrl.set(a.relayUrl);
+  store.relayAccountId.set(a.accountId);
+  store.relayAccounts.set([a]);
+  store.draftMode.set(false);
+  let reads=0;
+  Object.assign(relay,{viewerPicture:async()=>String(++reads),
+    accountPicture:async(_id:string,_url:string,_user:string,action:string)=>action==="select"?"new":""});
+  expect(await store.viewerPicture("peer","v1")).toBe("1");
+  const editor=store.pictureEditor(a);
+  await editor.run("select");
+  expect(store.viewerOverride("me",undefined)).toBe("new");
+  expect(await store.viewerPicture("peer","v1")).toBe("1");
+  await editor.run("remove");
+  expect(store.viewerOverride("me",undefined)).toBe("");
+});
+
+test("session profiles discard delayed avatar responses on an account switch",async()=>{
+  const {store,relay}=connectedStore();
+  store.relayUrl.set("https://example.invalid");
+  store.relayAccountId.set("one");
+  store.draftMode.set(false);
+  const urls:string[]=[];
+  Object.assign(relay,{viewerPicture:async(url:string,user:string,id:string,version:string)=>{
+    urls.push([url,user,id,version].join("|"));return "picture";
+  }});
+  const pending=store.viewerPicture("sam","v1");
+  store.relayAccountId.set("two");
+  expect(await pending).toBe("");
+  expect(await store.viewerPicture("sam","v1")).toBe("picture");
+  expect(urls.length).toBe(2);
 });
 
 test("session profiles display verification, access and outstanding mentions on click", async () => {

@@ -1,6 +1,6 @@
 import { cleanup, effect, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
-import { initials } from "../../../packages/client/src/lib/initials";
+import { AccountPicture, Face } from "./AccountPicture";
 import { settings } from "../../../packages/client/src/i18n/catalogs/en/settings";
 import type { KaxStore } from "../store";
 import type { RelayAccountSummary } from "../types";
@@ -115,10 +115,7 @@ function LocalProfile(props:{store:KaxStore}) {
   return <View class="gap-3 pb-4 border-b border-border">
     <Text class="text-sm font-medium text-foreground">{t.heading}</Text>
     <View class="flex-row gap-3 items-center">
-      {/* Tauri Avatar palette index 0 for the local-nsh identity. */}
-      <View class="w-8 h-8 rounded-full items-center justify-center bg-[#1e40af]">
-        <Text class="text-xs font-semibold text-white">{initials(saved(),2)}</Text>
-      </View>
+      <Face name={saved()} id="local-nsh" size={32}/>
       <View class="flex-1 gap-2">
         <Text class="text-xs font-medium text-foreground">{t.displayName}</Text>
         <View class="flex-row items-center gap-2 flex-wrap">
@@ -159,6 +156,7 @@ export function AccountSettings(props:{store:KaxStore}) {
             <Text class="text-foreground text-xs">{account.signedOut?"Sign in":"Connect"}</Text>
           </Button>
         </View>
+        <AccountPicture store={store} account={account}/>
         {!account.signedOut?<View class="items-start">
           <Button class={button} testID={"signin-request-"+account.accountId} onPress={()=>approving.set(account)}>
             <Text class="text-foreground text-xs">{signin.approve.trigger}</Text>

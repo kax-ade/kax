@@ -13,6 +13,7 @@ mod assistance;
 mod branch;
 mod machine_name;
 mod diagnostics;
+mod avatar;
 mod feedback;
 mod plugins;
 mod relay;

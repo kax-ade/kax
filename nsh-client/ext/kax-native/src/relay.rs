@@ -267,6 +267,27 @@ impl RelayFleetClient {
         kaxd::desktop_login::acknowledge(&resolve_state_dir(None), &id, &code)
     }
 
+    /// Read versioned viewer pictures only through the matching active membership.
+    pub async fn viewer_picture(
+        this: Instance<Self>, url: String, user: String, viewer: String, version: String,
+    ) -> Result<String, String> {
+        let (http, rest) = this.with(|c| {
+            let fleet = c.active.as_ref().filter(|f| f.relay_url == url && f.user_id == user)
+                .ok_or("The active relay account changed.")?;
+            Ok::<_, String>((Arc::clone(&fleet.http), fleet.rest.clone()))
+        })?;
+        let token = rest.authenticate().await.map_err(|_| "Could not verify this device.")?;
+        crate::avatar::read(http.as_ref(), &url, &token, &viewer, Some(&version)).await
+    }
+
+    /// Read, replace or remove the signed-in membership's own avatar.
+    pub async fn account_picture(
+        this: Instance<Self>, id: String, url: String, user: String, action: String,
+    ) -> Result<Option<String>, String> {
+        drop(this);
+        crate::avatar::picture(id,url,user,action).await
+    }
+
     /// The host owns the picker, destination and all exported bytes.
     pub async fn export_account(
         this: Instance<Self>, id: String, url: String, user: String, key: Option<String>,

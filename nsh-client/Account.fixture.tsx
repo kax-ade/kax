@@ -6,9 +6,17 @@ import { SettingsModal } from "./src/components/SettingsModal";
 mount(()=>{
   let attempts=0, reads=0;
   let keys=0, downloads=0;
+  let uploads=0;
   const hello=signal("");
   const store=createKaxStore({onEvent:()=>{},renameLocal:(name:string)=>hello.set(name)} as unknown as KaxClient,{
     onEvent:()=>{},
+    accountPicture:async(id:string,url:string,user:string,action:string)=>{
+      if (id!=="one" || url!=="https://example.invalid" || user!=="me") throw Error("Wrong account");
+      if (action!=="select") return "";
+      store.relayAccounts.update(rows=>rows.map(a=>({...a})));
+      if (!uploads++) throw Error("Upload refused");
+      return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    },
     exportAccount:async(id:string,url:string,user:string,key:string|null)=>{
       if (url!=="https://example.invalid" || user!=="me" || id!=="one" || (key!==null && key!=="reviewed-root"))
         throw Error("Wrong account");

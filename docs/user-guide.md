@@ -2296,6 +2296,9 @@ code or paste an exported recovery key. **Continue without recovery** leaves
 the device without the account key and may prevent access to session data.
 In **Settings → Account → Local workspace**, edit **Display name** and choose
 **Save name** to update your local presence. This keeps your server profiles separate.
+Under a signed-in server, choose **Upload a picture**, **Replace** or **Remove**.
+NSH crops the center of your PNG, JPEG or WebP to a square and uploads a
+128 × 128 PNG. People who share sessions with you can see the picture.
 
 Under **Settings → Account**, **Download my data** saves the server’s JSON
 export. **Export recovery key** saves a separate file that can unlock the

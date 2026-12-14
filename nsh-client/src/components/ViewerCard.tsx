@@ -1,4 +1,5 @@
-import { Scroll, Text, View } from "nsh";
+import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
+import { Face } from "./AccountPicture";
 import { Button, Menu, MenuItem, Popover, Tooltip } from "nsh/base";
 import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
 import type { PresenceViewer } from "../types";
@@ -9,13 +10,6 @@ import { MENU_ITEM_CLASS, MENU_POPUP_CLASS, TOOLTIP_CLASS } from "../ui/tokens";
 const t = session.profile;
 const labels = session.sessionPanel;
 const roles = ["owner","collaborator","observer"] as const;
-function initials(viewer:PresenceViewer) {
-  const parts = (viewer.name || viewer.userId).trim().split(/[\s\-_]+/).filter(Boolean);
-  if (!parts.length) return "?";
-  const first = Array.from(parts[0]);
-  const letters = parts.length>1 ? [first[0],Array.from(parts[1])[0]] : first.slice(0,2);
-  return letters.join("").toUpperCase();
-}
 
 export function PresenceAvatars(props:{store:KaxStore}) {
   const people = props.store.activeViewers;
@@ -38,6 +32,17 @@ export function PresenceAvatars(props:{store:KaxStore}) {
 
 function ViewerCard(props:{store:KaxStore;viewer:PresenceViewer;row?:boolean}) {
   const name = ()=>props.viewer.name || props.viewer.userId;
+  const picture=signal("");
+  effect(()=>{
+    const version=props.viewer.avatar;
+    const replacement=props.store.viewerOverride(props.viewer.userId,version);
+    picture.set(replacement??"");
+    if (replacement!==undefined) return;
+    if (!version) return;
+    let live=true;
+    cleanup(()=>{live=false;});
+    void props.store.viewerPicture(props.viewer.userId,version).then(data=>{if (live) picture.set(data);});
+  });
   const unverified = ()=>props.store.activeSession()?.origin==="relay" && props.viewer.verified!==true;
   const label = ()=>(unverified() ? t.openCardUnverifiedAria : t.openCardAria).replace("{{name}}",name);
   const role = ()=>roles.find(r=>r===props.viewer.role);
@@ -47,16 +52,14 @@ function ViewerCard(props:{store:KaxStore;viewer:PresenceViewer;row?:boolean}) {
     trigger={<Button testID={"viewer-"+props.viewer.userId} accessibilityLabel={label()}
       tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{name()}</Text></Tooltip>}
       class={props.row?"flex-row items-center gap-2 px-1 py-1 rounded hover:bg-row-hover":"w-6 h-6 rounded-full hover:bg-row-hover items-center justify-center"}>
-      <View class={"w-5 h-5 rounded-full bg-accent border items-center justify-center "+(unverified()?"opacity-60 ":"")+(props.viewer.role==="owner"?"border-warn":"border-border")}>
-        <Text class="text-foreground text-[9px] font-semibold">{initials(props.viewer)}</Text>
+      <View class={"rounded-full items-center justify-center "+(unverified()||props.viewer.role==="observer"?"opacity-60 ":"")+(props.viewer.role==="owner"?"border border-warn":"")}>
+        <Face id={props.viewer.userId} name={name()} picture={picture()} size={20} letters={1}/>
       </View>
       {props.row ? <Text class="text-xs text-foreground flex-1 truncate">{name()}</Text>:null}
     </Button>}>
     <View testID="viewer-profile" class="gap-3" accessibilityLabel={label()}>
       <View class="flex-row items-center gap-2.5">
-        <View class="w-9 h-9 rounded-full bg-accent items-center justify-center">
-          <Text class="text-sm text-foreground font-medium">{initials(props.viewer)}</Text>
-        </View>
+        <Face id={props.viewer.userId} name={name()} picture={picture()} size={36}/>
         <View selectable class="flex-1">
           <Text class="text-sm text-foreground font-medium truncate">{name()}</Text>
           <Text class="text-xs text-muted-foreground truncate">{props.viewer.userId}</Text>

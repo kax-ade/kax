@@ -5,7 +5,7 @@ use std::io::{Cursor, Read};
 const MAX_BYTES: usize = 5 * 1024 * 1024;
 const MAX_PIXELS: u64 = 16_000_000;
 
-fn png(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+fn decode(bytes: &[u8]) -> Result<DynamicImage, String> {
     if bytes.len() > MAX_BYTES || bytes.is_empty() {
         return Err("Invalid file size".into());
     }
@@ -31,6 +31,11 @@ fn png(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
     let decoded = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
     let mut image = DynamicImage::ImageRgba8(decoded.into_rgba8());
     image.apply_orientation(orientation);
+    Ok(image)
+}
+
+fn png(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+    let image = decode(bytes)?;
     let mut bytes = vec![0; MAX_BYTES];
     let mut output = Cursor::new(bytes.as_mut_slice());
     image
@@ -41,7 +46,7 @@ fn png(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
     Ok((bytes, image.width(), image.height()))
 }
 
-pub fn prepare(path: &std::path::Path) -> Result<String, String> {
+pub fn read_picture(path: &std::path::Path) -> Result<Vec<u8>, String> {
     if !path.is_file() {
         return Err("Choose an image file".into());
     }
@@ -49,7 +54,28 @@ pub fn prepare(path: &std::path::Path) -> Result<String, String> {
     std::fs::File::open(path)
         .and_then(|file| file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes))
         .map_err(|e| e.to_string())?;
-    let (png, width, height) = png(&bytes)?;
+    Ok(bytes)
+}
+
+pub fn avatar(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let decoded = decode(bytes)?;
+    let edge = decoded.width().min(decoded.height());
+    let square = decoded.crop_imm(
+        (decoded.width() - edge) / 2,
+        (decoded.height() - edge) / 2,
+        edge,
+        edge,
+    );
+    let image = square.resize_exact(128, 128, image::imageops::FilterType::Lanczos3);
+    let mut output = Cursor::new(Vec::new());
+    image
+        .write_to(&mut output, ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok(output.into_inner())
+}
+
+pub fn prepare(path: &std::path::Path) -> Result<String, String> {
+    let (png, width, height) = png(&read_picture(path)?)?;
     Ok(serde_json::json!({
         "width":width,"height":height,"dataUrl":format!("data:image/png;base64,{}",super::base64_encode(&png))
     }).to_string())
@@ -58,6 +84,23 @@ pub fn prepare(path: &std::path::Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn account_picture_crops_before_scaling_and_rejects_invalid_bytes() {
+        let image = image::RgbaImage::from_fn(6, 2, |x, _| {
+            if (2..4).contains(&x) {
+                image::Rgba([100, 50, 10, 200])
+            } else {
+                image::Rgba([255, 0, 0, 255])
+            }
+        });
+        let mut encoded = Cursor::new(Vec::new());
+        image.write_to(&mut encoded, ImageFormat::Png).unwrap();
+        let data = avatar(encoded.get_ref()).unwrap();
+        let pixels = image::load_from_memory(&data).unwrap().into_rgba8();
+        assert_eq!(pixels.dimensions(), (128, 128));
+        assert_eq!(pixels.get_pixel(0, 0).0, [100, 50, 10, 200]);
+        assert!(avatar(b"bad").is_err());
+    }
     #[test]
     fn feedback_encodes_only_pixels_and_rejects_bad_input() {
         let mut encoded = Cursor::new(Vec::new());

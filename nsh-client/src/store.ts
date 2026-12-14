@@ -815,6 +815,75 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   });
   const viewerId = () => activeSession()?.origin!=="relay" ? "local-nsh" :
     relayState()==="connected" ? relayClient.relayUserId : "";
+  const avatarReads=new Map<string,Promise<string>>();
+  const selfPicture=signal<{scope:string;user:string;picture:string;version?:string}|null>(null);
+  function editPicture(account:RelayAccountSummary) {
+    const busy=signal(false),picture=signal(""),error=signal("");
+    const current=()=>relayAccounts().some(a=>a.accountId===account.accountId && a.userId===account.userId &&
+      a.relayUrl===account.relayUrl && !a.signedOut);
+    let revision=0;
+    async function run(action:"read"|"select"|"remove") {
+      if (busy() || !current()) return;
+      const attempt=++revision;
+      const active=()=>revision===attempt && current();
+      if (action!=="read") busy.set(true);
+      error.set("");
+      try {
+        const result=await relayClient.accountPicture(account.accountId,account.relayUrl,account.userId,action);
+        if (!active()) return;
+        if (result===null) {
+          busy.set(false);
+          if (action!=="read" && !picture()) void run("read");
+          return;
+        }
+        picture.set(result);
+        if (action!=="read" && account.accountId===relayAccountId() && account.relayUrl===relayUrl()) {
+          for (const key of avatarReads.keys()) {
+            if (JSON.parse(key)[4]===account.userId) avatarReads.delete(key);
+          }
+          const version=activeViewers().find(v=>v.userId===account.userId)?.avatar;
+          selfPicture.set({scope:namespace("relay"),user:account.userId,picture:result,version});
+        }
+      } catch(e) {
+        if (active() && action!=="read") error.set(e instanceof Error?e.message:String(e));
+      } finally {
+        if (revision===attempt) busy.set(false);
+      }
+    }
+    return {busy,picture,error,run};
+  }
+  const editors=new Map<string,ReturnType<typeof editPicture>>();
+  const editorKey=(a:RelayAccountSummary)=>JSON.stringify([a.relayUrl,a.accountId,a.userId]);
+  effect(()=>{
+    const live=new Set(relayAccounts().filter(a=>!a.signedOut).map(editorKey));
+    for (const key of editors.keys()) if (!live.has(key)) editors.delete(key);
+  });
+  function pictureEditor(a:RelayAccountSummary){
+    if (a.signedOut) return editPicture(a);
+    const key=editorKey(a);
+    let editor=editors.get(key);
+    if (!editor) {
+      editor=editPicture(a);
+      editors.set(key,editor);
+    }
+    if (!editor.error()) void editor.run("read");
+    return editor;
+  }
+  async function viewerPicture(id:string,version:string){
+    const url=relayUrl(),user=relayClient.relayUserId,account=relayAccountId(),revision=relayRevision;
+    if (!url || !account || !user || !version || relayState()!=="connected" || activeSession()?.origin!=="relay") return "";
+    const key=JSON.stringify([revision,url,account,user,id,version]);
+    let pending=avatarReads.get(key);
+    if (!pending) {
+      pending=relayClient.viewerPicture(url,user,id,version).catch(()=>"");
+      avatarReads.set(key,pending);
+      if (avatarReads.size>48) avatarReads.delete(avatarReads.keys().next().value!);
+    }
+    const data=await pending;
+    if (!data && avatarReads.get(key)===pending) avatarReads.delete(key);
+    return revision===relayRevision && url===relayUrl() && account===relayAccountId() &&
+      user===relayClient.relayUserId && relayState()==="connected" ? data : "";
+  }
   const keyboard=(()=>{
     const key=()=>{
       const s=activeSession();
@@ -1137,6 +1206,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
           clearCatalogs("relay");
           if (pending?.origin === "relay") finishSpawn("Relay disconnected.");
           relayRevision++;
+          avatarReads.clear();
+          selfPicture.set(null);
           batch(() => {
             shared.clear(true);
             relayLost.set(true);
@@ -1624,6 +1695,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (accountId && relayState()==="connected" && accountId===relayAccountId()) return;
     dialing.set(true);
     const revision=++relayRevision;
+    avatarReads.clear();
+    selfPicture.set(null);
     const retry=relayLost() && !!accountId && relayAccountId()===accountId;
     if (pending?.origin === "relay") finishSpawn("Connection changed. Your message was not sent.");
     batch(() => {
@@ -1704,6 +1777,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (spawnFailure()?.origin==="relay") spawnFailure.set(null);
     disconnecting.set(true);
     relayRevision++;
+    avatarReads.clear();
+    selfPicture.set(null);
     if (pending?.origin === "relay") finishSpawn("Connection changed. Your message was not sent.");
     shared.clear();
     publishEvents();
@@ -3446,6 +3521,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     activeApprovals,
     totalPendingApprovals,
     activeViewers,
+    viewerOverride:(id:string,version?:string)=>{
+      if (activeSession()?.origin!=="relay" || viewerId()!==id) return undefined;
+      const own=selfPicture();
+      return own && own.scope===namespace("relay") && own.user===id && own.version===version?own.picture:undefined;
+    },
+    viewerPicture,
     viewerId,
     keyboard,
     people,
@@ -3588,6 +3669,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     disconnect,
     refresh,
     reloadRelayAccounts,
+    pictureEditor,
     exportAccount: (acc:RelayAccountSummary,key:string|null) =>
       relayClient.exportAccount(acc.accountId,acc.relayUrl,acc.userId,key),
     signInRequest: (acc:RelayAccountSummary,action:string) =>
