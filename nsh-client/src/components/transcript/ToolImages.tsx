@@ -6,6 +6,7 @@ import { imagesOfToolCall, isDrawnImage, partAttachments, type ToolCallImageSour
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import type { KaxStore } from "../../store";
 import { Icon } from "../../ui/icons";
+import { FileActions } from "./FileActions";
 
 const labels=session.images;
 const action="p-2 items-center justify-center hover:bg-accent rounded";
@@ -92,14 +93,19 @@ export function ImageStrip(props:{store:KaxStore;id:string;images:readonly TurnI
   return <View>
     {tiles.length?<Scroll horizontal class="h-[118px]" accessibilityLabel={props.label}>
       <View class="flex-row gap-2">
-        {tiles.map((t,i)=><Button testID={"image-"+props.id+"-"+i}
+        {tiles.map((t,i)=><View class="relative group">
+          <Button testID={"image-"+props.id+"-"+i}
           class="w-[152px] h-[112px] rounded-md border border-border bg-muted overflow-hidden items-center justify-center hover:border-primary"
           accessibilityLabel={t.failure()?labels.retry:labels.open.replace("{{name}}",()=>t.image.name)}
           onPress={()=>{if (t.failure()) void t.load();else show(i);}}>
           {t.url()?<Image testID={"image-content-"+props.id+"-"+i} class="w-full h-full object-contain"
             src={t.url()} onLoad={e=>t.size.set(e.size)} onError={t.failed} accessibilityLabel={t.image.name}/>:
             <Text class="text-xs text-muted-foreground text-center">{t.failure()?t.failure()+" · "+labels.retry:labels.loading}</Text>}
-        </Button>)}
+          </Button>
+          {t.image.kind==="file"?<View class="absolute top-1 left-1">
+            <FileActions store={props.store} file={t.image.path} id={props.id+"-"+i}/>
+          </View>:null}
+        </View>)}
       </View>
     </Scroll>:null}
     {files.map(a=><Text class="text-xs text-muted-foreground">{(a.name || a.mediaType)+(a.missing?" · "+labels.notKept.other:"")}</Text>)}

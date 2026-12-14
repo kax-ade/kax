@@ -4802,6 +4802,39 @@ test("tool images form one gallery after the turn and survive folded tools",asyn
   expect(app.texts()).toContain("3 images");
 });
 
+test("native file actions keep the open confirmation bound to the exact file and originating chat",async()=>{
+  const app=await open("./FileActions.fixture.tsx",{platform:"windows",width:840,height:550,clock:{}});
+  await app.wait(80);
+  await app.hover("id:image-gallery-0");
+  await app.press("id:file-open-gallery-0");
+  await app.wait(70);
+  expect(app.texts()).toContain("desk|chat|/work/sample.png|open|false");
+  expect(app.texts()).toContain("Run sample.png?");
+  await app.press("id:file-show-instead");
+  await app.wait(70);
+  expect(app.texts()).toContain("desk|chat|/work/sample.png|reveal|false");
+  await app.press("id:file-open-gallery-0");
+  await app.wait(70);
+  await app.press("id:file-run");
+  await app.wait(70);
+  expect(app.texts()).toContain("desk|chat|/work/sample.png|open|true");
+  expect(app.layout("id:file-open-gallery-1")).toBeNull();
+  await app.press("id:file-open-gallery-0");
+  await app.press("id:restart");
+  await app.wait(90);
+  expect(app.layout("id:file-run")).toBeNull();
+  expect(app.enabled("id:file-copy-gallery-0")).toBe(true);
+  await app.press("id:file-open-gallery-0");
+  await app.press("id:other");
+  await app.wait(90);
+  expect(app.layout("id:file-run")).toBeNull();
+  await app.press("id:relay");
+  await app.hover("id:image-remote-0");
+  expect(app.enabled("id:file-open-remote-0")).toBe(false);
+  expect(app.enabled("id:file-reveal-remote-0")).toBe(false);
+  expect(app.enabled("id:file-copy-remote-0")).toBe(true);
+});
+
 test("tool images keep documents as text and draw each staged or generated path once",async()=>{
   const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1040,height:1050});
   await app.press("id:gallery");

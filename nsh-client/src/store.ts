@@ -176,6 +176,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const nodeListeners=new Set<MachineListener>();
   const pluginListeners=new Set<MachineListener>();
   const providerControlListeners=new Set<MachineListener>();
+  const fileActionListeners=new Set<MachineListener>();
   const computerListeners=new Set<MachineListener>();
   const projectDialog = signal<{ entry: ProjectEntry; section: "General" | "Folders" | "Permissions" | "add" } | null>(null);
   const draftLocationMenu = signal<"folder" | "project" | null>(null);
@@ -1156,6 +1157,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
     const type = typeof msg.type === "string" ? msg.type : "";
     const machineError=type==="session.event" && msg.sessionId==="vcs" && msg.requestId;
+    if (type==="fs.openNative.result") {
+      if (origin==="local") for (const receive of fileActionListeners) receive(origin,msg);
+      return;
+    }
     if (type==="machine.providerAccounts.result" || type==="machine.codexDaemon.result" || type.startsWith("machine.providerCli.") ||
         type==="machine.providers.result" || type==="machine.providers.discovered" || machineError) {
       for (const receive of providerControlListeners) receive(origin,msg);
@@ -3527,6 +3532,17 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
   return {
     readChatImage,
+    onFileAction:(listener:MachineListener)=>{
+      fileActionListeners.add(listener);
+      return ()=>{fileActionListeners.delete(listener);};
+    },
+    openNative:(sessionId:string,machineId:string,path:string,action:"open"|"reveal",confirmed:boolean)=>{
+      const s=activeSession();
+      if (draftMode() || shared.selected() || s?.origin!=="local" || s.sessionId!==sessionId || s.machineId!==machineId ||
+          !machineId || daemonInfo()?.machineId?.toLowerCase()!==machineId.toLowerCase() || connectionState()!=="connected")
+        throw Error("This file is not on the connected local machine.");
+      return localClient.openNative(machineId,sessionId,path,action,confirmed);
+    },
     connectionState,
     connectionError,
     daemonUrl,

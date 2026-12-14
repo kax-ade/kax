@@ -2552,6 +2552,9 @@ appear together below the reply, even when the work is folded. You can also
 expand an image-producing tool call to see its thumbnails. Select an
 image to enlarge it, use Left and Right to step through the images, and press
 Escape to close the viewer. **Save image** opens a local save dialog.
+Hover or focus an image backed by a file to copy its path. In local mode,
+**Show in folder** and **Open with default app** use the chat machine’s desktop.
+If opening the file would run it, you can cancel or show it in its folder instead.
 
 In NSH, expand a file in an edit step to see the proposed lines. Pending and
 refused changes are labeled. Once the tool confirms an edit, its collapsed row

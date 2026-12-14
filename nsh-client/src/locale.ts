@@ -20,6 +20,10 @@ export function setupActions(locale:LocaleSetting) {
   return actions[resolveLocale(locale,localeSettings().languages)];
 }
 
+export function fileActionTimeout(locale:LocaleSetting) {
+  return {en:"File action timed out.",ja:"ファイル操作がタイムアウトしました。","zh-CN":"文件操作超时。"}[resolveLocale(locale,localeSettings().languages)];
+}
+
 export function settingsLabels(locale:LocaleSetting) {
   return catalogs[resolveLocale(locale,localeSettings().languages)];
 }

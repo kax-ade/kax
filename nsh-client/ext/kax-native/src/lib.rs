@@ -1360,6 +1360,34 @@ impl KaxClient {
         Ok(id)
     }
 
+    /// Only the local daemon can authorize a desktop file action.
+    pub fn open_native(
+        &self,
+        machine_id: String,
+        session_id: String,
+        path: String,
+        action: String,
+        confirmed: bool,
+    ) -> Result<String, String> {
+        use kax_protocol::generated::{FsNativeAction, FsOpenNativeCmd};
+        let action = match action.as_str() {
+            "open" => FsNativeAction::Open,
+            "reveal" if !confirmed => FsNativeAction::Reveal,
+            _ => return Err("Unsupported file action.".into()),
+        };
+        let request_id = uuid::Uuid::new_v4().to_string();
+        self.active_transport()?.send(&ClientCommand::FsOpenNativeCmd(FsOpenNativeCmd {
+            action,
+            allow_executable: confirmed.then_some(true),
+            machine_id,
+            path,
+            request_id: request_id.clone(),
+            session_id: Some(session_id),
+            r#type: FsOpenNativeCmd::TYPE.into(),
+        }));
+        Ok(request_id)
+    }
+
     /// Rebind this chat to a different configured profile of the same provider.
     pub fn switch_profile(&self, session_id: String, profile_id: String) -> Result<(),String> {
         self.active_transport()?.send(&profile_rebind(session_id,profile_id));
