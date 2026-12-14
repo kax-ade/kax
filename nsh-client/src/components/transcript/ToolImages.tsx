@@ -7,6 +7,7 @@ import { session } from "../../../../packages/client/src/i18n/catalogs/en/sessio
 import type { KaxStore } from "../../store";
 import { Icon } from "../../ui/icons";
 import { FileActions } from "./FileActions";
+import { ChatGif, gifSource } from "./ChatGif";
 
 const labels=session.images;
 const action="p-2 items-center justify-center hover:bg-accent rounded";
@@ -30,10 +31,11 @@ export function imageOutput(text:string,raw?:unknown):string {
 
 function tile(store:KaxStore,image:TurnImage) {
   const url=signal("");
+  const gif=signal<ReturnType<typeof gifSource>>(undefined);
   const failure=signal("");
   const size=signal({width:0,height:0});
   let generation=0;
-  function failed() {failure.set(labels.failed);url.set("");}
+  function failed() {failure.set(labels.failed);url.set("");gif.set(undefined);}
   async function load() {
     const request=++generation;
     failure.set("");
@@ -43,6 +45,9 @@ function tile(store:KaxStore,image:TurnImage) {
       if (request!==generation) return;
       if (!mime || !data) return failed();
       url.set("data:"+mime+";base64,"+data);
+      const animation = gifSource(url());
+      if (animation) size.set({width:animation.gif.width,height:animation.gif.height});
+      gif.set(animation);
     } catch(e) {
       if (request!==generation) return;
       const message=e instanceof Error?e.message:String(e);
@@ -50,7 +55,7 @@ function tile(store:KaxStore,image:TurnImage) {
     }
   }
   void load();
-  return {image,url,failure,failed,load,size};
+  return {image,url,gif,failure,failed,load,size};
 }
 
 export function ToolImages(props:{store:KaxStore;id:string;call:ToolCallImageSource;metadata:unknown}) {
@@ -94,6 +99,8 @@ export function ImageStrip(props:{store:KaxStore;id:string;images:readonly TurnI
     {tiles.length?<Scroll horizontal class="h-[118px]" accessibilityLabel={props.label}>
       <View class="flex-row gap-2">
         {tiles.map((t,i)=><View class="relative group">
+          {t.gif()?<ChatGif source={t.gif()!} id={props.id+"-"+i} name={t.image.name}
+            open={()=>show(i)} fallback={()=>t.gif.set(undefined)}/>:
           <Button testID={"image-"+props.id+"-"+i}
           class="w-[152px] h-[112px] rounded-md border border-border bg-muted overflow-hidden items-center justify-center hover:border-primary"
           accessibilityLabel={t.failure()?labels.retry:labels.open.replace("{{name}}",()=>t.image.name)}
@@ -101,7 +108,7 @@ export function ImageStrip(props:{store:KaxStore;id:string;images:readonly TurnI
           {t.url()?<Image testID={"image-content-"+props.id+"-"+i} class="w-full h-full object-contain"
             src={t.url()} onLoad={e=>t.size.set(e.size)} onError={t.failed} accessibilityLabel={t.image.name}/>:
             <Text class="text-xs text-muted-foreground text-center">{t.failure()?t.failure()+" · "+labels.retry:labels.loading}</Text>}
-          </Button>
+          </Button>}
           {t.image.kind==="file"?<View class="absolute top-1 left-1">
             <FileActions store={props.store} file={t.image.path} id={props.id+"-"+i}/>
           </View>:null}

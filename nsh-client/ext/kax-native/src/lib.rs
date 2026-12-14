@@ -252,6 +252,12 @@ impl LocalDaemon {
             .map_err(|_| "Could not read diagnostics".to_string())?
     }
 
+    /// Encode one composited GIF frame for a native Image without blocking the UI.
+    pub async fn gif_frame(width: u32, height: u32, pixels: Vec<u8>) -> Result<Vec<u8>, String> {
+        tokio::task::spawn_blocking(move || encode_frame(width, height, &pixels))
+            .await.map_err(|_| "Frame encoding failed".to_owned())?
+    }
+
     /// Save a displayed chat image at a user-selected local destination.
     pub async fn save_chat_image(mime: String, payload: String) -> Result<(), String> {
         let ext = match mime.as_str() {
@@ -351,6 +357,29 @@ impl LocalDaemon {
     ) -> Result<String, String> {
         stage_attachment_bytes(target_dir.as_deref(), &file_name, &base64_bytes)
     }
+}
+
+fn encode_frame(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, String> {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::{ExtendedColorType, ImageEncoder};
+    let area = u64::from(width) * u64::from(height);
+    if area == 0 || area > 2560 * 1600 || pixels.len() != area as usize * 4 {
+        return Err("Invalid GIF frame dimensions".into());
+    }
+    let mut output = Vec::new();
+    PngEncoder::new_with_quality(&mut output, CompressionType::Fast, FilterType::NoFilter)
+        .write_image(pixels, width, height, ExtendedColorType::Rgba8)
+        .map_err(|error| error.to_string())?;
+    Ok(output)
+}
+
+#[test]
+fn gif_frame_preserves_transparency_and_refuses_invalid_dimensions() {
+    let pixels = [255, 90, 10, 255, 80, 50, 20, 0];
+    let png = encode_frame(2, 1, &pixels).unwrap();
+    assert_eq!(image::load_from_memory(&png).unwrap().into_rgba8().as_raw(), &pixels);
+    assert!(encode_frame(2, 2, &pixels).is_err());
+    assert!(encode_frame(u32::MAX, u32::MAX, &pixels).is_err());
 }
 
 fn sanitize_attachment_name(raw: &str) -> String {

@@ -1781,6 +1781,10 @@ An animated GIF plays in the chat with controls like a video's: play and pause, 
 steps one frame at a time with the arrow keys, a loop button, and a button that opens it larger.
 The loop button starts on if the GIF itself loops. If your system is set to reduce motion, GIFs
 start paused on their first frame. A GIF that is a single still picture is shown as a plain image.
+
+In NSH, use the controls under a GIF thumbnail to pause, seek to a frame or change
+looping. Select the picture to open the original GIF in the larger image viewer.
+
 A video the agent puts in its answer the same way, as `![playtest](out/playtest.mp4)`, plays in place: MP4, WebM, MOV, M4V and OGV files are
 recognised, the player has the usual play, pause, seek, volume and full-screen controls, and the
 loop button on the video repeats it. Nothing plays until you press play. A video whose format

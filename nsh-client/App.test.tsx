@@ -4868,6 +4868,26 @@ test("mentioned videos accept native Windows replies only from the requested rel
   expect(calls).toBe(2);
 });
 
+test("GIF playback pauses on a frame, seeks and changes loop mode without affecting still images",async()=>{
+  const app=await open("./Gif.fixture.tsx",{platform:"windows",width:840,height:540});
+  await app.waitUntil(()=>!!app.layout("id:gif-toggle-recordings-0"));
+  expect(app.layout("id:gif-toggle-recordings-0")).not.toBeNull();
+  expect(app.layout("id:gif-toggle-recordings-1")).toBeNull();
+  if (app.texts().includes("Pause")) await app.press("id:gif-toggle-recordings-0");
+  expect(app.texts()).toContain("Play");
+  await app.press("id:gif-loop-recordings-0");
+  await app.keyboard.press("Tab");
+  await app.keyboard.press("Tab");
+  await app.keyboard.press("ArrowRight");
+  expect(app.texts()).toContain("2/3");
+  await app.press("id:gif-toggle-recordings-0");
+  await app.waitUntil(()=>app.texts().includes("3/3") && app.texts().includes("Play"));
+  expect(app.texts()).toContain("Play");
+  expect(app.texts()).toContain("3/3");
+  await app.press("id:image-recordings-0");
+  expect(app.texts()).toContain("animated.gif");
+});
+
 test("mentioned videos omit embeds and try project roots after the cwd",()=>{
   const plan=planVideos({blocks:[
     {type:"paragraph",content:[{type:"text",text:"Saved out/demo.mp4 and out/other.mp4"}]},
