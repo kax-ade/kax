@@ -3,7 +3,6 @@ import { Button, Input, Menu, MenuItem, Switch, Tooltip } from "nsh/base";
 import { moveConfirmation, MoveFolderConfirm } from "./MoveFolderConfirm";
 import { MachineAccessNotice, MachinePermissionIcon } from "../MachineAccess";
 import { RemoteFolderPicker, type RemoteTarget } from "./RemoteFolderPicker";
-import { LocalDaemon } from "kax-native";
 import { draftField, type KaxStore } from "../../store";
 import { project as projectLabels } from "../../../../packages/client/src/i18n/catalogs/en/project";
 import { settings as settingsLabels } from "../../../../packages/client/src/i18n/catalogs/en/settings";
@@ -17,30 +16,50 @@ export const primaryButton = "h-9 px-4 rounded-md bg-primary hover:bg-primary/90
 export const field = "h-8 rounded-sm border border-input px-2 bg-background text-xs text-foreground";
 
 export function FolderAdder(props: {
+  store: KaxStore; destination: string;
   value: string; change: (path: string) => void; add: (path: string) => void; busy: boolean; stage?: boolean; remote?: RemoteTarget | null;
 }) {
   const error = signal("");
   const picker = signal("");
-  effect(() => {
-    if (picker() && (props.busy || picker() !== props.remote?.machine.machineId)) picker.set("");
+  const browsing=signal(false);
+  // Native folder dialogs may outlive the field. Invalidate a pending
+  // selection even if the user switches away and back before it returns.
+  const scope = () => JSON.stringify([props.destination,props.busy,props.remote===undefined
+    ? ["local",props.store.connectionState(),props.store.daemonInfo()?.machineId]
+    : ["relay",props.store.relayAccountId(),props.store.relayUrl(),props.store.relayState(),props.remote?.machine.machineId]]);
+  let previous=scope();
+  let generation = 0;
+  cleanup(()=>{generation++;});
+  effect(()=>{
+    const next=scope();
+    if (next===previous) return;
+    previous=next;
+    generation++;
+    error.set("");
+    picker.set("");
   });
   async function browse() {
-    if (props.busy) return;
+    if (props.busy || browsing()) return;
     if (props.remote !== undefined) {
       if (props.remote) picker.set(props.remote.machine.machineId);
       return;
     }
+    const owner=scope();
+    const request=++generation;
+    const valid=()=>request===generation && owner===scope();
+    browsing.set(true);
     try {
       error.set("");
-      const path = await LocalDaemon.browseFolder();
-      if (path) props.add(path);
-    } catch (err) { error.set(String(err)); }
+      const path = await props.store.browseLocal();
+      if (path && valid()) props.add(path);
+    } catch (err) { if (valid()) error.set(String(err)); }
+    finally { browsing.set(false); }
   }
   return <View class="gap-1">
     <View class="flex-row gap-2 items-center">
       <Input testID="project-path" class={field + " flex-1 font-mono"} placeholder="/absolute/path" value={props.value}
         onChange={e => props.change(e.value)} onSubmit={() => { if (!props.busy && props.value.trim()) props.add(props.value.trim()); }} />
-      <Button testID="project-browse" class={smallButton} disabled={props.busy} onPress={() => void browse()}>
+      <Button testID="project-browse" class={smallButton} disabled={props.busy || browsing()} onPress={() => void browse()}>
         <Text class="text-xs text-foreground font-semibold">Browse…</Text>
       </Button>
       <Button testID="stage-folder" class={smallButton} disabled={props.busy || !props.value.trim()} onPress={() => props.add(props.value.trim())}>
@@ -230,7 +249,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
         </View>
         <View class="gap-1.5">
           <Text class="text-xs text-foreground font-medium">Folder</Text>
-          <FolderAdder stage remote={remote()} value={path()} change={p => { if (!chosen() && shared() && machine()) chosen.set(machine()!.machineId); path.set(p); }} busy={busy() || !canStage()} add={stage} />
+          <FolderAdder store={store} destination={path.key()} stage remote={remote()} value={path()} change={p => { if (!chosen() && shared() && machine()) chosen.set(machine()!.machineId); path.set(p); }} busy={busy() || !canStage()} add={stage} />
         </View>
         {!shared() && store.importableFolders().length ? <View class="gap-1">
           <Text class="text-xs text-muted-foreground">Folders sessions have run in</Text>

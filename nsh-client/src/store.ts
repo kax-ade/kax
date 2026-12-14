@@ -3224,6 +3224,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     awaitVetting,
     changeProject,
     previewFolder,
+    browseLocal:()=>LocalDaemon.browseFolder(),
     sessions,
     listed,
     filteredSessions,

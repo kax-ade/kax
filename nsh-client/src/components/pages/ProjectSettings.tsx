@@ -290,7 +290,7 @@ export function ProjectSettings(props: {store: KaxStore}) {
                       onPress={() => remove(folder,false)}><Icon name="x" size={13}/></Button>
                   </View>
                 )}</View>
-                <FolderAdder value={path()} change={p => path.set(p)} add={add} busy={busy()} />
+                <FolderAdder store={store} destination={path.key()} value={path()} change={p => path.set(p)} add={add} busy={busy()} />
                 <Button testID="choose-detected" class="flex-row gap-2 items-center px-3 h-8 rounded-md hover:bg-accent self-start" onPress={() => switchTo("add")}>
                   <Icon name="folderOpen" size={14} /><Text class="text-xs text-foreground font-medium">Choose from detected folders…</Text>
                 </Button>
@@ -298,7 +298,7 @@ export function ProjectSettings(props: {store: KaxStore}) {
               {editor && !editor.roster() ? <ProjectAccessStatus editor={editor}/> : null}
               {editor?.access().canWrite ? <View class="gap-2">
                 <ProjectMachine store={store} shared machine={machine()} disabled={busy()} choose={id => chosen.set(id)} />
-                <FolderAdder remote={machine() ? {store,machine:machine()!} : null} value={path()} change={p => { if (!chosen() && machine()) chosen.set(machine()!.machineId); path.set(p); }} add={add} busy={busy() || !canEditMachine()} />
+                <FolderAdder store={store} destination={path.key()} remote={machine() ? {store,machine:machine()!} : null} value={path()} change={p => { if (!chosen() && machine()) chosen.set(machine()!.machineId); path.set(p); }} add={add} busy={busy() || !canEditMachine()} />
               </View> : null}
               <Text class="text-foreground text-xs font-medium">{root().sharedId ? "Project folders" : "On other machines"}</Text>
               {local() ? <Text class="text-muted-foreground text-xs">This project has no folders on any other machine.</Text>

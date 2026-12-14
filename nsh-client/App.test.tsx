@@ -1139,6 +1139,32 @@ test("unfile keeps the registration; removal waits for its machine then retracts
   expect(app.texts()).toContain("0 locations · 0 chats");
 });
 
+test("project folder Browse ignores stale local results and Enter only stages the typed path",async()=>{
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1100,height:980});
+  await app.press("id:manage");
+  await app.press("id:projects-create");
+  await app.press("id:project-browse");
+  await app.press("id:replace-host");
+  await app.press("id:replace-host");
+  await app.press("id:complete");
+  await app.waitUntil(()=>app.texts().includes("settled"));
+  expect(app.texts().includes("C:/Picked")).toBe(false);
+  await app.press("id:project-browse");
+  await app.press("id:fail-next");
+  await app.press("id:replace-host");
+  await app.press("id:complete");
+  await app.waitUntil(()=>app.texts().includes("settled,settled"));
+  expect(app.texts().some(text=>text.includes("Picker error"))).toBe(false);
+  await app.press("id:project-browse");
+  await app.press("id:complete");
+  await app.waitUntil(()=>app.texts().includes("C:/Picked"));
+  await app.type("id:project-path","C:/Second");
+  await app.keyboard.press("enter");
+  expect(app.layout("id:unstage-1")).not.toBeNull();
+  expect(app.value("id:project-path")).toBe("");
+  expect(app.layout("id:projects-submit")).not.toBeNull();
+});
+
 test("remote Browse stages the selected folder on its machine without registering it until Create", async () => {
   const app = await open("./Projects.fixture.tsx", {platform:"windows",width:1100,height:900});
   await app.press("id:shared");

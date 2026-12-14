@@ -58,6 +58,13 @@ mount(() => {
   }));
   store.daemonInfo.set({machineId:"m"});
   const managed: typeof store = { ...store, localProjects:projects,
+      browseLocal:()=>new Promise<string>((resolve,reject)=>{
+        complete=()=>{
+          if (failNext) { failNext=false; reject(new Error("Picker error")); }
+          else resolve("C:/Picked");
+          setTimeout(()=>actions.update(prev=>[...prev,"settled"]),0);
+        };
+      }),
       listed:()=>existing() ? ["a","b"].map(machineId=>({sessionId:machineId,machineId,vendor:"codex",cwd:"/app",lastSeq:0})) : [],
       switchWorkspace: (filter,id) => { fake.selected.set(id || ""); store.switchWorkspace(filter,id); },
       projects: () => fake.selected() ? sharedFolders(fake.workspaces()[0]) : projects(),
@@ -125,6 +132,7 @@ mount(() => {
     <Button testID="withdraw" onPress={()=>{withdraw=true;complete?.();}}><Text>Withdraw</Text></Button>
     <Button testID="fail-next" onPress={()=>{failNext=true;}}><Text>Fail next</Text></Button>
     <Button testID="complete" onPress={()=>complete?.()}><Text>Complete</Text></Button>
+    <Button testID="replace-host" onPress={()=>store.daemonInfo.set({machineId:store.daemonInfo()?.machineId==="m"?"replacement":"m"})}><Text>Replace host</Text></Button>
     <Button testID="import" onPress={()=>store.openWorkspacePage("importProjects")}><Text>Import</Text></Button>
     <Button testID="viewer" onPress={()=>fake.workspaces.update(rows=>rows.map(w=>({...w,role:"viewer"})))}>
       <Text>View only</Text>

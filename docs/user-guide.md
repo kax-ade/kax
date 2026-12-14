@@ -2246,8 +2246,10 @@ relay account. **Start** offers **Search all chats** and, if your role allows it
 **Create project**. You can also choose a workspace on **New project**.
 Select an online machine, then type a path or use **Browse…**
 to choose a folder on that machine. To add a checkout later, open **Projects → Edit → Folders**.
-Each machine has its own folder input. Use **Add to list** before switching machines to
-include a folder in the new project. For local projects, select a suggested folder again
+Each machine has its own folder input. Press **Enter** or **Add to list** to stage
+a typed path before switching machines. **Browse…** stages the selected folder
+immediately. If you change destinations while the picker is open, pick again
+for the new destination. For local projects, select a suggested folder again
 to remove it from the list before creating the project.
 Under **General**, managers can rename or delete a shared project and owners can transfer it.
 Under **Permissions**, choose a project role or restore the inherited workspace role.

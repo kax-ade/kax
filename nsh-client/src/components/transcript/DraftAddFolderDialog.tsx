@@ -80,7 +80,7 @@ export function DraftAddFolderDialog(props: { store: KaxStore; close: (picked: b
       onOpenChange={e => { if (!e.open && !busy()) props.close(false); }}>
       <Text class="text-base font-semibold text-foreground">{title}</Text>
       <Text class="text-sm text-muted-foreground">{store.machineDisplayName(machine,origin)}</Text>
-      <FolderAdder value={path()} change={v => path.set(v)} busy={busy()} remote={remote()} add={p => void add(p)} />
+      <FolderAdder store={store} destination={project.key} value={path()} change={v => path.set(v)} busy={busy()} remote={remote()} add={p => void add(p)} />
       {error() ? <Text class="text-xs text-destructive">{error()}</Text> : null}
       <View class="flex-row justify-end">
         <Button testID="draft-cancel-add" class="px-3 h-8 rounded-md hover:bg-accent" disabled={busy()} onPress={() => props.close(false)}>
