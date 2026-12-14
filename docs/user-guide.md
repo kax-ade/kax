@@ -2547,7 +2547,13 @@ provider switch or rewind, click the suspension notice and confirm **Resume chat
 to continue there. Resuming does not send a message or change the other chat.
 
 Unsent messages and staged files stay with their chat while the app is open.
-New-chat drafts are separate for each workspace and machine. If the relay disconnects,
+New-chat drafts are separate for each workspace and machine. In NSH, choosing or
+explicitly clearing the folder saves the draft locally, including its provider,
+model and approval mode. Leaving the suggested folder untouched does not save
+the draft. NSH restores up to 131,072 characters of each saved prompt. You can
+still send the full text before closing. Reattach files after a restart.
+
+If the relay disconnects,
 remote conversations become read-only. If starting a chat times out, check the machine's
 chat list before retrying: it may have created the chat without receiving the first message.
 If the daemon refuses a message, NSH shows the reason and the original prompt. Choose

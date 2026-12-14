@@ -18,6 +18,7 @@ import {
   TOOLTIP_CLASS,
 } from "../../ui/tokens";
 import { spawn } from "../../../../packages/client/src/i18n/catalogs/en/spawn";
+import { MAX_DRAFT_TEXT } from "../../../../packages/client/src/store/drafts";
 import { DraftAddFolderDialog } from "./DraftAddFolderDialog";
 import { pathKey, writable } from "../../projects";
 
@@ -246,6 +247,13 @@ export function DraftPanel(props: { store: KaxStore }) {
           </Text>
         ) : null}
 
+        {store.recovery.error() ? (
+          <Text class="text-destructive text-xs text-center">Draft recovery unavailable. Copy your text before closing.</Text>
+        ) : store.recovery.overflow() ? (
+          <Text testID="draft-overflow" class="text-muted-foreground text-xs text-center">
+            {labels.overflowNote.replaceAll("{{limit}}",String(MAX_DRAFT_TEXT))}
+          </Text>
+        ) : null}
         {/* Centered RecentFolders pill chips (`spawn-draft-recent-folders.png`) */}
         {alternatives().length > 0 ? (
           <View class="flex-row flex-wrap items-center justify-center gap-1.5 pt-1">

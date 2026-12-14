@@ -4058,7 +4058,7 @@ test("connects to live local kaxd daemon, reads plugins, and opens/closes a PTY 
   expect(client.isConnected).toBe(false);
 });
 
-function connectedStore() {
+function connectedStore(draftStorage?:Parameters<typeof createKaxStore>[2]) {
   const assistance:Record<string,unknown>[]=[];
   const calls: string[] = [];
   const efforts:(string|null|undefined)[] = [];
@@ -4139,7 +4139,7 @@ function connectedStore() {
   }
   const local = fake("local");
   const relay = fake("relay");
-  const store = createKaxStore(local as unknown as KaxClient, relay as unknown as RelayFleetClient);
+  const store = createKaxStore(local as unknown as KaxClient, relay as unknown as RelayFleetClient,draftStorage);
   store.connectionState.set("connected");
   store.relayState.set("connected");
   store.remoteMachines.set([{machineId:"a", name:"Alpha", online:true, capabilities:[]}]);
@@ -6602,6 +6602,110 @@ test("recent folders require a registered exact match on this machine and disamb
   expect(store.recentFolders().map(c => c.label)).toEqual(["one/app","two/app"]);
   store.connectionState.set("disconnected");
   expect(store.recentFolders()).toEqual([]);
+});
+
+test("durable draft recovery clips only the saved copy, keeps a failed prompt and clears after creation",async()=>{
+  let saved="";
+  const storage={getItem:async()=>saved,setItem:async(_key:string,value:string)=>{saved=value;}};
+  const {store,relay}=connectedStore(storage);
+  await store.recovery.ready;
+  store.openNewChatDraft("/repo","a");
+  store.spawnVendor.set("codex");
+  store.draftPermissionMode.set("plan");
+  store.draftText.set("x".repeat(131072)+"tail");
+  expect(store.recovery.overflow()).toBe(true);
+  await store.spawnNewSession();
+  relay.emit({type:"session.event",requestId:"start",sourceMachineId:"a",sessionId:"failed",
+    event:{kind:"error",data:{message:"Refused"}}});
+  await store.recovery.flush();
+  expect(store.draftText().endsWith("tail")).toBe(true);
+  const restored=connectedStore(storage);
+  await restored.store.recovery.ready;
+  restored.store.openNewChatDraft(undefined,"a");
+  expect(restored.store.draftText().length).toBe(131072);
+  expect(restored.store.draftPermissionMode()).toBe("plan");
+  expect(restored.store.spawnVendor()).toBe("codex");
+  await restored.store.spawnNewSession();
+  restored.relay.emit({type:"session.lifecycle",change:"created",sourceMachineId:"a",requestId:"start",sessionId:"new",
+    summary:{...restored.summary,sessionId:"new"}});
+  await restored.store.recovery.flush();
+  expect(saved).toBe("{}");
+});
+
+test("durable draft recovery requires a chosen folder or explicit clear and never saves file payloads",async()=>{
+  let saved="";
+  const storage={getItem:async()=>saved,setItem:async(_key:string,value:string)=>{saved=value;}};
+  const {store}=connectedStore(storage);
+  await store.recovery.ready;
+  store.openNewChatDraft(undefined,"a");
+  store.draftText.set("private");
+  await store.recovery.flush();
+  expect(saved).toBe("");
+  store.draftFiles.set([{id:"x",name:"image.png",bytes:3,payload:"AP+A"}]);
+  store.chooseDraftLocation(null);
+  await store.recovery.flush();
+  expect(saved.includes("AP+A")).toBe(false);
+  const next=connectedStore(storage).store;
+  await next.recovery.ready;
+  next.openNewChatDraft(undefined,"a");
+  expect(next.draftText()).toBe("private");
+  expect(next.spawnCwd()).toBe("");
+  next.cancelDraft();
+  await next.recovery.flush();
+  expect(saved).toBe("{}");
+});
+
+test("durable draft recovery never replaces unread drafts after a failed load",async()=>{
+  const writes:string[]=[];
+  const {store}=connectedStore({getItem:async()=>{throw Error("offline");},
+    setItem:async(_key:string,value:string)=>{writes.push(value);}});
+  await store.recovery.ready;
+  store.openNewChatDraft("/repo","a");
+  store.draftText.set("still editable");
+  await store.recovery.flush();
+  expect(store.recovery.error()).toBe(true);
+  expect(store.draftText()).toBe("still editable");
+  expect(writes).toEqual([]);
+});
+
+test("durable draft edits merge with late storage and unavailable providers require reselection",async()=>{
+  const id=JSON.stringify(["local","local",""]);
+  const storage={getItem:async()=>JSON.stringify({[id]:{path:"/repo",vendor:"future",text:"old"}}),
+    setItem:async()=>{}};
+  const {store}=connectedStore(storage);
+  store.openNewChatDraft(undefined,"local");
+  store.draftText.set("new");
+  await store.recovery.ready;
+  store.daemonInfo.set({machineId:"workstation"});
+  expect(store.draftText()).toBe("new");
+  expect(store.draftBlock()?.includes("provider")).toBe(true);
+  store.spawnVendor.set("claude");
+  expect(store.draftBlock()).toBeNull();
+});
+
+test("durable draft sign-out while loading removes only the signed-out scope",async()=>{
+  const id=JSON.stringify(["local","local",""]);
+  const other=JSON.stringify(["signed-out","host",""]);
+  let saved=JSON.stringify({[id]:{path:"/repo",text:"keep"},[other]:{path:"/repo",text:"private"}});
+  const {store}=connectedStore({getItem:async()=>saved,setItem:async(_key:string,value:string)=>{saved=value;}});
+  store.recovery.forget(key=>key===other);
+  await store.recovery.flush();
+  expect(saved.includes("private")).toBe(false);
+  expect(saved.includes("keep")).toBe(true);
+});
+
+test("durable drafts isolate provider and permission choices on another machine",()=>{
+  const {store}=connectedStore();
+  store.openNewChatDraft("/repo","a");
+  store.spawnVendor.set("codex");
+  store.draftModel.set("example");
+  store.draftPermissionMode.set("bypass");
+  store.openNewChatDraft(undefined,"local");
+  expect(store.draftPermissionMode()).toBe("ask");
+  expect(store.spawnVendor()).toBe("claude");
+  expect(store.draftModel()).toBe("default");
+  store.openNewChatDraft(undefined,"a");
+  expect(store.draftModel()).toBe("example");
 });
 
 test("draft location remembers only successful starts across reload and ignores a refiled path",async()=>{

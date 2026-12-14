@@ -2,6 +2,7 @@ import { batch, computed, effect, localeSettings, openUrl, signal } from "nsh";
 import { replyLanguageForMessage } from "../../packages/client/src/store/replyLanguage";
 import { attachmentReference, foldAttachmentPaths, type PendingAttachment } from "./attachments";
 import { rewindState } from "./rewind";
+import { draftRecovery, type DraftStorage } from "./draftRecovery";
 import { sessionFiling } from "./filing";
 import { promptAssistance } from "./assistance";
 import { activityTime, boundLocalMachine } from "./sessionView";
@@ -139,7 +140,7 @@ export function draftField<T>(key: () => string, empty: T) {
   return Object.assign(read, { key, update, forget, set: (value: T) => update(() => value) });
 }
 
-export function createKaxStore(localClient = new KaxClient(), relayClient = new RelayFleetClient()) {
+export function createKaxStore(localClient = new KaxClient(), relayClient = new RelayFleetClient(), draftStorage?:DraftStorage) {
   const localNameProblem=signal("");
   function publishName(name:string) {
     localNameProblem.set("");
@@ -480,20 +481,21 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
   // Inline New Chat draft (DraftPanel parity)
   const draftMode = signal<boolean>(false);
-  const spawnVendor = signal<VendorName>("claude");
   let draftWorkspace = "";
   const spawnMachineId = signal<string>("local");
-  const draftModel = signal<string>("default");
-  const draftPermissionMode = signal<PermissionModeName>("ask");
   const spawnOrigin = signal<"local" | "relay">("local");
   const spawning = signal(false);
   const draftError = signal<string | null>(null);
   const spawnFailure=signal<{origin:"local"|"relay";reason:string}|null>(null);
-  const draftKey = () => JSON.stringify([namespace(spawnOrigin()), spawnMachineId(), shared.selected()]);
+  const draftMachine = () => spawnOrigin() === "local" ? daemonInfo()?.machineId || spawnMachineId() : spawnMachineId();
+  // The local daemon announces its machine ID after a draft can already be
+  // open. Keep local edits scoped to the configured endpoint across that event.
+  const draftKey = () => JSON.stringify([namespace(spawnOrigin()), spawnOrigin()==="local"
+    ? settingsStore.settings().daemonAddress?.trim() || "local" : spawnMachineId(), shared.selected()]);
   const draftAttachError = draftField<string | null>(draftKey, null);
   const draftFiles = draftField<PendingAttachment[]>(draftKey, []);
-  const draftText = draftField(draftKey, "");
-  const draftChoice = draftField<{projectKey:string|null;path:string}|null>(draftKey,null);
+  const recovery = draftRecovery(draftKey,draftStorage);
+  const {text:draftText,model:draftModel,vendor:spawnVendor,permission:draftPermissionMode,choice:draftChoice}=recovery;
   type Spawn = {
     location?: DraftLocationReceipt;
     effort?: string;
@@ -683,7 +685,6 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       });
   });
 
-  const draftMachine = () => spawnOrigin() === "local" ? daemonInfo()?.machineId || spawnMachineId() : spawnMachineId();
   function draftHost(machine?: string) {
     return spawnOrigin() === "local" && (!machine || machine === "local") ? draftMachine() : machine;
   }
@@ -726,7 +727,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (spawning()) return;
     batch(() => {
       draftError.set(null);
-      draftChoice.set({projectKey:entry?.key ?? null,path});
+      recovery.choose(entry?.key ?? null,path);
     });
   }
   const recentFolders = computed(() => {
@@ -1627,8 +1628,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
                 settingsStore.settings().lastChatLocations,queued.location.key,queued.location.location)});
             }
             finishSpawn(null);
-            draftChoice.set(null);
-            draftText.set("");
+            recovery.clear(queued.key);
             draftFiles.set([]);
             selectSession(sid, true);
           });
@@ -1965,7 +1965,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         const matches = (key:string) => JSON.parse(key)[0] === scope;
         transcriptCache.update(cache => Object.fromEntries(Object.entries(cache).filter(([key]) => !matches(key))));
         for (const field of [composerDraft, composerFiles, composerAttachError, picked, sending,
-          draftText, draftFiles, draftAttachError, draftChoice, selectedView]) field.forget(matches);
+          draftFiles, draftAttachError, selectedView]) field.forget(matches);
+        recovery.forget(matches);
         relayAccounts.update(rows => rows.map(a => a.accountId === accountId ? {...a, signedOut:true} : a));
         if (relayAccountId() !== accountId) return;
         relayAccountId.set(null);
@@ -2403,8 +2404,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (!draftMode()) return;
     finishSpawn(null);
     assistance.cancel();
-    draftChoice.set(null);
-    draftText.set("");
+    recovery.clear();
     draftFiles.set([]);
     draftAttachError.set(null);
     draftLocationMenu.set(null);
@@ -2482,7 +2482,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       }
       const client = origin === "relay" ? relayClient : localClient;
       job.requestId = client.spawnSession(JSON.stringify({
-        machineId:machine, vendor, model, permissionMode:permMode, projectId,
+        machineId:machine, vendor, model, permissionMode:permMode==="ask"?undefined:permMode, projectId,
         checkoutId:folder.checkoutId, orgProjectId:folder.sharedId,
       }));
       job.timer = setTimeout(() => {
@@ -2730,7 +2730,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   localClient.onEvent((raw) => handleIncomingEvent("local", raw));
   relayClient.onEvent((raw) => handleIncomingEvent("relay", raw));
 
-  const draftBlock = computed(() => machineWriteBlock(spawnOrigin(), spawnMachineId()));
+  const draftBlock = computed(() => machineWriteBlock(spawnOrigin(), spawnMachineId()) ??
+    (recovery.unsupported() ? "The saved provider is unavailable. Choose a provider to continue." : null));
   const assistance=promptAssistance({
     key:t=>JSON.stringify([t.origin,t.machineId,namespace(t.origin)]),
     online:t=>!machineOffline(t.origin,t.machineId),
@@ -3816,6 +3817,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     settingsLoaded: settingsStore.loaded,
     notificationPermission: settingsStore.notificationPermission,
     loadSettings: async (read?:Parameters<typeof settingsStore.load>[0]) => {
+      await recovery.ready;
       const loaded = await settingsStore.load(read);
       if (!summaryToggled) summaryOpen.set(loaded.summaryCardDefaultOpen);
       return loaded;
@@ -3875,6 +3877,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     spawnFailure,
     draftFiles,
     draftMode,
+    recovery,
     draftText,
     draftModel,
     draftPermissionMode,

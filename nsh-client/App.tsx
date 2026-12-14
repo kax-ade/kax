@@ -1,4 +1,4 @@
-import { computed, effect, mount, View, windowSize } from "nsh";
+import { computed, effect, mount, Storage, View, windowSize } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { currentWindow, Window } from "nsh/desktop";
 import { CommandPalette } from "./src/components/CommandPalette";
@@ -22,7 +22,7 @@ import { RelayAuthRequired } from "./src/components/RelayAuthRequired";
 const RAIL_WIDTH = 60;
 
 export function KaxApp() {
-  const store = createKaxStore();
+  const store = createKaxStore(undefined,undefined,Storage);
   let bootAttempted = false;
 
   setupDesktopIntegration(store);
