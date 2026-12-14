@@ -1,4 +1,5 @@
 import { LocalPermissions, MachinePermissions } from "./MachinePermissions";
+import { PromptSettings } from "./PromptSettings";
 import { Scroll, Text, View } from "nsh";
 import { Button, Dialog } from "nsh/base";
 import type { KaxStore } from "../store";
@@ -30,6 +31,7 @@ const MACHINE_NAV: {
     group: "Runtime",
     items: [
       { id: "providers", label: "Providers & Models", icon: "sliders" },
+      { id: "promptEnhancement", label: "Prompt enhancement", icon: "sparkles" },
       { id: "plugins", label: "Plugins", icon: "plug" },
     ],
   },
@@ -252,6 +254,8 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
                 ))}
               </View>
             </View>
+          ) : req()?.section === "promptEnhancement" ? (
+            <PromptSettings store={store} request={req()!}/>
           ) : req()?.section === "permissions" ? (
             isLocal() ? <LocalPermissions/> : store.relayState()==="connected" ? <MachinePermissions store={store}/> :
               <Text class="text-xs text-muted-foreground">Reconnect to the selected server to manage permissions.</Text>

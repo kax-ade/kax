@@ -9,6 +9,7 @@
 
 mod git;
 mod upload;
+mod assistance;
 mod branch;
 mod plugins;
 mod relay;
@@ -1157,6 +1158,13 @@ impl KaxClient {
         let client = self.active_transport()?;
         let (id, command) = resume_command(session_id);
         client.send(&command);
+        Ok(id)
+    }
+
+    /// Request prompt assistance or manage this machine's settings.
+    pub fn prompt_action(&self, raw: String) -> Result<String, String> {
+        let (id, command) = assistance::command(&raw)?;
+        self.active_transport()?.send(&command);
         Ok(id)
     }
 

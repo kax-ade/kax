@@ -2283,6 +2283,16 @@ Choose **Add project** from the project menu to create one and return to the dra
 **Add folder…** in the folder menu registers a folder and selects it for the chat.
 Both actions keep the prompt you typed.
 
+In NSH, the machine owner can open **Machine settings → Prompt enhancement**
+to choose a provider, model and optional instructions. Rewrites use that machine’s
+provider credentials and credits. Press **Ctrl+Shift+E** (**Cmd+Shift+E** on Mac)
+to rewrite a draft. Review it or restore the original before sending.
+
+For a one-message plan review, select the lightbulb before sending. On a machine
+configured for Claude plan review, Send generates a plan from the written request.
+Choose **Make changes** to request a revision or **Approve and start** to send the
+task and approved plan to the working agent.
+
 In NSH, open the model button in a draft or chat to adjust **Reasoning effort** for
 the next message. Use the level buttons or arrow keys. **Reset to default** uses
 the model's reported default, or the agent's setting if none is reported. A chat

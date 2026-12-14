@@ -1727,6 +1727,7 @@ test("connects to live local kaxd daemon, reads plugins, and opens/closes a PTY 
 });
 
 function connectedStore() {
+  const assistance:Record<string,unknown>[]=[];
   const calls: string[] = [];
   const efforts:(string|null|undefined)[] = [];
   const recipients:unknown[] = [];
@@ -1736,6 +1737,12 @@ function connectedStore() {
     let receive: (raw: string) => void;
     return {
       relayUserId: "me",
+      promptAction(raw:string){
+        const input=JSON.parse(raw);
+        const requestId=input.cancel ?? "assist-"+(assistance.length+1);
+        assistance.push({...input,origin,requestId});
+        return requestId;
+      },
       reconnectProject(...args:string[]) {calls.push([origin,"reconnect",...args].join(":"));},
       setDone(...args:unknown[]) {calls.push([origin,"done",...args].join(":"));return "file-"+calls.length;},
       renameSession(...args:unknown[]) {calls.push([origin,"name",...args].join(":"));return "name-"+calls.length;},
@@ -1808,8 +1815,135 @@ function connectedStore() {
   store.draftMode.set(true);
   roster();
   store.selectedSessionId.set("chat");
-  return {store, calls, local, relay, summary, roster, branches, recipients,efforts,rewinds};
+  return {store, calls, local, relay, summary, roster, branches, recipients,efforts,rewinds,assistance};
 }
+
+test("prompt assistance lets a user rewrite a draft, undo, and review before starting a chat",async()=>{
+  const app=await open("./Assistance.fixture.tsx",{platform:"windows",width:920,height:800});
+  await app.waitFor("id:enhance-prompt");
+  await app.press("id:enhance-prompt");
+  await app.waitFor("id:enhance-undo");
+  expect(app.value("id:draft-prompt-input")).toBe("Improve the release notes");
+  await app.press("id:enhance-undo");
+  expect(app.value("id:draft-prompt-input")).toBe("Update the notes");
+  await app.press("id:plan-review");
+  await app.press("id:spawn-submit-btn");
+  await app.waitFor("id:plan-approve");
+  expect(app.texts()).toContain("Sent: ");
+  await app.press("id:plan-cancel");
+  await app.press("id:chat");
+  await app.press("id:plan-review");
+  await app.press("id:send-btn");
+  await app.waitFor("id:plan-revise");
+  await app.press("id:plan-revise");
+  await app.type("id:plan-feedback","Run tests");
+  await app.press("id:plan-revise-submit");
+  await app.waitUntil(()=>app.texts().includes("Check the tests first."));
+  await app.press("id:plan-approve");
+  expect(app.texts()).toContain("Sent: Check the app\n\nApproved plan (revision 2):\nCheck the tests first.");
+});
+
+test("prompt assistance keeps dirty settings across an external update",async()=>{
+  const app=await open("./Assistance.fixture.tsx",{platform:"windows",width:920,height:800});
+  await app.press("id:settings");
+  await app.waitFor("id:prompt-instruction");
+  await app.type("id:prompt-instruction"," locally");
+  const saved=app.value("id:prompt-instruction");
+  await app.press("id:prompt-save");
+  await app.waitUntil(()=>app.texts().includes("Saved."));
+  expect(app.value("id:prompt-instruction")).toBe(saved);
+  await app.type("id:prompt-instruction"," draft");
+  const dirty=app.value("id:prompt-instruction");
+  await app.press("id:external");
+  expect(app.value("id:prompt-instruction")).toBe(dirty);
+  expect(app.texts()).toContain("Reload");
+});
+
+test("prompt assistance scopes settings and rewrites to the owner and preserves newer typing",()=>{
+  const {store,relay,assistance,calls}=connectedStore();
+  const a=store.assistance;
+  store.draftMode.set(false);
+  const route={origin:"relay" as const,machineId:"a"};
+  a.read(route);
+  const info={type:"machine.promptEnhancement.result",machineId:"a",ready:true,version:"v1",
+    planReview:true,settings:{enabled:true,vendor:"claude"},requestId:assistance.at(-1)!.requestId};
+  relay.emit({...info,sourceMachineId:"b"});
+  expect(a.snapshot(route)).toBeUndefined();
+  relay.emit({...info,sourceMachineId:"a"});
+  store.composerDraft.set("First");
+  a.enhance();
+  const result={type:"prompt.enhance.result",machineId:"a",outcome:"ok",text:"Better",sourceMachineId:"a"};
+  const first=assistance.at(-1)!;
+  expect(first.draft).toBe("First");
+  store.composerDraft.set("Second");
+  expect(assistance.at(-1)!.cancel).toBe(first.requestId);
+  relay.emit({...result,requestId:first.requestId});
+  expect(store.composerDraft()).toBe("Second");
+  a.enhance();
+  relay.emit({...result,requestId:assistance.at(-1)!.requestId});
+  expect(store.composerDraft()).toBe("Better");
+  a.undo();
+  expect(store.composerDraft()).toBe("Second");
+  a.toggle();
+  store.selectedSessionId.set(null);
+  expect(a.armed()).toBe(false);
+  expect(calls).toEqual([]);
+});
+
+test("prompt assistance cancels on the original machine and rejects a stale or truncated plan",()=>{
+  const {store,relay,assistance}=connectedStore();
+  store.draftMode.set(false);
+  store.composerDraft.set("Review the report");
+  const a=store.assistance;
+  const info={type:"machine.promptEnhancement.result",machineId:"a",ready:true,version:"v1",
+    planReview:true,settings:{enabled:true,vendor:"claude"},sourceMachineId:"a"};
+  relay.emit(info);
+  a.enhance();
+  const id=assistance.at(-1)!.requestId;
+  a.cancel();
+  expect(assistance.at(-1)!.cancel).toBe(id);
+  const result={type:"prompt.enhance.result",sourceMachineId:"a",machineId:"a",outcome:"ok",vendor:"claude",text:"Replaced"};
+  relay.emit({...result,requestId:id});
+  expect(store.composerDraft()).toBe("Review the report");
+  a.toggle();
+  a.intercept();
+  relay.emit({...result,requestId:assistance.at(-1)!.requestId,purpose:"plan",truncated:true});
+  expect(a.review()).toBeNull();
+  expect(a.retry()).not.toBeNull();
+  relay.emit({...info,requestId:assistance.at(-1)!.requestId});
+  a.intercept();
+  relay.emit({...result,requestId:assistance.at(-1)!.requestId,purpose:"plan"});
+  expect(a.review()?.plan).toBe("Replaced");
+  relay.emit({...info,version:"v2"});
+  const sent:string[]=[];
+  a.approve(text=>sent.push(text));
+  expect(sent).toEqual([]);
+});
+
+test("prompt assistance requires a complete reviewed plan and dispatches the latest approval once",()=>{
+  const {store,relay,assistance}=connectedStore();
+  store.draftMode.set(false);
+  const a=store.assistance;
+  const route={origin:"relay" as const,machineId:"a"};
+  a.read(route);
+  const info={type:"machine.promptEnhancement.result",machineId:"a",ready:true,version:"v1",
+    planReview:true,settings:{enabled:true,vendor:"claude"},sourceMachineId:"a"};
+  relay.emit({...info,requestId:assistance.at(-1)!.requestId});
+  store.composerDraft.set("Check the app");
+  a.toggle();
+  expect(a.intercept()).toBe(true);
+  const first=assistance.at(-1)!;
+  expect(first.purpose).toBe("plan");
+  const ok={type:"prompt.enhance.result",sourceMachineId:"a",machineId:"a",outcome:"ok",purpose:"plan",vendor:"claude"};
+  relay.emit({...ok,requestId:first.requestId,text:"First plan"});
+  a.revise("Add tests");
+  expect(assistance.at(-1)!.draft).toContain("Requested revision:\nAdd tests");
+  relay.emit({...ok,requestId:assistance.at(-1)!.requestId,text:"Test it"});
+  const sent:string[]=[];
+  a.approve(text=>sent.push(text));
+  a.approve(text=>sent.push(text));
+  expect(sent).toEqual(["Check the app\n\nApproved plan (revision 2):\nTest it"]);
+});
 
 test("bulk done and the project sidebar resolve a local checkout only for a unique workspace binding",()=>{
   const {store,roster}=connectedStore();

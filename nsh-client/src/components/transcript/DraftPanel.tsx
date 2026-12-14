@@ -28,6 +28,7 @@ const VENDORS: { id: VendorName; label: string }[] = [
 
 const PERMISSION_MODES: PermissionModeName[] = ["ask", "auto", "plan", "bypass"];
 
+import { AssistanceActions, AssistanceCard } from "./PromptAssistance";
 export function DraftPanel(props: { store: KaxStore }) {
   const { store } = props;
   const project = store.draftProject;
@@ -77,6 +78,7 @@ export function DraftPanel(props: { store: KaxStore }) {
 
   function submitDraft(explicitText?: string) {
     if (!canSend()) return;
+    if (store.assistance.intercept()) return;
     const base = (explicitText ?? store.draftText()).trim();
     attachError.set(null);
     void store.spawnNewSession(base);
@@ -96,6 +98,7 @@ export function DraftPanel(props: { store: KaxStore }) {
 
         {/* Single Unified COMPOSER_CARD (`composer-chrome.ts`) */}
         <View testID="draft-card" class={`w-full ${COMPOSER_CARD}`}>
+          <AssistanceCard store={store} send={text=>void store.spawnNewSession(text)}/>
           <View class="flex-row flex-wrap items-center gap-1.5 px-2 pt-2">
             <View class="flex-row items-center max-w-[192px]">
               <Menu placement="top" align="start" offset={8} popupClass={MENU_POPUP_CLASS + " w-[360px]"}
@@ -231,6 +234,7 @@ export function DraftPanel(props: { store: KaxStore }) {
                   </MenuItem>
                 ))}
               </Menu>
+              <AssistanceActions store={store}/>
               <View class="flex-1" />
               <ModelEffortPicker store={store} draft label={chosenLabel()} rows={VENDORS.flatMap(v=>models(v.id))}/>
             </View>

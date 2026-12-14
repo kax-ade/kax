@@ -2,6 +2,7 @@ import { batch, computed, effect, openUrl, signal } from "nsh";
 import { foldAttachmentPaths, type PendingAttachment } from "./attachments";
 import { rewindState } from "./rewind";
 import { sessionFiling } from "./filing";
+import { promptAssistance } from "./assistance";
 import { activityTime, boundLocalMachine } from "./sessionView";
 import { providerForkState } from "./providerFork";
 import { spawn } from "../../packages/client/src/i18n/catalogs/en/spawn";
@@ -890,6 +891,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (contextControls.receive(origin,msg)) return;
     if (queue.receive(origin,msg)) return;
     if (filing.receive(origin,msg)) return;
+    if (assistance.receive(origin,msg)) return;
     switch (type) {
       case "nsh.connection": {
         if (origin === "local" && msg.state === "disconnected") {
@@ -2015,6 +2017,29 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   relayClient.onEvent((raw) => handleIncomingEvent("relay", raw));
 
   const draftBlock = computed(() => machineWriteBlock(spawnOrigin(), spawnMachineId()));
+  const assistance=promptAssistance({
+    key:t=>JSON.stringify([t.origin,t.machineId,namespace(t.origin)]),
+    online:t=>!machineOffline(t.origin,t.machineId),
+    target:()=>{
+      const draft=draftMode();
+      const chat=activeSession();
+      if (!draft && !chat?.origin) return null;
+      const origin=draft?spawnOrigin():chat!.origin!;
+      const machineId=draft?draftMachine():chat!.machineId;
+      const vendor=draft?spawnVendor():chat!.vendor;
+      const path=draft?spawnCwd():chat!.cwd;
+      const identity=JSON.stringify([shared.selected(),draft,draft?draftProject()?.key:chat!.sessionId,
+        vendor,path,draft?draftModel():chat!.pendingModel ?? chat!.model,
+        draft?draftPermissionMode():chat!.permissionMode,effortOptions(chat,draft)?.send,
+        (draft?draftFiles():composerFiles()).map(f=>f.id)]);
+      return {origin,machineId,identity,context:vendor+" chat in "+path,
+        blocked:draft?!!draftBlock() || spawning() || !path:!!composerBlock() || sending(),
+        busy:!draft && activeTranscriptDisplay().activity.kind==="running"};
+    },
+    text:()=>draftMode()?draftText():composerDraft(),
+    replace:text=>(draftMode()?draftText:composerDraft).set(text),
+    send:(t,action)=>(t.origin==="relay"?relayClient:localClient).promptAction(JSON.stringify({machineId:t.machineId,...action})),
+  });
 
   function writeSession(
     sess: SessionSummary | null | undefined,
@@ -2962,6 +2987,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     clearRecentSearches,
     renameSession,
     filing,
+    assistance,
+    ownsPromptSettings:(machineId:string)=>!!relayClient.relayUserId &&
+      remoteMachines().some(m=>m.machineId===machineId && m.ownerUserId===relayClient.relayUserId),
+    modelsFor,
     archiveSession,
     unarchiveSession,
     settings: settingsStore.settings,

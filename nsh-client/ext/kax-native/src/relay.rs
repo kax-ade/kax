@@ -1149,6 +1149,14 @@ impl RelayFleetClient {
         Ok(id)
     }
 
+    /// Route prompt assistance to its configured machine.
+    pub fn prompt_action(&self, raw: String) -> Result<String, String> {
+        let (pool, _) = self.pool()?;
+        let (id, command) = crate::assistance::command(&raw)?;
+        SessionTransport::send(pool.as_ref(), &command);
+        Ok(id)
+    }
+
     /// Read remote provider configuration without running a probe.
     pub fn read_providers(&self, machine_id: String) -> Result<String,String> {
         let (pool, _) = self.pool()?;

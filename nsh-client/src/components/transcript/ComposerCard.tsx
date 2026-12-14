@@ -60,6 +60,7 @@ const SLASH_COMMANDS: SlashCommandDef[] = [
  * - Clean bottom toolbar (`COMPOSER_TOOLBAR`, no hard inner border): Paperclip, Provider/Model
  *   `<Menu>` pill, Permission `<Menu>` pill, and circular 28×28 `SendHorizontal` / Stop button.
  */
+import { AssistanceActions, AssistanceCard } from "./PromptAssistance";
 export function ComposerCard(props: { store: KaxStore }) {
   const narrow = signal(false);
   const { store } = props;
@@ -144,6 +145,7 @@ export function ComposerCard(props: { store: KaxStore }) {
     const base = (raw ?? store.composerDraft()).trim();
     const files = attachments();
     if (!base && files.length === 0) return;
+    if (store.assistance.intercept()) return;
     if (base.startsWith("/") && files.length === 0) {
       const intent = parseSlashInput(base,store.queue.commands());
       if ((intent?.kind === "needsInterval" || intent?.kind === "needsArgument") && intent.name==="loop") {
@@ -324,6 +326,7 @@ export function ComposerCard(props: { store: KaxStore }) {
               ))}
             </View>
           ) : null}
+          <AssistanceCard store={store} send={text=>void store.sendMessage(text)}/>
           {store.activeSession()?.suspension ? <SuspensionNotice store={store}/> : <View class="px-3 pt-3 pb-1">
             <Input
               ref={node=>{input=node;}}
@@ -365,6 +368,7 @@ export function ComposerCard(props: { store: KaxStore }) {
               >
                 <Icon name="paperclip" size={14} tone="muted" />
               </Button>
+              <AssistanceActions store={store}/>
               {store.mcp.rows().length ? <McpStrip store={store}/> : null}
 
               {store.activeSession() ? (
