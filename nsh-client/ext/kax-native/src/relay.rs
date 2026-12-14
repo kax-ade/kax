@@ -26,8 +26,8 @@ use kax_protocol::generated::{
     MachineInfo, MachineModelsReadCmd, MachinePluginsReadCmd, PermissionDecision,
     PermissionDecisionDecision, PermissionDecisionScope, ProjectListCmd, SessionAttach,
     SessionInput, SessionInterrupt, SessionList, SessionSetModel, SessionSetPermissionMode,
-    SessionSpawn, ShellAttach, ShellClose, ShellInput, ShellOpen, ShellPtyTarget, ShellResize,
-    SpawnArgs, VcsDiffCmd, VcsStatusRequest,
+    ShellAttach, ShellClose, ShellInput, ShellOpen, ShellPtyTarget, ShellResize,
+    VcsDiffCmd, VcsStatusRequest,
 };
 use kax_transport::session_transport::SessionTransport;
 use kax_transport::{base64_decode, base64_encode, BinaryFrameMessage, Subscription, PROTOCOL_VERSION};
@@ -38,7 +38,7 @@ use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    assemble_read_response, parse_permission_mode, parse_vendor, resolve_state_dir,
+    assemble_read_response, parse_permission_mode, resolve_state_dir,
     shell_data_event_json, PendingRead, PendingRequests, FS_READ_CHUNK,
     REQUEST_TIMEOUT_SECS, SHELL_OUTPUT_TYPE, SHELL_SNAPSHOT_TYPE,
 };
@@ -1686,51 +1686,11 @@ impl RelayFleetClient {
     }
 
     /// Spawns a new session on a remote machine.
-    pub fn spawn_session(
-        &self,
-        machine_id: String,
-        vendor: String,
-        cwd: String,
-        model: Option<String>,
-        permission_mode: Option<String>,
-    ) -> Result<String, String> {
+    pub fn spawn_session(&self, options: String) -> Result<String, String> {
         let (pool, _) = self.pool()?;
-        let parsed_vendor = parse_vendor(&vendor)?;
-        let parsed_perm = match permission_mode
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(mode) => Some(parse_permission_mode(mode)?),
-            None => None,
-        };
-        let request_id = format!("spawn-{}", uuid::Uuid::new_v4());
-        SessionTransport::send(
-            pool.as_ref(),
-            &ClientCommand::SessionSpawn(SessionSpawn {
-                args: SpawnArgs {
-                    adapter_id: None,
-                    cols: None,
-                    endpoint: None,
-                    env: None,
-                    mcp_servers: None,
-                    mode: None,
-                    model: model.filter(|m| !m.trim().is_empty() && m != "default"),
-                    permission_mode: parsed_perm,
-                    profile_id: None,
-                    rows: None,
-                    extra: BTreeMap::new(),
-                },
-                conversation_id: None,
-                cwd: Some(cwd),
-                machine_id,
-                request_id: Some(request_id.clone()),
-                target: None,
-                r#type: SessionSpawn::TYPE.to_owned(),
-                vendor: parsed_vendor,
-            }),
-        );
-        Ok(request_id)
+        let (id, command) = crate::draft::command(&options)?;
+        SessionTransport::send(pool.as_ref(), &command);
+        Ok(id)
     }
 
     /// Answers a permission request on a remote session.

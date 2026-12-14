@@ -11,6 +11,7 @@ mod git;
 mod upload;
 mod assistance;
 mod branch;
+mod draft;
 mod machine_name;
 mod machine_node;
 mod provider_control;
@@ -62,9 +63,9 @@ use kax_protocol::generated::{
     MachineModelsReadCmd, MachinePluginsReadCmd, PermissionDecision, PermissionDecisionDecision,
     PermissionDecisionScope, PermissionMode, ProjectListCmd, SessionAttach, SessionInput,
     SessionInterrupt, SessionList, SessionRename, SessionSetDone, SessionSetModel,
-    SessionSetPermissionMode, SessionSpawn,
+    SessionSetPermissionMode,
     ShellAttach, ShellClose, ShellInfo, ShellInput, ShellOpen, ShellPtyTarget, ShellResize,
-    SpawnArgs, VcsDiffCmd, VcsDiffResult, VcsStatusRequest, VcsStatusResult, Vendor,
+    VcsDiffCmd, VcsDiffResult, VcsStatusRequest, VcsStatusResult, Vendor,
 };
 use kax_transport::{
     base64_decode, base64_encode, BinaryFrameMessage, LoopbackCredentials, Subscription,
@@ -1550,48 +1551,11 @@ impl KaxClient {
     }
 
     /// Spawns a new agent session (`vendor`: `"claude"`, `"codex"`, or `"gemini"`).
-    pub fn spawn_session(
-        &self,
-        machine_id: String,
-        vendor: String,
-        cwd: String,
-        model: Option<String>,
-        permission_mode: Option<String>,
-    ) -> Result<String, String> {
+    pub fn spawn_session(&self, options: String) -> Result<String, String> {
         let client = self.active_transport()?;
-        let parsed_vendor = parse_vendor(&vendor)?;
-        let parsed_perm = match permission_mode
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(mode) => Some(parse_permission_mode(mode)?),
-            None => None,
-        };
-        let request_id = format!("spawn-{}", uuid::Uuid::new_v4());
-        client.send(&ClientCommand::SessionSpawn(SessionSpawn {
-            args: SpawnArgs {
-                adapter_id: None,
-                cols: None,
-                endpoint: None,
-                env: None,
-                mcp_servers: None,
-                mode: None,
-                model: model.filter(|m| !m.trim().is_empty() && m != "default"),
-                permission_mode: parsed_perm,
-                profile_id: None,
-                rows: None,
-                extra: BTreeMap::new(),
-            },
-            conversation_id: None,
-            cwd: Some(cwd),
-            machine_id,
-            request_id: Some(request_id.clone()),
-            target: None,
-            r#type: SessionSpawn::TYPE.to_owned(),
-            vendor: parsed_vendor,
-        }));
-        Ok(request_id)
+        let (id, command) = crate::draft::command(&options)?;
+        client.send(&command);
+        Ok(id)
     }
 
     /// Answers a pending permission request (`decision`: `"allow"` | `"deny"`, `scope`: `"once"` | `"session"`).

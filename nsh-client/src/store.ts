@@ -2421,24 +2421,44 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       const reason = draftBlock();
       if (reason) throw new Error(reason);
       if (!cwd || cwd === ".") throw new Error("Choose a project folder before starting a chat.");
-      if (!draftFolder()) throw new Error("Choose a current folder in this project.");
-      const root = draftProject()?.root;
-      if (draftWorkspace !== shared.selected() || (draftWorkspace && !projects().some(p =>
-        p.machineId === machine && p.path && pathKey(p.path) === pathKey(cwd) &&
-        (!root || root.sharedId === p.sharedId)))) {
+      const folder = draftFolder();
+      if (!folder) throw new Error("Choose a current folder in this project.");
+      if (draftWorkspace !== shared.selected() || (draftWorkspace &&
+        (origin !== "relay" || folder.workspaceId !== draftWorkspace || !folder.sharedId || !folder.checkoutId))) {
         throw new Error("Choose a current checkout in this workspace.");
       }
       const original = draftText();
       const files = draftFiles();
-      if (files.length) {
-        job.text = await attachFiles(origin, machine, cwd, files, job.text, () =>
-          pending === job && job.key === draftKey() && machine === draftMachine() && !!draftFolder() &&
-          !draftBlock() && cwd === spawnCwd().trim() && draftFiles() === files && draftText() === original);
+      const group = draftProjectKey();
+      let projectId = folder.projectId;
+      // A checkout can be replaced at the same path during registration or upload.
+      const current = () => {
+        const next = draftFolder();
+        return pending === job && job.key === draftKey() && origin === spawnOrigin() && machine === draftMachine() &&
+          !draftBlock() && cwd === spawnCwd().trim() && draftFiles() === files && draftText() === original &&
+          group === draftProjectKey() && !!next && next.projectId === projectId &&
+          draftWorkspace === shared.selected() && next.workspaceId === folder.workspaceId &&
+          next.checkoutId === folder.checkoutId && next.sharedId === folder.sharedId;
+      };
+      if (!projectId && folder.checkoutId && origin === "relay") {
+        const registered = await shared.register(machine, cwd);
         if (pending !== job) return;
+        projectId = registered.projectId;
+        if (!current() || pathKey(registered.path || "") !== pathKey(cwd)) {
+          throw new Error("The project folder changed. Review the draft and try again.");
+        }
       }
-      job.requestId = origin === "relay"
-        ? relayClient.spawnSession(machine, vendor, cwd, model, permMode)
-        : localClient.spawnSession(machine, vendor, cwd, model, permMode);
+      if (!projectId) throw new Error("Choose a registered project folder.");
+      if (files.length) {
+        job.text = await attachFiles(origin, machine, cwd, files, job.text, current);
+        if (pending !== job) return;
+        if (!current()) throw new Error("The project folder changed. Review the draft and try again.");
+      }
+      const client = origin === "relay" ? relayClient : localClient;
+      job.requestId = client.spawnSession(JSON.stringify({
+        machineId:machine, vendor, model, permissionMode:permMode, projectId,
+        checkoutId:folder.checkoutId, orgProjectId:folder.sharedId,
+      }));
       job.timer = setTimeout(() => {
         if (pending === job) finishSpawn("No reply from the machine. Check your chats before retrying.");
       }, 30000);

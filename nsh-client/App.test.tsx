@@ -6603,6 +6603,95 @@ test("recent folders require a registered exact match on this machine and disamb
   expect(store.recentFolders()).toEqual([]);
 });
 
+function sharedDraft(registered = true) {
+  const state=connectedStore();
+  const {store,relay}=state;
+  store.remoteMachines.update(ms=>[...ms,{...ms[0],machineId:"b"}]);
+  store.shared.permissions.set({a:"write",b:"write"});
+  const createdAt="2026-01-01";
+  const roster=(second:string)=>store.shared.workspaces.set([{
+    workspaceId:"w",name:"Studio",role:"owner",projects:[{
+      projectId:"org",workspaceId:"w",name:"My app",createdAt,
+      checkouts:["a","b"].map(machineId=>({projectId:"org",machineId,path:"/repo",createdAt,
+        checkoutId:machineId==="a"?"first":second,daemonProjectId:machineId==="a"?"alpha":null})),
+    }],
+  }]);
+  roster("second");
+  store.shared.selected.set("w");
+  if (registered) relay.emit({type:"project.list.result",sourceMachineId:"b",projects:[
+    {projectId:"beta",machineId:"b",name:"Beta",path:"/repo"},
+  ]});
+  const starts:Record<string,unknown>[]=[];
+  Object.assign(relay,{spawnSession(raw:string) {starts.push(JSON.parse(raw));return "start";}});
+  store.openNewChatDraft("/repo","b");
+  store.draftText.set("hello");
+  return {...state,starts,replace:()=>roster("replacement")};
+}
+
+test("draft target uses the local child folder's registration rather than its project root",async()=>{
+  const {store,local}=connectedStore();
+  store.localProjects.set([
+    {machineId:"local",projectId:"main",name:"Example",path:"/main"},
+    {machineId:"local",projectId:"child",parentProjectId:"main",name:"Child",path:"/second"},
+  ]);
+  store.openNewChatDraft("/second","local");
+  const starts:Record<string,unknown>[]=[];
+  Object.assign(local,{spawnSession(raw:string) {starts.push(JSON.parse(raw));return "start";}});
+  await store.spawnNewSession("hello");
+  expect(starts[0]?.projectId).toBe("child");
+  expect(starts[0]?.checkoutId).toBeUndefined();
+  store.cancelDraft();
+});
+
+test("draft target carries the selected machine's project and checkout for identical paths",async()=>{
+  const {store,starts}=sharedDraft();
+  await store.spawnNewSession();
+  expect(starts.length).toBe(1);
+  expect([starts[0].machineId,starts[0].projectId,starts[0].checkoutId,starts[0].orgProjectId])
+    .toEqual(["b","beta","second","org"]);
+  store.cancelDraft();
+});
+
+test("draft target registers an unbound shared checkout on its host before spawning",async()=>{
+  const {store,relay,starts}=sharedDraft(false);
+  Object.assign(relay,{registerFolder(machineId:string,path:string,requestId:string) {
+    relay.emit({type:"project.lifecycle",change:"added",requestId,sourceMachineId:machineId,
+      project:{machineId,projectId:"new",name:"New",path}});
+  }});
+  await store.spawnNewSession();
+  expect(starts[0]?.projectId).toBe("new");
+  expect(starts[0]?.checkoutId).toBe("second");
+  store.cancelDraft();
+});
+
+test("draft target registration ignores a cancelled draft and refuses a replaced checkout",async()=>{
+  for (const cancel of [false,true]) {
+    const {store,relay,replace,starts}=sharedDraft(false);
+    Object.assign(relay,{registerFolder(machineId:string,path:string,requestId:string) {
+      if (cancel) store.cancelDraft();
+      else replace();
+      relay.emit({type:"project.lifecycle",change:"added",requestId,sourceMachineId:machineId,
+        project:{machineId,projectId:"new",name:"New",path}});
+    }});
+    await store.spawnNewSession();
+    expect(starts.length).toBe(0);
+    expect(store.draftText()).toBe(cancel?"":"hello");
+    if (cancel) expect(store.draftError()).toBeNull();
+    else expect(store.draftError()?.includes("changed")).toBe(true);
+  }
+});
+
+test("draft target replacement at the same path during upload keeps the prompt and stops dispatch",async()=>{
+  const {store,relay,replace,starts}=sharedDraft();
+  store.draftFiles.set([{id:"x",name:"image.png",bytes:3,payload:"AP+A"}]);
+  Object.assign(relay,{uploadAttachment:async()=>{replace();return "/repo/image.png";}});
+  await store.spawnNewSession();
+  expect(starts.length).toBe(0);
+  expect(store.draftError()?.includes("changed")).toBe(true);
+  expect(store.draftText()).toBe("hello");
+  expect(store.draftFiles().length).toBe(1);
+});
+
 test("an explicit folder from another machine cannot start a chat even after a registry refresh", async () => {
   const {store, calls, relay} = connectedStore();
   relay.emit({type:"project.list.result",sourceMachineId:"b",projects:[

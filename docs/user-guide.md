@@ -2691,6 +2691,11 @@ and machine. Canceling a draft doesn't change that default. The model control us
 provider, model and effort picker as a running chat. Sending starts in the selected
 folder without creating a Git branch or worktree.
 
+In NSH, a new chat uses the selected folder's registration on the chosen machine.
+Two machines can have the same path. In a shared workspace, the chat belongs to
+that folder's checkout. If the checkout changes while files are uploading, NSH
+keeps the draft so you can review the destination before sending again.
+
 When nothing is open, the editor area shows this machine's page, which offers **Create
 project** and **Import projects**. Import projects opens a page of its own with the same choices as
 the setup's Import sessions step: the Auto register switch, then every folder your local sessions ran

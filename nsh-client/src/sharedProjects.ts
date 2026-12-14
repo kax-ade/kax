@@ -341,6 +341,6 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
     catch (err) { error.set("Checkout saved. Could not refresh chats: " + String(err)); }
     return result.path;
   }
-  return {workspaces,selected,error,clear,refresh,create,add,settle,edit,workspaceEditor,writableMachine,loadAccess,permissions,accessError,
+  return {workspaces,selected,error,clear,refresh,create,add,register,settle,edit,workspaceEditor,writableMachine,loadAccess,permissions,accessError,
     machineAccess,checkingAccess,sharing,manageable};
 }
