@@ -1,17 +1,12 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { effect, keymap, platform, Scroll, signal, Text, View } from "nsh";
+import { currentWindow } from "nsh/desktop";
 import { Button, Popover, Tooltip } from "nsh/base";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import { project } from "../../../packages/client/src/i18n/catalogs/en/project";
+import { initials } from "../../../packages/client/src/lib/initials";
 import type { KaxStore } from "../store";
 import { Icon } from "../ui/icons";
 import { ICON_BTN_24, TOOLTIP_CLASS } from "../ui/tokens";
-
-function machineInitials(name: string): string {
-  const parts = name.trim().split(/[\s\-_]+/).filter(Boolean);
-  if (parts.length === 0) return "M";
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
-}
 
 function RailTooltip(props: { label: string }) {
   return (
@@ -21,23 +16,51 @@ function RailTooltip(props: { label: string }) {
   );
 }
 
-/**
- * 60px far-left Workspace Rail matching `packages/client/src/components/WorkspaceRail.tsx` 1:1:
- * - Transparent on `bg-background` (no side border), empty space drags the frameless window
- * - Active workspace uses a 2px left `bg-primary-ink` bar + `40×40 rounded-full bg-accent` button
- * - Remote workspace avatars + `+` circle shown when relay workspaces/machines are active
- * - Bottom pinned: Notification Inbox popover + Settings gear
- */
+/** The rail switches workspaces. Machine selection stays in the sidebar. */
 export function WorkspaceRail(props: { store: KaxStore }) {
   const { store } = props;
   const inboxOpen = signal<boolean>(false);
-  const adding=signal(false);
+  const adding = signal(false);
+  const autoHide = () => store.settings().railAutoHide;
+  const revealed = signal(false);
+  const hovered = signal(false);
+  const focused = signal(false);
+  const held = () => inboxOpen() || adding();
+  const hide = () => {
+    revealed.set(false);
+    hovered.set(false);
+    focused.set(false);
+  };
+  const toggle = () => {
+    store.updateSettings({ railAutoHide: !autoHide() });
+    hide();
+  };
+  const enter = () => {
+    hovered.set(true);
+    revealed.set(true);
+  };
+  const leave = () => hovered.set(false);
+  const pinTitle = () => autoHide() ? project.workspaceRail.keepRailOpenTitle : project.workspaceRail.autoHideRailTitle;
+  const shortcut = platform.os === "macos" ? "Cmd+Alt+B" : "Ctrl+Alt+B";
+
+  effect(() => keymap.bind("mod+alt+b", toggle, { when: "always", overFocused: true }));
+  effect(() => {
+    if (!autoHide() || !revealed() || held() || focused() || hovered()) return;
+    const timer = setTimeout(hide, 300);
+    return () => clearTimeout(timer);
+  });
+  effect(() => {
+    if (!autoHide() || !revealed() || held()) return;
+    if (focused()) return keymap.bind("escape", hide, { when: "always", forFocus: true });
+    return currentWindow()?.on("focusChange", ({ focused: active }) => {
+      if (!active) hide();
+    });
+  });
 
   const isLocalSelected = () =>
     !store.shared.selected() && (store.machineFilter() === "all" || store.machineFilter() === "local");
 
-  const hasRemote = () =>
-    store.remoteMachines().length > 0 || store.relayState() === "connected";
+  const hasRemote = () => store.shared.workspaces().length > 0 || store.relayState() === "connected";
 
   const pendingNotifications = () => {
     const out: { sessionId: string; sessionTitle: string; toolName: string; summary: string }[] = [];
@@ -56,21 +79,34 @@ export function WorkspaceRail(props: { store: KaxStore }) {
     return out;
   };
 
-  return (
+  return <>
+    {autoHide() ? (
+      <View testID="rail-edge" class="absolute left-0 top-10 bottom-0 w-1.5"
+        style={{ zIndex: 30 }} onMouseEnter={enter} onMouseLeave={leave} />
+    ) : null}
+    {!autoHide() || revealed() || held() ? (
     <View
       testID="workspace-rail"
-      class="w-[60px] bg-transparent py-2 flex-col items-center justify-between"
+      class={autoHide()
+        ? "absolute left-1.5 top-10 bottom-1.5 w-[60px] bg-card/95 rounded-lg shadow-lg py-2 flex-col items-center justify-between"
+        : "w-[60px] bg-transparent py-2 flex-col items-center justify-between"}
+      style={{ zIndex: 30 }}
+      onMouseEnter={enter}
+      onMouseLeave={leave}
+      onFocusIn={() => focused.set(true)}
+      onFocusOut={() => focused.set(false)}
       desktop={{ windowDrag: true }}
     >
       {/* Top: Local workspace + optional remote workspaces stack */}
-      <View class="w-full flex-col items-center gap-1">
-        <View class="relative w-full items-center justify-center">
+      <View class="w-full min-h-0 shrink flex-col items-center gap-1">
+        <View class="relative w-full shrink-0 items-center justify-center">
           {isLocalSelected() ? (
             <View class="absolute left-0 top-1.5 h-7 w-0.5 rounded-r bg-primary-ink" />
           ) : null}
           <Button
             testID="rail-local-btn"
-            accessibilityLabel="Local"
+            accessibilityLabel={project.workspaceRail.localAria}
+            selected={isLocalSelected()}
             tooltip={<RailTooltip label="Local" />}
             class={
               isLocalSelected()
@@ -92,28 +128,26 @@ export function WorkspaceRail(props: { store: KaxStore }) {
 
         {hasRemote() ? (
           <>
-            <View class="my-1.5 h-[1px] w-8 bg-accent" />
-            <Scroll class="w-full max-h-[360px]" contentClass="items-center gap-1">
-              {store.remoteMachines().map((machine) => {
-                const active = () => store.machineFilter() === machine.machineId;
+            <View class="my-1.5 h-[1px] w-8 shrink-0 bg-accent" />
+            <Scroll testID="rail-workspaces" class="w-full min-h-0 shrink" contentClass="items-center gap-1">
+              {store.shared.workspaces().map((workspace) => {
+                const active = () => store.shared.selected() === workspace.workspaceId;
                 return (
-                  <View class="relative w-full items-center justify-center">
+                  <View class="relative w-full shrink-0 items-center justify-center">
                     {active() ? (
                       <View class="absolute left-0 top-1.5 h-7 w-0.5 rounded-r bg-primary-ink" />
                     ) : null}
                     <Button
-                      testID={`rail-machine-${machine.machineId}`}
-                      accessibilityLabel={machine.name || machine.machineId}
-                      tooltip={<RailTooltip label={machine.name || machine.machineId} />}
+                      testID={"rail-workspace-"+workspace.workspaceId}
+                      selected={active()}
+                      accessibilityLabel={workspace.name}
+                      tooltip={<RailTooltip label={workspace.name} />}
                       class={
                         active()
                           ? "w-10 h-10 rounded-full bg-accent hover:bg-row-selected items-center justify-center"
                           : "w-10 h-10 rounded-full bg-background hover:bg-accent items-center justify-center"
                       }
-                      onPress={() => {
-                        store.switchWorkspace(machine.machineId);
-                        store.closeWorkspacePage();
-                      }}
+                      onPress={() => store.switchWorkspace("all", workspace.workspaceId)}
                     >
                       <Text
                         class={
@@ -122,32 +156,30 @@ export function WorkspaceRail(props: { store: KaxStore }) {
                             : "text-muted-foreground text-[11px] font-semibold"
                         }
                       >
-                        {machineInitials(machine.name || machine.machineId)}
+                        {initials(workspace.name)}
                       </Text>
                     </Button>
                   </View>
                 );
               })}
             </Scroll>
-
           </>
         ) : null}
-            <View class="pt-2 items-center">
-              <Button
-                testID="rail-fleet-btn"
-                accessibilityLabel={project.workspaceRail.addWorkspaceAria}
-                tooltip={<RailTooltip label={project.workspaceRail.addWorkspaceTitle} />}
-                class="w-9 h-9 rounded-full bg-accent hover:bg-row-selected items-center justify-center"
-                onPress={()=>adding.set(true)}
-              >
-                <Icon name="plus" size={16} tone="muted" />
-              </Button>
-            </View>
-        {adding()?<WorkspaceDialog store={store} close={()=>adding.set(false)}/>:null}
+        <View class="pt-2 shrink-0 items-center">
+          <Button
+            testID="rail-fleet-btn"
+            accessibilityLabel={project.workspaceRail.addWorkspaceAria}
+            tooltip={<RailTooltip label={project.workspaceRail.addWorkspaceTitle} />}
+            class="w-9 h-9 rounded-full bg-accent hover:bg-row-selected items-center justify-center"
+            onPress={() => adding.set(true)}
+          >
+            <Icon name="plus" size={16} tone="muted" />
+          </Button>
+        </View>
+        {adding() ? <WorkspaceDialog store={store} close={() => adding.set(false)} /> : null}
       </View>
 
-      {/* Bottom: Notification Inbox Popover + Settings gear (`NotificationInbox.tsx`) */}
-      <View class="w-full flex-col items-center gap-1 pt-2">
+      <View class="w-full shrink-0 flex-col items-center gap-1 pt-2">
         <Popover
           open={inboxOpen()}
           placement="right"
@@ -247,6 +279,15 @@ export function WorkspaceRail(props: { store: KaxStore }) {
         </Popover>
 
         <Button
+          testID="rail-pin"
+          accessibilityLabel={autoHide() ? project.workspaceRail.keepRailOpenAria : project.workspaceRail.autoHideRailAria}
+          tooltip={<RailTooltip label={pinTitle() + " (" + shortcut + ")"} />}
+          class="w-9 h-9 rounded-lg hover:bg-accent items-center justify-center"
+          onPress={toggle}
+        >
+          <Icon name={autoHide() ? "pin" : "pinOff"} size={16} tone="muted" />
+        </Button>
+        <Button
           testID="rail-settings-btn"
           accessibilityLabel="Settings"
           tooltip={<RailTooltip label="Settings (Ctrl+,)" />}
@@ -265,5 +306,6 @@ export function WorkspaceRail(props: { store: KaxStore }) {
         </Button>
       </View>
     </View>
-  );
+    ) : null}
+  </>;
 }

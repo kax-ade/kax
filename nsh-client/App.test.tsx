@@ -1630,6 +1630,65 @@ test("workspace archive settings require raw consent, preserve exact quota and b
   expect(app.texts()).toContain("Recovery posture");
 });
 
+test("workspace rail scrolls long rosters without losing Add or Settings",async()=>{
+  const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1000,height:500});
+  const y=(id:string)=>app.layout("id:"+id)!.y;
+  expect(y("rail-fleet-btn")-y("rail-workspace-studio")).toBeLessThan(60);
+  await app.press("id:many-workspaces");
+  const add=y("rail-fleet-btn");
+  expect(add+36).toBeLessThan(y("rail-approvals-btn"));
+  expect(y("rail-settings-btn")+36).toBeLessThan(501);
+  await app.scroll("id:rail-workspaces",1300);
+  expect(y("rail-workspace-23")).toBeLessThan(add);
+  expect(y("rail-fleet-btn")).toBe(add);
+  await app.press("id:rail-fleet-btn");
+  await app.waitFor("id:admission-name");
+});
+
+test("workspace rail overlays without reflow, respects leave grace and holds an open dialog",async()=>{
+  const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1000,height:740});
+  const x=()=>app.layout("id:fixture-sidebar")!.x;
+  expect(x()).toBe(60);
+  await app.press("id:rail-pin");
+  expect(x()).toBe(0);
+  expect(app.layout("id:rail-settings-btn")).toBeNull();
+  expect(app.layout("id:rail-edge")!.width).toBe(6);
+  await app.hover("id:rail-edge");
+  await app.hover("id:rail-local-btn");
+  expect(x()).toBe(0);
+  await app.hover("id:many-workspaces");
+  await app.wait(160);
+  await app.hover("id:rail-pin");
+  await app.wait(180);
+  expect(app.layout("id:rail-pin")).not.toBeNull();
+  await app.hover("id:many-workspaces");
+  await app.wait(340);
+  expect(app.layout("id:rail-pin")).toBeNull();
+  await app.keyboard.press("mod+alt+b");
+  expect(x()).toBe(60);
+  await app.keyboard.press("mod+alt+b");
+  await app.hover("id:rail-edge");
+  await app.press("id:rail-fleet-btn");
+  await app.hover("id:admission-name");
+  await app.wait(340);
+  await app.type("id:admission-name","Wing");
+  expect(app.enabled("id:admission-create")).toBe(true);
+});
+
+test("workspace rail keeps one workspace across two machines and opens it from Local",async()=>{
+  const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1100,height:930});
+  await app.press("id:rail-local-btn");
+  await app.hover("id:rail-workspace-studio");
+  await app.waitUntil(()=>app.texts().includes("North"));
+  await app.press("id:rail-workspace-studio");
+  await app.waitFor("id:workspace-home");
+  await app.press("id:start-create-project");
+  await app.waitFor("id:new-project-name");
+  await app.press("id:project-machine");
+  await app.waitFor("id:project-machine-east");
+  await app.waitFor("id:project-machine-west");
+});
+
 test("workspace rail ignores an invitation accepted on an earlier account",async()=>{
   const {store,relay}=connectedStore();
   let finish!:(value:string)=>void;

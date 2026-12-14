@@ -40,8 +40,9 @@ export function KaxApp() {
   // Below 1200px workspace width, Reference stacks ABOVE Session.
   const isStacked = computed(() => {
     const sbW = store.sidebarHidden() ? 0 : sidebarWidth();
-    const wsWidth = Math.max(0, windowSize().width - RAIL_WIDTH - sbW
-      - (isMaximized() ? 6 : 12) - 6 - (sbW ? 6 : 0));
+    const rail = store.settings().railAutoHide ? 0 : RAIL_WIDTH + 6;
+    const wsWidth = Math.max(0, windowSize().width - rail - sbW
+      - (isMaximized() ? 6 : 12) - (sbW ? 6 : 0));
     return shouldStackReference(wsWidth);
   });
 

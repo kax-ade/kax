@@ -1,4 +1,5 @@
 import { mount, signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
 import type { KaxClient, RelayFleetClient } from "kax-native";
 import { createKaxStore } from "./src/store";
 import { Sidebar } from "./src/components/Sidebar";
@@ -35,12 +36,21 @@ mount(()=>{
   store.relayUrl.set("https://workspace.invalid");
   store.relayAccountId.set("one");
   store.relayState.set("connected");
+  store.remoteMachines.set(["east","west"].map(machineId=>({machineId,name:machineId,capabilities:[],online:true})));
   store.shared.workspaces.set([north]);
   store.shared.selected.set("studio");
+  store.updateSettings = patch => {
+    store.settings.set({...store.settings(), ...patch});
+    return store.settings();
+  };
   return <View class="flex-1 flex-row bg-background">
     <WorkspaceRail store={store}/>
-    <View class="w-[280px]"><Sidebar store={store}/></View>
+    <View testID="fixture-sidebar" class="w-[280px]"><Sidebar store={store}/></View>
     <View class="flex-1">
+      <Button testID="many-workspaces" onPress={()=>store.shared.workspaces.set([north,
+        ...Array.from({length:24},(_,i)=>({...north,workspaceId:String(i),name:"Team "+i}))])}>
+        <Text>Load more workspaces</Text>
+      </Button>
       <Text>{requests().join("|")}</Text>
       {store.activeWorkspacePage()?<WorkspacePageHost store={store}/>:null}
       <WorkspaceDialogHost store={store}/>
