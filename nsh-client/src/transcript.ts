@@ -1,4 +1,5 @@
 import { extractToolFileTarget } from "./links";
+import { mirrorMetadata } from "../../packages/client/src/components/transcript/mirrorMetadata";
 import { imagesOfParts, type TurnImage } from "../../packages/client/src/components/transcript/turnImages";
 import { MentionRef } from "../../packages/protocol/src/mentions";
 import { mcpStatusOf, type McpStatus } from "../../packages/client/src/components/transcript/mcp";
@@ -721,6 +722,7 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
   const events: WireEvent[] = [];
   for (let node: EventNode | undefined = state.history; node; node = node.previous) events.push(node.event);
   events.reverse();
+  const recorded = mirrorMetadata(events);
   const cache = state.editCache ?? {};
   const usage = contextUsageOf(events);
   const board = () => sessionBoard(events);
@@ -841,7 +843,7 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
   }
 
   flushTools();
-  if (!expanded) return { items, rounds, roundDisplayIndices, activity, plan, roundOpen, edits, usage, board, outputs, delegations };
+  if (!expanded) return { items, rounds, roundDisplayIndices, activity, plan, roundOpen, edits, usage, board, outputs, delegations, recorded };
 
   // Fold after pairing results, so a hidden tool's output never becomes an
   // orphan. Navigation indexes must refer to the visible list, not raw events.
@@ -914,5 +916,5 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
   const tool = screenInUse(events);
   if (tool !== undefined) visible.push({kind:"screen",id:"screen-control",tool});
   if (plan || activity.kind !== "idle") visible.push({kind:"activity",id:"activity"});
-  return { items: visible, rounds, roundDisplayIndices: indices, activity, plan, roundOpen, edits, usage, board, outputs, delegations };
+  return { items: visible, rounds, roundDisplayIndices: indices, activity, plan, roundOpen, edits, usage, board, outputs, delegations, recorded };
 }

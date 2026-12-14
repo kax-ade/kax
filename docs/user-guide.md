@@ -3669,7 +3669,9 @@ close the session in that program to continue here. **Take over** keeps the stop
 confirmation (and the separate force-stop warning if needed). **Fork chat** opens
 the branch confirmation to create a separate conversation without stopping the
 original. The locked model picker shows reasoning from the session transcript, or
-“Default” when the transcript does not provide it.
+“Default” when the transcript does not provide it. NSH also shows the outside
+program's recorded approval policy or permission mode when available. These
+settings are read-only while the other program controls the chat.
 
 The reasoning selector marks a catalog-provided default with **(default)**.
 **Reset to default** selects that level. When the catalog supplies no default,

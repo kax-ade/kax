@@ -14,10 +14,13 @@ export function ApprovalPicker(props:{store:KaxStore;draft?:boolean}) {
   const store = props.store;
   const id = props.draft ? "draft-permission" : "composer-permission";
   const vendor = () => props.draft ? store.spawnVendor() : store.activeSession()?.vendor;
-  const current = () => props.draft ? store.draftPermissionMode() : store.activeSession()?.permissionMode ?? "ask";
+  const mirror = () => !props.draft && store.activeSession()?.state==="occupied"
+    ? store.activeTranscriptDisplay().recorded : undefined;
+  const mode = () => mirror()?.permissionMode ?? store.activeSession()?.permissionMode;
+  const current = () => props.draft ? store.draftPermissionMode() : mode() ?? "ask";
   const known = () => PERMISSION_MODES.find(mode=>mode===current());
   const label = () => known() ? t[known()!] : t.unknown.replace("{{mode}}",()=>current());
-  const blocked = () => props.draft ? store.spawning() : !!store.composerBlock();
+  const blocked = () => props.draft ? store.spawning() : !!mirror() || !!store.composerBlock();
   const tip = () => props.draft ? spawn.draft.changePermissionsTooltip :
     store.composerBlock() || (current()==="bypass" ? t.bypassWhy : current()==="auto" ? t.autoWhy :
     known() ? "" : t.unknownDetail);
@@ -37,7 +40,13 @@ export function ApprovalPicker(props:{store:KaxStore;draft?:boolean}) {
     if (props.draft) store.draftPermissionMode.set(mode);
     else store.setSessionPermissionMode(mode);
   }
-  return <Menu placement="top" align="start" offset={4} popupClass={MENU_POPUP_CLASS}
+  return <>{mirror()?.approvalPolicy ? <Button testID="composer-native-approval-policy" disabled
+    class="h-7 px-2 flex-row items-center gap-1 shrink min-w-0"
+    accessibilityLabel={t.aria+": "+mirror()?.approvalPolicy}
+    tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{t.aria+": "+mirror()?.approvalPolicy}</Text></Tooltip>}>
+    <Icon name="shieldQuestion" size={13}/><Text class="text-xs text-muted-foreground truncate shrink">{mirror()?.approvalPolicy}</Text>
+  </Button> : mirror() && mode()===undefined ? null :
+  <Menu placement="top" align="start" offset={4} popupClass={MENU_POPUP_CLASS}
     trigger={<Button testID={id+"-btn"} disabled={blocked()} class={COMPOSER_PILL+" min-w-0 shrink"}
       accessibilityLabel={t.aria+": "+label()}
       tooltip={tip()?<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{tip()}</Text></Tooltip>:undefined}>
@@ -64,5 +73,5 @@ export function ApprovalPicker(props:{store:KaxStore;draft?:boolean}) {
         </View>
       </MenuItem>}
     </View>
-  </Menu>;
+  </Menu>}</>;
 }

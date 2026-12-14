@@ -30,6 +30,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   const canFork = ()=>!draft && fork.available();
   const listDisabled = ()=>other() ? !fork.canChoose(other()!) : modelDisabled();
   const options = computed(()=>store.effortOptions(store.activeSession(),draft));
+  const mirrored = () => !draft && store.activeSession()?.state==="occupied";
   const present = computed(()=>!!options()?.levels.length || (options()?.choice ?? "default")!=="default");
   const modelDisabled = ()=>draft?store.spawning():store.modelPickerDisabled();
   const locked = ()=>draft?store.spawning() || !!store.draftBlock():!!store.composerBlock();
@@ -113,7 +114,8 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
       class={COMPOSER_PILL+" shrink min-w-0"}>
       <ProviderIcon vendor={vendor()} working={props.working}/>
       <Text class="text-foreground text-xs shrink truncate max-w-[140px]">{props.label}</Text>
-      {present()?<Text class="text-muted-foreground text-xs">{label(current())}</Text>:null}
+      {mirrored()?<Text class="text-muted-foreground text-xs">{label(store.activeTranscriptDisplay().recorded.reasoningEffort ?? "default")}</Text>:
+        present()?<Text class="text-muted-foreground text-xs">{label(current())}</Text>:null}
       <Icon name="chevronUp" size={12} tone="muted"/>
     </Button>}>
     {/* Keep the Popover's root mounted while its two views switch. */}

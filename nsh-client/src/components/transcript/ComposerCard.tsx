@@ -199,7 +199,14 @@ export function ComposerCard(props: { store: KaxStore }) {
     !store.sending();
 
   const vendorLabel = () => store.activeSession()?.vendor || "claude";
-  const selectedModel = () => store.activeSession()?.pendingModel || store.activeSession()?.model || "default";
+  const recorded = () => store.activeTranscriptDisplay().recorded;
+  const mirrored = () => store.activeSession()?.state==="occupied";
+  const selectedModel = () => {
+    const chat=store.activeSession();
+    if (mirrored()) return recorded().model || chat?.model || "default";
+    return chat?.pendingModel || (!chat?.model || (chat.model==="default" && chat.state!=="dead")
+      ? recorded().model || chat?.model || "default" : chat.model);
+  };
   const modelLabel = () => {
     const model = selectedModel();
     return store.activeVendorModels().find(m => m.id === model)?.label || (model === "default" ? "Default" : model);
@@ -297,7 +304,15 @@ export function ComposerCard(props: { store: KaxStore }) {
 
         {/* Unified COMPOSER_CARD (`composer-chrome.ts`) */}
         <View class={COMPOSER_CARD}>
-          {occupied() ? <OccupiedNotice store={store} /> : <>
+          {occupied() ? <>
+            <OccupiedNotice store={store} />
+            <View class="px-2 pb-2 flex-row items-center flex-wrap gap-1">
+              <ApprovalPicker store={store}/>
+              <View class="flex-1"/>
+              {store.activeTranscriptDisplay().usage ? <ContextMeter store={store} narrow={()=>true}/> : null}
+              <ModelEffortPicker store={store} label={modelLabel()} rows={store.activeVendorModels()}/>
+            </View>
+          </> : <>
           <AttachmentChips files={attachments} disabled={store.sending}/>
           <AssistanceCard store={store} send={text=>void store.sendMessage(text)}/>
           {store.activeSession()?.suspension ? <SuspensionNotice store={store}/> : <View class="px-3 pt-3 pb-1">
@@ -384,7 +399,7 @@ export function ComposerCard(props: { store: KaxStore }) {
         {store.composerBlock() && !occupied() && !store.resumeKey() ? (
           <Text testID="composer-read-only" class="text-muted-foreground text-xs pt-1">{store.composerBlock()}</Text>
         ) : null}
-        {store.activeSession()?.pendingModel && store.activeSession()?.pendingModel !== store.activeSession()?.model ?
+        {!mirrored() && store.activeSession()?.pendingModel && store.activeSession()?.pendingModel !== store.activeSession()?.model ?
           <View focusable tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">
             {session.transcript.modelNextTurnWhy.replace("{{model}}",modelLabel)}
           </Text></Tooltip>}>

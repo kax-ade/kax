@@ -7057,6 +7057,31 @@ test("the occupied fork opens a separate chat dialog and cancel leaves the write
   expect(app.texts()).toContain("Branched");
 });
 
+test("occupied settings omit absent policies, ignore pending picks and read Claude permission metadata",async()=>{
+  const app=await open("./Occupied.fixture.tsx",{platform:"windows",width:900,height:720});
+  await app.press("id:mirror-claude");
+  expect(app.layout("id:composer-permission-btn")).toBeNull();
+  expect(app.layout("id:composer-native-approval-policy")).toBeNull();
+  expect(app.enabled("id:composer-model-btn")).toBe(false);
+  expect(app.texts()).toContain("Default");
+  expect(app.texts()).toContain("active");
+  expect(app.texts().includes("Takes effect next turn")).toBe(false);
+  await app.press("id:mirror-policy");
+  expect(app.enabled("id:composer-permission-btn")).toBe(false);
+  expect(app.texts()).toContain("Full access");
+});
+
+test("occupied settings show the writer's read-only policy, model and effort until the chat is released",async()=>{
+  const app=await open("./Occupied.fixture.tsx",{platform:"windows",width:900,height:720});
+  expect(app.texts()).toContain("on-request");
+  expect(app.enabled("id:composer-native-approval-policy")).toBe(false);
+  expect(app.texts()).toContain("recorded-model");
+  expect(app.texts()).toContain("High");
+  await app.press("id:work");
+  expect(app.layout("id:composer-native-approval-policy")).toBeNull();
+  expect(app.texts()).toContain("Ask for approval");
+});
+
 test("occupied composer names the process before a stop and asks again before escalation", async () => {
   const app = await open("./Occupied.fixture.tsx", {platform:"windows",width:900,height:720});
   expect(app.texts()).toContain("This session is running in another program.");

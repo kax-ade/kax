@@ -34,8 +34,19 @@ mount(() => {
   }
   emit(JSON.stringify({type:"session.list.result",sessions:[{sessionId:"chat",machineId:"local",state:"occupied",
     vendor:"codex",cwd:"/repo",lastSeq:0,occupant:{kind:"process",pid:123,processName:"Writer"}}]}));
+  emit(JSON.stringify({type:"session.event",sessionId:"chat",seq:++seq,ts:new Date().toISOString(),
+    event:{kind:"status",data:{phase:"session_metadata",model:"recorded-model",reasoningEffort:"high",approvalPolicy:"on-request"}}}));
   return <View class="flex-1">
     <View class="flex-row gap-2">
+      <Button testID="mirror-claude" onPress={()=>{
+        emit(JSON.stringify({type:"session.list.result",sessions:[{sessionId:"outside",machineId:"local",state:"occupied",
+          vendor:"claude",cwd:"/repo",model:"active",pendingModel:"later",lastSeq:0,occupant:{kind:"unnamed"}}]}));
+        store.selectedSessionId.set("outside");
+      }}><Text>Mirror</Text></Button>
+      <Button testID="mirror-policy" onPress={()=>emit(JSON.stringify({type:"session.event",sessionId:"outside",
+        seq:1,ts:new Date().toISOString(),event:{kind:"status",data:{phase:"session_metadata",permissionMode:"bypassPermissions"}}}))}>
+        <Text>Policy</Text>
+      </Button>
       <Button testID="work" onPress={()=>{
         emit(JSON.stringify({type:"session.list.result",sessions:[
           {sessionId:"chat",machineId:"local",vendor:"codex",cwd:"/repo",state:"alive",status:"running",lastSeq:seq}]}));
