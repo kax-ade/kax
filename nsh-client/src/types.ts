@@ -52,6 +52,7 @@ export interface SessionOutputItem {
 }
 
 export interface AppSettings {
+  localDisplayName: string;
   theme: ThemePreference;
   themePreset: KaxThemeId;
   notificationsEnabled: boolean;

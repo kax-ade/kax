@@ -246,6 +246,7 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
       railAutoHide: true,
     }),
   ).toEqual({
+    localDisplayName:"Kax Native Shell",
     theme: "dark",
     themePreset: "quiet-editorial",
     editorFontSize: 18,
@@ -1960,6 +1961,51 @@ test("account approvals reject foreign links and review the fingerprint before a
   await app.waitUntil(()=>app.texts().includes("Sign-in approved"));
 });
 
+test("local profile changes during a connection reach only the local daemon and survive reconnect",async()=>{
+  const {store,local,relay}=connectedStore();
+  const hello:string[]=[];
+  Object.assign(local,{
+    connect:async(_dir:null,_url:null,name:string)=>{hello.push("connect:"+name);return "{}";},
+    renameLocal:(name:string)=>hello.push("local:"+name),
+  });
+  Object.assign(relay,{renameLocal:(name:string)=>hello.push("relay:"+name)});
+  store.settings.set({...DEFAULT_SETTINGS,localDisplayName:"Alex"});
+  const pending=store.connect();
+  store.setLocalName(" Taylor ");
+  await pending;
+  store.setLocalName("Taylor ");
+  store.setLocalName("  ");
+  await store.connect();
+  expect(hello).toEqual(["connect:Alex","local:Taylor","connect:Taylor"]);
+});
+
+test("local profile can retry a failed presence update without disconnecting",async()=>{
+  const {store,local}=connectedStore();
+  let retried="";
+  Object.assign(local,{
+    connect:async()=>"{}",
+    renameLocal:()=>{throw Error("Cannot refresh presence");},
+  });
+  const pending=store.connect();
+  store.updateSettings({localDisplayName:"Edited"});
+  await pending;
+  expect(store.connectionState()).toBe("connected");
+  expect(store.connectionError()).toBeNull();
+  expect(store.localNameProblem()).toBe("Cannot refresh presence");
+  Object.assign(local,{renameLocal:(name:string)=>{retried=name;}});
+  store.setLocalName("Edited");
+  expect(retried).toBe("Edited");
+  expect(store.localNameProblem()).toBe("");
+});
+
+test("local profile refreshes local presence with a trimmed name and updates the avatar",async()=>{
+  const app=await open("./Account.fixture.tsx",{platform:"windows",width:1050,height:820});
+  await app.type("id:local-display-name"," Taylor  ");
+  await app.press("id:local-name-save");
+  await app.waitUntil(()=>app.texts().includes("Hello: Alex Taylor"));
+  expect(app.texts()).toContain("AT");
+});
+
 test("account exports distinguish cancellation from saving and require consent before key export",async()=>{
   const app=await open("./Account.fixture.tsx",{platform:"windows",width:1050,height:820});
   await app.press("id:download-one");
@@ -2940,7 +2986,7 @@ test("connects to live local kaxd daemon, reads plugins, and opens/closes a PTY 
     }
   });
 
-  const conn = JSON.parse(await client.connect(null, null)) as { connected: boolean };
+  const conn = JSON.parse(await client.connect(null, null, null)) as { connected: boolean };
   expect(conn.connected).toBe(true);
 
   const deadline = Date.now() + 3000;

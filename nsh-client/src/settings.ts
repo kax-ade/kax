@@ -10,6 +10,7 @@ import { DEFAULT_STALL_MINUTES, isStallMinutes } from "../../packages/client/src
 export const SETTINGS_STORAGE_KEY = "kax.settings.v1";
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  localDisplayName:"Kax Native Shell",
   theme: "system",
   themePreset: "alaya-lab",
   notificationsEnabled: true,
@@ -55,6 +56,8 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
     return { ...DEFAULT_SETTINGS };
   }
   return {
+    localDisplayName:typeof raw.localDisplayName==="string" && raw.localDisplayName.trim() ?
+      raw.localDisplayName.trim():DEFAULT_SETTINGS.localDisplayName,
     theme: isTheme(raw.theme) ? raw.theme : DEFAULT_SETTINGS.theme,
     recentSearches:Array.isArray(raw.recentSearches)
       ? [...new Set(raw.recentSearches.filter(s=>typeof s==="string").map(s=>s.trim()).filter(Boolean))].slice(0,10)
@@ -127,18 +130,29 @@ function applyThemeSafe(theme: ThemePreference) {
   }
 }
 
-export function createSettingsStore() {
+export function createSettingsStore(nameChanged?:(name:string)=>void) {
   const settings = signal<AppSettings>({ ...DEFAULT_SETTINGS });
   const loaded = signal<boolean>(false);
   const notificationPermission = signal<NotificationPermission>("default");
+  let nameRevision=0;
+  function apply(next:AppSettings){
+    const changed=settings().localDisplayName!==next.localDisplayName;
+    settings.set(next);
+    if (changed) {
+      nameRevision++;
+      nameChanged?.(next.localDisplayName);
+    }
+  }
 
   async function load(): Promise<AppSettings> {
+    const revision=nameRevision;
     try {
       const raw = await Storage.getItem(SETTINGS_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<AppSettings>;
         const normalized = normalizeSettings(parsed);
-        settings.set(normalized);
+        if (revision!==nameRevision) normalized.localDisplayName=settings().localDisplayName;
+        apply(normalized);
         applyThemeSafe(normalized.theme);
         applyKaxTheme(normalized.themePreset);
       } else {
@@ -165,7 +179,7 @@ export function createSettingsStore() {
     if (patch.autoRegisterFolders !== undefined) patch = {...patch,autoRegisterChosen:true};
     const prev = settings();
     const next = normalizeSettings({ ...prev, ...patch });
-    settings.set(next);
+    apply(next);
     if (next.theme !== prev.theme) {
       applyThemeSafe(next.theme);
     }
@@ -178,7 +192,7 @@ export function createSettingsStore() {
 
   function reset(): AppSettings {
     const next = { ...DEFAULT_SETTINGS };
-    settings.set(next);
+    apply(next);
     applyThemeSafe(next.theme);
     applyKaxTheme(next.themePreset);
     void persist(next);

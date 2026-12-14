@@ -482,6 +482,7 @@ enum BridgeSignal {
 }
 
 struct ActiveConnection {
+    hello: ClientHello,
     client: Arc<TransportClient>,
     url: String,
     _event_sub: Subscription,
@@ -559,6 +560,7 @@ impl KaxClient {
         this: Instance<Self>,
         state_dir: Option<String>,
         url_override: Option<String>,
+        display_name: Option<String>,
     ) -> Result<String, String> {
         let prev = this.with_mut(|c| c.connection.take());
         if let Some(prev) = prev {
@@ -593,8 +595,9 @@ impl KaxClient {
             boot_nonce: Some(lock.nonce.clone()),
         };
 
-        let hello = ClientHello {
-            name: "Kax Native Shell".to_owned(),
+        let mut hello = ClientHello {
+            name: display_name.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                .unwrap_or("Kax Native Shell").to_owned(),
             protocol_version: Some(PROTOCOL_VERSION.to_owned()),
             supported_contribution_kinds: Some(
                 kax_protocol::plugin_roster::all_contribution_kinds(),
@@ -608,7 +611,7 @@ impl KaxClient {
             client.as_ref(),
             &url,
             &credentials,
-            hello,
+            hello.clone(),
             CONNECT_TIMEOUT_MS,
         )
         .await
@@ -814,7 +817,9 @@ impl KaxClient {
         ));
 
         this.with_mut(|c| {
+            hello.token = Some(credentials.token);
             c.connection = Some(ActiveConnection {
+                hello,
                 client,
                 url: url.clone(),
                 _event_sub: event_sub,
@@ -840,6 +845,18 @@ impl KaxClient {
         if let Some(prev) = prev {
             prev.client.close().await;
         }
+        Ok(())
+    }
+
+    /// Refresh presence on this verified loopback connection only.
+    pub fn rename_local(&mut self, name: String) -> Result<(), String> {
+        let conn = self.connection.as_mut().ok_or("Not connected.")?;
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Display name cannot be empty.".into());
+        }
+        conn.hello.name = name.to_owned();
+        conn.client.send(&ClientCommand::ClientHello(conn.hello.clone()));
         Ok(())
     }
 

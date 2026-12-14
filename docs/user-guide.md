@@ -2294,6 +2294,9 @@ find **Machines waiting to be added** under the same server account. Choose
 Settings, reopen Account to refresh the list. You can also enter your recovery
 code or paste an exported recovery key. **Continue without recovery** leaves
 the device without the account key and may prevent access to session data.
+In **Settings → Account → Local workspace**, edit **Display name** and choose
+**Save name** to update your local presence. This keeps your server profiles separate.
+
 Under **Settings → Account**, **Download my data** saves the server’s JSON
 export. **Export recovery key** saves a separate file that can unlock the
 account. Keep it in a password manager and remove the original file. Changing

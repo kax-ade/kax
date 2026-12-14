@@ -1,4 +1,4 @@
-import { mount, View } from "nsh";
+import { mount, signal, Text, View } from "nsh";
 import type { KaxClient, RelayFleetClient } from "kax-native";
 import { createKaxStore } from "./src/store";
 import { SettingsModal } from "./src/components/SettingsModal";
@@ -6,7 +6,8 @@ import { SettingsModal } from "./src/components/SettingsModal";
 mount(()=>{
   let attempts=0, reads=0;
   let keys=0, downloads=0;
-  const store=createKaxStore({onEvent:()=>{}} as unknown as KaxClient,{
+  const hello=signal("");
+  const store=createKaxStore({onEvent:()=>{},renameLocal:(name:string)=>hello.set(name)} as unknown as KaxClient,{
     onEvent:()=>{},
     exportAccount:async(id:string,url:string,user:string,key:string|null)=>{
       if (url!=="https://example.invalid" || user!=="me" || id!=="one" || (key!==null && key!=="reviewed-root"))
@@ -37,5 +38,7 @@ mount(()=>{
   store.relayAccounts.set([{accountId:"one",relayUrl:"https://example.invalid",userId:"me",
     displayName:"Alex",signedOut:false,hasSecretKey:true}]);
   store.openSettings("account");
-  return <View class="flex-1"><SettingsModal store={store}/></View>;
+  store.connectionState.set("connected");
+  store.settings.set({...store.settings(),localDisplayName:"Alex"});
+  return <View class="flex-1"><Text>{"Hello: "+hello()}</Text><SettingsModal store={store}/></View>;
 });

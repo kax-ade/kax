@@ -133,7 +133,14 @@ export function draftField<T>(key: () => string, empty: T) {
 }
 
 export function createKaxStore(localClient = new KaxClient(), relayClient = new RelayFleetClient()) {
-  const settingsStore = createSettingsStore();
+  const localNameProblem=signal("");
+  function publishName(name:string) {
+    localNameProblem.set("");
+    if (connectionState()!=="connected") return;
+    try { localClient.renameLocal(name); }
+    catch (e) { localNameProblem.set(e instanceof Error?e.message:String(e)); }
+  }
+  const settingsStore = createSettingsStore(publishName);
 
   // UI overlays, workspace pages & layout toggles (1:1 Tauri parity)
   const commandPaletteOpen = signal<boolean>(false);
@@ -1521,12 +1528,15 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       lockSummary.set(readInitialLock());
     });
     try {
-      const resRaw = await localClient.connect(stateDir ?? null, null);
+      const name=settingsStore.settings().localDisplayName;
+      const resRaw = await localClient.connect(stateDir ?? null, null, name);
       const res = JSON.parse(resRaw) as { url?: string };
       batch(() => {
         connectionState.set("connected");
         daemonUrl.set(res.url ?? localClient.daemonUrl ?? null);
         connectionError.set(null);
+        localNameProblem.set("");
+        if (name!==settingsStore.settings().localDisplayName) publishName(settingsStore.settings().localDisplayName);
       });
     } catch (err) {
       batch(() => {
@@ -3512,6 +3522,16 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       return loaded;
     },
     updateSettings: settingsStore.update,
+    localNameProblem,
+    setLocalName: (raw:string)=>{
+      const name=raw.trim();
+      if (!name) return;
+      if (name===settingsStore.settings().localDisplayName) {
+        if (localNameProblem()) publishName(name);
+        return;
+      }
+      settingsStore.update({localDisplayName:name});
+    },
     resetSettings: settingsStore.reset,
     cycleTheme: settingsStore.cycleTheme,
     requestNotificationPermission: settingsStore.requestNotificationPermission,

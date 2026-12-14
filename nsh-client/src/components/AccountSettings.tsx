@@ -1,5 +1,6 @@
 import { cleanup, effect, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { Button, Input } from "nsh/base";
+import { initials } from "../../../packages/client/src/lib/initials";
 import { settings } from "../../../packages/client/src/i18n/catalogs/en/settings";
 import type { KaxStore } from "../store";
 import type { RelayAccountSummary } from "../types";
@@ -94,6 +95,46 @@ function Recovery(props:{store:KaxStore;account:RelayAccountSummary}) {
   </View>;
 }
 
+function LocalProfile(props:{store:KaxStore}) {
+  const t=settings.localProfile;
+  const saved=()=>props.store.settings().localDisplayName;
+  const draft=signal(saved());
+  const problem=()=>draft().trim()===saved()?props.store.localNameProblem():"";
+  let seen=saved();
+  effect(()=>{
+    const name=saved();
+    if (name===seen) return;
+    seen=name;
+    draft.set(name);
+  });
+  const disabled=()=>!draft().trim() || (draft().trim()===saved() && !problem());
+  function save(){
+    if (disabled()) return;
+    props.store.setLocalName(draft());
+  }
+  return <View class="gap-3 pb-4 border-b border-border">
+    <Text class="text-sm font-medium text-foreground">{t.heading}</Text>
+    <View class="flex-row gap-3 items-center">
+      {/* Tauri Avatar palette index 0 for the local-nsh identity. */}
+      <View class="w-8 h-8 rounded-full items-center justify-center bg-[#1e40af]">
+        <Text class="text-xs font-semibold text-white">{initials(saved(),2)}</Text>
+      </View>
+      <View class="flex-1 gap-2">
+        <Text class="text-xs font-medium text-foreground">{t.displayName}</Text>
+        <View class="flex-row items-center gap-2 flex-wrap">
+          <Input testID="local-display-name" class="h-8 flex-1 min-w-32 px-3 border border-input rounded-md text-sm text-foreground"
+            accessibilityLabel={t.displayName} autoComplete="nickname" value={draft()}
+            onChange={e=>draft.set(e.value)} onSubmit={save}/>
+          <Button testID="local-name-save" disabled={disabled()} class={button} onPress={save}>
+            <Text class="text-foreground text-xs">{t.save}</Text>
+          </Button>
+        </View>
+        {problem()?<Text role="alert" class="text-xs text-destructive">{problem()}</Text>:null}
+      </View>
+    </View>
+  </View>;
+}
+
 export function AccountSettings(props:{store:KaxStore}) {
   const store=props.store;
   const joining=signal(false);
@@ -103,6 +144,7 @@ export function AccountSettings(props:{store:KaxStore}) {
     if (account && !signedIn(store,account)) approving.set(null);
   });
   return <View class="gap-3">
+    <LocalProfile store={store}/>
     {store.relayAccounts().map(account=>
       <View class="p-3.5 rounded-md bg-card border border-border gap-3">
         <View class="flex-row items-center gap-3">
