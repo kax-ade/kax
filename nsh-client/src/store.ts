@@ -5,6 +5,8 @@ import { sessionFiling } from "./filing";
 import { promptAssistance } from "./assistance";
 import { activityTime, boundLocalMachine } from "./sessionView";
 import { providerForkState } from "./providerFork";
+import { activeEndpointModels, UNKNOWN_ENDPOINT, type EndpointModels } from "../../packages/client/src/components/machine/modelEntries";
+import { vendors as modelVendors } from "./providerFork";
 import { spawn } from "../../packages/client/src/i18n/catalogs/en/spawn";
 import { session } from "../../packages/client/src/i18n/catalogs/en/session";
 import { recentChips } from "../../packages/client/src/components/draft/recentChips";
@@ -334,11 +336,43 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const machineModels = () => catalogFor(spawnOrigin(),spawnMachineId());
   const modelSettingsKey = (origin:"local"|"relay", id:string) =>
     origin==="local" ? daemonInfo()?.machineId || id : id;
+  // Keep the last discovery visible during a refresh, but never pin it
+  // indefinitely when a machine stops answering.
+  const endpoints=signal(new Map<string,Partial<Record<VendorName,EndpointModels>>>());
+  const reads=new Map<string,{request:string;timer:ReturnType<typeof setTimeout>}>();
+  function finishProfiles(key:string) {
+    const pending=reads.get(key);
+    if (pending) clearTimeout(pending.timer);
+    reads.delete(key);
+  }
+  function readModelProfiles(origin:"local"|"relay",machine:string) {
+    const key=catalogKey(origin,machine);
+    finishProfiles(key);
+    const forget=()=>endpoints.update(prev=>{const next=new Map(prev);next.delete(key);return next;});
+    try {
+      const request=(origin==="relay"?relayClient:localClient).readProviders(machine);
+      const timer=setTimeout(()=>{
+        if (reads.get(key)?.request!==request) return;
+        reads.delete(key);
+        forget();
+      },15000);
+      reads.set(key,{request,timer});
+      return request;
+    } catch (error) {
+      forget();
+      throw error;
+    }
+  }
+  function endpointFor(origin:"local"|"relay",machine:string,vendor:VendorName) {
+    return endpoints().get(catalogKey(origin,machine))?.[vendor]??UNKNOWN_ENDPOINT;
+  }
   function modelsFor(origin:"local"|"relay", id:string, vendor:string) {
     const rows = catalogFor(origin,id).filter(m=>m.vendor === vendor);
     return rows.some(m=>m.id === "default") ? rows : [{id:"default",label:"Default",vendor},...rows];
   }
   function clearCatalogs(origin:"local"|"relay") {
+    for (const key of reads.keys()) if ((key==="local")===(origin==="local")) finishProfiles(key);
+    endpoints.update(prev=>new Map([...prev].filter(([k])=>(k==="local")!==(origin==="local"))));
     catalogs.update(prev => new Map([...prev].filter(([k]) => (k === "local") !== (origin === "local"))));
   }
   const presenceBySession = signal(new Map<string, PresenceViewer[]>());
@@ -1013,6 +1047,15 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (type !== "session.event") publishEvents();
     if (branch.receive(origin,msg)) return;
     if (rewind.receive(origin,msg)) return;
+    if (type==="machine.providers.result" && typeof msg.requestId==="string" && Array.isArray(msg.providers)) {
+      const key=catalogKey(origin,String(msg.sourceMachineId));
+      if (reads.get(key)?.request===msg.requestId && (origin==="local" || !!msg.sourceMachineId)) {
+        finishProfiles(key);
+        const providers=msg.providers;
+        const result=Object.fromEntries(modelVendors.map(v=>[v,activeEndpointModels(providers,v)]));
+        endpoints.update(prev=>new Map(prev).set(key,result));
+      }
+    }
     if (providerFork.receive(origin,msg)) return;
     if (taskOutput.receive(origin,msg)) return;
     if (contextControls.receive(origin,msg)) return;
@@ -1473,6 +1516,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
 
   async function disconnect() {
+    clearCatalogs("local");
     if (pending?.origin === "local") finishSpawn("Connection changed. Your message was not sent.");
     publishEvents();
     try {
@@ -1614,6 +1658,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
 
   async function disconnectRelay() {
+    clearCatalogs("relay");
     if (spawnFailure()?.origin==="relay") spawnFailure.set(null);
     disconnecting=true;
     relayRevision++;
@@ -2199,7 +2244,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       s.origin,s.machineId,s.sessionId,s.vendor,s.cwd]),
     capabilities:s=>(s.origin==="relay"?remoteMachines().find(m=>m.machineId===s.machineId):daemonInfo())?.capabilities ?? [],
     models:(s,v)=>modelsFor(s.origin,s.machineId,v),
-    read:s=>(s.origin==="relay"?relayClient:localClient).readProviders(s.machineId),
+    read:s=>readModelProfiles(s.origin,s.machineId),
     profile:(s,id)=>writeSession(s,(sid,remote)=>(remote?relayClient:localClient).switchProfile(sid,id)),
     check:(s,args)=>(s.origin==="relay"?relayClient:localClient).branchSession(JSON.stringify(args),true),
     launch:(s,args)=>(s.origin==="relay"?relayClient:localClient).switchProvider(JSON.stringify(args)),
@@ -3209,6 +3254,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     activeVendorModels,
     catalogFor,
     modelSettingsKey,
+    readModelProfiles,
+    endpointFor,
     activeOrigin,
     activeMachineId,
     activeCwd,

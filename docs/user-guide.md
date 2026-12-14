@@ -2286,6 +2286,8 @@ Both actions keep the prompt you typed.
 In NSH, the model menu groups models by family when a provider offers more
 than one family. Hover over an ID beside a model name to see the exact value
 the chat sends and, when available, the model the provider resolved it to.
+If the active profile has a saved model list, the tooltip also says whether
+the endpoint listed the ID. Opening the menu doesn't run a test prompt.
 Under **Machine settings → Providers & Models**, select a provider. The **Show**
 filters apply to that provider across machines on this device. Use **Hide** on
 an upstream-only model to hide it for just this machine, or **Restore** under

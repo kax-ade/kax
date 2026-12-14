@@ -798,6 +798,57 @@ test("response header folds the work while retaining the answer", async () => {
   expect(app.texts()).toContain("One change");
 });
 
+test("provider endpoint replies require the requested machine and latest read",()=>{
+  const {store,relay,local}=connectedStore();
+  let count=0;
+  relay.readProviders=()=>"profile-"+(++count);
+  const result={type:"machine.providers.result",sourceMachineId:"a",providers:[
+    {vendor:"claude",mode:"profile",activeProfileId:"p",profiles:[{id:"p",models:["chosen"],baseUrl:"  "}]},
+  ]};
+  const first=store.readModelProfiles("relay","a");
+  const last=store.readModelProfiles("relay","a");
+  local.emit({...result,requestId:last});
+  relay.emit({...result,requestId:last,sourceMachineId:"b"});
+  relay.emit({...result,requestId:first});
+  expect(store.endpointFor("relay","a","claude").served).toBeUndefined();
+  relay.emit({...result,requestId:last});
+  expect(store.endpointFor("relay","a","claude").served).toEqual(["chosen"]);
+  expect(store.endpointFor("relay","a","claude").endpoint).toBeUndefined();
+  expect(store.endpointFor("local","a","claude").served).toBeUndefined();
+  const refresh=store.readModelProfiles("relay","a");
+  expect(store.endpointFor("relay","a","claude").served).toEqual(["chosen"]);
+  relay.emit({...result,requestId:refresh,providers:[{...result.providers[0],profiles:[{id:"p",models:[]}]}]});
+  expect(store.endpointFor("relay","a","claude").served).toBeUndefined();
+  const requestId=store.readModelProfiles("relay","a");
+  relay.emit({type:"nsh.relay.state",state:"disconnected"});
+  relay.emit({...result,requestId});
+  expect(store.endpointFor("relay","a","claude").served).toBeUndefined();
+});
+
+test("provider settings show saved active endpoint models alongside the machine catalog",async()=>{
+  const app=await open("./Providers.fixture.tsx",{platform:"windows",width:1050,height:780});
+  await app.press("id:machine-settings-close-btn");
+  await app.press("id:local");
+  await app.waitUntil(()=>app.texts().includes("only-at-endpoint"));
+  expect(app.layout("id:hide-only-at-endpoint")).not.toBeNull();
+  expect(app.texts()).toContain("Claude Sonnet");
+});
+
+test("provider endpoint notes follow the active profile and clear when the list becomes unknown",async()=>{
+  const app=await open("./Providers.fixture.tsx",{platform:"windows",width:1050,height:780});
+  await app.press("id:machine-settings-close-btn");
+  await app.press("id:draft-model-btn");
+  await app.hover("id:draft-model-claude-sonnet-id");
+  await app.waitUntil(()=>app.texts().includes("sonnet[1m] → claude-sonnet-4-5 · listed by gateway, sent as sonnet[1m]"));
+  await app.hover("id:draft-model-claude-custom-id");
+  await app.waitUntil(()=>app.texts().includes("custom · gateway did not list this id"));
+  await app.keyboard.press("escape");
+  await app.press("id:draft-model-btn");
+  await app.hover("id:draft-model-claude-custom-id");
+  await app.waitUntil(()=>app.texts().includes("custom"));
+  expect(app.texts().some(text=>text.includes("listed by gateway") || text.includes("did not list"))).toBe(false);
+});
+
 test("provider settings fold aliases on the selected machine and hide upstream ids only there",async()=>{
   const app=await open("./Providers.fixture.tsx",{platform:"windows",width:1050,height:780});
   expect(app.texts()).toContain("Remote only");

@@ -1,4 +1,4 @@
-import type { MachineModel, MachineModelHarvest, Vendor } from "@kax/protocol";
+import type { MachineModel, MachineModelHarvest, MachineProvider, Vendor } from "@kax/protocol";
 import { DEFAULT_MODEL_ID, modelIdentity, modelIdentityOf, splitModifier } from "../modelIdentity.js";
 import { MODEL_SOURCE_TAGS, type ModelSourceTag } from "../modelSources.js";
 
@@ -14,6 +14,19 @@ export interface EndpointModels {
   served?: readonly string[];
   /** The endpoint that answered, already redacted by the daemon, for the sentence beside a row. */
   endpoint?: string;
+}
+
+export const UNKNOWN_ENDPOINT: EndpointModels = Object.freeze({});
+
+export function activeEndpointModels(providers: readonly MachineProvider[] | undefined, vendor: Vendor): EndpointModels {
+  const provider = providers?.find((entry) => entry.vendor === vendor);
+  if (provider?.mode !== "profile") return UNKNOWN_ENDPOINT;
+  const profile = provider.profiles?.find((entry) => entry.id === provider.activeProfileId);
+  if (!profile?.models?.length) return UNKNOWN_ENDPOINT;
+  return {
+    served: profile.models,
+    ...(profile.baseUrl?.trim() ? { endpoint: profile.baseUrl.trim() } : {}),
+  };
 }
 
 /**

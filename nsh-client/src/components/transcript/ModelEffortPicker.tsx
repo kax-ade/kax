@@ -1,7 +1,8 @@
 import { computed, effect, keymap, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Button, Popover, Slider, Tooltip } from "nsh/base";
 import { effortLabel } from "../../../../packages/client/src/components/effort";
-import { contextRows, splitModifier } from "../../../../packages/client/src/components/modelIdentity";
+import { contextRows, nameModel, splitModifier } from "../../../../packages/client/src/components/modelIdentity";
+import type { EndpointModels } from "../../../../packages/client/src/components/machine/modelEntries";
 import { groupModelOptions } from "../../../../packages/client/src/components/modelFamily";
 import { visibleModelOptions } from "../../models";
 import { machine } from "../../../../packages/client/src/i18n/catalogs/en/machine";
@@ -33,6 +34,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   const modelDisabled = ()=>draft?store.spawning():store.modelPickerDisabled();
   const locked = ()=>draft?store.spawning() || !!store.draftBlock():!!store.composerBlock();
   const vendor = ()=>draft?store.spawnVendor():store.activeSession()?.vendor || "claude";
+  const origin=()=>draft?store.spawnOrigin():store.activeSession()?.origin??"local";
   const machineId = ()=>draft?store.modelSettingsKey(store.spawnOrigin(),store.spawnMachineId()):
     store.modelSettingsKey(store.activeSession()?.origin ?? "local",store.activeSession()?.machineId ?? "local");
   const modelId = ()=>draft?store.draftModel():store.activeSession()?.pendingModel || store.activeSession()?.model || "default";
@@ -97,6 +99,10 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
     onOpenChange={e=>{
       if (!e.open) return close();
       if (canFork()) fork.read();
+      else {
+        try { store.readModelProfiles(origin(),machineId()); }
+        catch { /* Without a profile read the menu still has the CLI advertisement. */ }
+      }
       browsing.set(false);
       if (draft || modelDisabled()) local.set(true);
       else store.openModelPicker();
@@ -159,7 +165,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
         </View>:null}
         <View class="flex-1 min-w-0">
           <ModelRows rows={other()?fork.models(other()!):props.rows} prefix={prefix} draft={draft} open={open()} disabled={listDisabled()}
-            store={store} machineId={machineId()} fork={!!other()} vendor={vendor()} modelId={modelId()} select={select}/>
+            store={store} origin={origin()} machineId={machineId()} fork={!!other()} vendor={vendor()} modelId={modelId()} select={select}/>
         </View>
       </View>
     </View>}
@@ -179,7 +185,8 @@ function menuRows(models:MachineModel[],props:ModelRowsProps):Row[] {
     const vendor=vendors.find(item=>item===v);
     if (!vendor) return contextRows(rows);
     const visible=visibleModelOptions(rows,vendor,props.store.settings(),props.machineId,
-      vendor===props.vendor?props.modelId:undefined,props.fork);
+      vendor===props.vendor?props.modelId:undefined,props.fork,
+      props.store.endpointFor(props.origin,props.machineId,vendor).served);
     const groups=groupModelOptions(visible,vendor);
     return groups.flatMap((group,groupIndex)=>group.options.map((option,index)=>({
       ...option,vendor,
@@ -189,20 +196,28 @@ function menuRows(models:MachineModel[],props:ModelRowsProps):Row[] {
   });
 }
 
-function modelAside(row:Row,long:boolean) {
+function modelAside(row:Row,long:boolean,endpoint:EndpointModels) {
   const sent=long && row.longContextId?row.longContextId:row.id;
   const alias=splitModifier(sent).base;
-  if (sent==="default" || alias===row.label) return;
-  let runs=row.resolvedModel?.replace(/-\d{8}(?=\[|$)/,"");
-  if (runs && splitModifier(sent).longContext && !splitModifier(runs).longContext) runs+="[1m]";
-  return {alias,full:runs && runs!==sent && runs!==alias?sent+" → "+runs:sent};
+  if (sent==="default") return;
+  const vendor=vendors.find(v=>v===row.vendor);
+  const naming=vendor?nameModel(vendor,sent,endpoint.served,row.resolvedModel):undefined;
+  const text=session.transcript;
+  const note=naming?.confirmed ? (naming.confirmed===sent?text.modelIdListed:text.modelIdListedAs)
+    :naming?.unlisted?text.modelIdUnlisted:undefined;
+  if (!note && alias===row.label) return;
+  const runs=naming?.confirmed??row.resolvedModel?.replace(/-\d{8}(?=\[|$)/,"");
+  const full=runs && runs!==sent && runs!==alias?sent+" → "+runs:sent;
+  return {alias,full:note?full+" · "+note.replace("{{endpoint}}",()=>endpoint.endpoint??text.modelIdEndpoint)
+    .replace("{{sent}}",()=>sent):full};
 }
 
 type ModelRowsProps={rows:MachineModel[];prefix:string;draft:boolean;open:boolean;disabled:boolean;
-  store:KaxStore;machineId:string;fork:boolean;vendor:string;modelId:string;select:(row:Row,id:string)=>void};
+  store:KaxStore;origin:"local"|"relay";machineId:string;fork:boolean;vendor:string;modelId:string;select:(row:Row,id:string)=>void};
 function ModelRows(props:ModelRowsProps) {
   const rows = computed(()=>menuRows(props.rows,props));
-  const aside=(row:Row)=>modelAside(row,selected(row) && props.modelId===row.longContextId);
+  const aside=(row:Row)=>modelAside(row,selected(row) && props.modelId===row.longContextId,
+    props.store.endpointFor(props.origin,props.machineId,row.vendor as VendorName));
   const id = (row:Row)=>props.prefix+"-"+(props.draft?row.vendor+"-":"")+row.id;
   const selected = (row:Row)=>props.vendor===row.vendor && (props.modelId===row.id || props.modelId===row.longContextId);
   const active = signal("");

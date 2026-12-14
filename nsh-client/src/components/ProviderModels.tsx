@@ -1,4 +1,4 @@
-import { computed, signal, Text, View } from "nsh";
+import { computed, effect, signal, Text, View } from "nsh";
 import { Button, Tooltip } from "nsh/base";
 import { modelRows, modelEntries, canHideModel } from "../../../packages/client/src/components/machine/modelEntries";
 import { MODEL_SOURCE_TAGS, withHiddenModels, type ModelSourceTag } from "../../../packages/client/src/components/modelSources";
@@ -26,10 +26,21 @@ export function ProviderModels(props:{store:KaxStore}) {
     if (!r || r.section!=="providers") return;
     if (r.relay ? r.relay.url!==store.relayUrl() || r.relay.accountId!==store.relayAccountId()
       : !store.daemonInfo()?.machineId || (r.machineId!=="local" && r.machineId!==store.daemonInfo()?.machineId)) return;
-    const origin=r.relay?"relay":"local";
-    return {id:store.modelSettingsKey(origin,r.machineId),rows:store.catalogFor(origin,r.machineId)};
+    const origin:"relay"|"local"=r.relay?"relay":"local";
+    return {id:store.modelSettingsKey(origin,r.machineId),origin} as const;
   });
-  const entries=computed(()=>modelEntries(vendor(),modelRows(vendorCatalog(target()?.rows??[],vendor()),vendor()),{}));
+  effect(()=>{
+    const host=target();
+    if (!host || (host.origin==="local"?store.connectionState():store.relayState())!=="connected") return;
+    try { store.readModelProfiles(host.origin,host.id); }
+    catch { /* Older and offline machines may only advertise a catalog. */ }
+  });
+  const entries=computed(()=>{
+    const host=target();
+    if (!host) return [];
+    const rows=vendorCatalog(store.catalogFor(host.origin,host.id),vendor());
+    return modelEntries(vendor(),modelRows(rows,vendor()),store.endpointFor(host.origin,host.id,vendor()));
+  });
   const off=()=>store.settings().hiddenModelSources[vendor()]??[];
   const hidden=()=>store.settings().hiddenModels[target()?.id??""]?.[vendor()]??[];
   const shown=computed(()=>entries().filter(e=>!hidden().includes(e.key) &&

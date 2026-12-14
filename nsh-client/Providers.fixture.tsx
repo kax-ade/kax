@@ -1,6 +1,7 @@
 import { computed, mount, signal, View, Text } from "nsh";
 import { Window } from "nsh/desktop";
 import { Button } from "nsh/base";
+import type { KaxClient } from "kax-native";
 import { createKaxStore } from "./src/store";
 import { normalizeSettings } from "./src/settings";
 import { MachineSettingsDialog } from "./src/components/MachineSettingsDialog";
@@ -8,7 +9,22 @@ import { ModelEffortPicker } from "./src/components/transcript/ModelEffortPicker
 import type { MachineModel } from "./src/types";
 
 mount(()=>{
-  const store=createKaxStore();
+  let emit!:(raw:string)=>void;
+  let requests=0;
+  const store=createKaxStore({
+    onEvent(fn:typeof emit){emit=fn;},
+    readProviders(){
+      const requestId="read-"+(++requests);
+      const models=requests===1?["claude-sonnet-4-5","only-at-endpoint"]:[];
+      setTimeout(()=>emit(JSON.stringify({type:"machine.providers.result",requestId,providers:[
+        {vendor:"claude",mode:"profile",activeProfileId:"main",profiles:[
+          {id:"old",baseUrl:"old",models:["custom"]},
+          {id:"main",baseUrl:"gateway",models},
+        ]},
+      ]})),1);
+      return requestId;
+    },
+  } as unknown as KaxClient);
   const models:MachineModel[]=[
     {vendor:"claude",id:"sonnet",label:"Claude Sonnet",origin:"cli",resolvedModel:"claude-sonnet-4-5"},
     {vendor:"claude",id:"sonnet[1m]",label:"Sonnet 1M",origin:"cli",resolvedModel:"claude-sonnet-4-5"},
@@ -18,6 +34,7 @@ mount(()=>{
     {vendor:"codex",id:"codex",label:"Codex local",origin:"cli"},
   ];
   store.daemonInfo.set({machineId:"laptop"});
+  store.connectionState.set("connected");
   store.spawnVendor.set("claude");
   store.draftModel.set("sonnet[1m]");
   store.catalogs.set(new Map([["local",models],["relay:lab",[...models,

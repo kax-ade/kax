@@ -10,11 +10,8 @@ import type { MachineProvidersSnapshot } from "../store/controller.js";
  * has asked*, which is a different fact from an endpoint that answered. A picker that read them the
  * same way would flag every row on every unconfigured machine as "not listed".
  */
-import type { EndpointModels } from "./machine/modelEntries.js";
+import { activeEndpointModels, UNKNOWN_ENDPOINT as UNKNOWN, type EndpointModels } from "./machine/modelEntries.js";
 export type { EndpointModels } from "./machine/modelEntries.js";
-
-/** Nothing known, as a frozen singleton: this is a hook result that lands in dependency arrays. */
-const UNKNOWN: EndpointModels = Object.freeze({});
 
 /**
  * One `machine.providers.read` per machine, shared by every row of every picker that asks.
@@ -283,12 +280,5 @@ export function endpointModelsOf(
   snapshot: MachineProvidersSnapshot | undefined,
   vendor: Vendor,
 ): EndpointModels {
-  const provider = snapshot?.providers.find((entry) => entry.vendor === vendor);
-  if (provider === undefined || provider.mode !== "profile") return UNKNOWN;
-  const profile = provider.profiles.find((entry) => entry.id === provider.activeProfileId);
-  if (profile === undefined || profile.models.length === 0) return UNKNOWN;
-  return {
-    served: profile.models,
-    ...(profile.baseUrl === undefined ? {} : { endpoint: profile.baseUrl }),
-  };
+  return activeEndpointModels(snapshot?.providers, vendor);
 }
