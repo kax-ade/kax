@@ -1709,6 +1709,32 @@ impl KaxClient {
         Ok(())
     }
 
+    /// Browse only the roots exposed by the connected local daemon.
+    pub async fn browse_roots(this: Instance<Self>, machine_id: String) -> Result<String, String> {
+        use kax_protocol::generated::FsRootsCmd;
+        let client = this.with(|c| c.active_transport())?;
+        let cmd = FsRootsCmd {
+            machine_id,
+            request_id: format!("roots-{}", uuid::Uuid::new_v4()),
+            r#type: FsRootsCmd::TYPE.to_owned(),
+        };
+        let request_id = cmd.request_id.clone();
+        let (tx, mut rx) = mpsc::channel(1);
+        let _subscription = client.on_event(Arc::new(move |event: &DaemonEvent| {
+            if let DaemonEvent::FsRootsResult(result) = event {
+                if result.request_id == request_id {
+                    let _ = tx.try_send(result.clone());
+                }
+            }
+        }));
+        client.send(&ClientCommand::FsRootsCmd(cmd));
+        let roots = tokio::time::timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), rx.recv())
+            .await
+            .map_err(|_| "fs.roots timed out".to_owned())?
+            .ok_or("fs.roots cancelled")?;
+        serde_json::to_string(&roots).map_err(|err| err.to_string())
+    }
+
     /// Lists a directory via the daemon's `fs.listDir` protocol command and returns JSON.
     pub async fn list_dir(
         this: Instance<Self>,

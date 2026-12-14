@@ -1,23 +1,25 @@
-import { Scroll, Text, View, signal } from "nsh";
+import { cleanup, Scroll, Text, View, signal } from "nsh";
 import { Button, Dialog, Input } from "nsh/base";
 import type { KaxStore } from "../../store";
 import type { RemoteMachineInfo } from "../../types";
 import { Icon } from "../../ui/icons";
 
-export type RemoteTarget = {store:KaxStore; machine:RemoteMachineInfo};
+export type RemoteTarget = {store:KaxStore; machine:RemoteMachineInfo;origin?:"local"|"relay"};
 
 export function RemoteFolderPicker(props: {target: RemoteTarget; initial:string; select:(path:string)=>void; cancel:()=>void; file?:boolean}) {
-  const {store,machine} = props.target;
+  const {store,machine,origin="relay"} = props.target;
   type Listing = Awaited<ReturnType<KaxStore["browseRemote"]>>;
   const roots = signal<Listing["roots"]>(undefined);
   const listing = signal<Listing | null>(null);
   const path = signal(props.initial);
   const loading = signal(false);
   const failure = signal("");
-  const active = () => props.target.machine.machineId === machine.machineId &&
-    store.remoteMachines().some(m => m.machineId === machine.machineId && m.online);
+  const active = () => (props.target.origin ?? "relay") === origin && props.target.machine.machineId === machine.machineId &&
+    (origin==="local" ? store.connectionState()==="connected" :
+      store.relayState()==="connected" && store.remoteMachines().some(m => m.machineId === machine.machineId && m.online));
   const button = "px-3 h-8 rounded-md hover:bg-accent justify-center disabled:opacity-40";
   let version = 0;
+  cleanup(()=>{version++;});
   function cancel() {
     version++;
     props.cancel();
@@ -29,14 +31,14 @@ export function RemoteFolderPicker(props: {target: RemoteTarget; initial:string;
     listing.set(null);
     try {
       if (!roots()?.length) {
-        const answer = await store.browseRemote(machine.machineId);
+        const answer = await store.browseRemote(machine.machineId,undefined,origin);
         if (ticket !== version || !active()) return;
         roots.set(answer.roots ?? []);
         value ||= answer.home || answer.roots?.[0]?.path;
       }
       if (!value) throw new Error("No folders available.");
       path.set(value);
-      const result = await store.browseRemote(machine.machineId,value);
+      const result = await store.browseRemote(machine.machineId,value,origin);
       if (ticket !== version || !active()) return;
       path.set(result.path ?? value);
       listing.set(result);

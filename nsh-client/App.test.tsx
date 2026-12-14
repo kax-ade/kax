@@ -202,13 +202,13 @@ test("Headless UI starts full-width, splits on Reference, collapses on close, an
   expect(app.texts()).toContain("Machine settings");
   expect(app.texts()).toContain("Archived");
   expect(app.texts()).toContain("PROJECTS");
-  expect(app.texts()).not.toContain("Reference beside your chat");
+  expect(app.texts()).not.toContain("No file open");
 
   await app.press("id:open-previewer-btn");
-  expect(app.texts()).toContain("Reference beside your chat");
+  expect(app.texts()).toContain("No file open");
 
   await app.press(`id:ref-close-${PLACEHOLDER_TAB_ID}`);
-  expect(app.texts()).not.toContain("Reference beside your chat");
+  expect(app.texts()).not.toContain("No file open");
 });
 
 test("LocalGit, RelayAccounts, and NativePlugins native modules return valid structured JSON", () => {
@@ -3350,6 +3350,48 @@ test("workspace rail prevents duplicate names and sends the selected trust mode"
   await app.press("id:admission-private");
   await app.press("id:admission-create");
   await app.waitUntil(()=>app.texts().includes("create:private"));
+});
+
+test("split preview scopes same paths by host and discards late replies after reopening",async()=>{
+  const {store,local,relay}=connectedStore();
+  const path="/repo/code.ts";
+  let finish!:(raw:string)=>void;
+  const response=(content:string)=>JSON.stringify({path,content,bytes:content.length,isBinary:false});
+  Object.assign(local,{readFile:()=>new Promise<string>(resolve=>{finish=resolve;})});
+  Object.assign(relay,{readFile:async()=>response("remote")});
+  const pending=store.openFileInReference(path,undefined,"local","local");
+  store.closeTab(store.activeReferenceTab()!.id);
+  Object.assign(local,{readFile:async()=>response("reopened")});
+  await store.openFileInReference(path,undefined,"local","local");
+  await store.openFileInReference(path,undefined,"relay","a");
+  finish(response("stale"));
+  await pending;
+  expect(store.referenceState().tabs.map(t=>t.kind==="file" && t.content)).toEqual(["reopened","remote"]);
+});
+
+test("split preview opens search with no chat and can inspect a finished subagent",async()=>{
+  const app=await open("./Preview.fixture.tsx",{platform:"windows",width:1100,height:850});
+  await app.press("id:preview-search");
+  expect(app.texts()).toContain("search");
+  await app.press("id:relay");
+  await app.press("id:preview-child-child");
+  await app.waitFor("id:ref-tab-subagent:child");
+});
+
+test("split preview offers all-chat search without a chat and opens files on the chosen machine",async()=>{
+  for (const source of ["local","relay"]) {
+    const app=await open("./Preview.fixture.tsx",{platform:"windows",width:1100,height:850});
+    expect(app.enabled("id:placeholder-browse-files-btn")).toBe(false);
+    expect(app.enabled("id:preview-search")).toBe(true);
+    await app.press("id:"+source);
+    await app.waitFor("id:preview-child-child");
+    expect(app.texts()).toContain("ended");
+    await app.press("id:placeholder-browse-files-btn");
+    await app.waitFor("id:select-file-code.ts");
+    await app.press("id:select-file-code.ts");
+    await app.waitUntil(()=>app.texts().includes((source==="local"?"local:local":"remote:west")+":/repo/code.ts"));
+    expect(app.layout("id:reference-placeholder-pane")).toBeNull();
+  }
 });
 
 test("chat link preview waits for hover and sends only the canonical target to its own machine",async()=>{

@@ -19,6 +19,12 @@ import { ICON_BTN_24, MENU_ITEM_CLASS, MENU_POPUP_CLASS } from "../ui/tokens";
 import { WindowControls } from "./chrome/WindowControls";
 import { ToolDiff } from "./transcript/ToolDiff";
 import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
+import { misc } from "../../../packages/client/src/i18n/catalogs/en/misc";
+import { search } from "../../../packages/client/src/i18n/catalogs/en/search";
+import { joinSubagents } from "../../../packages/client/src/components/transcript/board";
+import { providerLabel } from "../ui/ProviderIcon";
+import { chatTitle } from "../sessionView";
+import { RemoteFolderPicker, type RemoteTarget } from "./pages/RemoteFolderPicker";
 import { outputLines } from "../../../packages/client/src/components/transcript/tool-line";
 import {
   isTabDirty,
@@ -407,43 +413,65 @@ function SubagentTabView(props: { store: KaxStore; tab: () => SubagentReferenceT
 }
 
 function PlaceholderTabView(props: { store: KaxStore }) {
-  const { store } = props;
-
-  return (
-    <View
-      testID="reference-placeholder-pane"
-      class="flex-1 items-center justify-center p-8 gap-3 bg-background"
-    >
-      <Text class="text-foreground text-sm font-semibold">Reference beside your chat</Text>
-      <Text class="text-muted-foreground text-xs">
-        Open a file in Editor, inspect git changes in DiffView, attach a live Terminal, or inspect a subagent.
-      </Text>
-      <View class="flex-row items-center gap-2 pt-1">
-        <Button
-          testID="placeholder-browse-files-btn"
-          class="px-3 py-1.5 rounded bg-muted hover:bg-muted/80"
-          onPress={() => store.sidebarTab.set("files")}
-        >
-          <Text class="text-foreground text-xs font-medium">Browse Files</Text>
-        </Button>
-        <Button
-          testID="placeholder-open-diff-btn"
-          class="px-3 py-1.5 rounded bg-muted hover:bg-muted/80"
-          onPress={() => store.openDiffInReference(null)}
-        >
-          <Text class="text-foreground text-xs font-medium">Git Diff</Text>
-        </Button>
-        <Button
-          testID="placeholder-open-terminal-btn"
-          class="px-3 py-1.5 rounded bg-primary hover:bg-primary/90"
-          disabled={store.connectionState() !== "connected" && store.relayState() !== "connected"}
-          onPress={() => void store.openTerminalInReference()}
-        >
-          <Text class="text-primary-foreground text-xs font-medium">+ Terminal</Text>
-        </Button>
+  const store=props.store;
+  const t=misc.previewEmpty;
+  const active=()=>store.draftMode() || store.activeWorkspacePage()?null:store.activeSession();
+  const heading=()=>session.subagents.allTitle.replace("{{title}}",()=>active()?chatTitle(active()!):"");
+  const children=()=>joinSubagents(store.activeTranscriptDisplay().board(),store.activeSessionSubagents()).reverse();
+  const picker=signal<(RemoteTarget & {scope:string;initial:string})|null>(null);
+  function scope() {
+    const chat=active();
+    return chat?.origin?JSON.stringify([store.pluginContext(chat.origin),chat.origin,chat.machineId,chat.sessionId]):"";
+  }
+  function browse() {
+    const chat=active();
+    if (!chat?.origin || !chat.machineId) return;
+    const machine=chat.origin==="relay"?store.remoteMachines().find(m=>m.machineId===chat.machineId):
+      {machineId:chat.machineId,name:"This machine",online:true,capabilities:[]};
+    if (machine) picker.set({store,machine,origin:chat.origin,scope:scope(),initial:chat.cwd});
+  }
+  const unavailable=()=>{
+    const chat=active();
+    return chat?.origin && chat.machineId?store.searchOffline(chat.origin,chat.machineId):t.needChat;
+  };
+  effect(()=>{
+    const target=picker();
+    if (target && (target.scope!==scope() || unavailable())) picker.set(null);
+  });
+  function choose(path:string) {
+    const target=picker();
+    picker.set(null);
+    if (target && target.scope===scope() && !unavailable())
+      void store.openFileInReference(path,undefined,target.origin,target.machine.machineId);
+  }
+  return <Scroll testID="reference-placeholder-pane" class="flex-1 bg-background" contentClass="grow items-center p-6 gap-3">
+    <View class="grow"/>
+    {active() && store.activeSessionSubagents().length?<View class="w-full max-w-md border border-border rounded-md mb-2">
+      <Text class="px-2 py-1 text-xs text-muted-foreground truncate border-b border-border">{heading()}</Text>
+      <View class="px-2 py-1">
+        {children().map(({child,running})=><Button testID={"preview-child-"+child.sessionId}
+          class="flex-row items-center min-h-6 px-1 gap-2 rounded-sm hover:bg-accent"
+          onPress={()=>store.openSubagentInReference(child.sessionId,chatTitle(child),child.vendor)}>
+          <Text class="text-xs text-muted-foreground">{providerLabel(child.vendor)}</Text>
+          <Text class="flex-1 text-xs text-foreground truncate">{chatTitle(child)}</Text>
+          <Text class="text-xs text-muted-foreground">{running?session.subagents.statusRunning:session.subagents.statusEnded}</Text>
+        </Button>)}
       </View>
-    </View>
-  );
+    </View>:null}
+    <Text class="text-sm text-foreground">{t.noFileOpen}</Text>
+    <Text class="text-xs text-muted-foreground">{t.filesAppearHere}</Text>
+    <Button testID="placeholder-browse-files-btn" disabled={!!unavailable()} onPress={browse}
+      class="h-8 px-3 rounded-md border border-border justify-center hover:bg-accent disabled:opacity-50">
+      <Text class="text-xs font-medium text-foreground">{t.chooseFile}</Text>
+    </Button>
+    {unavailable()?<Text class="text-xs text-muted-foreground">{unavailable()}</Text>:null}
+    <Button testID="preview-search" class="h-8 px-3 rounded-md justify-center hover:bg-accent" onPress={()=>store.openWorkspacePage("search")}>
+      <Text class="text-xs font-medium text-foreground">{search.panel.title}</Text>
+    </Button>
+    <View class="grow"/>
+    {picker()?<RemoteFolderPicker file target={picker()!} initial={picker()!.initial}
+      select={choose} cancel={()=>picker.set(null)}/>:null}
+  </Scroll>;
 }
 
 /**

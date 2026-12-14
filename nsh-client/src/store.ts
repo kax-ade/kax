@@ -3107,6 +3107,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     void openFileInReference(target.path, target.line);
   }
 
+  let nextFileRead=0;
   async function openFileInReference(
     path: string,
     targetLine?: number,
@@ -3120,7 +3121,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       (origin === "local" && connectionState() === "connected");
     if (!path || !canRead) return;
 
-    const id = fileTabId(path);
+    const id = fileTabId(JSON.stringify([namespace(origin),machineId,path]));
     const existing = referenceState().tabs.find((t) => t.id === id);
     if (existing && existing.kind === "file" && !existing.loading && !existing.error) {
       referenceState.update((st) =>
@@ -3130,6 +3131,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }
 
     const loadingTab: FileReferenceTab = {
+      readId:++nextFileRead,
       kind: "file",
       id,
       title: basenameOf(path),
@@ -3162,7 +3164,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         error?: string | null;
       };
       updateReferenceTab(id, (tab) =>
-        tab.kind === "file"
+        tab.kind==="file" && tab.readId===loadingTab.readId
           ? {
               ...tab,
               path: res.path || path,
@@ -3179,7 +3181,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       );
     } catch (err) {
       updateReferenceTab(id, (tab) =>
-        tab.kind === "file"
+        tab.kind==="file" && tab.readId===loadingTab.readId
           ? {
               ...tab,
               loading: false,
@@ -3960,9 +3962,11 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     signOut,
     refreshRelayMachines,
     selectSession,
-    async browseRemote(machineId: string, path?: string) {
-      if (!remoteMachines().some(m => m.machineId === machineId && m.online)) throw new Error("Machine is offline.");
-      const listing = JSON.parse(await (path ? relayClient.listDir(machineId,path) : relayClient.browseRoots(machineId)));
+    async browseRemote(machineId: string, path?: string,origin:"local"|"relay"="relay") {
+      const offline=machineOffline(origin,machineId);
+      if (offline) throw new Error(offline);
+      const client=origin==="local"?localClient:relayClient;
+      const listing = JSON.parse(await (path ? client.listDir(machineId,path) : client.browseRoots(machineId)));
       if (listing.error) throw new Error(listing.error);
       return listing as {home?: string; roots?: {name:string;path:string}[]; path?:string; parent?:string; entries?:FsEntry[]; truncated?:boolean};
     },

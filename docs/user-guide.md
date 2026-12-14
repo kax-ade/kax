@@ -1493,6 +1493,10 @@ if you selected Plan only, the approved message still runs in that native mode.
 
 ### Reading what the agent did
 
+In NSH, open **Split Editor** to see the chat’s subagents, including those
+that have finished. Choose a file on the chat’s machine to open it beside
+the conversation. **Search all chats** works even before you open a chat.
+
 In NSH, hover over a GitHub issue, pull request or commit link in a reply to
 preview it when the chat machine has the GitHub preview service enabled.
 The preview uses the item URL without query parameters or fragments. Clicking

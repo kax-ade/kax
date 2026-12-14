@@ -42,6 +42,7 @@ export interface FileReferenceTab {
   bytes: number;
   isBinary: boolean;
   targetLine?: number | null;
+  readId?: number;
   loading?: boolean;
   error?: string | null;
 }
@@ -116,7 +117,7 @@ export function createPlaceholderTab(): PlaceholderReferenceTab {
   return {
     kind: "placeholder",
     id: PLACEHOLDER_TAB_ID,
-    title: "Reference",
+    title: "Preview",
   };
 }
 
