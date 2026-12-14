@@ -2861,6 +2861,10 @@ many were omitted.
 
 ### Naming a machine in NSH
 
+Open **Machine settings → General**. **Machine's own name** sets the daemon's
+default for workspaces that follow it. Clear the field and save to stop
+advertising a default. Existing workspace names stay in place.
+
 In the machine settings dialog, open **General** to change **Name in this workspace**.
 Only the owner and workspace admins can rename a machine. **Reset to default**
 restores the machine's own name and follows future changes to that name.

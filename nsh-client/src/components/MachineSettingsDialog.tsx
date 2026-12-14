@@ -1,6 +1,6 @@
 import { LocalPermissions, MachinePermissions } from "./MachinePermissions";
 import { MachineAccessNotice } from "./MachineAccess";
-import { MachineName } from "./MachineName";
+import { DefaultMachineName, MachineName } from "./MachineName";
 import { PromptSettings } from "./PromptSettings";
 import { Scroll, Text, View } from "nsh";
 import { Button, Dialog } from "nsh/base";
@@ -146,6 +146,7 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
           {req()?.section === "general" ? (
             <View class="gap-3">
               <Text class={SECTION_LABEL}>MACHINE IDENTITY</Text>
+              <DefaultMachineName store={store} request={req()!}/>
               {req()?.relay ? <MachineName store={store} request={req()!}/> : null}
               <View class="p-3.5 rounded-md bg-card border border-border gap-2">
                 <View class="flex-row items-center justify-between">

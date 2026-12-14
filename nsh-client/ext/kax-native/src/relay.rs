@@ -1214,6 +1214,14 @@ impl RelayFleetClient {
         Ok(id)
     }
 
+    /// Address a daemon name read or versioned write to one remote machine.
+    pub fn machine_name(&self, machine_id: String, name: Option<String>, version: Option<String>) -> Result<String, String> {
+        let (pool, _) = self.pool()?;
+        let (id, cmd) = crate::machine_name::command(machine_id, name, version)?;
+        SessionTransport::send(pool.as_ref(), &cmd);
+        Ok(id)
+    }
+
     /// Read remote provider configuration without running a probe.
     pub fn read_providers(&self, machine_id: String) -> Result<String,String> {
         let (pool, _) = self.pool()?;

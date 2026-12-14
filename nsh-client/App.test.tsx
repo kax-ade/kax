@@ -1382,6 +1382,54 @@ test("workspace machines keep refused writes out of the grid and prevent edits a
   expect(writes).toBe(1);
 });
 
+test("default machine name keeps local edits across a status refresh and a refused save",async()=>{
+  const app=await open("./Workspace.fixture.tsx",{platform:"windows",width:1100,height:1020,clock:{}});
+  await app.press("id:local-name");
+  const field="id:default-machine-name";
+  await app.waitFor(field);
+  await app.type(field,"Desk");
+  await app.wait(1650);
+  expect(app.value(field)).toBe("Desk");
+  await app.press("id:default-machine-save");
+  await app.wait(50);
+  expect(app.texts()).toContain("Stale edit");
+  expect(app.value(field)).toBe("Desk");
+  await app.press("id:default-machine-save");
+  await app.wait(50);
+  expect(app.texts()).toContain("home:Desk:v3");
+  expect(app.texts().includes("Stale edit")).toBe(false);
+  expect(app.texts()).toContain("Saved.");
+});
+
+test("default machine name uses the addressed host and renews the version on each save",async()=>{
+  const app=await open("./Workspace.fixture.tsx",{platform:"windows",width:1100,height:1020});
+  await app.press("id:workspace-nav-machines");
+  await app.press("id:load-sharing");
+  await app.press("id:machine-permissions-Desktop");
+  await app.press("id:machine-nav-general");
+  const field="id:default-machine-name";
+  await app.waitFor(field);
+  expect(app.value(field)).toBe("Workstation");
+  await app.type(field," Lab ");
+  await app.press("id:default-machine-save");
+  await app.waitUntil(()=>app.value(field)==="Workstation Lab");
+  expect(app.texts()).toContain("default:Desktop:v1:Workstation Lab");
+  expect(app.value("id:machine-name")).toBe("Desktop");
+  await app.type(field," East");
+  await app.press("id:default-machine-save");
+  await app.waitUntil(()=>app.texts().includes("default:Desktop:v2:Workstation Lab East"));
+  await app.press("id:machine-settings-close-btn");
+  await app.press("id:machine-permissions-other");
+  await app.press("id:machine-nav-general");
+  await app.waitFor(field);
+  expect(app.enabled("id:default-machine-save")).toBe(false);
+  await app.press("id:machine-settings-close-btn");
+  await app.press("id:machine-permissions-offline");
+  await app.press("id:machine-nav-general");
+  expect(app.layout(field)).toBeNull();
+  expect(app.layout("id:machine-name")).not.toBeNull();
+});
+
 test("machine name overrides keep an unsaved edit during a roster refresh",async()=>{
   const app=await open("./Workspace.fixture.tsx",{platform:"windows",width:1100,height:1020,clock:{}});
   await app.press("id:workspace-nav-machines");

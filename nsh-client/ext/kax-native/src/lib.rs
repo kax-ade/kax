@@ -11,6 +11,7 @@ mod git;
 mod upload;
 mod assistance;
 mod branch;
+mod machine_name;
 mod diagnostics;
 mod feedback;
 mod plugins;
@@ -1234,6 +1235,13 @@ impl KaxClient {
     pub fn prompt_action(&self, raw: String) -> Result<String, String> {
         let (id, command) = assistance::command(&raw)?;
         self.active_transport()?.send(&command);
+        Ok(id)
+    }
+
+    /// Read the daemon's own name or save against its last reported version.
+    pub fn machine_name(&self, machine_id: String, name: Option<String>, version: Option<String>) -> Result<String, String> {
+        let (id, cmd) = machine_name::command(machine_id, name, version)?;
+        self.active_transport()?.send(&cmd);
         Ok(id)
     }
 

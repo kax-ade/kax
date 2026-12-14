@@ -139,8 +139,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const pluginsOpen = signal<boolean>(false);
   const activeWorkspacePage = signal<WorkspacePageId | null>(null);
   const workspaceDialog = signal<WorkspaceDialogId | null>(null);
-  type SearchListener=(origin:"local"|"relay",msg:Record<string,unknown>)=>void;
-  const searchListeners=new Set<SearchListener>();
+  type MachineListener=(origin:"local"|"relay",msg:Record<string,unknown>)=>void;
+  const searchListeners=new Set<MachineListener>();
+  const nameListeners=new Set<MachineListener>();
   const projectDialog = signal<{ entry: ProjectEntry; section: "General" | "Folders" | "Permissions" | "add" } | null>(null);
   const draftLocationMenu = signal<"folder" | "project" | null>(null);
   const projectFromDraft = signal<{key: string; machine: string; workspace: string} | null>(null);
@@ -1041,6 +1042,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }
 
     const type = typeof msg.type === "string" ? msg.type : "";
+    if (type==="machine.name.result" || (type==="session.event" && msg.sessionId==="vcs" && msg.requestId)) {
+      for (const receive of nameListeners) receive(origin,msg);
+      if (type==="machine.name.result") return;
+    }
     if (type==="session.search.result") {
       for (const receive of searchListeners) receive(origin,msg);
       return;
@@ -3361,7 +3366,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     searchHistory:(origin:"local"|"relay",command:string)=>
       (origin==="local"?localClient:relayClient).searchHistory(command),
     searchOffline:machineOffline,
-    onSearchResult:(listener:SearchListener)=>{
+    onSearchResult:(listener:MachineListener)=>{
       searchListeners.add(listener);
       return ()=>{searchListeners.delete(listener);};
     },
@@ -3379,6 +3384,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     projectActionError,
     grantEditor,
     toggleMachineSharing,
+    machineName:(origin:"local"|"relay",id:string,name:string|null,version:string|null)=>
+      (origin==="local"?localClient:relayClient).machineName(id,name,version),
+    watchMachineName:(listener:MachineListener)=>{
+      nameListeners.add(listener);
+      return ()=>{nameListeners.delete(listener);};
+    },
     sharingLocked,
     closeMachineSettings,
     toggleSidebar,

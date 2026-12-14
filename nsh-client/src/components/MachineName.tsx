@@ -1,4 +1,5 @@
-import { signal, Text, View } from "nsh";
+import { cleanup, effect, signal, Text, untracked, View } from "nsh";
+import { MachineNameResult } from "../../../packages/protocol/src/events";
 import { Button, Input } from "nsh/base";
 import { renameBlock } from "../../../packages/client/src/components/machine/renameBlock";
 import { machine } from "../../../packages/client/src/i18n/catalogs/en/machine";
@@ -8,6 +9,101 @@ import type { MachineSettingsRequest } from "../types";
 
 const t=machine.settings;
 const button="rounded-md border border-input px-3 h-8 justify-center hover:bg-accent disabled:opacity-40";
+
+export function DefaultMachineName(props:{store:KaxStore;request:MachineSettingsRequest}) {
+  const store=props.store;
+  const req=props.request;
+  const origin=req.relay?"relay":"local";
+  const target=()=>{
+    if (req.relay) {
+      if (req.relay.url===store.relayUrl() && req.relay.accountId===store.relayAccountId() &&
+          store.relayState()==="connected") return req.machineId;
+    } else if (store.connectionState()==="connected") {
+      const id=store.daemonInfo()?.machineId;
+      if (id && (req.machineId==="local" || req.machineId===id)) return id;
+    }
+  };
+  const canEdit=()=>origin==="local" || store.shared.manageable().has(req.machineId);
+  const name=signal("");
+  const hostname=signal("");
+  const version=signal("");
+  const busy=signal(false);
+  const saved=signal(false);
+  const error=signal("");
+  const locked=()=>!canEdit() || busy() || !target() || !version();
+  let pending:{request:string;machine:string;write:boolean;timer:ReturnType<typeof setTimeout>}|undefined;
+  function finish() {
+    if (pending) clearTimeout(pending.timer);
+    pending=undefined;
+    busy.set(false);
+  }
+  function send(write:boolean) {
+    const id=target();
+    if (!id || pending || (write && locked())) return;
+    busy.set(true);
+    saved.set(false);
+    if (write) error.set("");
+    try {
+      const request=store.machineName(origin,id,write?name().trim() || null:null,write?version():null);
+      const timer=setTimeout(()=>{
+        finish();
+        if (write) error.set("The machine did not confirm the name change.");
+      },10000);
+      pending={request,machine:id,write,timer};
+    } catch (err) {
+      finish();
+      if (write) error.set(err instanceof Error?err.message:String(err));
+    }
+  }
+  cleanup(store.watchMachineName((source,msg)=>{
+    const job=pending;
+    if (!job || job.request!==msg.requestId || source!==origin || job.machine!==target() ||
+        (origin==="relay" && job.machine!==msg.sourceMachineId)) return;
+    const event=msg.event as {kind?:string;data?:{message?:string}}|undefined;
+    if (msg.type==="session.event" && event?.kind==="error") {
+      finish();
+      if (job.write) {
+        error.set(event.data?.message || "The machine refused the name change.");
+        send(false);
+      }
+      return;
+    }
+    const result=MachineNameResult.safeParse(msg);
+    if (!result.success) return;
+    finish();
+    version.set(result.data.version);
+    hostname.set(result.data.hostname);
+    // After a refusal refresh the version but retain the user's draft.
+    if (job.write || !error()) name.set(result.data.name ?? "");
+    saved.set(job.write);
+  }));
+  let previous:string|undefined;
+  effect(()=>{
+    const id=target();
+    if (previous===id) return;
+    previous=id;
+    finish();
+    version.set("");
+    error.set("");
+    if (id) untracked(()=>send(false));
+  });
+  cleanup(finish);
+  return <>{version()?<View class="gap-2">
+    <Text class="text-xs text-muted-foreground">{t.defaultNameLabel}</Text>
+    <View class="flex-row gap-2 items-center">
+      <Input testID="default-machine-name" accessibilityLabel={t.defaultNameAria} placeholder={hostname()}
+        class="flex-1 max-w-xs rounded-md border border-input h-8 px-2 text-sm text-foreground"
+        value={name()} disabled={locked()} onSubmit={()=>send(true)}
+        onChange={e=>{name.set(e.value);saved.set(false);error.set("");}}/>
+      <Button testID="default-machine-save" class={button} disabled={locked()} accessibilityLabel={t.defaultNameSaveAria}
+        onPress={()=>send(true)}><Text class="text-xs text-foreground">{t.defaultNameSave}</Text></Button>
+    </View>
+    <Text class="text-xs text-muted-foreground">{t.defaultNameHint}</Text>
+    {!canEdit()?<Text class="text-xs text-muted-foreground">{t.defaultNameDenied}</Text>:null}
+    {error()?<Text role="alert" class="text-xs text-destructive" accessibilityLabel={t.defaultNameErrorAria}>{error()}</Text>:null}
+    {saved()?<Text accessibilityLiveRegion="polite" class="text-xs text-muted-foreground">{t.defaultNameSaved}</Text>:null}
+  </View>:null}</>;
+}
 const messages={
   "machine.settings.renameLocal":t.renameLocal,
   "machine.settings.renameUnsupported":t.renameUnsupported,

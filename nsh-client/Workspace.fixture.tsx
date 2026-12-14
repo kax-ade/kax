@@ -20,8 +20,39 @@ mount(() => {
   const workspace = {workspaceId:"studio", name:"North", role:"owner" as const,
     createdAt:"2026-01-01T12:00:00Z", trustMode:"trusted" as const, projects:[]};
   let emit!:(raw:string)=>void;
-  const store = createKaxStore({onEvent:()=>{}} as unknown as KaxClient, {
+  let names=0;
+  let defaultName:string|null="Workstation";
+  let localEmit!:(raw:string)=>void;
+  let localRequests=0;
+  const store = createKaxStore({
+    onEvent:(fn:typeof localEmit)=>{localEmit=fn;},
+    machineName:(id:string,name:string|null,version:string|null)=>{
+      const n=++localRequests;
+      const requestId="local-"+n;
+      const response=n===2?{type:"session.event",sessionId:"vcs",event:{kind:"error",data:{message:"Stale edit"}}}:
+        {type:"machine.name.result",name:n===3?"Peer":name,hostname:"Laptop",version:"v"+n};
+      log.set(id+":"+name+":"+version);
+      setTimeout(()=>localEmit(JSON.stringify({...response,requestId})),1);
+      return requestId;
+    },
+  } as unknown as KaxClient, {
     onEvent:(fn:typeof emit)=>{emit=fn;},
+    machineName:(machineId:string,name:string|null,version:string|null)=>{
+      if (machineId==="offline") throw Error("Unsupported");
+      const requestId="name-"+(++names);
+      if (version!==null) {
+        if (version!=="v"+(names-1)) throw Error("Stale version");
+        defaultName=name;
+        log.set("default:"+machineId+":"+version+":"+name);
+      }
+      setTimeout(()=>{
+        const result={type:"machine.name.result",requestId,sourceMachineId:machineId,
+          name:defaultName,version:"v"+names,hostname:"Laptop"};
+        emit(JSON.stringify({...result,sourceMachineId:"wrong",name:"Wrong host"}));
+        emit(JSON.stringify(result));
+      },1);
+      return requestId;
+    },
     connectAccount:async(accountId:string)=>JSON.stringify({accountId,relayUrl:"https://workspace.invalid",machines:[]}),
     orgTree:async()=>JSON.stringify({workspaces:[workspace]}),
     workspaceArchives:async()=>JSON.stringify({archives:[],totalBytes:0,quotaBytes:archive.archiveQuotaBytes}),
@@ -96,6 +127,12 @@ mount(() => {
     <WorkspaceSettingsPage store={store}/>
     <MachineSettingsDialog store={store}/>
     <Text>{log()}</Text>
+    <Button testID="local-name" onPress={()=>{
+      store.connectionState.set("connected");
+      store.daemonInfo.set({machineId:"home"});
+      store.openMachineSettings("local","general","local");
+      setTimeout(()=>store.daemonInfo.set({machineId:"home",kaxVersion:"new"}),1500);
+    }}><Text>Local name</Text></Button>
     <Button testID="load-sharing" onPress={()=>void store.shared.loadAccess()}><Text>Load sharing</Text></Button>
     <Button testID="peer-machine" onPress={()=>setTimeout(()=>store.remoteMachines.update(rows=>rows.map(m=>
       m.machineId==="Desktop"?{...m,name:"Peer change"}:m)),1500)}><Text>Peer rename</Text></Button>
