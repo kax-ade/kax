@@ -2115,6 +2115,47 @@ pub fn append_account_with_vault(
     mode: crate::credential_vault::VaultMode,
     vault: &dyn crate::credential_vault::SecretVault,
 ) -> std::io::Result<PathBuf> {
+    let _lock = lock_account_writes(config_dir)?;
+    append_account_locked(config_dir, account, mode, vault)
+}
+
+fn lock_account_writes(config_dir: &Path) -> std::io::Result<std::fs::File> {
+    create_private_dir(&accounts_dir(config_dir))?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(config_dir.join(".accounts.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Keep the identity check and its write in one critical section. Never
+/// hold the lock across a relay request.
+pub(crate) fn save_checked_account(
+    config_dir: &Path,
+    account: &Account,
+    check: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let _lock = lock_account_writes(config_dir).map_err(|e| e.to_string())?;
+    check()?;
+    append_account_locked(
+        config_dir,
+        account,
+        crate::credential_vault::VaultMode::from_env(),
+        &crate::credential_vault::OsSecretVault,
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+fn append_account_locked(
+    config_dir: &Path,
+    account: &Account,
+    mode: crate::credential_vault::VaultMode,
+    vault: &dyn crate::credential_vault::SecretVault,
+) -> std::io::Result<PathBuf> {
     use crate::credential_vault::{
         is_ephemeral_config_dir, vault_key_for, AccountSecrets, StoredCustody, VaultMode,
         CUSTODY_KEYCHAIN,
@@ -2360,6 +2401,7 @@ pub fn sign_out_account(
     relay_url: &str,
     user_id: &str,
 ) -> std::io::Result<Account> {
+    let _lock = lock_account_writes(config_dir)?;
     let found = read_accounts(config_dir)
         .into_iter()
         .find(|a| same_relay_url(&a.relay_url, relay_url) && a.user_id == user_id);
@@ -3610,7 +3652,11 @@ fn not_an_object(path: &Path) -> std::io::Error {
 /// Write `value` to a scratch file beside `path` and rename it into place -- [`scratch_path`], the
 /// shape [`set_plugin_enabled`] uses. `private` creates the scratch `0o600` where the concept
 /// exists, exactly as [`write_private_json`] does, so the mode rides the rename with the bytes.
-fn publish_json<T: Serialize>(path: &Path, value: &T, private: bool) -> std::io::Result<()> {
+pub(crate) fn publish_json<T: Serialize>(
+    path: &Path,
+    value: &T,
+    private: bool,
+) -> std::io::Result<()> {
     let json = serde_json::to_string_pretty(value)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
     if let Some(dir) = path.parent() {

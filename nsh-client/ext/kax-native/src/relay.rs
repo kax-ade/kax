@@ -259,6 +259,11 @@ impl RelayFleetClient {
         self.registration_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Clear only the matching device's pending recovery acknowledgment.
+    pub fn acknowledge_code(&self, id: String, code: String) -> Result<(), String> {
+        kaxd::desktop_login::acknowledge(&resolve_state_dir(None), &id, &code)
+    }
+
     /// Check for an optional registration challenge and solve off the UI thread.
     pub async fn registration_proof(this: Instance<Self>, relay: String) -> Result<String, String> {
         let cancel = this.with_mut(|c| {
@@ -278,7 +283,7 @@ impl RelayFleetClient {
         ).await
     }
 
-    /// Register the device after password sign-in. Only return the saved account ID.
+    /// Register the device and return the saved ID with any one-time recovery code.
     pub async fn password_login(
         this: Instance<Self>,
         relay: String,
@@ -298,8 +303,7 @@ impl RelayFleetClient {
             }
             account.save(&dir)
         });
-        account.retire_unused(&http, result.is_ok()).await;
-        result
+        account.finish(&dir, &http, result, Some(&password)).await
     }
 
     /// Start browser approval; only return its public URL, user code and poll interval.
@@ -319,7 +323,7 @@ impl RelayFleetClient {
         })
     }
 
-    /// Return only the public poll state or saved account ID.
+    /// Return the poll state or the saved ID with any one-time recovery code.
     pub async fn poll_login(this: Instance<Self>) -> Result<String, String> {
         use kaxd::desktop_login::LoginPoll;
         let grant = this.with(|c| c.login.clone()).ok_or("Sign-in cancelled.")?;
@@ -343,10 +347,9 @@ impl RelayFleetClient {
                 return Err("Sign-in cancelled.".into());
             }
             c.cancel_login();
-            account.save(&dir).map(|id| format!("approved:{id}"))
+            account.save(&dir)
         });
-        account.retire_unused(&http, result.is_ok()).await;
-        result
+        account.finish(&dir, &http, result, None).await.map(|saved| format!("approved:{saved}"))
     }
 
     /// Read the authenticated account's workspaces, projects and checkouts.

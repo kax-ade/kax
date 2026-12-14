@@ -9,6 +9,7 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use url::Url;
 
 mod enrolment;
+pub use enrolment::acknowledge;
 pub mod registration;
 
 fn check_origin(relay: &str) -> Result<(), String> {
@@ -29,6 +30,8 @@ pub struct Grant {
 pub struct Approved {
     account: Account,
     previous: Option<Account>,
+    token: zeroize::Zeroizing<String>,
+    temporary_refresh: Option<zeroize::Zeroizing<String>>,
 }
 
 pub enum LoginPoll {
@@ -56,16 +59,26 @@ impl Approved {
     /// Refuses a stale account write, including an identity changed by another
     /// desktop window while device registration was in flight.
     pub fn save(&self, dir: &Path) -> Result<String, String> {
-        if membership(dir, &self.account.relay_url, &self.account.user_id)? != self.previous {
-            return Err("Saved identity changed during sign-in.".into());
-        }
-        paths::append_account(dir, &self.account).map_err(|e| e.to_string())?;
+        paths::save_checked_account(dir, &self.account, || {
+            if membership(dir, &self.account.relay_url, &self.account.user_id)? != self.previous {
+                return Err("Saved identity changed during sign-in.".into());
+            }
+            Ok(())
+        })?;
         Ok(self.account.account_id.clone())
     }
 
     /// Run after the guarded save, outside the UI lock. On cancellation or
     /// failure the old token is still current; on success it is superseded.
-    pub async fn retire_unused(self, http: &dyn HttpTransport, saved: bool) {
+    async fn retire_unused(&self, http: &dyn HttpTransport, saved: bool) {
+        if let Some(temporary) = &self.temporary_refresh {
+            let _ = crate::sign_out::revoke_refresh_token(
+                http,
+                &self.account.relay_url,
+                Some(temporary),
+            )
+            .await;
+        }
         let old = self
             .previous
             .as_ref()
@@ -79,6 +92,32 @@ impl Approved {
             )
             .await;
         }
+    }
+
+    /// Complete a guarded local save before first-device provisioning. The
+    /// device key must be durable before the relay can seal a root to it.
+    /// # Errors
+    /// Returns cancellation, storage and recovery setup errors.
+    pub async fn finish(
+        self,
+        dir: &Path,
+        http: &dyn HttpTransport,
+        saved: Result<String, String>,
+        password: Option<&str>,
+    ) -> Result<String, String> {
+        let result = match &saved {
+            Ok(id) => {
+                let code = if self.account.recovery_public_key.is_none() {
+                    enrolment::provision(dir, http, &self.account, &self.token, password).await
+                } else {
+                    enrolment::pending_code(dir, http, &self.account, &self.token).await
+                };
+                code.map(|code| serde_json::json!({"accountId":id,"recoveryCode":code}).to_string())
+            }
+            Err(error) => Err(error.clone()),
+        };
+        self.retire_unused(http, saved.is_ok()).await;
+        result
     }
 }
 
@@ -371,15 +410,14 @@ impl Credentials<'_> {
             Method::Device { .. } => None,
         };
         enrolment::restore(http, &mut account, &grant.token, password).await?;
-        if temporary {
-            // Recovery also needs this bearer. Revoke only after the last
-            // request, or via complete() on error.
-            let _ =
-                crate::sign_out::revoke_refresh_token(http, self.relay, Some(&grant.refresh_token))
-                    .await;
-        }
         account.signed_out = false;
-        Ok(Approved { account, previous })
+        Ok(Approved {
+            account,
+            previous,
+            token: zeroize::Zeroizing::new(grant.token.clone()),
+            temporary_refresh: temporary
+                .then(|| zeroize::Zeroizing::new(grant.refresh_token.clone())),
+        })
     }
 }
 

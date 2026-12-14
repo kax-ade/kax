@@ -142,6 +142,206 @@ fn parse_wrap(raw: &str) -> Option<RecoveryCodeWrap> {
     })
 }
 
+fn encode_wrap(wrap: &RecoveryCodeWrap) -> String {
+    json!({"salt":wrap.salt,"nonce":wrap.nonce,"ciphertext":wrap.ciphertext}).to_string()
+}
+
+async fn password_backup(session: &Session<'_>, root: &str, password: &str) -> Result<(), String> {
+    let password = zeroize::Zeroizing::new(password.to_owned());
+    let root = zeroize::Zeroizing::new(root.to_owned());
+    let wrap =
+        tokio::task::spawn_blocking(move || crypto::seal_root_with_password(&root, &password))
+            .await
+            .map_err(|_| "Password backup failed.")?
+            .map_err(|_| "Password backup failed.")?;
+    session
+        .request(
+            "PUT",
+            "recovery/root-wrap/password",
+            Some(json!({"wrap":encode_wrap(&wrap)})),
+        )
+        .await?;
+    Ok(())
+}
+
+// A window can close after the relay commits but before the person sees
+// their code. Seal it to the saved device first. Bind the receipt to this
+// account and key generation, then check the current wrap before replay.
+struct Receipt {
+    path: std::path::PathBuf,
+    key: zeroize::Zeroizing<String>,
+}
+impl Receipt {
+    fn new(dir: &std::path::Path, account: &Account, public: &str) -> Self {
+        let scope = format!("kax-recovery-receipt:v1:{}:{public}", account.account_id);
+        let mut key = zeroize::Zeroizing::new([0u8; 32]);
+        crypto::hkdf_sha256(
+            b"kax-recovery-receipt",
+            account.secret_key.as_bytes(),
+            scope.as_bytes(),
+            key.as_mut_slice(),
+        );
+        Self {
+            path: super::paths::accounts_dir(dir)
+                .join(format!("{}.pending", crypto::sha256_hex(scope.as_bytes()))),
+            key: zeroize::Zeroizing::new(crypto::b64_encode(key.as_slice())),
+        }
+    }
+    fn stage(&self, code: &str, wrap: &str) -> Result<(), String> {
+        let text =
+            zeroize::Zeroizing::new(format!("{}:{code}", crypto::sha256_hex(wrap.as_bytes())));
+        let sealed = crypto::secretbox_seal(&text, &self.key)
+            .map_err(|_| "Could not protect recovery code.")?;
+        super::paths::publish_json(
+            &self.path,
+            &json!({"nonce":sealed.nonce,"ciphertext":sealed.ciphertext}),
+            true,
+        )
+        .map_err(|e| e.to_string())
+    }
+    fn read(&self) -> Result<Option<(String, String)>, String> {
+        let raw = match std::fs::read(&self.path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        };
+        let value: Value = serde_json::from_slice(&raw).map_err(|_| "Invalid recovery receipt.")?;
+        let sealed = Sealed {
+            nonce: value["nonce"].as_str().unwrap_or_default().into(),
+            ciphertext: value["ciphertext"].as_str().unwrap_or_default().into(),
+        };
+        let Some(text) = crypto::secretbox_open(&sealed, &self.key) else {
+            return Ok(None);
+        };
+        Ok(text
+            .split_once(':')
+            .map(|(hash, code)| (hash.to_owned(), code.to_owned())))
+    }
+    fn clear(&self) -> Result<(), String> {
+        match std::fs::remove_file(&self.path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// # Errors
+/// Refuse to clear an unrelated account or newer receipt.
+pub fn acknowledge(dir: &std::path::Path, id: &str, code: &str) -> Result<(), String> {
+    let account = super::paths::read_accounts(dir)
+        .into_iter()
+        .find(|a| a.account_id == id && !a.signed_out)
+        .ok_or("Account unavailable.")?;
+    let public = account
+        .recovery_public_key
+        .as_deref()
+        .ok_or("Missing account key.")?;
+    let receipt = Receipt::new(dir, &account, public);
+    if let Some((_, pending)) = receipt.read()? {
+        if pending != code {
+            return Err("Recovery code changed.".into());
+        }
+        receipt.clear()?;
+    }
+    Ok(())
+}
+
+pub(super) async fn pending_code(
+    dir: &std::path::Path,
+    http: &dyn HttpTransport,
+    account: &Account,
+    token: &str,
+) -> Result<Option<String>, String> {
+    let Some(public) = account.recovery_public_key.as_deref() else {
+        return Ok(None);
+    };
+    let receipt = Receipt::new(dir, account, public);
+    let Some((hash, code)) = receipt.read()? else {
+        return Ok(None);
+    };
+    let session = Session {
+        origin: &account.relay_url,
+        http,
+        token,
+    };
+    let current = session
+        .read::<kax_protocol::generated::RecoveryCodeWrapResponse>("recovery/code-wrap")
+        .await?
+        .ok_or("Recovery code unavailable.")?;
+    if current.recovery_public_key != public
+        || crypto::sha256_hex(current.recovery_code_wrap.as_bytes()) != hash
+    {
+        return Ok(None);
+    }
+    Ok(Some(code))
+}
+
+/// The device identity is already saved, so even an interrupted response
+/// leaves a retrievable device wrap. Don't wait for a UI acknowledgment
+/// before saving the new root locally.
+pub(super) async fn provision(
+    dir: &std::path::Path,
+    http: &dyn HttpTransport,
+    account: &Account,
+    token: &str,
+    password: Option<&str>,
+) -> Result<Option<String>, String> {
+    let id = account.device_id.as_deref().ok_or("Missing device id.")?;
+    let session = Session {
+        http,
+        origin: &account.relay_url,
+        token,
+    };
+    let root = crypto::generate_signing_key_pair();
+    let recipient = crypto::convert_public_key(&account.public_key).ok_or("Invalid device key.")?;
+    let sender =
+        crypto::convert_secret_key(&root.secret_key).map_err(|_| "Invalid signing key.")?;
+    let device = crypto::box_seal(&root.secret_key, &recipient, &sender)
+        .map_err(|_| "Could not seal device key.")?;
+    let secret = zeroize::Zeroizing::new(root.secret_key.clone());
+    let (code, wrap) = tokio::task::spawn_blocking(move || {
+        let code = crypto::generate_recovery_code();
+        crypto::seal_with_recovery_code(&secret, &code).map(|wrap| (code, wrap))
+    })
+    .await
+    .map_err(|_| "Recovery setup failed.")?
+    .map_err(|_| "Recovery setup failed.")?;
+    let unchanged = || {
+        if super::membership(dir, &account.relay_url, &account.user_id)?.as_ref() != Some(account) {
+            return Err("Saved identity changed during recovery setup.".to_owned());
+        }
+        Ok(())
+    };
+    unchanged()?;
+    let receipt = Receipt::new(dir, account, &root.public_key);
+    receipt.stage(&code, &encode_wrap(&wrap))?;
+    session.request("POST","recovery/provision",Some(json!({
+        "recoveryPublicKey":root.public_key,"recoveryCodeWrap":encode_wrap(&wrap),
+        "deviceWraps":[{"deviceId":id,"senderPublicKey":root.public_key,"boxed":device.ciphertext,"nonce":device.nonce}]
+    }))).await?;
+    let mut saved = account.clone();
+    saved.usk = Some(root.secret_key.clone());
+    saved.recovery_secret_key = Some(root.secret_key.clone());
+    saved.recovery_public_key = Some(root.public_key.clone());
+    super::paths::save_checked_account(dir, &saved, unchanged)?;
+    let backed_up = if let Some(password) = password {
+        password_backup(&session, &root.secret_key, password)
+            .await
+            .is_ok()
+    } else {
+        false
+    };
+    let _ = session
+        .certify(&saved, id, &root.public_key, &root.secret_key)
+        .await;
+    if backed_up {
+        receipt.clear()?;
+        Ok(None)
+    } else {
+        Ok(Some(code))
+    }
+}
+
 pub(super) async fn restore(
     http: &dyn HttpTransport,
     account: &mut Account,
@@ -251,6 +451,100 @@ mod tests {
             public_key: device.public_key,
             secret_key: device.secret_key,
             ..Account::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn provisioning_persists_before_ack_and_preserves_a_code_when_password_backup_fails() {
+        use super::super::paths;
+        struct First<'a> {
+            dir: &'a std::path::Path,
+            backup: bool,
+            wrap: std::sync::Mutex<String>,
+        }
+        #[async_trait::async_trait]
+        impl HttpTransport for First<'_> {
+            async fn send(&self, req: HttpRequest) -> kax_archive::Result<HttpResponse> {
+                let local = paths::read_accounts(self.dir).pop().unwrap();
+                if req.url.ends_with("/recovery/code-wrap") {
+                    return Ok(HttpResponse {
+                        status: 200,
+                        body: serde_json::to_vec(&json!({
+                            "recoveryPublicKey":local.recovery_public_key,
+                            "recoveryCodeWrap":*self.wrap.lock().unwrap()
+                        }))
+                        .unwrap(),
+                    });
+                }
+                let body: Value = serde_json::from_slice(&req.body.unwrap()).unwrap();
+                let status = match req.url.strip_prefix("https://test.invalid/auth/").unwrap() {
+                    "recovery/provision" => {
+                        assert!(local.usk.is_none());
+                        assert_eq!(body["deviceWraps"][0]["deviceId"], "new");
+                        *self.wrap.lock().unwrap() =
+                            body["recoveryCodeWrap"].as_str().unwrap().to_string();
+                        200
+                    }
+                    "recovery/root-wrap/password" => {
+                        assert!(local.usk.is_some());
+                        assert!(body.get("chooseNormalTier").is_none());
+                        if self.backup {
+                            200
+                        } else {
+                            503
+                        }
+                    }
+                    "devices/new/cert" => 200,
+                    _ => panic!(),
+                };
+                Ok(HttpResponse {
+                    status,
+                    body: vec![],
+                })
+            }
+        }
+        for backup in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut account = fixture();
+            account.account_id = paths::account_id_for(&account.relay_url, &account.user_id);
+            paths::append_account(dir.path(), &account).unwrap();
+            let http = First {
+                dir: dir.path(),
+                backup,
+                wrap: Default::default(),
+            };
+            let code = provision(dir.path(), &http, &account, "token", Some("test-pass"))
+                .await
+                .unwrap();
+            let local = paths::read_accounts(dir.path()).pop().unwrap();
+            assert!(local.usk.is_some());
+            assert_eq!(code.is_none(), backup);
+            assert_eq!(
+                pending_code(dir.path(), &http, &local, "token")
+                    .await
+                    .unwrap(),
+                code
+            );
+            if let Some(code) = code {
+                let wrap = parse_wrap(&http.wrap.lock().unwrap()).unwrap();
+                assert_eq!(crypto::open_with_recovery_code(&wrap, &code), local.usk);
+                assert!(acknowledge(dir.path(), &local.account_id, "wrong").is_err());
+                let receipt = Receipt::new(
+                    dir.path(),
+                    &local,
+                    local.recovery_public_key.as_ref().unwrap(),
+                );
+                assert!(!std::fs::read_to_string(&receipt.path)
+                    .unwrap()
+                    .contains(&code));
+                *http.wrap.lock().unwrap() = "replacement".into();
+                assert!(pending_code(dir.path(), &http, &local, "token")
+                    .await
+                    .unwrap()
+                    .is_none());
+                acknowledge(dir.path(), &local.account_id, &code).unwrap();
+                assert!(!receipt.path.exists());
+            }
         }
     }
 

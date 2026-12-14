@@ -3569,6 +3569,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     refresh,
     reloadRelayAccounts,
     serverLogin: {
+      refresh: reloadRelayAccounts,
+      acknowledge: (id:string,code:string) => relayClient.acknowledgeCode(id,code),
       proof: (url:string) => relayClient.registrationProof(url),
       cancelProof: () => relayClient.cancelRegistrationProof(),
       register: (url:string,email:string,password:string,name:string,proof:string) =>

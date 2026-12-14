@@ -1749,6 +1749,19 @@ test("join server offers phone approval even when browser and password login are
   expect(app.texts()).not.toContain("connected:demo");
 });
 
+test("join server holds the first device at the one-time code until acknowledgement",async()=>{
+  const app=await open("./JoinServer.fixture.tsx",{platform:"windows",width:980,height:840});
+  await app.type("id:join-address","fresh.invalid");
+  await app.press("id:join-check");
+  await app.press("id:join-phone");
+  await app.waitUntil(()=>app.texts().includes("Save this recovery code"));
+  expect(app.texts()).toContain("ABCD-EFGH-JKLM-NPQR");
+  expect(app.texts()).not.toContain("connected:new");
+  expect(app.layout("id:join-reset")).toBeNull();
+  await app.press("id:recovery-saved");
+  await app.waitUntil(()=>app.texts().includes("connected:new"));
+});
+
 test("join server keeps denied and expired phone requests terminal until explicit retry",async()=>{
   const app=await open("./JoinServer.fixture.tsx",{platform:"windows",width:980,height:840});
   await app.type("id:join-address","deny.invalid");

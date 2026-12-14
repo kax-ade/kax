@@ -19,7 +19,13 @@ mount(()=>{
   const done=signal("");
   let server="";
   let polls=0;
+  const approved="approved:"+JSON.stringify({accountId:"demo",recoveryCode:null});
+  const member=JSON.stringify({accountId:"member",recoveryCode:null});
   const store={officialRelay:()=>"",serverLogin:{
+    refresh:()=>{},
+    acknowledge:(id:string,code:string)=>{
+      if (id!=="new" || code!=="ABCD-EFGH-JKLM-NPQR") throw Error("Wrong acknowledgment");
+    },
     cancelProof:()=>{},
     proof:async(url:string)=>{
       if (!url.includes("proof.old.invalid")) return "null";
@@ -42,13 +48,14 @@ mount(()=>{
       return JSON.stringify({userCode,verificationUrl:url+"/device?user_code="+userCode,
         interval:1,keyFingerprint:"123-456",expiresAt:Date.now()+60000});
     },
-    poll:async()=>server.includes("deny.invalid")?["denied","expired","approved:demo"][polls++]:
-      server.includes("limit.invalid")?"rate-limited":"approved:demo",
+    poll:async()=>server.includes("deny.invalid")?["denied","expired",approved][polls++]:
+      server.includes("fresh.invalid")?'approved:{"accountId":"new","recoveryCode":"ABCD-EFGH-JKLM-NPQR"}':
+      server.includes("limit.invalid")?"rate-limited":approved,
     password:async(url:string,email:string,password:string)=>{
       if (url.includes("created.old.invalid")) throw Error("Offline");
-      if (url.endsWith(".old.invalid") && password==="short123") return "member";
+      if (url.endsWith(".old.invalid") && password==="short123") return member;
       if (url!=="https://old.invalid" || email!=="member@example.org" || password!=="pass") throw Error("Wrong destination");
-      return "member";
+      return member;
     },
     cancel:()=>{},
     finish:async(id:string)=>{done.set("connected:"+id);},
