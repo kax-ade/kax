@@ -85,6 +85,68 @@ pub fn command(
     Ok((id, cmd))
 }
 
+pub fn cli(
+    machine_id: String,
+    vendor: &str,
+    confirmed: Option<String>,
+) -> Result<(String, ClientCommand), String> {
+    use kax_protocol::generated::{
+        MachineProviderCliPlan, MachineProviderCliPlanCmd, MachineProviderCliUpdateCmd,
+    };
+    if machine_id.trim().is_empty() {
+        return Err("Missing provider machine.".into());
+    }
+    let vendor = match vendor {
+        "claude" => Vendor::Claude,
+        "codex" => Vendor::Codex,
+        _ => return Err("Unsupported provider updater.".into()),
+    };
+    let id = uuid::Uuid::new_v4().to_string();
+    let request_id = id.clone();
+    let cmd = if let Some(raw) = confirmed {
+        let plan: MachineProviderCliPlan =
+            serde_json::from_str(&raw).map_err(|_| "Invalid update plan.")?;
+        if plan.machine_id != machine_id
+            || plan.vendor != vendor
+            || plan.r#type != MachineProviderCliPlan::TYPE
+            || plan.command.is_empty()
+        {
+            return Err("Update plan does not match the selected machine and provider.".into());
+        }
+        ClientCommand::MachineProviderCliUpdateCmd(MachineProviderCliUpdateCmd {
+            r#type: MachineProviderCliUpdateCmd::TYPE.into(),
+            request_id,
+            machine_id,
+            vendor,
+            command: plan.command,
+            processes: plan.processes,
+            session_ids: plan.session_ids,
+        })
+    } else {
+        ClientCommand::MachineProviderCliPlanCmd(MachineProviderCliPlanCmd {
+            r#type: MachineProviderCliPlanCmd::TYPE.into(),
+            request_id,
+            machine_id,
+            vendor,
+        })
+    };
+    Ok((id, cmd))
+}
+
+#[test]
+fn update_plan_is_scoped_to_its_provider_and_machine() {
+    let plan=serde_json::json!({"type":"machine.providerCli.planned","requestId":"old","machineId":"desk","vendor":"codex",
+        "sessions":1,"sessionIds":["chat"],"command":["codex","update"],"processes":[{"pid":17,"executable":"codex","startToken":"token"}]}).to_string();
+    assert!(cli("other".into(), "codex", Some(plan.clone())).is_err());
+    assert!(cli("desk".into(), "claude", Some(plan.clone())).is_err());
+    let (id, cmd) = cli("desk".into(), "codex", Some(plan)).unwrap();
+    let frame = serde_json::to_value(cmd).unwrap();
+    assert_eq!(frame["processes"][0]["startToken"], "token");
+    assert_eq!(frame["sessionIds"][0], "chat");
+    assert_eq!(frame["requestId"], id);
+    assert_ne!(id, "old");
+}
+
 pub fn executable(
     machine_id: String,
     vendor: &str,

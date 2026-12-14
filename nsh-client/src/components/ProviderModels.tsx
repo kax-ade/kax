@@ -32,6 +32,7 @@ export function ProviderModels(props:{store:KaxStore}) {
     return {id:store.modelSettingsKey(origin,r.machineId),origin} as const;
   });
   const programs=providerPrograms(store,target,vendor);
+  const hasProgram=computed(()=>!!target());
   const entries=computed(()=>{
     const host=target();
     if (!host) return [];
@@ -58,7 +59,7 @@ export function ProviderModels(props:{store:KaxStore}) {
         <ProviderIcon vendor={v}/><Text class="text-xs text-foreground font-medium">{providerLabel(v)}</Text>
       </Button>)}
     </View>
-    {target() && programs.program()?<ProviderExecutableSection state={programs}/>:null}
+    {hasProgram()?<ProviderExecutableSection state={programs}/>:null}
     {programs.error() && !programs.program()?<View class="gap-2">
       <Text role="alert" class="text-xs text-destructive">{machine.providers.readFailed.replace("{{message}}",programs.error)}</Text>
       <Button class="self-start px-2 py-1 rounded border border-border" testID="provider-retry" onPress={programs.read}>

@@ -2270,6 +2270,47 @@ test("account picture handles a failed upload and uses the server preview after 
   expect(app.layout("id:remove-picture-one")).toBeNull();
 });
 
+test("provider CLI update reviews process and chat identities before sending exactly the approved plan",async()=>{
+  const app=await open("./ProviderAccounts.fixture.tsx",{platform:"windows",width:1120,height:1200,clock:{}});
+  await app.wait(80);
+  await app.press("id:cli-plan");
+  await app.wait(80);
+  expect(app.texts()).toContain("untitled-chat");
+  expect(app.texts()).toContain("PID 55");
+  expect(app.texts()).toContain("D:/Project");
+  expect(app.texts()).toContain("claude update");
+  await app.press("id:cli-cancel");
+  expect(app.texts()).toContain("local:desk:read:claude:");
+  await app.press("id:cli-plan");
+  await app.wait(80);
+  await app.press("id:cli-confirm");
+  await app.wait(50);
+  expect(app.texts()).toContain("Working");
+  expect(app.texts()).toContain("local:desk:only-this-process:untitled-chat");
+  await app.wait(200);
+  expect(app.texts().includes("Legacy output")).toBe(false);
+  expect(app.texts().join(" ")).toContain("could not be closed: 55");
+  expect(app.texts().join(" ")).toContain("old version: 66");
+  await app.press("id:cli-close");
+  expect(app.layout("id:cli-close")).toBeNull();
+});
+
+test("provider CLI update drops a stale plan and shows nonstreaming output on a relay machine",async()=>{
+  const app=await open("./ProviderAccounts.fixture.tsx",{platform:"windows",width:1120,height:1200,clock:{}});
+  await app.wait(80);
+  await app.press("id:cli-plan");
+  await app.press("id:remote");
+  await app.wait(80);
+  expect(app.layout("id:cli-confirm")).toBeNull();
+  await app.press("id:fallback");
+  await app.press("id:cli-plan");
+  await app.wait(80);
+  await app.press("id:cli-confirm");
+  await app.wait(200);
+  expect(app.texts()).toContain("Legacy output");
+  expect(app.texts()).toContain("relay:lab:only-this-process:untitled-chat");
+});
+
 test("coding-provider failed discovery hides account and restart actions until retry",async()=>{
   const app=await open("./ProviderAccounts.fixture.tsx",{platform:"windows",width:1120,height:1200,clock:{}});
   await app.press("id:models-codex");

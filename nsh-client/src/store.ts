@@ -1141,7 +1141,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
     const type = typeof msg.type === "string" ? msg.type : "";
     const machineError=type==="session.event" && msg.sessionId==="vcs" && msg.requestId;
-    if (type==="machine.providerAccounts.result" || type==="machine.codexDaemon.result" || type==="machine.providers.result" || machineError) {
+    if (type==="machine.providerAccounts.result" || type==="machine.codexDaemon.result" || type.startsWith("machine.providerCli.") || type==="machine.providers.result" || machineError) {
       for (const receive of providerControlListeners) receive(origin,msg);
       if (!machineError && type!=="machine.providers.result") return;
     }
@@ -3606,6 +3606,11 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     activeVendorModels,
     catalogFor,
     modelSettingsKey,
+    providerCli:(origin:"local"|"relay",id:string,vendor:VendorName,confirmed:string|null)=>{
+      const refusal=machineWriteBlock(origin,id);
+      if (refusal) throw Error(refusal);
+      return (origin==="local"?localClient:relayClient).providerCli(id,vendor,confirmed);
+    },
     providerExecutable:(origin:"local"|"relay",id:string,vendor:VendorName,method:string,path:string|null,version:string|null)=>
       (origin==="local"?localClient:relayClient).providerExecutable(id,vendor,method,path,version),
     providerControl:(origin:"local"|"relay",id:string,action:string,vendor:string,value:string|null)=>

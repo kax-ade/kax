@@ -1504,6 +1504,14 @@ impl RelayFleetClient {
         Ok(id)
     }
 
+    /// Ask for the selected remote machine's update plan, or send its confirmed scope.
+    pub fn provider_cli(&self, machine_id: String, vendor: String, confirmed: Option<String>) -> Result<String, String> {
+        let (pool, _) = self.pool()?;
+        let (id, cmd) = crate::provider_control::cli(machine_id, &vendor, confirmed)?;
+        SessionTransport::send(pool.as_ref(), &cmd);
+        Ok(id)
+    }
+
     /// Change how one relay machine resolves a provider executable.
     pub fn provider_executable(&self, machine_id: String, vendor: String, method: String, path: Option<String>, version: Option<String>) -> Result<String, String> {
         let (pool, _) = self.pool()?;

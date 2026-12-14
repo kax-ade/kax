@@ -1358,6 +1358,11 @@ Follow the login instruction on the named machine. **Use ambient CLI login** cle
 explicit choice. To select a different executable, choose **Path**, then press Enter or
 browse for a file. **Restart Codex app-server daemon** asks before interrupting active turns.
 
+For a writable machine with Claude or Codex installed, **Update** first lists the command,
+affected chats and running processes. Review the list and save your work before choosing
+**Close and update**. The dialog shows output and reports processes left running. If the
+machine has no CLI or you cannot update it here, the button opens the vendor’s install page.
+
 Managed-account chats and provider tests currently require the standalone CLI engine without the
 process sandbox. Desktop launches enable that sandbox by default and refuse managed accounts
 before pinning or sealing them; scoped private-home refresh access is not supported yet. Select

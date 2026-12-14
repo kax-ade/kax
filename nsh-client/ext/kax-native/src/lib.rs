@@ -1317,6 +1317,13 @@ impl KaxClient {
         Ok(id)
     }
 
+    /// Ask for the local CLI update plan, or send its confirmed scope.
+    pub fn provider_cli(&self, machine_id: String, vendor: String, confirmed: Option<String>) -> Result<String, String> {
+        let (id, cmd) = provider_control::cli(machine_id, &vendor, confirmed)?;
+        self.active_transport()?.send(&cmd);
+        Ok(id)
+    }
+
     /// Change how the local daemon resolves a provider executable.
     pub fn provider_executable(&self, machine_id: String, vendor: String, method: String, path: Option<String>, version: Option<String>) -> Result<String, String> {
         let (id, cmd) = provider_control::executable(machine_id, &vendor, &method, path, version)?;

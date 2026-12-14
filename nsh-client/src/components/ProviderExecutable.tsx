@@ -11,6 +11,7 @@ import { providerLabel } from "../ui/ProviderIcon";
 import { Icon } from "../ui/icons";
 import { TOOLTIP_CLASS } from "../ui/tokens";
 import { RemoteFolderPicker } from "./pages/RemoteFolderPicker";
+import { ProviderCliUpdate } from "./ProviderCliUpdate";
 
 const t=machine.providers.executable;
 const labels={auto:t.methodAuto,path:t.methodPath,env:t.methodEnv};
@@ -147,7 +148,7 @@ export function providerPrograms(store:KaxStore,host:()=>Host|undefined,vendor:(
     } catch(e) {if (ticket===generation) error.set(String(e));}
     finally {if (ticket===generation) browsing.set(false);}
   }
-  return {store,vendor,program,blocked,writing,locked,remote,method,path,draft,write,browse,browsing,picked,error,loaded,read};
+  return {store,host,vendor,program,blocked,writing,locked,remote,method,path,draft,write,browse,browsing,picked,error,loaded,read};
 }
 
 export function ProviderExecutableSection(props:{state:ReturnType<typeof providerPrograms>}) {
@@ -168,9 +169,12 @@ export function ProviderExecutableSection(props:{state:ReturnType<typeof provide
       "v"+p()?.version:"—";
   };
   return <View class="gap-2">
-    <Text class="text-xs text-muted-foreground">{label(t.recommended)}</Text>
+    <View class="flex-row flex-wrap items-center justify-between gap-2">
+      {p()?<Text class="text-xs text-muted-foreground">{label(t.recommended)}</Text>:null}
+      <ProviderCliUpdate state={s}/>
+    </View>
     {recommendsCliUpdate(s.vendor(),p()?.version)?<Text class="text-xs text-warn">{label(t.updateRecommended)}</Text>:null}
-    <Text class="text-sm font-semibold text-foreground">{t.heading}</Text>
+    {p()?<Text class="text-sm font-semibold text-foreground">{t.heading}</Text>:null}
     {p()?.method?PROVIDER_EXECUTABLE_METHODS.map(m=><View class="gap-1">
       <Button role="radio" testID={"provider-"+m} accessibilityState={{checked:s.method()===m}}
         disabled={s.locked() || (m==="env" && p()?.envValue===undefined && p()?.method!=="env")}
@@ -200,7 +204,7 @@ export function ProviderExecutableSection(props:{state:ReturnType<typeof provide
     {p()?.state==="checking"?<Text class="text-xs text-muted-foreground">{t.checking}</Text>:null}
     {p()?.state==="unverified"?<Text class="text-xs text-muted-foreground">{t.unverified}</Text>:null}
     {p()?.warning?<Text class="text-xs text-warn">{p()?.warning}</Text>:null}
-    {s.error()?<Text role="alert" class="text-xs text-destructive">{s.error()}</Text>:null}
+    {p() && s.error()?<Text role="alert" class="text-xs text-destructive">{s.error()}</Text>:null}
     {s.remote() && s.browsing() && !s.locked()?<RemoteFolderPicker file target={{store:s.store,machine:s.remote()!}} initial=""
       select={s.picked} cancel={()=>s.browsing.set(false)}/>:null}
   </View>;

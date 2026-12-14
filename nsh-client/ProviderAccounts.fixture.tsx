@@ -14,6 +14,7 @@ mount(()=>{
     let selected:string|undefined;
     let retired=false;
     let name="Team "+origin;
+    let updated=false;
     return {
       relayUserId:"owner",
       onEvent(handler:typeof emit){emit=handler;},
@@ -21,9 +22,27 @@ mount(()=>{
         const requestId="models"+(++seq);
         if (mode()==="failed") throw Error("Provider read failed");
         setTimeout(()=>emit(JSON.stringify({type:"machine.providers.result",sourceMachineId:"lab",requestId,
-          providers:[{vendor:"claude",executable:{method:"auto",state:mode()==="missing"?"missing":"ready",
+          providers:updated?[]:[{vendor:"claude",executable:{method:"auto",state:mode()==="missing"?"missing":"ok",
+            ...(mode()==="missing"?{}:{path:"D:/Apps/claude.exe",configuredPath:""}),
             configVersion:"v1",envVar:"KAX_CLAUDE_PATH"}}]
         })),5);
+        return requestId;
+      },
+      providerCli(machineId:string,vendor:string,raw:string|null) {
+        const requestId="cli"+(++seq);
+        const data={machineId,vendor,requestId,sourceMachineId:machineId};
+        const process={pid:55,executable:"D:/Apps/claude.exe",cwd:"D:/Project",startToken:"only-this-process"};
+        if (!raw) {
+          setTimeout(()=>emit(JSON.stringify({...data,type:"machine.providerCli.planned",
+            command:["claude","update"],sessions:1,sessionIds:["untitled-chat"],processes:[process]})),30);
+        } else {
+          const plan=JSON.parse(raw);
+          updated=true;
+          sent.set([origin,machineId,plan.processes[0].startToken,plan.sessionIds[0]].join(":"));
+          if (mode()!=="fallback") setTimeout(()=>emit(JSON.stringify({...data,type:"machine.providerCli.output",text:"Working"})),15);
+          setTimeout(()=>emit(JSON.stringify({...data,type:"machine.providerCli.updated",sessions:1,ended:0,
+            survivors:[process],unconfirmed:[{...process,pid:66}],output:"Legacy output"})),150);
+        }
         return requestId;
       },
       providerExecutable(machineId:string,vendor:string,method:string,path:string|null,version:string){
@@ -78,7 +97,7 @@ mount(()=>{
   store.openMachineSettings("local","providers","local");
   return <View class="flex-1 p-4 bg-background gap-2">
     <View class="flex-row gap-3">
-      {["ready","denied","failed","slow","spoof","timeout","missing"].map(m=>
+      {["ready","denied","failed","slow","spoof","timeout","missing","fallback"].map(m=>
         <Button testID={m} onPress={()=>mode.set(m)}><Text class="text-foreground">{m}</Text></Button>)}
       <Button testID="remote" onPress={()=>store.openMachineSettings("lab","providers","relay")}><Text class="text-foreground">Remote</Text></Button>
       <Button testID="revoke" onPress={()=>store.remoteMachines.update(ms=>ms.map(m=>({...m,ownerUserId:"other"})))}><Text class="text-foreground">Revoke</Text></Button>
