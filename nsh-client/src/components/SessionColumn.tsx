@@ -14,6 +14,7 @@ import { TurnEditsCard } from "./transcript/TurnEditsCard";
 import { WaitingAgents } from "./transcript/WaitingAgents";
 import type { SessionSummary, VendorName } from "../types";
 import { PresenceAvatars } from "./ViewerCard";
+import { MentionedText } from "./transcript/MentionedText";
 import { Icon } from "../ui/icons";
 import { ProviderIcon, providerLabel } from "../ui/ProviderIcon";
 import { elapsedMs, elapsedParts } from "../../../packages/client/src/components/transcript/elapsed";
@@ -232,7 +233,8 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
 
           const entry = cur.entry;
           if (entry.kind === "user") {
-            const mine = !entry.title || entry.title === "You";
+            const mine = entry.authorId ? entry.authorId===store.viewerId() : !entry.title || entry.title === "You";
+            const held = !!entry.mentions?.length;
             return (
               <View class="group w-full items-end gap-0.5 py-1">
                 <Text class="text-primary-ink text-[11px] font-medium pr-1">
@@ -241,12 +243,12 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
                 <View
                   selectable
                   class={
-                    mine
+                    mine && !held
                       ? "max-w-[85%] px-3.5 py-2 rounded-2xl bg-primary"
                       : "max-w-[85%] px-3.5 py-2 rounded-2xl bg-primary/25"
                   }
                 >
-                  <Text
+                  {held ? <MentionedText store={store} entry={entry}/> : <Text
                     class={
                       mine
                         ? "text-primary-foreground text-sm"
@@ -254,8 +256,9 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
                     }
                   >
                     {entry.text}
-                  </Text>
+                  </Text>}
                 </View>
+                {held ? <Text class="text-xs italic text-muted-foreground">{session.mentions.heldNotice}</Text> : null}
                 <MessageActions store={store} entry={entry}/>
               </View>
             );

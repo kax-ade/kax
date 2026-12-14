@@ -1,4 +1,5 @@
 import { extractToolFileTarget } from "./links";
+import { MentionRef } from "../../packages/protocol/src/mentions";
 import { mcpStatusOf, type McpStatus } from "../../packages/client/src/components/transcript/mcp";
 import type {
   PendingApproval,
@@ -199,6 +200,10 @@ export function reduceSessionEvent(
     case "user_message": {
       const text = extractText(data);
       if (text) {
+        const mentions = Array.isArray(data.mentions) ? data.mentions.flatMap(raw=>{
+          const parsed = MentionRef.safeParse(raw);
+          return parsed.success?[parsed.data]:[];
+        }) : [];
         entries = [
           ...entries,
           {
@@ -207,11 +212,13 @@ export function reduceSessionEvent(
             seq,
             ts,
             kind: "user",
-            title: asString(data.userName) || asString(data.userId) || "You",
+            authorId: asString(data.userId) || undefined,
+            title: asString(data.name) || asString(data.userName) || asString(data.userId) || "You",
+            mentions: mentions.length ? mentions : undefined,
             text,
           },
         ];
-        activity = "Thinking...";
+        if (!mentions.length) activity = "Thinking...";
       }
       break;
     }

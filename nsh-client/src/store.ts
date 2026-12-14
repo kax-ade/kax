@@ -17,6 +17,9 @@ import { messageQueue } from "./messageQueue";
 import { mcpState } from "./mcp";
 import { vendorCanSetModel } from "../../packages/protocol/src/binding";
 import { MentionState, Presence } from "../../packages/protocol/src/events";
+import type { MentionRef } from "../../packages/protocol/src/mentions";
+import { resolveDraftMentions, type PickedUser } from "../../packages/client/src/components/transcript/mentionDraft";
+import { findMentionQuery, matchPeople, replaceMentionQuery } from "../../packages/client/src/components/transcript/mentionQuery";
 import { permissionBarState } from "../../packages/client/src/components/permissionBar";
 import { agentQuestionState } from "../../packages/client/src/components/agentQuestions";
 import { localWorktrees } from "./worktrees";
@@ -314,9 +317,11 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     catalogs.update(prev => new Map([...prev].filter(([k]) => (k === "local") !== (origin === "local"))));
   }
   const presenceBySession = signal(new Map<string, PresenceViewer[]>());
+  const knownPeople = signal(new Map<string,Map<string,PresenceViewer>>());
   const mentions = signal(new Map<string,Record<string,number>>());
+  const namespace = (origin:string)=>origin==="local" ? "local" : JSON.stringify([relayUrl(),relayAccountId()]);
   const presenceKey = (origin:string,machine:string,sessionId:string) =>
-    JSON.stringify([origin,origin==="local"?"local":machine,sessionId]);
+    JSON.stringify([namespace(origin),origin==="local"?"local":machine,sessionId]);
   function viewersFor(s:SessionSummary) {
     return s.origin ? presenceBySession().get(presenceKey(s.origin,s.machineId,s.sessionId)) ?? [] : [];
   }
@@ -326,10 +331,13 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const online = new Set(remoteMachines().filter(m=>m.online).map(m=>m.machineId));
     function live(key:string) {
       const [origin,machine] = JSON.parse(key);
-      return origin==="local" ? local : relay && online.has(machine);
+      return origin==="local" ? local : relay && origin===namespace("relay") && online.has(machine);
     }
     const viewers = presenceBySession();
     const owed = mentions();
+    const known = knownPeople();
+    const kept = new Map([...known].filter(([origin])=>origin==="local"?local:relay && origin===namespace("relay")));
+    if (known.size!==kept.size) knownPeople.set(kept);
     if ([...viewers.keys()].some(k=>!live(k))) presenceBySession.set(new Map([...viewers].filter(([k])=>live(k))));
     if ([...owed.keys()].some(k=>!live(k))) mentions.set(new Map([...owed].filter(([k])=>live(k))));
   });
@@ -345,6 +353,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     return JSON.stringify([sess?.origin, sess?.machineId, selectedSessionId()]);
   };
   const composerDraft = draftField(chatKey, "");
+  const picked = draftField<PickedUser[]>(chatKey,[]);
   const composerAttachError = draftField<string | null>(chatKey, null);
   const composerFiles = draftField<PendingAttachment[]>(chatKey, []);
   const sending = draftField(chatKey, false);
@@ -656,11 +665,54 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     return !s || draftMode() ? [] : viewersFor(s);
   });
   const viewerId = () => activeSession()?.origin==="relay" ? relayClient.relayUserId : "local-nsh";
+  const people = computed(()=>{
+    const origin = activeSession()?.origin;
+    const keyspace = origin ? namespace(origin) : undefined;
+    const directory = new Map(keyspace ? knownPeople().get(keyspace) : undefined);
+    const online = new Set<string>();
+    for (const [key,viewers] of presenceBySession()) {
+      if (JSON.parse(key)[0]!==keyspace) continue;
+      for (const viewer of viewers) {
+        online.add(viewer.userId);
+        directory.set(viewer.userId,viewer);
+      }
+    }
+    for (const viewer of activeViewers()) directory.set(viewer.userId,viewer);
+    return {directory,online,relayUrl:origin==="relay" ? relayUrl() ?? relayClient.relayUrl ?? undefined : undefined};
+  });
+  const draftMentions = computed(()=>resolveDraftMentions(composerDraft(),picked()));
+  const personMatches = computed(()=>{
+    const text = composerDraft();
+    const found = findMentionQuery(text,text.length);
+    if (!found || draftMentions().some(m=>m.start===Array.from(text.slice(0,found.start)).length)) return [];
+    const {directory,online} = people();
+    const candidates = Array.from(directory.values(),({userId,name})=>({userId,name,
+      self:userId===viewerId(),online:online.has(userId)}));
+    candidates.sort((a,b)=>Number(b.self)-Number(a.self) || Number(b.online)-Number(a.online) || a.name.localeCompare(b.name));
+    return matchPeople(found.query,candidates);
+  });
+  function pickPerson(id:string) {
+    const text = composerDraft();
+    const found = findMentionQuery(text,text.length);
+    const user = personMatches().find(p=>p.userId===id);
+    if (!user || !found) return;
+    const {relayUrl} = people();
+    batch(()=>{
+      composerDraft.set(replaceMentionQuery(text,found,text.length,user.name).text);
+      picked.update(prev=>[...prev.filter(p=>p.userId!==id),{userId:id,name:user.name,relayUrl}]);
+    });
+  }
+  effect(()=>{
+    const selection = picked();
+    if (!selection.length) return;
+    const present = new Set(draftMentions().map(m=>m.userId));
+    if (selection.length!==present.size) picked.set(selection.filter(p=>present.has(p.userId)));
+  });
   function viewerOwed(user:string) {
     const origin = activeSession()?.origin;
     let count = 0;
     for (const [key,pending] of mentions()) {
-      if (JSON.parse(key)[0]===origin && Object.hasOwn(pending,user)) count += pending[user];
+      if (origin && JSON.parse(key)[0]===namespace(origin) && Object.hasOwn(pending,user)) count += pending[user];
     }
     return count;
   }
@@ -915,7 +967,14 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         } else if (Array.isArray(msg.viewers)) {
           const viewers = msg.viewers.map(v=>({...v,name:v?.name || v?.userId}));
           const parsed = Presence.safeParse({...msg,viewers});
-          if (parsed.success) presenceBySession.update(prev=>new Map(prev).set(key,parsed.data.viewers));
+          if (parsed.success) batch(()=>{
+            presenceBySession.update(prev=>new Map(prev).set(key,parsed.data.viewers));
+            knownPeople.update(prev=>{
+              const people = new Map(prev.get(namespace(origin)));
+              for (const viewer of parsed.data.viewers) people.set(viewer.userId,viewer);
+              return new Map(prev).set(namespace(origin),people);
+            });
+          });
         }
         break;
       }
@@ -1827,7 +1886,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
   // The native call only confirms dispatch. A later daemon refusal carries
   // the client message id as requestId. Only recover text this client sent.
-  type Sent = { sessionId: string; machineId: string; origin: "local" | "relay"; text: string };
+  type Sent = { sessionId: string; machineId: string; origin: "local" | "relay"; text: string; recipients?:MentionRef[] };
   type Refusal = Sent & { reason: string; requestId: string; queueKey?:string };
   const sentMessages = new Map<string, Sent>();
   const refusals = signal<Refusal[]>([]);
@@ -1837,13 +1896,18 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       f.origin === sess.origin && f.machineId === sess.machineId) ?? queue.recovery();
   });
 
-  function dispatchInput(sess: SessionSummary, text: string) {
+  function dispatchInput(sess: SessionSummary, text: string, recipients:MentionRef[] = []) {
     const { sessionId, machineId, origin } = sess;
     if (!origin) throw new Error(session.sessionPanel.composerNotLoaded);
+    if (recipients.length && recipients.some(r=>r.relayUrl!==people().relayUrl)) {
+      throw new Error("The relay changed. Select the recipients again.");
+    }
+    const steer = !recipients.length && queue.canSteer(sess);
+    const payload = JSON.stringify(recipients);
     const id = origin === "relay"
-      ? relayClient.sendInput(sessionId, text, queue.canSteer(sess))
-      : localClient.sendInput(sessionId, text, null, queue.canSteer(sess));
-    sentMessages.set(`${origin}:${id}`, { sessionId, machineId, origin, text });
+      ? relayClient.sendInput(sessionId, text, steer, payload)
+      : localClient.sendInput(sessionId, text, null, steer, payload);
+    sentMessages.set(`${origin}:${id}`, { sessionId, machineId, origin, text,recipients });
     if (sentMessages.size > 64) sentMessages.delete(sentMessages.keys().next().value!);
   }
 
@@ -1873,7 +1937,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (question().blocking) return;
     const failure = sendFailure();
     const sess = activeSession();
-    if (failure?.text && sess && writeSession(sess, () => dispatchInput(sess, failure.text))) dismissFailure(failure);
+    if (failure?.text && sess && writeSession(sess, () => dispatchInput(sess, failure.text,
+        "recipients" in failure ? failure.recipients : undefined))) dismissFailure(failure);
   }
 
   async function sendMessage(explicitText?: string) {
@@ -1896,8 +1961,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       if (!current || composerBlock() || chatKey() !== target || current.cwd !== sess.cwd || files !== composerFiles() || original !== composerDraft()) {
         throw new Error("The chat or message changed. Review your draft and try again.");
       }
-      const sent = writeSession(current, () => dispatchInput(current, text));
+      const sent = writeSession(current, () => dispatchInput(current, text,resolveDraftMentions(text,picked())));
       if (sent) {
+        picked.update(()=>[],target);
         composerDraft.update(() => "",target);
         composerFiles.update(() => [],target);
         composerAttachError.update(() => null,target);
@@ -2632,6 +2698,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     totalPendingApprovals,
     activeViewers,
     viewerId,
+    people,
     viewerOwed,
     canGrantViewerRole,
     grantViewerRole,
@@ -2681,6 +2748,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     refreshPlugins,
     transcripts,
     composerDraft,
+    personMatches,
+    pickPerson,
+    draftMentions,
     composerFiles,
     composerAttachError,
     draftAttachError,

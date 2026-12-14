@@ -983,7 +983,13 @@ impl RelayFleetClient {
     }
 
     /// Sends a user message to a remote session.
-    pub fn send_input(&self, session_id: String, text: String, steer: bool) -> Result<String, String> {
+    pub fn send_input(
+        &self,
+        session_id: String,
+        text: String,
+        steer: bool,
+        mentions_json: String,
+    ) -> Result<String, String> {
         let (pool, user_id) = self.pool()?;
         let client_msg_id = format!("nsh-{}", uuid::Uuid::new_v4());
         SessionTransport::send(
@@ -991,7 +997,7 @@ impl RelayFleetClient {
             &ClientCommand::SessionInput(SessionInput {
                 client_msg_id: client_msg_id.clone(),
                 effort: None,
-                mentions: Vec::new(),
+                mentions: crate::parse_mentions(&mentions_json)?,
                 plugin_origin: None,
                 queue_when_busy: true,
                 reply_language: None,

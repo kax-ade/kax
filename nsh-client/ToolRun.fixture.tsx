@@ -39,6 +39,11 @@ mount(() => {
     <View class="flex-1">
       <View class="flex-row flex-wrap gap-2">
       <Button testID="connect" onPress={()=>store.connectionState.set("connected")}><Text>Connect</Text></Button>
+      <Button testID="held" onPress={()=>push("user_message",{
+        userId:"author",name:"Taylor",text:"📂 @Old and @Lee",
+        mentions:[{userId:"sam",name:"Old",start:2,len:4},
+          {userId:"sam",name:"Lee",start:11,len:4,relayUrl:"https://elsewhere.example"}],
+      })}><Text>Held</Text></Button>
       <Button testID="viewers" onPress={()=>{
         store.connectionState.set("connected");
         emit(JSON.stringify({type:"presence",sessionId:"fixture",viewers:[

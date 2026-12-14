@@ -107,6 +107,18 @@ export function ComposerCard(props: { store: KaxStore }) {
       .filter((e) => !e.isDir && e.name.toLowerCase().includes(q))
       .slice(0, 8);
   });
+  const people = computed(()=>menuDismissed()?[]:store.personMatches().slice(0,8));
+  const selectedPerson = signal(0);
+  effect(()=>{
+    if (selectedPerson()>=people().length && selectedPerson()!==0) selectedPerson.set(0);
+  });
+  function pickPerson(index:number) {
+    const person = people()[index];
+    if (!person) return;
+    store.pickPerson(person.userId);
+    selectedPerson.set(0);
+    menuDismissed.set(true);
+  }
 
   function applyMention(fileName: string) {
     const val = store.composerDraft();
@@ -114,6 +126,7 @@ export function ComposerCard(props: { store: KaxStore }) {
   }
 
   function submitText(raw?: string) {
+    if (raw !== undefined && people().length) return pickPerson(selectedPerson());
     const base = (raw ?? store.composerDraft()).trim();
     const files = attachments();
     if (!base && files.length === 0) return;
@@ -149,12 +162,19 @@ export function ComposerCard(props: { store: KaxStore }) {
   effect(() => {
     if (!inputFocused() || store.draftMode() || store.branch.intent() || store.settingsOpen() ||
         store.pluginsOpen() || store.commandPaletteOpen() || store.activeWorkspacePage()) return;
-    const menu = slashMatches().length || mentionMatches().length;
+    const menu = slashMatches().length || people().length || mentionMatches().length;
     if (!menu && (!isRunning() || store.decisionBlock())) return;
     return keymap.bind("escape", () => {
-      if (slashMatches().length || mentionMatches().length) menuDismissed.set(true);
+      if (slashMatches().length || people().length || mentionMatches().length) menuDismissed.set(true);
       else if (isRunning() && !store.decisionBlock()) store.interruptActiveSession();
     }, {when:"always",forFocus:true});
+  });
+  effect(()=>{
+    if (!inputFocused() || !people().length) return;
+    const step = (delta:number)=>selectedPerson.update(n=>(n+delta+people().length)%people().length);
+    const up = keymap.bind("up",()=>step(-1),{when:"always",forFocus:true});
+    const down = keymap.bind("down",()=>step(1),{when:"always",forFocus:true});
+    return ()=>{up();down();};
   });
   const canSend = () =>
     !store.composerBlock() &&
@@ -226,13 +246,21 @@ export function ComposerCard(props: { store: KaxStore }) {
           </View>
         ) : null}
 
-        {/* Floating @File Mention Menu (`InlineMentionMenu.tsx` parity) */}
-        {mentionMatches().length > 0 ? (
+        {store.draftMentions().length ? <Text class="text-muted-foreground text-xs py-1">{session.mentions.composerNotice}</Text>:null}
+        {people().length || mentionMatches().length ? (
           <View
             testID="inline-mention-menu"
             class="absolute bottom-full left-0 right-0 mb-1.5 z-20 p-1 rounded-lg bg-popover border border-border shadow-lg gap-0.5"
           >
-            {mentionMatches().map((entry) => (
+            {people().map((person,index)=>
+              <Button testID={"mention-person-"+person.userId} onPress={()=>pickPerson(index)}
+                class={"px-2.5 py-1.5 rounded-sm hover:bg-accent flex-row items-center gap-2 "+(selectedPerson()===index?"bg-accent":"")}>
+                <Icon name="user" size={12}/>
+                <Text class="text-popover-foreground text-xs truncate flex-1">{person.name}</Text>
+                <Text class="text-muted-foreground text-[11px]">{person.self?session.mentions.pickerYou:
+                  person.online?session.mentions.pickerOnline:session.mentions.pickerOffline}</Text>
+              </Button>)}
+            {mentionMatches().slice(0,8-people().length).map((entry) => (
               <Button
                 class="px-2.5 py-1.5 rounded-sm hover:bg-accent flex-row items-center gap-2"
                 onPress={() => applyMention(entry.name)}
@@ -287,6 +315,7 @@ export function ComposerCard(props: { store: KaxStore }) {
               value={store.composerDraft()}
               onChange={(e) => {
                 menuDismissed.set(false);
+                selectedPerson.set(0);
                 store.composerDraft.set(e.value);
               }}
               onSubmit={(e) => submitText(e.text)}

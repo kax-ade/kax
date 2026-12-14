@@ -985,13 +985,14 @@ impl KaxClient {
         text: String,
         user_id: Option<String>,
         steer: bool,
+        mentions_json: String,
     ) -> Result<String, String> {
         let client = self.active_transport()?;
         let client_msg_id = format!("nsh-{}", uuid::Uuid::new_v4());
         client.send(&ClientCommand::SessionInput(SessionInput {
             client_msg_id: client_msg_id.clone(),
             effort: None,
-            mentions: Vec::new(),
+            mentions: parse_mentions(&mentions_json)?,
             plugin_origin: None,
             queue_when_busy: true,
             reply_language: None,
@@ -1463,6 +1464,11 @@ fn resume_command(session_id: String) -> (String, ClientCommand) {
     (id, command)
 }
 
+fn parse_mentions(raw: &str) -> Result<Vec<kax_protocol::generated::MentionRef>, String> {
+    // Never fall back to sending an addressed message to the agent on a parse error.
+    serde_json::from_str(raw).map_err(|e| format!("Invalid message recipients: {e}"))
+}
+
 fn role_command(session_id: String, user_id: String, role: &str) -> Result<ClientCommand, String> {
     use kax_protocol::generated::{Role, RoleGrant};
     let role = match role {
@@ -1672,6 +1678,14 @@ mod tests {
             serde_json::json!({"type":"session.rebind","sessionId":"chat",
                 "to":{"model":"next"},"acceptTier":"T1","interrupt":false})
         );
+    }
+
+    #[test]
+    fn held_messages_preserve_the_recipient_namespace_and_reject_partial_input() {
+        let raw = r#"[{"userId":"peer","name":"Sam","relayUrl":"https://example.org","start":2,"len":4}]"#;
+        let mentions = super::parse_mentions(raw).unwrap();
+        assert_eq!(mentions[0].relay_url.as_deref(), Some("https://example.org"));
+        assert!(super::parse_mentions("[{}]").is_err());
     }
 
     #[test]

@@ -1696,6 +1696,7 @@ test("connects to live local kaxd daemon, reads plugins, and opens/closes a PTY 
 
 function connectedStore() {
   const calls: string[] = [];
+  const recipients:unknown[] = [];
   const branches: Record<string,unknown>[] = [];
   function fake(origin: string) {
     let receive: (raw: string) => void;
@@ -1704,7 +1705,8 @@ function connectedStore() {
       onEvent(handler: typeof receive) { receive = handler; },
       emit(msg: object) { receive(JSON.stringify(msg)); },
       queueAction(id:string, action:string, entry:string|null) { calls.push([origin,id,action,entry].join(":")); },
-      sendInput(_sid: string, text: string, third:boolean|null, fourth?:boolean) {
+      sendInput(_sid: string, text: string, third:boolean|null, fourth?:boolean|string, fifth?:string) {
+        recipients.push(JSON.parse((origin==="relay" ? String(fourth??"[]") : fifth??"[]")));
         calls.push(origin + ((origin==="relay"?third:fourth) ? ":steer:" : ":") + text);
         return "input-" + calls.length;
       },
@@ -1755,8 +1757,53 @@ function connectedStore() {
   store.draftMode.set(true);
   roster();
   store.selectedSessionId.set("chat");
-  return {store, calls, local, relay, summary, roster, branches};
+  return {store, calls, local, relay, summary, roster, branches, recipients};
 }
+
+test("held mentions offer people from presence and explain the recipient before submission", async () => {
+  const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1000,height:780});
+  await app.press("id:viewers");
+  await app.paste("id:composer-input",{text:"Please check @Sa"});
+  await app.press("id:mention-person-sam");
+  expect(app.texts()).toContain("This goes to the people you named, not to the agent.");
+  expect(app.layout("id:inline-mention-menu")).toBeNull();
+});
+
+test("held mentions are sent only after picking a person and survive refusal and resend", async () => {
+  const {store,relay,recipients} = connectedStore();
+  store.draftMode.set(false);
+  store.relayUrl.set("https://home.example");
+  relay.emit({type:"presence",sessionId:"chat",sourceMachineId:"a",viewers:[{name:"Sam",userId:"sam"}]});
+  store.composerDraft.set("📂 @Sa");
+  store.pickPerson("sam");
+  expect(store.composerDraft()).toBe("📂 @Sam ");
+  await store.sendMessage();
+  relay.emit({type:"session.event",sessionId:"chat",sourceMachineId:"a",seq:1,requestId:"input-1",
+    event:{kind:"error",data:{message:"not sent"}}});
+  store.resendFailed();
+  await store.sendMessage("📂 @Sam");
+  const recipient = {userId:"sam",name:"Sam",relayUrl:"https://home.example",start:2,len:4};
+  expect(recipients).toEqual([[recipient],[recipient],[]]);
+  store.composerDraft.set("Review @Sa");
+  store.pickPerson("sam");
+  store.composerDraft.set("Review ");
+  store.composerDraft.set("Review @Sam");
+  expect(store.draftMentions().length).toBe(0);
+  store.relayUrl.set("https://another.example");
+  expect(store.people().directory.has("sam")).toBe(false);
+});
+
+test("held mentions resolve current names only in the sending namespace and keep foreign profiles distinct", async () => {
+  const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1000,height:780});
+  await app.press("id:viewers");
+  await app.press("id:held");
+  expect(app.texts()).toContain("@Sam Taylor");
+  expect(app.texts()).toContain("@Lee");
+  expect(app.texts()).toContain("Waiting for a reply - the agent has not been sent this.");
+  await app.press("id:mention-foreign-sam");
+  expect(app.texts()).toContain("This person is not in this relay, so only the name they were mentioned under is known.");
+  expect(app.layout("id:viewer-access")).toBeNull();
+});
 
 test("session profiles display verification, access and outstanding mentions on click", async () => {
   const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1080,height:720});

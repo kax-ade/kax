@@ -245,6 +245,8 @@ export type TranscriptEntryKind =
   | "error";
 
 export interface TranscriptEntry {
+  mentions?: import("../../packages/protocol/src/mentions").MentionRef[];
+  authorId?:string;
   branchPoint?: import("../../packages/protocol/src/branch").BranchPoint;
   id: string;
   seq: number;
