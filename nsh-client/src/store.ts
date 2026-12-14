@@ -155,6 +155,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const setupListeners=new Set<MachineListener>();
   const setupOpen=signal(false);
   const nodeListeners=new Set<MachineListener>();
+  const computerListeners=new Set<MachineListener>();
   const projectDialog = signal<{ entry: ProjectEntry; section: "General" | "Folders" | "Permissions" | "add" } | null>(null);
   const draftLocationMenu = signal<"folder" | "project" | null>(null);
   const projectFromDraft = signal<{key: string; machine: string; workspace: string} | null>(null);
@@ -1132,6 +1133,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const machineError=type==="session.event" && msg.sessionId==="vcs" && msg.requestId;
     if (origin==="local" && (type==="machine.providers.result" || type==="machine.node.result" || machineError))
       for (const receive of setupListeners) receive(origin,msg);
+    if (type==="machine.computerUse.result" || machineError) {
+      for (const receive of computerListeners) receive(origin,msg);
+      if (type==="machine.computerUse.result") return;
+    }
     if (type==="machine.node.result" || machineError) {
       for (const receive of nodeListeners) receive(origin,msg);
       if (type==="machine.node.result") return;
@@ -3612,6 +3617,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     projectActionError,
     grantEditor,
     toggleMachineSharing,
+    computerUse:(origin:"local"|"relay",id:string,action:"read"|"install"|"grant"|"write",enabled:boolean|null)=>
+      (origin==="local"?localClient:relayClient).computerUse(id,action,enabled),
+    watchComputerUse:(listener:MachineListener)=>{
+      computerListeners.add(listener);
+      return ()=>{computerListeners.delete(listener);};
+    },
     machineNode:(origin:"local"|"relay",id:string,action:"read"|"write"|"install",path:string|null,version:string|null)=>
       (origin==="local"?localClient:relayClient).machineNode(id,action,path,version),
     watchMachineNode:(listener:MachineListener)=>{

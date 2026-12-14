@@ -13,6 +13,7 @@ mod assistance;
 mod branch;
 mod machine_name;
 mod machine_node;
+mod computer_use;
 mod diagnostics;
 #[path = "../../../../packages/client/src-tauri/src/exec.rs"]
 mod desktop_exec;
@@ -1268,6 +1269,13 @@ impl KaxClient {
     pub fn prompt_action(&self, raw: String) -> Result<String, String> {
         let (id, command) = assistance::command(&raw)?;
         self.active_transport()?.send(&command);
+        Ok(id)
+    }
+
+    /// Address the local daemon's computer-use settings.
+    pub fn computer_use(&self, machine_id: String, action: String, enabled: Option<bool>) -> Result<String, String> {
+        let (id, cmd) = computer_use::command(machine_id, action, enabled)?;
+        self.active_transport()?.send(&cmd);
         Ok(id)
     }
 

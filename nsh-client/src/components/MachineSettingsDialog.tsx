@@ -5,6 +5,7 @@ import { PromptSettings } from "./PromptSettings";
 import { NodeRuntimeSettings } from "./NodeRuntimeSettings";
 import { QuickSetup, QuickSetupButton } from "./QuickSetup";
 import { SandboxSection } from "./SandboxSection";
+import { ComputerUseSection } from "./ComputerUseSection";
 import { Scroll, Text, View } from "nsh";
 import { Button, Dialog } from "nsh/base";
 import type { KaxStore } from "../store";
@@ -36,6 +37,7 @@ const MACHINE_NAV: {
     items: [
       { id: "providers", label: "Providers", icon: "sliders" },
       { id: "promptEnhancement", label: "Prompt enhancement", icon: "sparkles" },
+      { id: "computerUse", label: "Computer use", icon: "monitor" },
     ],
   },
   {
@@ -263,6 +265,8 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
                 <MachineAccessNotice settings store={store} machineId={req()!.machineId}/> : null}
               <ProviderModels store={store}/>
             </>
+          ) : req()?.section === "computerUse" ? (
+            <ComputerUseSection store={store} request={req()!}/>
           ) : req()?.section === "sandbox" && isLocal() ? (
             <SandboxSection store={store}/>
           ) : req()?.section === "node" ? (

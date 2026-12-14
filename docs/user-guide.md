@@ -179,6 +179,11 @@ Quick setup. **Enable sandbox** opens Windows setup. If it fails, choose **Show 
 logs** for diagnostics and **Check again** to refresh. Stop running agents before
 uninstalling: the Windows sandbox account and network filters are shared with other apps.
 
+In NSH, **Machine settings → Agents → Computer use** shows the selected machine's
+driver and access status. The owner can download or update the driver and choose
+whether new chats can use it. On macOS, use **Grant access** to open the driver's
+permission flow, then **Check again** after changing System Settings.
+
 The default machine name, Prompt enhancement, and Computer use controls unlock when their update
 finishes, even if the app refreshes the machine's settings during the update.
 

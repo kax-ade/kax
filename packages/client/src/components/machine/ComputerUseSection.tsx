@@ -17,6 +17,7 @@ import type { ComputerUsePermissionState } from "@kax/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { useLocalMachineId } from "../../store/localMachine.js";
+import { computerUseStatus } from "./computerUseStatus.js";
 import type { MachineComputerUseSnapshot } from "../../store/controller.js";
 import { useMachineManageable } from "../MachinePermissionIcon.js";
 import { Button } from "../ui/button.js";
@@ -29,16 +30,7 @@ const PERMISSION_KEYS = {
   unknown: "machine.computerUse.permissionUnknown",
 } as const satisfies Record<ComputerUsePermissionState, MessageKey>;
 
-/** What the status line says, from the snapshot alone. */
-export function computerUseStatus(snapshot: MachineComputerUseSnapshot): MessageKey {
-  const { resolution } = snapshot;
-  if (resolution.unsupported !== null) return "machine.computerUse.statusUnsupported";
-  if (snapshot.installing) return "machine.computerUse.statusInstalling";
-  if (resolution.driver === null) return "machine.computerUse.statusNotInstalled";
-  if (!snapshot.enabled) return "machine.computerUse.statusOff";
-  if (!snapshot.active) return "machine.computerUse.statusNeedsAccess";
-  return "machine.computerUse.statusReady";
-}
+export { computerUseStatus };
 
 export function ComputerUseSection({ machineId }: { machineId: string; machineName: string }) {
   const t = useT();

@@ -1488,6 +1488,14 @@ impl RelayFleetClient {
         Ok(id)
     }
 
+    /// Address the selected remote daemon's computer-use settings.
+    pub fn computer_use(&self, machine_id: String, action: String, enabled: Option<bool>) -> Result<String, String> {
+        let (pool, _) = self.pool()?;
+        let (id, cmd) = crate::computer_use::command(machine_id, action, enabled)?;
+        SessionTransport::send(pool.as_ref(), &cmd);
+        Ok(id)
+    }
+
     /// Address one remote daemon's Node runtime and return the request ID.
     pub fn machine_node(&self, machine_id: String, action: String, path: Option<String>, version: Option<String>) -> Result<String, String> {
         let (pool, _) = self.pool()?;

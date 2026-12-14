@@ -1511,6 +1511,60 @@ test("quick setup suggests only ordinary folders and remembers manual choices be
   expect(app.texts()).toContain("Set up this machine");
 });
 
+test("computer use requires an explicit driver install, then checks access and applies the owner's switch",async()=>{
+  const app=await open("./NodeRuntime.fixture.tsx",{platform:"windows",width:1100,height:820,clock:{}});
+  await app.press("id:local");
+  await app.press("id:machine-nav-computerUse");
+  await app.waitFor("id:screen-retry");
+  expect(app.texts().join(" ")).toContain("Probe refused");
+  await app.press("id:screen-retry");
+  await app.waitFor("id:screen-install");
+  expect(app.texts()).toContain("home:read:-");
+  expect(app.texts()).toContain("The driver is not installed");
+  await app.press("id:screen-install");
+  expect(app.enabled("id:screen-switch")).toBe(false);
+  await app.waitFor("id:screen-grant");
+  expect(app.texts()).toContain("Not granted");
+  await app.press("id:screen-grant");
+  await app.wait(80);
+  await app.press("id:screen-recheck");
+  await app.wait(80);
+  expect(app.texts()).toContain("Granted");
+  expect(app.texts()).toContain("On — new chats can use the screen");
+  await app.press("id:screen-switch");
+  await app.wait(80);
+  expect(app.texts()).toContain("home:write:false");
+  expect(app.texts()).toContain("Off");
+});
+
+test("computer use on shared machines guards updates by owner, machine and relay account",async()=>{
+  const app=await open("./NodeRuntime.fixture.tsx",{platform:"windows",width:1100,height:820,clock:{}});
+  await app.press("id:guest");
+  await app.press("id:machine-nav-computerUse");
+  await app.waitFor("id:screen-install");
+  expect(app.enabled("id:screen-install")).toBe(false);
+  expect(app.enabled("id:screen-grant")).toBe(false);
+  expect(app.enabled("id:screen-switch")).toBe(false);
+  await app.press("id:machine-settings-close-btn");
+  await app.press("id:switch-later");
+  await app.press("id:owner");
+  await app.press("id:machine-nav-computerUse");
+  await app.waitFor("id:screen-install");
+  expect(app.texts()).toContain("Update to cua-driver 1.0");
+  expect(app.texts()).toContain("Waiting for access — grant it below");
+  await app.press("id:screen-install");
+  await app.wait(80);
+  expect(app.texts()).toContain("owner:install:-");
+  expect(app.layout("id:screen-install")).toBeNull();
+  await app.press("id:screen-switch");
+  await app.wait(90);
+  expect(app.texts()).toContain("Permission changed");
+  expect(app.texts()).toContain("Off");
+  expect(app.layout("id:screen-retry")).toBeNull();
+  await app.wait(1300);
+  expect(app.layout("id:screen-switch")).toBeNull();
+});
+
 test("node runtime retries probes, keeps a refused draft and only installs on request",async()=>{
   const app=await open("./NodeRuntime.fixture.tsx",{platform:"windows",width:1100,height:820,clock:{}});
   await app.press("id:local");
