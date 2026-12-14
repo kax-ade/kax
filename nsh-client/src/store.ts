@@ -2394,8 +2394,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     try {
       const raw =
         origin === "relay"
-          ? await relayClient.readFile(machineId, path)
-          : await localClient.readFile(machineId, path);
+          ? await relayClient.readFile(machineId, path,false)
+          : await localClient.readFile(machineId, path,false);
       const res = JSON.parse(raw) as {
         path: string;
         content: string;
@@ -2840,7 +2840,20 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }
   }
 
+  async function readChatImage(path:string) {
+    const s=activeSession();
+    const target=parseFileTarget(path,s?.cwd);
+    if (!s?.origin || !target || machineOffline(s.origin,s.machineId)) throw Error(session.images.unavailable);
+    const key=namespace(s.origin);
+    const client=s.origin==="relay"?relayClient:localClient;
+    const reply=JSON.parse(await client.readFile(s.machineId,target.path,true));
+    if (key!==namespace(s.origin) || !activeSession() || transcriptKey(s)!==transcriptKey(activeSession()!))
+      throw Error(session.images.unavailable);
+    if (reply.error || !reply.content) throw Error(reply.error || session.images.failed);
+    return reply.content as string;
+  }
   return {
+    readChatImage,
     connectionState,
     connectionError,
     daemonUrl,

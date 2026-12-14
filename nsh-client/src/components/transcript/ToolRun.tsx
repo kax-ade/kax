@@ -14,6 +14,7 @@ import { Icon, type IconName } from "../../ui/icons";
 import { TOOLTIP_CLASS } from "../../ui/tokens";
 import { editsOfToolCall, isEditToolName, splitDisplayPath } from "../../../../packages/client/src/diff/fileEdits";
 import { DiffCounts, ToolDiff } from "./ToolDiff";
+import { ToolImages, imageOutput } from "./ToolImages";
 
 const labels = session.tool;
 const icons: Record<ToolKind, IconName> = {
@@ -98,6 +99,9 @@ function QuietToolCallRow(props: {
     exitCode: result?.batch ? undefined : outcome.exitCode,
   } : undefined;
   const keepInput = ["Write","write_file","write_to_file"].includes(raw.toolName);
+  const images=()=>result && !result.batch?<ToolImages store={store} id={entry.id} metadata={raw.providerMetadata}
+    call={{toolName:raw.toolName,toolCallId:entry.toolCallId,input:args,output:result.text,result:result.raw,
+      running:outcome.running,failed:outcome.failed}}/>:null;
   if (entry.toolCallId && isEditToolName(raw.toolName)) {
     const callId = entry.toolCallId;
     const fromSession = store.activeTranscriptDisplay().edits().byToolCall.get(callId);
@@ -141,6 +145,7 @@ function QuietToolCallRow(props: {
             </View>
             {open() ? <View selectable class="mt-1 mb-1.5 gap-2">
               <ToolDiff edits={[edit]} cwd={store.activeSession()?.cwd}/>
+              {index===0?images():null}
               {keepInput && input ? <CappedText entry={entry} text={input}/> : null}
               {outcome.failed && !result?.batch && outcome.output ? <CappedText entry={entry} text={outcome.output} output/> : null}
             </View> : null}
@@ -220,7 +225,9 @@ function QuietToolCallRow(props: {
             <View class="pt-2 border-t border-border/60 gap-2">
               <Text class="text-muted-foreground text-[11px] font-medium">{shell && !desc.script ? labels.cliOutput : labels.output}</Text>
               {result.batch === "combined" ? <Text class="text-muted-foreground text-xs italic">{labels.combinedOutput}</Text> : null}
-              <CappedText entry={entry} text={result.batch === "shared" ? labels.sharedOutput : outcome.output || labels.noOutput} output />
+              <CappedText entry={entry} text={result.batch === "shared" ? labels.sharedOutput :
+                outcome.failed ? outcome.output || labels.noOutput : imageOutput(outcome.output || labels.noOutput,result.raw)} output />
+              {images()}
             </View>
           ) : null}
           {duration || verdict || running() ? (

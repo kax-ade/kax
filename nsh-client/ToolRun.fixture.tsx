@@ -16,6 +16,10 @@ mount(() => {
     push("loop",{source:"kax",status,prompt,schedule,fires:2,maxFires:5,setBy:"Alex"});
   }
   const store = createKaxStore({
+    readFile:async(_machine:string,path:string,image:boolean)=>{
+      if (!image || path!=="/repo/out.png") throw Error("Image routed to the wrong folder");
+      return JSON.stringify({content:pixel,bytes:68});
+    },
     recoveryId:()=>"fixture-rewind",
     readProviders:()=>"fixture-providers",
     rewindSession(raw:string) {
@@ -63,6 +67,7 @@ mount(() => {
     },
   } as unknown as KaxClient);
   store.selectedSessionId.set("fixture");
+  const pixel="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
   void store.loadSettings();
   const roster = JSON.stringify({type:"session.list.result",sessions:[
     {sessionId:"fixture",machineId:"local",vendor:"codex",cwd:"/repo",state:"alive",lastSeq:0}]});
@@ -79,6 +84,18 @@ mount(() => {
     <View class="flex-1">
       <View class="flex-row flex-wrap gap-2">
       <Button testID="connect" onPress={()=>store.connectionState.set("connected")}><Text>Connect</Text></Button>
+      <Button testID="images" onPress={()=>{
+        store.connectionState.set("connected");
+        push("tool_result",{toolCallId:"1",output:"ready"});
+        push("tool_call",{id:"media",name:"mcp__browser__capture",input:{}});
+        push("tool_result",{toolCallId:"media",output:JSON.stringify([
+          {type:"text",text:"Capture complete"},
+          {type:"image",mimeType:"image/png",data:pixel},
+          {type:"image",source:{type:"base64",media_type:"image/png",data:pixel}},
+        ])});
+        push("tool_call",{id:"gen",name:"image_generation",input:{}});
+        push("tool_result",{toolCallId:"gen",output:"out.png"});
+      }}><Text>Images</Text></Button>
       <Button testID="rewind" onPress={()=>{
         store.connectionState.set("connected");
         push("user_message",{text:"Check the changelog"});

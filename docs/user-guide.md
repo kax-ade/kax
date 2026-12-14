@@ -2318,6 +2318,10 @@ above tool requests. Select answers, add notes where offered, or choose **Skip**
 If several questions are open, the newest appears first. You can type a normal
 message again once all questions have been answered, skipped or withdrawn.
 
+In NSH, expand an image-producing tool call to see its thumbnails. Select an
+image to enlarge it, use Left and Right to step through the images, and press
+Escape to close the viewer. **Save image** opens a local save dialog.
+
 In NSH, expand a file in an edit step to see the proposed lines. Pending and
 refused changes are labeled. Once the tool confirms an edit, its collapsed row
 shows the number of lines added and removed. **Open diff** opens that tool call

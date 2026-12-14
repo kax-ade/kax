@@ -162,6 +162,32 @@ pub struct LocalDaemon;
 
 #[module]
 impl LocalDaemon {
+    /// Save a displayed chat image at a user-selected local destination.
+    pub async fn save_chat_image(mime: String, payload: String) -> Result<(), String> {
+        let ext = match mime.as_str() {
+            "image/jpeg" => "jpg",
+            "image/png" => "png",
+            "image/webp" => "webp",
+            "image/gif" => "gif",
+            "image/avif" => "avif",
+            "image/bmp" => "bmp",
+            "image/svg+xml" => "svg",
+            _ => return Err("Unsupported image type".into()),
+        };
+        let bytes = base64_decode(&payload)
+            .filter(|data| !data.is_empty() && data.len() <= MAX_CHAT_IMAGE)
+            .ok_or("Invalid image data")?;
+        if let Some(file) = rfd::AsyncFileDialog::new()
+            .set_file_name(format!("image.{ext}"))
+            .add_filter("Image", &[ext])
+            .save_file()
+            .await
+        {
+            file.write(&bytes).await.map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     /// Browse for a local project directory. Cancelling keeps the current input.
     pub async fn browse_folder() -> Option<String> {
         let folder = rfd::AsyncFileDialog::new().pick_folder().await?;
@@ -349,9 +375,32 @@ pub(crate) fn detect_language_for_path(path: &str) -> &'static str {
 
 #[derive(Default)]
 pub(crate) struct PendingRead {
+    pub machine_id: String,
+    pub image: bool,
+    pub received: usize,
     pub chunks: BTreeMap<i64, Vec<u8>>,
     pub next_fallback_seq: i64,
     pub tx: Option<oneshot::Sender<Result<ReadFileResponse, String>>>,
+}
+
+const MAX_CHAT_IMAGE: usize = 16 * 1024 * 1024;
+
+impl PendingRead {
+    fn append(&mut self, seq: Option<i64>, payload: &[u8]) {
+        let seq = seq.unwrap_or(self.next_fallback_seq);
+        self.next_fallback_seq = seq.saturating_add(1);
+        self.received = self.received.saturating_add(payload.len());
+        if self.image && self.received > MAX_CHAT_IMAGE {
+            self.chunks.clear();
+            if let Some(waiter) = self.tx.take() {
+                let _ = waiter.send(Err("image too large".into()));
+            }
+            return;
+        }
+        if self.tx.is_some() {
+            self.chunks.insert(seq, payload.to_vec());
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -542,7 +591,7 @@ impl KaxClient {
                         .remove(&res.request_id);
                     if let Some(entry) = pending_entry {
                         if let Some(waiter) = entry.tx {
-                            let response = assemble_read_response(res, entry.chunks);
+                            let response = assemble_read_response(res, entry.chunks, entry.image);
                             let _ = waiter.send(Ok(response));
                         }
                     }
@@ -628,16 +677,9 @@ impl KaxClient {
             match msg.header.r#type.as_str() {
                 FS_READ_CHUNK => {
                     let mut map = pending_bin.lock().expect("pending lock");
-                    let entry = map
-                        .read_file
-                        .entry(msg.header.request_id.clone())
-                        .or_default();
-                    let seq = msg.header.seq.unwrap_or_else(|| {
-                        let s = entry.next_fallback_seq;
-                        entry.next_fallback_seq += 1;
-                        s
-                    });
-                    entry.chunks.insert(seq, msg.payload.to_vec());
+                    if let Some(entry) = map.read_file.get_mut(&msg.header.request_id) {
+                        entry.append(msg.header.seq, &msg.payload);
+                    }
                 }
                 SHELL_OUTPUT_TYPE | SHELL_SNAPSHOT_TYPE => {
                     let terminal_id = msg
@@ -1461,6 +1503,7 @@ impl KaxClient {
         this: Instance<Self>,
         machine_id: String,
         path: String,
+        image: bool,
     ) -> Result<String, String> {
         let (client, pending) = this.with(|c| {
             Ok::<_, String>((c.active_transport()?, Arc::clone(&c.pending)))
@@ -1472,6 +1515,9 @@ impl KaxClient {
             map.read_file.insert(
                 request_id.clone(),
                 PendingRead {
+                    machine_id: machine_id.clone(),
+                    image,
+                    received: 0,
                     chunks: BTreeMap::new(),
                     next_fallback_seq: 0,
                     tx: Some(tx),
@@ -1808,6 +1854,7 @@ pub(crate) fn parse_permission_mode(mode: &str) -> Result<PermissionMode, String
 pub(crate) fn assemble_read_response(
     res: &FsReadFileResult,
     chunks: BTreeMap<i64, Vec<u8>>,
+    image: bool,
 ) -> ReadFileResponse {
     if let Some(err) = &res.error {
         return ReadFileResponse {
@@ -1821,12 +1868,28 @@ pub(crate) fn assemble_read_response(
     }
 
     let total_len: usize = chunks.values().map(Vec::len).sum();
+    if image && (total_len > MAX_CHAT_IMAGE
+        || !chunks.keys().copied().eq(0..chunks.len() as i64)
+        || res.bytes.is_some_and(|bytes| bytes != total_len as f64)
+        || res.chunks.is_some_and(|count| count != chunks.len() as i64))
+    {
+        return ReadFileResponse {
+            path: res.path.clone(),
+            content: String::new(),
+            bytes: 0,
+            is_binary: true,
+            language: "plaintext".to_owned(),
+            error: Some("Incomplete image".into()),
+        };
+    }
     let mut raw = Vec::with_capacity(total_len);
     for (_, part) in chunks {
         raw.extend_from_slice(&part);
     }
     let is_binary = raw.iter().take(8192).any(|&b| b == 0);
-    let content = if is_binary {
+    let content = if image {
+        base64_encode(&raw)
+    } else if is_binary {
         format!("<binary file: {} bytes>", raw.len())
     } else {
         String::from_utf8_lossy(&raw).into_owned()
@@ -2058,12 +2121,26 @@ mod tests {
             request_id: "rd-1".to_owned(),
             r#type: FsReadFileResult::TYPE.to_owned(),
         };
-        let assembled = assemble_read_response(&res, chunks);
+        let assembled = assemble_read_response(&res, chunks, false);
         assert_eq!(assembled.content, "hello world");
         assert_eq!(assembled.bytes, 11);
         assert!(!assembled.is_binary);
         assert_eq!(assembled.language, "rust");
         assert!(assembled.error.is_none());
+    }
+
+    #[test]
+    fn image_overflow_refuses_before_assembling_the_whole_file() {
+        let (tx, mut rx) = oneshot::channel();
+        let mut pending = PendingRead {
+            image: true,
+            received: MAX_CHAT_IMAGE,
+            tx: Some(tx),
+            ..PendingRead::default()
+        };
+        pending.append(Some(1), &[0x42]);
+        assert!(pending.chunks.is_empty());
+        assert!(rx.try_recv().unwrap().is_err());
     }
 
     #[test]
@@ -2081,7 +2158,9 @@ mod tests {
             request_id: "rd-2".to_owned(),
             r#type: FsReadFileResult::TYPE.to_owned(),
         };
-        let assembled = assemble_read_response(&res, chunks);
+        let image = assemble_read_response(&res, chunks.clone(), true);
+        assert_eq!(base64_decode(&image.content).unwrap(), chunks[&0]);
+        let assembled = assemble_read_response(&res, chunks, false);
         assert!(assembled.is_binary);
         assert_eq!(assembled.bytes, 6);
     }

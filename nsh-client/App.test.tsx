@@ -1807,6 +1807,24 @@ function connectedStore() {
   return {store, calls, local, relay, summary, roster, branches, recipients,efforts,rewinds};
 }
 
+test("tool images open lazily, step through the lightbox and resolve generated paths on the source",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1040,height:1050});
+  await app.press("id:images");
+  await app.press("id:tool-run-toggle-tc-1");
+  expect(app.layout("id:image-tc-3-0")).toBeNull();
+  await app.press("id:tool-toggle-tc-3");
+  expect(app.texts()).toContain("Capture complete");
+  expect(app.texts().join("").includes("iVBOR")).toBe(false);
+  await app.press("id:image-tc-3-0");
+  expect(app.texts()).toContain("1 of 2");
+  await app.keyboard.press("right");
+  expect(app.texts()).toContain("2 of 2");
+  await app.keyboard.press("escape");
+  await app.press("id:tool-toggle-tc-5");
+  await app.wait(70);
+  expect(app.layout("id:image-content-tc-5-0")!.height).toBeGreaterThan(50);
+});
+
 test("provider switch opens an unsent composer and cancel returns to the original",async()=>{
   const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1000,height:850});
   await app.press("id:models");

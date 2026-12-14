@@ -655,15 +655,21 @@ impl RelayFleetClient {
                             let _ = waiter.send(res.clone());
                         }
                     }
-                    DaemonEvent::FsReadFileResult(res) => {
-                        let pending_entry = pending_event
-                            .lock()
-                            .expect("pending lock")
-                            .read_file
-                            .remove(&res.request_id);
+                    DaemonEvent::FsReadFileResult(res) if source == res.machine_id => {
+                        let mut map = pending_event.lock().expect("pending lock");
+                        let pending_entry = map.read_file.remove_entry(&res.request_id);
+                        let pending_entry = pending_entry.and_then(|(id, entry)| {
+                            if entry.machine_id == source {
+                                Some(entry)
+                            } else {
+                                map.read_file.insert(id, entry);
+                                None
+                            }
+                        });
+                        drop(map);
                         if let Some(entry) = pending_entry {
                             if let Some(waiter) = entry.tx {
-                                let response = assemble_read_response(res, entry.chunks);
+                                let response = assemble_read_response(res, entry.chunks, entry.image);
                                 let _ = waiter.send(Ok(response));
                             }
                         }
@@ -760,16 +766,11 @@ impl RelayFleetClient {
             Arc::new(move |msg: &BinaryFrameMessage| match msg.header.r#type.as_str() {
                 FS_READ_CHUNK => {
                     let mut map = pending_bin.lock().expect("pending lock");
-                    let entry = map
-                        .read_file
-                        .entry(msg.header.request_id.clone())
-                        .or_default();
-                    let seq = msg.header.seq.unwrap_or_else(|| {
-                        let s = entry.next_fallback_seq;
-                        entry.next_fallback_seq += 1;
-                        s
-                    });
-                    entry.chunks.insert(seq, msg.payload.to_vec());
+                    if let Some(entry) = map.read_file.get_mut(&msg.header.request_id) {
+                        if msg.header.machine_id.as_deref() == Some(entry.machine_id.as_str()) {
+                            entry.append(msg.header.seq, &msg.payload);
+                        }
+                    }
                 }
                 SHELL_OUTPUT_TYPE | SHELL_SNAPSHOT_TYPE => {
                     let terminal_id = msg
@@ -1390,6 +1391,7 @@ impl RelayFleetClient {
         this: Instance<Self>,
         machine_id: String,
         path: String,
+        image: bool,
     ) -> Result<String, String> {
         let (pool, pending) = this.with(|c| {
             let (p, _) = c.pool()?;
@@ -1400,6 +1402,9 @@ impl RelayFleetClient {
         pending.lock().expect("pending lock").read_file.insert(
             request_id.clone(),
             PendingRead {
+                machine_id: machine_id.clone(),
+                image,
+                received: 0,
                 chunks: BTreeMap::new(),
                 next_fallback_seq: 0,
                 tx: Some(tx),

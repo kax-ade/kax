@@ -35,6 +35,7 @@ const endPhases = new Set([
 ]);
 
 export interface ToolResultDetail {
+  raw?:unknown;
   batch?: "combined" | "shared";
   text: string;
   isError: boolean;
@@ -411,7 +412,7 @@ export function reduceSessionEvent(
       if (pairKey) {
         toolResults = {
           ...toolResults,
-          [pairKey]: { text: trimmed, isError, exitCode,
+          [pairKey]: { text: trimmed, raw:data.output ?? data.content ?? data.result ?? data.data, isError, exitCode,
             durationMs: typeof data.durationMs === "number" ? data.durationMs : undefined },
         };
       }
@@ -636,7 +637,7 @@ function projectTools(state: SessionTranscriptState, roundEnds: string[], events
   for (const message of eventsToMessages(events, "native")) {
     if (message.role === "tool") {
       toolResults[message.toolCallId] = {
-        text: formatJsonPreview(message.result), isError: message.isError === true,
+        text: formatJsonPreview(message.result), raw:message.result, isError: message.isError === true,
       };
       continue;
     }
@@ -660,7 +661,7 @@ function projectTools(state: SessionTranscriptState, roundEnds: string[], events
       });
       if (part.result !== undefined) {
         toolResults[key] = {
-          text: formatJsonPreview(part.result), isError: part.isError === true,
+          text: formatJsonPreview(part.result), raw:part.result, isError: part.isError === true,
           exitCode: typeof meta?.exitCode === "number" ? meta.exitCode : undefined,
           durationMs: typeof meta?.durationMs === "number" ? meta.durationMs : undefined,
         };
