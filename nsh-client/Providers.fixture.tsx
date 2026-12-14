@@ -34,6 +34,8 @@ mount(()=>{
     {vendor:"codex",id:"codex",label:"Codex local",origin:"cli"},
   ];
   store.daemonInfo.set({machineId:"laptop"});
+  store.relayState.set("connected");
+  store.shared.permissions.set({lab:"read"});
   store.connectionState.set("connected");
   store.spawnVendor.set("claude");
   store.draftModel.set("sonnet[1m]");

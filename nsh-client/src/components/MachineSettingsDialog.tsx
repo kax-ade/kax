@@ -1,4 +1,5 @@
 import { LocalPermissions, MachinePermissions } from "./MachinePermissions";
+import { MachineAccessNotice } from "./MachineAccess";
 import { PromptSettings } from "./PromptSettings";
 import { Scroll, Text, View } from "nsh";
 import { Button, Dialog } from "nsh/base";
@@ -234,7 +235,11 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
               </View>
             </View>
           ) : req()?.section === "providers" ? (
-            <ProviderModels store={store}/>
+            <>
+              {!isLocal() && store.relayState()==="connected" ?
+                <MachineAccessNotice settings store={store} machineId={req()!.machineId}/> : null}
+              <ProviderModels store={store}/>
+            </>
           ) : req()?.section === "promptEnhancement" ? (
             <PromptSettings store={store} request={req()!}/>
           ) : req()?.section === "permissions" ? (

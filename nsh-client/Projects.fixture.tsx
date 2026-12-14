@@ -19,6 +19,7 @@ mount(() => {
   let members = [{...directory[0],role:"owner"}];
   const existing = signal(false);
   let failNext = false;
+  let accessAttempt = 0;
   let withdraw = false;
   const fixtureTree = ():string => JSON.stringify({workspaces:fake.workspaces()});
   const fake = sharedProjectStore({
@@ -37,7 +38,16 @@ mount(() => {
       return "";
     },
     orgTree: async () => fixtureTree(), createOrgProject:async () => "",
-    machineAccess:async () => JSON.stringify(["a","b"].map(machineId=>({machineId,permission:"write"}))),
+    machineAccess:async () => {
+      if (accessAttempt) {
+        const attempt=accessAttempt++;
+        await new Promise<void>(resolve=>{complete=resolve;});
+        if (attempt===1) throw Error("Internal relay failure");
+        if (attempt===2) return "[]";
+        return JSON.stringify([{machineId:"a",permission:"read"},{machineId:"b",permission:"none"}]);
+      }
+      return JSON.stringify(["a","b"].map(machineId=>({machineId,permission:"write"})));
+    },
     deleteCheckout:async id => {actions.update(a=>[...a,"unfile:"+id]);return "";},
     unregisterFolder:async (machine,id) => {actions.update(a=>[...a,"remove:"+machine+":"+id]);},
     createCheckout:async (projectId,machineId,path,daemonProjectId) => {
@@ -85,6 +95,7 @@ mount(() => {
       browseRemote: async (id,path) => path ? {path,parent:"/"+id,entries:path === "/"+id ? [{name:"code",path:path+"/code",isDir:true}] : []} :
         {home:"/"+id,roots:[{name:"Home",path:"/"+id}]},
       previewFolder: async path => {
+        if (path === "C:/Rejected") throw Error("Access denied");
         if (path === "C:/Delayed") await new Promise<void>(resolve=>{complete=resolve;});
         return path;
       },
@@ -114,6 +125,11 @@ mount(() => {
       },
     };
   return <View class="flex-1">
+    <Button testID="check-access" onPress={()=>{
+      accessAttempt=1;
+      fake.permissions.set(null);
+      void fake.loadAccess();
+    }}><Text>Check access</Text></Button>
     {store.selectedSessionId()?<Text>{"Selected: "+store.selectedSessionId()}</Text>:null}
     <Button testID="start" onPress={()=>{
       manage.set(true);

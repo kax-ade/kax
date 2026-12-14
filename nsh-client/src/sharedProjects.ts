@@ -2,6 +2,7 @@ import { signal } from "nsh";
 import type { WorkspaceMemberInfo, RedeemableRole, MachinePermission } from "../../packages/protocol/src/relay";
 import type { RelayFleetClient } from "kax-native";
 import { addFolder } from "../../packages/client/src/components/addFolder";
+import { machineAccessState } from "../../packages/client/src/components/machineAccessState";
 import { RelayOrgError } from "../../packages/client/src/relay/orgError";
 import { writable, type SharedWorkspace } from "./projects";
 import type { ProjectInfo, RemoteMachineInfo } from "./types";
@@ -18,12 +19,19 @@ type Client = Pick<RelayFleetClient, "orgTree" | "createOrgProject" | "registerF
 export function sharedProjectStore(client: Client, machines: () => RemoteMachineInfo[], registrations: () => ProjectInfo[] = () => []) {
   const permissions = signal<Record<string,MachinePermission> | null>(null);
   const accessError = signal("");
+  const checkingAccess = signal(false);
+  const machineAccess = (id:string) => {
+    const rows=permissions();
+    const permission=rows && Object.hasOwn(rows,id) ? rows[id] : undefined;
+    return machineAccessState(permission,true,rows===null ? "pending" : accessError() ? "failed" : "loaded");
+  };
   let accessRevision = 0;
   const writableMachine = (machine:string) => machines().some(m => m.machineId === machine && m.online)
-    && permissions()?.[machine] === "write";
+    && machineAccess(machine) === "write";
   async function loadAccess() {
     const epoch = generation;
     const ticket = ++accessRevision;
+    checkingAccess.set(true);
     try {
       const rows: {machineId:string;permission:MachinePermission}[] = JSON.parse(await client.machineAccess());
       if (generation !== epoch || ticket !== accessRevision) return;
@@ -33,6 +41,8 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
       if (generation !== epoch || ticket !== accessRevision) return;
       permissions.set({});
       accessError.set(String(err));
+    } finally {
+      if (generation === epoch && ticket === accessRevision) checkingAccess.set(false);
     }
   }
   const workspaces = signal<SharedWorkspace[]>([]);
@@ -49,6 +59,7 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
     generation++;
     offline.set(keepSnapshot);
     permissions.set(null);
+    checkingAccess.set(false);
     removedOnHost.clear();
     accessError.set("");
     for (const job of requests.values()) job.finish(undefined, "Relay disconnected.");
@@ -315,5 +326,6 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
     catch (err) { error.set("Checkout saved. Could not refresh chats: " + String(err)); }
     return result.path;
   }
-  return {workspaces,selected,error,clear,refresh,create,add,settle,edit,workspaceEditor,writableMachine,loadAccess,permissions,accessError};
+  return {workspaces,selected,error,clear,refresh,create,add,settle,edit,workspaceEditor,writableMachine,loadAccess,permissions,accessError,
+    machineAccess,checkingAccess};
 }

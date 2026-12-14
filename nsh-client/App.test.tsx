@@ -919,8 +919,11 @@ test("provider endpoint replies require the requested machine and latest read",(
 
 test("provider settings show saved active endpoint models alongside the machine catalog",async()=>{
   const app=await open("./Providers.fixture.tsx",{platform:"windows",width:1050,height:780});
+  const readOnly="Your access to this machine is read-only, so its settings cannot be changed here.";
+  expect(app.texts()).toContain(readOnly);
   await app.press("id:machine-settings-close-btn");
   await app.press("id:local");
+  expect(app.texts().includes(readOnly)).toBe(false);
   await app.waitUntil(()=>app.texts().includes("only-at-endpoint"));
   expect(app.layout("id:hide-only-at-endpoint")).not.toBeNull();
   expect(app.texts()).toContain("Claude Sonnet");
@@ -1833,6 +1836,84 @@ test("reopening New project cannot continue an abandoned folder preview", async 
   expect(app.value("id:new-project-name")).toBe("New draft");
 });
 
+test("machine access distinguishes first check, failed or omitted hosts and explicit refusals",async()=>{
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1100,height:1020});
+  await app.press("id:shared");
+  expect(app.enabled("id:project-browse")).toBe(true);
+  await app.press("id:check-access");
+  expect(app.texts()).toContain("Checking what you may do on this machine…");
+  expect(app.enabled("id:project-browse")).toBe(false);
+  expect(app.texts().includes("Check again")).toBe(false);
+  for (let i=0;i<2;i++) {
+    await app.press("id:complete");
+    await app.waitUntil(()=>app.texts().includes("Check again") && app.enabled("id:retry-access-a"));
+    expect(app.texts().join(" ").includes("Internal relay failure")).toBe(false);
+    await app.press("id:retry-access-a");
+    expect(app.enabled("id:retry-access-a")).toBe(false);
+  }
+  await app.press("id:complete");
+  await app.waitUntil(()=>app.texts().includes("You can watch here, but not type"));
+  expect(app.enabled("id:project-browse")).toBe(false);
+  await app.press("id:project-machine");
+  await app.press("id:project-machine-b");
+  expect(app.texts()).toContain("You have no access to this machine");
+  expect(app.texts().includes("Check again")).toBe(false);
+  expect(app.enabled("id:project-browse")).toBe(false);
+});
+
+test("machine access refresh ignores superseded requests and results from a disconnected account",async()=>{
+  const {store,relay}=connectedStore();
+  store.shared.clear();
+  const pending:((value:string)=>void)[]=[];
+  Object.assign(relay,{machineAccess:()=>new Promise<string>(resolve=>pending.push(resolve))});
+  const first=store.shared.loadAccess();
+  const next=store.shared.loadAccess();
+  const write=JSON.stringify([{machineId:"a",permission:"write"}]);
+  pending[0](write);
+  await first;
+  expect(store.shared.checkingAccess()).toBe(true);
+  expect(store.shared.machineAccess("a")).toBe("checking");
+  store.shared.clear();
+  pending[1](write);
+  await next;
+  expect(store.shared.checkingAccess()).toBe(false);
+  expect(store.shared.writableMachine("a")).toBe(false);
+});
+
+test("local project can finish after removing its last failed folder",async()=>{
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1100,height:1020});
+  await app.press("id:manage");
+  await app.press("id:projects-create");
+  await app.press("id:folder-0");
+  await app.type("id:project-path","C:/Rejected");
+  await app.press("id:projects-submit");
+  await app.waitUntil(()=>app.texts().includes("Access denied"));
+  await app.press("id:unstage-1");
+  expect(app.enabled("id:projects-submit")).toBe(true);
+  await app.press("id:projects-submit");
+  await app.waitFor("id:edit-Alpha");
+});
+
+test("staged checkout failure identifies the disconnected host and stops before later folders",async()=>{
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1100,height:1020});
+  await app.press("id:shared");
+  await app.type("id:new-project-name","Moon");
+  await app.type("id:project-path","/workspace");
+  await app.press("id:stage-folder");
+  await app.press("id:project-machine");
+  await app.press("id:project-machine-b");
+  await app.press("id:disconnect-alpha");
+  await app.type("id:project-path","/other");
+  await app.press("id:projects-submit");
+  await app.wait(50);
+  expect(app.texts()).toContain("Alpha is no longer connected. Pick another machine.");
+  expect(app.texts()).toContain("create:Moon");
+  await app.press("id:unstage-0");
+  expect(app.texts().some(s=>s.includes("no longer connected"))).toBe(false);
+  await app.press("id:projects-submit");
+  await app.waitUntil(()=>app.texts().includes("create:Moon,b:/other"));
+});
+
 test("a folder draft cannot move to a different machine when its original host goes offline", async () => {
   const app = await open("./Projects.fixture.tsx", {platform:"windows",width:1100,height:900});
   await app.press("id:shared");
@@ -1861,6 +1942,7 @@ test("a named workspace project keeps same-path checkouts on two machines throug
   await app.press("id:projects-submit");
   await app.wait(50);
   expect(app.texts()).toContain("Beta is busy");
+  expect(app.texts().includes("Create with 2 folders")).toBe(false);
   await app.press("id:projects-submit");
   await app.wait(50);
   expect(app.texts()).toContain("Night Shift");

@@ -118,6 +118,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
   type Folder = {machineId:string; name:string; path:string; key:string};
   const staged = signal<Folder[]>([]);
   const added = signal<string[]>([]);
+  const failure = signal<{folder:Folder; message:string} | null>(null);
   // A typed path belongs to the machine it was entered for. Never offer it
   // as an unstaged checkout on a different host after a disconnect.
   const path = draftField(()=>JSON.stringify([workspaceId(),shared() ? chosen() : machine()?.machineId]),"");
@@ -142,6 +143,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
     const extra = pending(path().trim());
     return extra && !includes(extra.path) ? [...staged(),extra] : staged();
   };
+  const remaining = () => plan().filter(row=>!added().includes(row.key)).length;
   const canStage = () => shared() ? !!machine() && store.shared.writableMachine(machine()!.machineId)
     : !!store.daemonInfo()?.machineId;
   const blocked = () => busy() || (shared()
@@ -162,12 +164,22 @@ export function NewProjectPage(props: {store: KaxStore}) {
     path.set("");
     busy.set(true);
     error.set("");
+    failure.set(null);
+    let adding:Folder | undefined;
     try {
       if (shared() && !rootId()) rootId.set(await store.shared.create(workspaceId(),name().trim()));
       for (const row of paths) {
         if (added().includes(row.key)) continue;
         if (!current()) return;
+        adding=row;
         if (shared()) {
+          if (!online().some(m=>m.machineId===row.machineId)) {
+            throw new Error(projectLabels.panel.machineGone.replace("{{machine}}",()=>row.name));
+          }
+          const target=workspace();
+          if (target && !writable(target)) {
+            throw new Error(projectLabels.panel.noLongerWritable.replace("{{workspace}}",()=>target.name));
+          }
           const completed = await store.shared.add(workspaceId(),rootId()!,row.machineId,row.path,holder => move.ask(row.path,holder));
           if (completed === false || !current()) return;
         } else {
@@ -188,6 +200,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
           }
         }
         added.update(prev => [...prev,row.key]);
+        adding=undefined;
       }
       if (!current()) return;
       if (draft && rootId()) {
@@ -197,7 +210,10 @@ export function NewProjectPage(props: {store: KaxStore}) {
         store.openWorkspacePage("projects");
       }
     } catch (err) {
-      error.set(err instanceof Error ? err.message : String(err));
+      if (!current()) return;
+      const message=err instanceof Error ? err.message : String(err);
+      if (adding) failure.set({folder:adding,message});
+      else error.set(message);
     } finally { busy.set(false); }
   }
   return <Scroll class="flex-1 bg-background" contentClass="grow justify-center items-center px-6 py-10 gap-5">
@@ -229,15 +245,20 @@ export function NewProjectPage(props: {store: KaxStore}) {
           <Text class={SECTION_LABEL}>Folders</Text>
           <Text class="text-muted-foreground text-xs">{shared() ? "Optional — add them now or later" : "One machine, as many folders as you like"}</Text>
         </View>
-        {staged().length ? <View class="gap-1">{staged().map((p,i) =>
+        {staged().length ? <View class="gap-1" accessibilityLabel={projectLabels.panel.stagedAria}>{staged().map((p,i) =>
+          <View class="gap-1">
           <View class="h-8 rounded-md bg-accent flex-row items-center gap-2 px-2">
-            <Icon name={added().includes(p.key) ? "check" : "folder"} size={14} />
+            {added().includes(p.key) ? <View accessible accessibilityLabel={projectLabels.panel.addedAria}>
+              <Icon name="check" size={14}/>
+            </View> : <Icon name="folder" size={14}/>}
             <Text class="text-foreground text-xs flex-1 truncate font-mono">{p.path}</Text>
             {shared() ? <Text class="text-xs text-muted-foreground">{p.name}</Text> : !i && !name().trim() ? <Text class="text-xs text-muted-foreground">names the project</Text> : null}
             {!added().includes(p.key) ? <Button testID={"unstage-" + i} class="w-5 h-5 rounded items-center justify-center hover:bg-background"
               accessibilityLabel={"Remove " + p.path + " from list"} disabled={busy()} onPress={() => staged.update(rows => rows.filter(row => row !== p))}>
               <Icon name="x" size={14} />
             </Button> : null}
+          </View>
+          {failure()?.folder===p ? <Text role="alert" class="text-xs text-destructive">{failure()?.message}</Text> : null}
           </View>
         )}</View> : null}
         <View class="gap-1.5">
@@ -271,7 +292,8 @@ export function NewProjectPage(props: {store: KaxStore}) {
           <Text class="text-sm font-medium text-foreground">Cancel</Text>
         </Button>
         <Button testID="projects-submit" class={primaryButton} disabled={blocked()} onPress={() => void create()}>
-          <Text class="text-sm font-semibold text-primary-foreground">{busy() ? "Creating…" : plan().length > 1 ? "Create with " + plan().length + " folders" : "Create"}</Text>
+          <Text class="text-sm font-semibold text-primary-foreground">{busy() ? "Creating…" : remaining() > 1 ?
+            projectLabels.panel.createWithFolders.replace("{{count}}",String(remaining())) : "Create"}</Text>
         </Button>
       </View>
     </View>
