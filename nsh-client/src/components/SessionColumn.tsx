@@ -5,6 +5,7 @@ import { terminalAvailability } from "../../../packages/client/src/components/te
 import { spawn } from "../../../packages/client/src/i18n/catalogs/en/spawn";
 import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
 import { BranchDialog } from "./transcript/BranchDialog";
+import { RewindDialog } from "./transcript/RewindDialog";
 import type { TranscriptEntry } from "../types";
 import { Button, Input, Menu, MenuItem, MenuSeparator, Popover, TextView, Tooltip } from "nsh/base";
 import { FONT_MONO } from "../fonts";
@@ -199,6 +200,11 @@ function MessageActions(props:{store:KaxStore;entry:TranscriptEntry}) {
       <Icon name={state() === "copied" ? "check" : "copy"} size={14} tone="muted"/>
     </Button> : null}
     {state() === "failed" ? <Text class="text-xs text-destructive">{labels.copyFailed}</Text> : null}
+    {user && props.entry.branchPoint && props.store.rewind.available()?<Button class={ICON_BTN_24}
+      testID={"message-rewind-"+props.entry.seq} accessibilityLabel={session.rewind.messageAction}
+      tooltip={<HeaderTooltip label={session.rewind.messageAction}/>} onPress={()=>props.store.rewind.open(props.entry.branchPoint!)}>
+      <Icon name="refresh" size={14} tone="muted"/>
+    </Button>:null}
     {props.store.branch.available() ? <Button class={ICON_BTN_24} accessibilityLabel={branchLabel}
       tooltip={<HeaderTooltip label={branchLabel}/>} onPress={()=>props.store.branch.open(props.entry)}>
       <Icon name="split" size={14} tone="muted"/>
@@ -775,6 +781,10 @@ export function SessionColumn(props: { store: KaxStore }) {
 
               <AgentQuestionCard store={store} maxHeight={paneHeight()/2}/>
               <PermissionPrompt store={store}/>
+              {store.rewind.saved().map(d=><Button class={MENU_ITEM_CLASS} onPress={()=>store.rewind.reopen(d)}>
+                <Icon name="squarePen" size={14} tone="muted"/>
+                <Text class="text-xs text-foreground shrink truncate">{session.rewind.draftTitle+" · "+(d.text||session.rewind.mediaOnly)}</Text>
+              </Button>)}
               <ComposerCard store={store} />
             </View>
 
@@ -792,6 +802,7 @@ export function SessionColumn(props: { store: KaxStore }) {
         </View>
       )}
       <BranchDialog store={store}/>
+      <RewindDialog store={store}/>
     </View>
   );
 }

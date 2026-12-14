@@ -16,6 +16,18 @@ mount(() => {
     push("loop",{source:"kax",status,prompt,schedule,fires:2,maxFires:5,setBy:"Alex"});
   }
   const store = createKaxStore({
+    recoveryId:()=>"fixture-rewind",
+    rewindSession(raw:string) {
+      const request=JSON.parse(raw);
+      const recovery={at:request.at,seed:{text:"Already discussed: review the release notes."},
+        prompt:{text:"Check the changelog",attachments:[]},
+        followUps:[{text:"Then send a summary",attachments:[],name:"Alex"}],retainedQueueCount:0,
+        filePreview:{state:"available",files:[{path:"docs/changes.md",change:"restore"},
+          {path:"index.ts",change:"remove",conflict:"Modified after the checkpoint"}],omitted:1}};
+      const outcome=request.action==="preview"?"preview":request.action==="apply"?"applied":"discarded";
+      setTimeout(()=>emit(JSON.stringify({...request,type:"session.rewind.result",version:"v1",outcome,
+        recovery:{...recovery,restoredFiles:request.fileSelection}})),5);
+    },
     readTaskOutput(machineId:string,sessionId:string,taskId:string,offset?:number|null) {
       const requestId = "log-"+(++reads);
       const text = offset==null?"Building…":offset===11?"\nReady":offset===17?"!":"\nUnexpected poll";
@@ -66,6 +78,11 @@ mount(() => {
     <View class="flex-1">
       <View class="flex-row flex-wrap gap-2">
       <Button testID="connect" onPress={()=>store.connectionState.set("connected")}><Text>Connect</Text></Button>
+      <Button testID="rewind" onPress={()=>{
+        store.connectionState.set("connected");
+        push("user_message",{text:"Check the changelog"});
+        emit(roster.replace('"state":"alive"','"state":"alive","tracked":true'));
+      }}><Text>Rewind</Text></Button>
       <Button testID="cleanup" onPress={()=>{
         store.connectionState.set("connected");
         emit(JSON.stringify({type:"session.list.result",sessions:[{sessionId:"fixture",machineId:"local",

@@ -1842,6 +1842,9 @@ as context, while a resubmitted message is sent by you. **Finish recovery** disc
 recovery after you have reviewed every input.
 
 Recoveries are saved by the machine and survive reconnecting or restarting the app or engine.
+In NSH, reopen **Recovered rewind draft** above the original chat's composer.
+Use **Retry recovery** to retrieve the saved conversation and media from that machine.
+Choose **Open created chat** to check a continuation before resending an uncertain input.
 Retry a lost reply using the saved draft. If a send's outcome is uncertain, inspect the created
 chat. Choose **Mark input delivered** if it arrived, or **Prepare another send** to enable an
 explicit retry that may repeat the message. A recovery reference saved before a cancelled

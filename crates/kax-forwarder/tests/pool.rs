@@ -306,6 +306,12 @@ async fn prompt_replies_are_pinned_even_when_another_machine_claims_the_session(
     };
     assert!(pool.decide_permission_on("m-a", decision.clone()));
     assert!(pool.answer_question_on("m-a", answer.clone()));
+    let input: kax_protocol::generated::SessionInput = serde_json::from_value(serde_json::json!({
+        "type":"session.input","sessionId":"chat","userId":"me","text":"recovered","clientMsgId":"i"
+    }))
+    .unwrap();
+    assert!(pool.send_input_on("m-a", input.clone()));
+    assert!(!pool.send_input_on("missing", input.clone()));
     assert!(!pool.decide_permission_on("missing", decision.clone()));
     assert!(!pool.answer_question_on("missing", answer.clone()));
     assert_eq!(b.sent().len(), before_b);
@@ -314,6 +320,7 @@ async fn prompt_replies_are_pinned_even_when_another_machine_claims_the_session(
         [
             ClientCommand::PermissionDecision(decision),
             ClientCommand::QuestionAnswer(answer),
+            ClientCommand::SessionInput(input),
         ]
     );
 }

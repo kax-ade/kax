@@ -1108,6 +1108,29 @@ impl KaxClient {
         Ok(id)
     }
 
+    /// Allocate a durable id before dispatching a rewind or recovered input.
+    pub fn recovery_id(&self) -> String {
+        uuid::Uuid::new_v4().to_string()
+    }
+
+    /// Preview, apply or discard a rewind on the local machine.
+    pub fn rewind_session(&self, options: String) -> Result<(), String> {
+        self.active_transport()?.send(&branch::rewind(&options)?);
+        Ok(())
+    }
+
+    /// Send an explicitly confirmed recovered prompt with its saved preferences.
+    pub fn send_recovered(
+        &self, session_id: String, text: String, client_msg_id: String,
+        effort: Option<String>, reply_language: Option<String>,
+    ) -> Result<(), String> {
+        let cmd = branch::recovered_input(
+            session_id, text, client_msg_id, "local-nsh".into(), effort, reply_language,
+        )?;
+        self.active_transport()?.send(&ClientCommand::SessionInput(cmd));
+        Ok(())
+    }
+
     /// Export a cut or create a separate branch; never suspend the source.
     pub fn branch_session(&self, options: String, exporting: bool) -> Result<String, String> {
         let client = self.active_transport()?;

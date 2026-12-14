@@ -1,5 +1,6 @@
 import { batch, computed, effect, openUrl, signal } from "nsh";
 import { foldAttachmentPaths, type PendingAttachment } from "./attachments";
+import { rewindState } from "./rewind";
 import { spawn } from "../../packages/client/src/i18n/catalogs/en/spawn";
 import { session } from "../../packages/client/src/i18n/catalogs/en/session";
 import { recentChips } from "../../packages/client/src/components/draft/recentChips";
@@ -876,6 +877,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (origin === "local" && worktrees.handle(msg)) return;
     if (type !== "session.event") publishEvents();
     if (branch.receive(origin,msg)) return;
+    if (rewind.receive(origin,msg)) return;
     if (taskOutput.receive(origin,msg)) return;
     if (contextControls.receive(origin,msg)) return;
     if (queue.receive(origin,msg)) return;
@@ -1919,6 +1921,30 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       return true;
     },
   });
+  const rewind = rewindState({
+    active:()=>draftMode() || activeWorkspacePage() || settingsOpen() || pluginsOpen()?null:activeSession(),
+    context:origin=>JSON.stringify([namespace(origin),shared.selected(),origin==="relay"?relayClient.relayUserId:null]),
+    allowed:(s,retry)=>!writeBlock(s,retry),
+    id:()=>localClient.recoveryId(),
+    request:(origin,args)=>(origin==="relay"?relayClient:localClient).rewindSession(JSON.stringify(args)),
+    branch:(origin,args)=>(origin==="relay"?relayClient:localClient).branchSession(JSON.stringify(args),false),
+    add:(origin,s)=>{
+      const roster=origin==="relay"?relaySessions:localSessions;
+      if (roster().some(row=>row.sessionId===s.sessionId && row.machineId!==s.machineId)) return false;
+      roster.update(rows=>[...rows.filter(row=>row.sessionId!==s.sessionId),{...s,origin}]);
+      return true;
+    },
+    target:(s,id)=>(s.origin==="relay"?relaySessions():localSessions()).find(row=>
+      row.machineId===s.machineId && row.sessionId===id && row.cwd===s.cwd && row.vendor===s.vendor),
+    stage:(s,input,text,current)=>attachFiles(s.origin!,s.machineId,s.cwd,input.attachments.map((a,i)=>({
+      id:String(i),payload:a.base64,bytes:0,name:a.name || "recovered-"+(i+1),
+    })),text,current),
+    input:(s,text,id,item)=>{
+      const effort=item.effort ?? effortOptions(s,false)?.send ?? null;
+      if (s.origin==="relay") relayClient.sendRecovered(s.machineId,s.sessionId,text,id,effort,item.replyLanguage ?? null);
+      else localClient.sendRecovered(s.sessionId,text,id,effort,item.replyLanguage ?? null);
+    },
+  });
   const composerBlock = computed(() => writeBlock(activeSession()) ??
     (question().blocking ? session.question.composerBlocked : null));
   const contextControls = contextControlState({
@@ -2912,6 +2938,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     resumeSession, resumeKey, resuming, resumeError,
     cleanupHint, dismissThreat, keepCopy,
     branch,
+    rewind,
     draftBlock,
     spawning,
     draftError,

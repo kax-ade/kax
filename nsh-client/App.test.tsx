@@ -1,5 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import { createKaxStore, listedSessions } from "./src/store";
+import { rewindState } from "./src/rewind";
 import { sessionList } from "./src/sessionView";
 import { memberRoster } from "./src/workspaceMembers";
 import { workspaceInvites } from "./src/workspaceInvites";
@@ -1729,10 +1730,16 @@ function connectedStore() {
   const efforts:(string|null|undefined)[] = [];
   const recipients:unknown[] = [];
   const branches: Record<string,unknown>[] = [];
+  const rewinds: Record<string,unknown>[] = [];
   function fake(origin: string) {
     let receive: (raw: string) => void;
     return {
       relayUserId: "me",
+      recoveryId:()=>"operation-"+(rewinds.length+1),
+      rewindSession(raw:string) { rewinds.push(JSON.parse(raw)); },
+      sendRecovered(machine:string,id:string,text:string,mid:string) {
+        calls.push([origin,machine,id,text,mid].join(":"));
+      },
       onEvent(handler: typeof receive) { receive = handler; },
       emit(msg: object) { receive(JSON.stringify(msg)); },
       queueAction(id:string, action:string, entry:string|null) { calls.push([origin,id,action,entry].join(":")); },
@@ -1794,8 +1801,131 @@ function connectedStore() {
   store.draftMode.set(true);
   roster();
   store.selectedSessionId.set("chat");
-  return {store, calls, local, relay, summary, roster, branches, recipients,efforts};
+  return {store, calls, local, relay, summary, roster, branches, recipients,efforts,rewinds};
 }
+
+test("rewind save failure prevents suspension and a reloaded pending input requires reconciliation",async()=>{
+  const source={origin:"local",machineId:"m",sessionId:"s",vendor:"codex",cwd:"/repo",state:"alive",tracked:true,lastSeq:1} as const;
+  const at={space:"live",side:"user",seq:1} as const;
+  const messages:object[]=[];
+  const host:Parameters<typeof rewindState>[0]={
+    active:()=>source,context:()=>"local",allowed:()=>true,id:()=>"r",
+    request:(_,m)=>messages.push(m),branch:()=>"b",add:()=>true,target:()=>({...source,sessionId:"next"}),
+    stage:async(_,__,text)=>text,input:()=>messages.push({sent:true}),
+  };
+  let full=true;
+  const disk=new Map<string,string>();
+  const storage={keys:async()=>[...disk.keys()],getItem:async(k:string)=>disk.get(k)??null,
+    setItem:async(k:string,v:string)=>{if (full) throw Error("quota");disk.set(k,v);},
+    removeItem:async(k:string)=>{disk.delete(k);}};
+  const r=rewindState(host,storage);
+  const result={type:"session.rewind.result",machineId:"m",sessionId:"s",requestId:"r",version:"v",
+    recovery:{prompt:{text:"First",attachments:[]},followUps:[{text:"Second",attachments:[]}],seed:{text:"private transcript"}}};
+  r.open(at);
+  r.receive("local",{...result,action:"preview",outcome:"preview"});
+  await r.apply();
+  expect(messages.length).toBe(1);
+  expect(r.busy()).toBe(false);
+  full=false;
+  await r.apply();
+  r.receive("local",{...result,action:"apply",outcome:"applied"});
+  r.edit("Revised");
+  await r.send();
+  r.receive("local",{type:"session.lifecycle",change:"created",sessionId:"next",requestId:"b",
+    summary:{...source,sessionId:"next"}});
+  await r.settled();
+  expect([...disk.values()][0].includes("private transcript")).toBe(false);
+  r.receive("local",{type:"session.inputAccepted",sessionId:"next",clientMsgId:"wrong"});
+  const restored=rewindState(host,storage);
+  await restored.settled();
+  restored.reopen(restored.saved()[0]);
+  await restored.apply();
+  restored.receive("local",{...result,action:"apply",outcome:"applied"});
+  expect(restored.draft()?.text).toBe("Revised");
+  const before=messages.length;
+  await restored.send();
+  expect(messages.length).toBe(before);
+  restored.reconcile(true);
+  await restored.settled();
+  expect(restored.draft()?.text).toBe("Second");
+  host.input=()=>{throw new Error("Transport offline");};
+  await restored.send();
+  expect(restored.draft()?.pending).toBeUndefined();
+  expect(restored.error()).toBe("Transport offline");
+  r.receive("local",{type:"session.inputAccepted",sessionId:"next",clientMsgId:"r"});
+});
+
+test("rewind dialog leaves conflicted files untouched and recovers an editable draft",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1050,height:930});
+  await app.press("id:rewind");
+  await app.press("id:message-rewind-2");
+  await app.wait(80);
+  expect(app.enabled("id:rewind-file-1")).toBe(false);
+  await app.press("id:rewind-file-0");
+  await app.press("id:rewind-apply");
+  await app.wait(100);
+  expect(app.texts()).toContain("Restored 1 selected files. Other project files were kept.");
+  expect(app.texts()).toContain("Nothing is sent automatically. Each recovered input needs its own Send.");
+  expect(app.enabled("id:rewind-text")).toBe(true);
+  await app.press("id:rewind-discard");
+  await app.wait(80);
+  expect(app.layout("id:rewind-send")).toBeNull();
+});
+
+test("rewind freezes selected paths, sends nothing until requested and waits for each acceptance", async()=>{
+  const {store,relay,summary,roster,calls,rewinds,branches} = connectedStore();
+  store.draftMode.set(false);
+  roster({tracked:true});
+  const r = store.rewind;
+  const at = {space:"live",side:"user",seq:4} as const;
+  await r.open(at);
+  expect(rewinds[0].action).toBe("preview");
+  const recovery = {at,prompt:{text:"Review",attachments:[{name:"a.png",mediaType:"image/png",base64:"AA=="}]},
+    seed:{text:"Earlier context"},followUps:[{text:"Then report",attachments:[]}],retainedQueueCount:0,
+    filePreview:{state:"available",files:[{path:"safe",change:"remove"},{path:"edit",conflict:"Changed"}],omitted:2}};
+  const reply = {type:"session.rewind.result",sourceMachineId:"a",machineId:"a",sessionId:"chat",
+    requestId:rewinds[0].requestId,action:"preview",outcome:"preview",version:"v",recovery};
+  relay.emit({...reply,sourceMachineId:"b"});
+  expect(r.preview()).toBeNull();
+  relay.emit(reply);
+  r.toggle("safe");
+  r.toggle("edit");
+  r.toggle("absent");
+  await r.apply();
+  expect(rewinds[1]).toEqual({...rewinds[0],action:"apply",expectedVersion:"v",fileSelection:["safe"]});
+  relay.emit({...reply,action:"apply",outcome:"error",error:"Lost reply",sourceSuspended:true});
+  r.toggle("safe");
+  await r.apply();
+  expect(rewinds[2]).toEqual(rewinds[1]);
+  relay.emit({...reply,action:"apply",outcome:"applied"});
+  expect(calls.length).toBe(0);
+  r.edit("Changed");
+  const stale=r.send();
+  store.draftMode.set(true);
+  store.draftMode.set(false);
+  r.reopen(r.saved()[0]);
+  await stale;
+  expect(branches.length).toBe(0);
+  await r.send();
+  expect(branches[0].rewindRequestId).toBe(reply.requestId);
+  expect(calls).toEqual(["relay:branch"]);
+  relay.emit({type:"session.lifecycle",change:"created",sessionId:"next",requestId:"branch-1",
+    sourceMachineId:"a",summary:{...summary,sessionId:"next"}});
+  await r.settled();
+  expect(calls.some(c=>c.includes("a:/repo:a.png:AA=="))).toBe(true);
+  expect(calls.some(c=>c.includes("a:next:Changed"))).toBe(true);
+  const accepted = {type:"session.inputAccepted",sessionId:"next",sourceMachineId:"a",clientMsgId:r.draft()?.pending};
+  relay.emit({...accepted,sourceMachineId:"b"});
+  expect(r.draft()?.text).toBe("Changed");
+  relay.emit(accepted);
+  await r.settled();
+  expect(r.draft()?.text).toBe("Then report");
+  expect(calls.some(c=>c.includes("Then report"))).toBe(false);
+  await r.discard();
+  relay.emit({...reply,action:"discard",outcome:"discarded"});
+  await r.settled();
+  expect(r.draft()).toBeNull();
+});
 
 test("reasoning effort picker resets stale levels and reports the model default", async () => {
   const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1100,height:950});

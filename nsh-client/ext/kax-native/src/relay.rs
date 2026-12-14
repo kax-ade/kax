@@ -1119,6 +1119,28 @@ impl RelayFleetClient {
         Ok(id)
     }
 
+    /// Route a rewind to the machine that owns the prompt.
+    pub fn rewind_session(&self, options: String) -> Result<(), String> {
+        let (pool, _) = self.pool()?;
+        SessionTransport::send(pool.as_ref(), &crate::branch::rewind(&options)?);
+        Ok(())
+    }
+
+    /// Send the confirmed prompt to the continuation on the original machine.
+    pub fn send_recovered(
+        &self, machine_id: String, session_id: String, text: String, client_msg_id: String,
+        effort: Option<String>, reply_language: Option<String>,
+    ) -> Result<(), String> {
+        let (pool, user_id) = self.pool()?;
+        let cmd = crate::branch::recovered_input(
+            session_id, text, client_msg_id, user_id, effort, reply_language,
+        )?;
+        if !pool.send_input_on(&machine_id, cmd) {
+            return Err("The continuation machine is offline".into());
+        }
+        Ok(())
+    }
+
     /// Route an export to its source or a branch to its chosen target.
     pub fn branch_session(&self, options: String, exporting: bool) -> Result<String, String> {
         let (pool, _) = self.pool()?;

@@ -1062,6 +1062,20 @@ impl MultiMachineTransport {
         true
     }
 
+    /// Recovered input belongs to a specific continuation even when another
+    /// machine announces the same session id while attachments are staging.
+    pub fn send_input_on(
+        &self,
+        machine_id: &str,
+        input: kax_protocol::generated::SessionInput,
+    ) -> bool {
+        let Some(client) = self.member(machine_id) else {
+            return false;
+        };
+        client.send(&ClientCommand::SessionInput(input));
+        true
+    }
+
     /// Pin question replies (including free text) to the host that asked.
     pub fn answer_question_on(
         &self,
