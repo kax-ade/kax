@@ -5872,6 +5872,21 @@ test("summary agents match a later child session without duplicating the delegat
   expect(rows()[0]?.status).toBe("cancelled");
 });
 
+test("delegation row opens a late child beside the chat without folding the input",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1250,height:970});
+  await app.press("id:delegate");
+  await app.press("id:tool-toggle-tc-3");
+  expect(app.texts().join(" ")).toContain("Check the return value");
+  expect(app.layout("id:tool-subagent-open-tc-3")).toBeNull();
+  await app.press("id:delegate-child");
+  await app.hover("id:tool-subagent-open-tc-3");
+  await app.waitUntil(()=>app.texts().some(text=>text.includes("Open subagent “Review patch” in a panel")));
+  await app.press("id:tool-subagent-open-tc-3");
+  await app.waitFor("id:ref-tab-subagent:reviewer");
+  await app.press("id:ref-close-subagent:reviewer");
+  expect(app.texts().join(" ")).toContain("Check the return value");
+});
+
 test("summary agents include live delegations before child sessions arrive and separate running from completed", async () => {
   const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1450,height:1050});
   await app.press("id:delegations");

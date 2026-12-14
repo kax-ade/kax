@@ -5,6 +5,7 @@ import {
   runGroups, shellParameters, summarizeRun, toolOutcome, type ToolKind, type ToolDescription,
 } from "../../../../packages/client/src/components/transcript/tool-kind";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
+import { truncateForTooltip } from "../../../../packages/client/src/lib/tooltip";
 import { FONT_MONO } from "../../fonts";
 import { toolSteps } from "../../toolSteps";
 import type { KaxStore } from "../../store";
@@ -198,6 +199,8 @@ function QuietToolCallRow(props: {
             </View>
           ))}
         </Button>
+        {desc.kind==="agent" && entry.toolCallId?
+          <SubagentOpenAction store={store} entryId={entry.id} callId={entry.toolCallId}/>:null}
         {preview ? (
           <Button testID={"command-preview-" + entry.id} accessibilityLabel={labels.openCommandPreview}
             tooltip={<Tooltip placement="top" class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{labels.openCommandPreview}</Text></Tooltip>}
@@ -255,6 +258,19 @@ function disclosureFor(entry: TranscriptEntry) {
   const state = disclosures.get(key) ?? disclosure();
   disclosures.set(key, state);
   return state;
+}
+
+function SubagentOpenAction(props:{store:KaxStore;entryId:string;callId:string}) {
+  const run=()=>props.store.delegationTargets().get(props.callId);
+  const available=computed(()=>!!run()?.sessionId);
+  const label=computed(()=>truncateForTooltip(session.subagents.openInPanelAria.replace("{{title}}",()=>run()?.description??"")));
+  return <>{available()?<Button testID={"tool-subagent-open-"+props.entryId}
+    accessibilityLabel={label()} class="w-6 h-6 items-center justify-center rounded hover:bg-accent"
+    tooltip={<Tooltip placement="top" class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{label()}</Text></Tooltip>}
+    onPress={()=>{
+      const target=run();
+      if (target?.sessionId) props.store.openSubagentInReference(target.sessionId,target.name,target.vendor);
+    }}><Icon name="split" size={14}/></Button>:null}</>;
 }
 
 export function ToolRunBlock(props: {

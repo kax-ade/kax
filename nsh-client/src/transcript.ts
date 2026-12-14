@@ -726,6 +726,10 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
   const cache = state.editCache ?? {};
   const usage = contextUsageOf(events);
   const board = () => sessionBoard(events);
+  const subagentRuns = (children:SessionSummary[])=>session
+    ? joinSessionSubagents(session.sessionId,[...events,...(state.summaryReports?.values() ?? [])],
+      children as SummaryChild["session"][],new Map())
+    : [];
   const delegations = (children:SessionSummary[])=>{
     if (!session) return [];
     // Only use roster children from this machine. Progress records stay out of
@@ -734,8 +738,7 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
       session:child as SummaryChild["session"],
       title:child.title || child.name || child.sessionId.slice(0,8),
     }));
-    const runs = joinSessionSubagents(session.sessionId,[...events,...(state.summaryReports?.values() ?? [])],
-      roster.map(row=>row.session),new Map());
+    const runs = subagentRuns(children);
     // A process can die before emitting a final progress snapshot. Settle
     // only its open calls; a later process may have started new ones.
     const exit = events.findLastIndex(ev=>ev.event.kind==="status" &&
@@ -843,7 +846,7 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
   }
 
   flushTools();
-  if (!expanded) return { items, rounds, roundDisplayIndices, activity, plan, roundOpen, edits, usage, board, outputs, delegations, recorded };
+  if (!expanded) return { items, rounds, roundDisplayIndices, activity, plan, roundOpen, edits, usage, board, outputs, delegations, subagentRuns, recorded };
 
   // Fold after pairing results, so a hidden tool's output never becomes an
   // orphan. Navigation indexes must refer to the visible list, not raw events.
@@ -916,5 +919,5 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
   const tool = screenInUse(events);
   if (tool !== undefined) visible.push({kind:"screen",id:"screen-control",tool});
   if (plan || activity.kind !== "idle") visible.push({kind:"activity",id:"activity"});
-  return { items: visible, rounds, roundDisplayIndices: indices, activity, plan, roundOpen, edits, usage, board, outputs, delegations, recorded };
+  return { items: visible, rounds, roundDisplayIndices: indices, activity, plan, roundOpen, edits, usage, board, outputs, delegations, subagentRuns, recorded };
 }

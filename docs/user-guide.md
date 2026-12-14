@@ -1672,6 +1672,11 @@ cancelled, and for how long. While one runs, its header offers **Stop** and, whe
 it, **Send to background** (so the parent's turn carries on without waiting). Observers of the chat
 do not get either.
 
+In NSH, the open icon appears when the machine lists the child session. Opening the tab
+keeps the tool's details expanded or collapsed as you left them. The NSH tab currently
+supports reading the child transcript; the header actions and direct input described here
+are available in the Tauri client.
+
 When an open subagent's provider accepts direct child input (advertised via `canInput: true`, such
 as Codex multi-agent v1 — including between turns while the child thread remains open),
 collaborators on the parent chat see a compact message bar at the bottom of the subagent's tab to

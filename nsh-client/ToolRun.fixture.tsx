@@ -235,6 +235,15 @@ mount(() => {
             summary:"Inspecting part "+i,totalTokens:100+i});
         }
       }}><Text>Team</Text></Button>
+      <Button testID="delegate" onPress={()=>{
+        push("user_message",{text:"Review the update"});
+        push("tool_call",{toolCallId:"review",name:"Agent",input:{description:"Review patch",prompt:"Check the return value"}});
+      }}><Text>Delegate</Text></Button>
+      <Button testID="delegate-child" onPress={()=>{
+        const list=JSON.parse(roster);
+        list.sessions.push({...list.sessions[0],sessionId:"reviewer",parentSessionId:"fixture",parentToolCallId:"review"});
+        emit(JSON.stringify(list));
+      }}><Text>Child</Text></Button>
       <Button testID="workers" onPress={()=>{
         push("subagent",{subagentId:"reader",background:true,status:"running",name:"Read files"});
         push("subagent",{subagentId:"reader",background:true,status:"completed",name:"Read files",totalTokens:203});

@@ -839,6 +839,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     roundRevision();
     return buildTranscriptDisplay(activeTranscript(), expandedRounds, activeSession(),settingsStore.settings().stallMinutes);
   });
+  // Resolve all visible delegation buttons in one pass when the roster changes.
+  const delegationTargets=computed(()=>{
+    const children=activeSessionSubagents();
+    const runs=children.length?activeTranscriptDisplay().subagentRuns(children):[];
+    return new Map(runs.map(run=>[run.toolCallId,run]));
+  });
 
   const activeSummaryHasContent = computed<boolean>(() => {
     const tr = activeTranscript();
@@ -3800,6 +3806,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     selectedSessionId,
     activeSession,
     activeSessionSubagents,
+    delegationTargets,
     sessionView,
     waitingExpanded,
     tasksExpanded,
