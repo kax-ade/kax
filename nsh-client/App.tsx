@@ -31,8 +31,14 @@ export function KaxApp() {
     if (!bootAttempted) {
       bootAttempted = true;
       void store.loadSettings();
-      void store.connect();
     }
+  });
+
+  let bootConnected=false;
+  effect(()=>{
+    if (bootConnected || !store.settingsLoaded()) return;
+    bootConnected=true;
+    if (store.connectionState()==="disconnected") void store.connect();
   });
 
   const sidebarWidth = () => store.settings().sidebarWidth;

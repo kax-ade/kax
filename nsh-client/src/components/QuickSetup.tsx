@@ -1,5 +1,6 @@
 import { cleanup, effect, keymap, platform, Scroll, signal, Text, untracked, View } from "nsh";
 import { SandboxSection } from "./SandboxSection";
+import { DaemonAddress } from "./DaemonAddress";
 import { Button, Dialog } from "nsh/base";
 import { MachineProvidersResult, type MachineProvidersResultMsg } from "../../../packages/protocol/src/events";
 import { MachineNodeResult, type NodeRuntimeResolutionMsg } from "../../../packages/protocol/src/node-runtime";
@@ -171,6 +172,7 @@ export function QuickSetup(props:{store:KaxStore}) {
         <Button class={smallButton+" self-start"} disabled={busy()} onPress={()=>machineId()?check():void store.connect()}>
           <Text class="text-xs text-foreground">{machineId()?t.refresh:"Reconnect Local"}</Text>
         </Button>
+        <DaemonAddress store={store} setup/>
         {platform.os==="windows"?<SandboxSection store={store} onBusyChange={value=>sandboxBusy.set(value)}/>:null}
       </View>:null}
       {page()==="node"?<NodeRuntimeSettings store={store} request={{machineId:"local",machineName:"Local",section:"node"}}

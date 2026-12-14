@@ -166,6 +166,30 @@ fn read_lock_file(state_dir: &Path) -> Result<DaemonLockFile, String> {
         .map_err(|err| format!("invalid {}: {err}", lock_path.display()))
 }
 
+fn local_address(port: u16, address: Option<&str>) -> Result<String, String> {
+    if port == 0 {
+        return Err("The local daemon has not published its port.".into());
+    }
+    let Some(url) = address.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(format!("ws://127.0.0.1:{port}"));
+    };
+    if kax_transport::loopback_port(url) != Some(port) {
+        return Err(format!("Use ws://127.0.0.1:{port} for this machine's daemon."));
+    }
+    Ok(url.to_owned())
+}
+
+#[test]
+fn daemon_address_must_match_the_local_lock_before_dialling() {
+    for url in ["ws://127.0.0.1:7878", "ws://localhost:7980", "ws://[::1]:7980", "ws://relay.example:7980"] {
+        assert!(local_address(7980, Some(url)).is_err());
+    }
+    assert!(local_address(0, None).is_err());
+    assert_eq!(local_address(7980, Some(" ")).unwrap(), "ws://127.0.0.1:7980");
+    let url = "ws://127.0.0.1:7980/";
+    assert_eq!(local_address(7980, Some(url)).unwrap(), url);
+}
+
 /// Local daemon discovery and editor helper utilities.
 #[module]
 pub struct LocalDaemon;
@@ -586,15 +610,7 @@ impl KaxClient {
 
         let dir = resolve_state_dir(state_dir.as_deref());
         let lock = read_lock_file(&dir)?;
-        let port = if lock.port > 0 {
-            lock.port
-        } else {
-            DEFAULT_DAEMON_PORT
-        };
-        let url = match url_override {
-            Some(u) if !u.trim().is_empty() => u.trim().to_owned(),
-            _ => format!("ws://127.0.0.1:{port}"),
-        };
+        let url = local_address(lock.port, url_override.as_deref())?;
 
         let client = Arc::new(TransportClient::new(
             url.clone(),
@@ -849,7 +865,7 @@ impl KaxClient {
         Ok(serde_json::json!({
             "connected": true,
             "url": url,
-            "port": port,
+            "port": lock.port,
             "pid": lock.pid,
             "stateDir": dir.to_string_lossy(),
         })

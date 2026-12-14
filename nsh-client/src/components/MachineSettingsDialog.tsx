@@ -6,6 +6,7 @@ import { NodeRuntimeSettings } from "./NodeRuntimeSettings";
 import { QuickSetup, QuickSetupButton } from "./QuickSetup";
 import { SandboxSection } from "./SandboxSection";
 import { ComputerUseSection } from "./ComputerUseSection";
+import { DaemonAddress } from "./DaemonAddress";
 import { Scroll, Text, View } from "nsh";
 import { Button, Dialog } from "nsh/base";
 import type { KaxStore } from "../store";
@@ -258,6 +259,7 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
                   ) : null}
                 </View>
               </View>
+              {isLocal()?<DaemonAddress store={store}/>:null}
             </View>
           ) : req()?.section === "providers" ? (
             <>

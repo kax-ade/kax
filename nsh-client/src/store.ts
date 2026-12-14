@@ -1615,7 +1615,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     });
     try {
       const name=settingsStore.settings().localDisplayName;
-      const resRaw = await localClient.connect(stateDir ?? null, null, name);
+      const address=settingsStore.settings().daemonAddress?.trim() || null;
+      const resRaw = await localClient.connect(stateDir ?? null, address, name);
       const res = JSON.parse(resRaw) as { url?: string };
       batch(() => {
         connectionState.set("connected");

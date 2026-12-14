@@ -2270,6 +2270,38 @@ test("account picture handles a failed upload and uses the server preview after 
   expect(app.layout("id:remove-picture-one")).toBeNull();
 });
 
+test("daemon address edits only affect the next local connection and clearing restores discovery",async()=>{
+  const {store,local}=connectedStore();
+  const calls:(string|null)[]=[];
+  Object.assign(local,{connect:async(_dir:null,url:string|null)=>{
+    calls.push(url);
+    return JSON.stringify({url:url??"ws://127.0.0.1:9000"});
+  }});
+  await store.connect();
+  store.updateSettings({daemonAddress:"ws://127.0.0.1:9010"});
+  expect(store.daemonUrl()).toBe("ws://127.0.0.1:9000");
+  expect(calls.length).toBe(1);
+  await store.connect();
+  store.updateSettings({daemonAddress:""});
+  await store.connect();
+  expect(calls).toEqual([null,"ws://127.0.0.1:9010",null]);
+});
+
+test("daemon address editor is shared with the collapsed connection settings in setup",async()=>{
+  const app=await open("./QuickSetup.fixture.tsx",{platform:"windows",width:1100,height:920,clock:{}});
+  await app.press("id:daemon");
+  const field="id:daemon-address";
+  const initial=app.value(field);
+  await app.type(field,"/test");
+  expect(app.texts()).toContain("Changes apply on next connect.");
+  await app.press("id:setup-launch-daemon");
+  await app.wait(100);
+  await app.press("id:setup-step-engine");
+  expect(app.layout(field)).toBeNull();
+  await app.press("id:setup-address");
+  expect(app.value(field)).toBe(initial+"/test");
+});
+
 test("local profile changes during a connection reach only the local daemon and survive reconnect",async()=>{
   const {store,local,relay}=connectedStore();
   const hello:string[]=[];

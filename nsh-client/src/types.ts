@@ -55,6 +55,7 @@ export interface SessionOutputItem {
 }
 
 export interface AppSettings {
+  daemonAddress?:string;
   quickSetup:import("../../packages/client/src/store/quickSetup").QuickSetupProgress;
   localDisplayName: string;
   theme: ThemePreference;

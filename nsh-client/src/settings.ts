@@ -59,6 +59,7 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
   }
   return {
     quickSetup:parseQuickSetup(raw.quickSetup),
+    ...(typeof raw.daemonAddress==="string" && raw.daemonAddress.trim()?{daemonAddress:raw.daemonAddress}:{}),
     localDisplayName:typeof raw.localDisplayName==="string" && raw.localDisplayName.trim() ?
       raw.localDisplayName.trim():DEFAULT_SETTINGS.localDisplayName,
     theme: isTheme(raw.theme) ? raw.theme : DEFAULT_SETTINGS.theme,
