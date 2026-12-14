@@ -33,6 +33,7 @@ mount(() => {
       return requestId;
     },
     readFile:async(_machine:string,path:string,image:boolean)=>{
+      if (!image && path==="/repo/src/notes.txt") return JSON.stringify({content:"Attachment preview",bytes:18});
       if (image && path.startsWith("/repo/clips/")) return JSON.stringify({content:"AP+A",bytes:3});
       if (image && _machine==="local" && path==="/repo/out/my clip.mp4") {
         if (++movies===1) throw Error("fs.readFile timed out");
@@ -112,6 +113,12 @@ mount(() => {
         emit(JSON.stringify({type:"turn",sessionId:"fixture",holder:{userId:"other",name:"Taylor"},
           expiresAt:new Date(Date.now()+62000).toISOString()}));
       }}><Text>Keyboard</Text></Button>
+      <Button testID="attached" onPress={()=>push("user_message",{attachments:[
+        {mediaType:"application/pdf",base64:"YQ==",size:1},
+        {mediaType:"text/plain",path:"src/notes.txt"},
+        {name:"loss.png",mediaType:"image/png",missing:"too-large"},
+        {name:"bad.txt",mediaType:"text/plain",missing:"unknown",base64:"YQ=="},
+      ]})}><Text>Files</Text></Button>
       <Button testID="images" onPress={()=>{
         store.connectionState.set("connected");
         push("tool_result",{toolCallId:"1",output:"ready"});
@@ -130,7 +137,8 @@ mount(() => {
       </Button>
       <Button testID="gallery" onPress={()=>{
         store.connectionState.set("connected");
-        push("user_message",{text:"Compare these\n\n/repo/.kax/attachments/sample.png\n/repo/.kax/attachments/sample.png\n/repo/.kax/attachments/notes.pdf"});
+        push("user_message",{text:"Compare these\n\n/repo/.kax/attachments/sample.png\n/repo/.kax/attachments/sample.png\n/repo/.kax/attachments/notes.pdf",
+          attachments:[{path:".kax/attachments/sample.png",mediaType:"image/png"}]});
         for (const id of ["one","two","bad"]) {
           push("tool_call",{id,name:"image_generation",input:{}});
           push("tool_result",{id,output:id==="bad"?"error.png":"out.png",isError:id==="bad"});

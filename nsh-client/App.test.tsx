@@ -1,6 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import { fileChecks } from "./src/fileChecks";
-import { planVideos } from "./src/videoMentions";
+import { mediaPath, planVideos } from "./src/videoMentions";
 import { allocateVideos } from "../packages/client/src/components/markdown/videoMentions";
 import { createKaxStore, listedSessions } from "./src/store";
 import { rewindState } from "./src/rewind";
@@ -205,6 +205,8 @@ test("Headless UI starts full-width, splits on Reference, collapses on close, an
   expect(app.texts()).toContain("PROJECTS");
   expect(app.texts()).not.toContain("No file open");
 
+  // The wide header is measured again when Quick setup releases the window.
+  await app.waitFor("id:open-previewer-btn");
   await app.press("id:open-previewer-btn");
   expect(app.texts()).toContain("No file open");
 
@@ -5870,6 +5872,28 @@ test("summary agents match a later child session without duplicating the delegat
     event:{kind:"status",data:{phase:"exited"}}});
   relay.emit({type:"session.list.result",sourceMachineId:"a",sessions:[summary,child]});
   expect(rows()[0]?.status).toBe("cancelled");
+});
+
+test("attachment paths resolve at drive roots without interpreting names as line numbers",()=>{
+  expect(mediaPath("spec #42","/")).toBe("/spec #42");
+  expect(mediaPath("spec #42","C:\\")).toBe("C:/spec #42");
+  expect(mediaPath("D:foo","C:/work")).toBeUndefined();
+  expect(mediaPath("../foo","C:/")).toBeUndefined();
+});
+
+test("attachment-only messages show retained files, paths and reasons without printing bytes",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1250,height:970});
+  await app.press("id:connect");
+  await app.press("id:attached");
+  expect(app.texts()).toContain("attachment.pdf");
+  expect(app.texts()).toContain("notes.txt");
+  expect(app.texts()).toContain("loss.png — too large to keep in the archive");
+  expect(app.texts().join(" ").includes("bad.txt")).toBe(false);
+  expect(app.texts().join(" ").includes("YQ==")).toBe(false);
+  await app.hover("id:attached-user-u-2-0");
+  await app.waitUntil(()=>app.texts().includes("application/pdf · 1 B"));
+  await app.press("id:attached-user-u-2-1");
+  await app.waitUntil(()=>app.layout("id:attached-user-u-2-1")===null && app.texts().includes("notes.txt"));
 });
 
 test("provider working follows turn edges across tools and ignores dead or unrelated sessions",()=>{

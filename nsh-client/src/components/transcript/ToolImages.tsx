@@ -6,11 +6,14 @@ import { imageMimeType } from "../../../../packages/client/src/components/markdo
 import { imagesOfToolCall, isDrawnImage, partAttachments, type ToolCallImageSource, type TurnImage } from "../../../../packages/client/src/components/transcript/turnImages";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import type { KaxStore } from "../../store";
-import { parseFileTarget } from "../../links";
+import { mediaPath } from "../../videoMentions";
 import type { ImageReferenceTab } from "../../workspace";
 import { Icon } from "../../ui/icons";
 import { FileActions } from "./FileActions";
 import { ChatGif, gifSource } from "./ChatGif";
+import { extensionOf, formatSize, missingKey } from "../../../../packages/client/src/components/chatImages/attachmentLabels";
+import { baseName } from "../../../../packages/client/src/components/transcript/turnImages";
+import { TOOLTIP_CLASS } from "../../ui/tokens";
 
 const labels=session.images;
 const openLabel=common.contextMenu.openTab;
@@ -36,7 +39,7 @@ export function imageOutput(text:string,raw?:unknown):string {
 function tile(store:KaxStore,image:TurnImage) {
   const owner=store.imageOwner();
   const machine=store.activeSession()?.machineId ?? "";
-  const path=image.kind==="file"?parseFileTarget(image.path,store.activeSession()?.cwd)?.path:undefined;
+  const path=image.kind==="file"?mediaPath(image.path,store.activeSession()?.cwd??""):undefined;
   const url=signal("");
   const gif=signal<ReturnType<typeof gifSource>>(undefined);
   const failure=signal("");
@@ -125,6 +128,48 @@ export function ToolImages(props:{store:KaxStore;id:string;call:ToolCallImageSou
   return <ImageStrip store={props.store} id={props.id} images={images} label={labels.toolImages} files={files}/>;
 }
 
+function AttachedFile(props:{store:KaxStore;id:string;file:ReturnType<typeof partAttachments>[number]}) {
+  const store=props.store;
+  const file=props.file;
+  const owner=store.imageOwner();
+  const chat=store.activeSession;
+  const path=()=>file.path && chat()?.origin?mediaPath(file.path,chat()?.cwd??""):undefined;
+  const mime=file.mediaType.split(";")[0].trim().toLowerCase();
+  const fallback=mime.startsWith("image/")?labels.imageFallback:labels.fileFallback;
+  const name=file.name??(file.path?baseName(file.path):fallback+"."+extensionOf(mime));
+  const detail=file.mediaType+(file.size===undefined?"":" · "+formatSize(file.size));
+  const reason=missingKey(file.missing??"").slice("session.images.notKept.".length) as keyof typeof labels.notKept;
+  const missing=!file.path && file.base64===undefined;
+  const saving=signal(false);
+  const error=signal("");
+  const current=()=>!!owner && owner===store.imageOwner();
+  async function open() {
+    if (saving() || !current()) return;
+    saving.set(true);
+    error.set("");
+    try {
+      const target=path(),session=chat();
+      if (target && session?.origin) await store.openFileInReference(target,undefined,session.origin,session.machineId);
+      else if (file.base64!==undefined) await LocalDaemon.saveChatAttachment(name,file.base64);
+    } catch (err) {
+      if (current()) error.set(err instanceof Error?err.message:String(err));
+    } finally {saving.set(false);}
+  }
+  const chip="flex-row items-center gap-1.5 rounded-md bg-accent px-2 py-1 max-w-full";
+  const tooltip=<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground max-w-[420px]">{path()??file.path??detail}</Text></Tooltip>;
+  return <View class="max-w-full">
+    {missing || (file.path && !path())?<View class={chip} tooltip={tooltip}>
+      <Icon name={missing?"fileMinus":"fileCode"} size={14}/>
+      <Text class="text-xs text-muted-foreground shrink truncate">{missing?name+" — "+labels.notKept[reason]:name}</Text>
+    </View>:<Button testID={"attached-"+props.id} class={chip+" hover:bg-row-hover"} tooltip={tooltip}
+      accessibilityLabel={path()?name:labels.saveFile.replace("{{name}}",()=>name)} disabled={saving() || !current()} onPress={()=>void open()}>
+      <Icon name="fileCode" size={14}/>
+      <Text class="text-xs text-foreground shrink truncate">{name}</Text>
+    </Button>}
+    {error()?<Text role="alert" class="text-xs text-destructive">{error()}</Text>:null}
+  </View>;
+}
+
 export function ImageStrip(props:{store:KaxStore;id:string;images:readonly TurnImage[];label:string;
   files?:ReturnType<typeof partAttachments>}) {
   const files=props.files ?? [];
@@ -184,7 +229,9 @@ export function ImageStrip(props:{store:KaxStore;id:string;images:readonly TurnI
         </View>)}
       </View>
     </Scroll>:null}
-    {files.map(a=><Text class="text-xs text-muted-foreground">{(a.name || a.mediaType)+(a.missing?" · "+labels.notKept.other:"")}</Text>)}
+    {files.length?<View class={"flex-row flex-wrap gap-1.5"+(props.id.startsWith("user-")?" justify-end":"")} accessibilityLabel={labels.files}>
+      {files.map((file,i)=><AttachedFile store={props.store} id={props.id+"-"+i} file={file}/>)}
+    </View>:null}
     {selected()?<Dialog open onOpenChange={e=>{if(!e.open) close();}} accessibilityLabel={props.label}
       backdropClass="bg-black/80" class="m-auto w-[90%] h-[86%] bg-background rounded-xl p-3 gap-2">
       <View class="flex-row gap-1 items-center">

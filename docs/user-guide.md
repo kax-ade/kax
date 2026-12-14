@@ -1764,6 +1764,10 @@ In NSH, use the paperclip to choose a clip. The native player uses a temporary l
 while the preview is open. Removing the clip or sending the message releases that copy.
 If your system cannot play the format, you can still send the file.
 
+In NSH, messages containing only attachments still appear in the transcript. Click a
+file with retained bytes to choose where to save it, or click a path to open the file
+on the chat's machine. When an attachment wasn't kept, its label explains why.
+
 ### Images in the chat
 
 Images are drawn in the chat itself: a picture you attach, an image the agent puts in its answer,

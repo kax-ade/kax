@@ -6,9 +6,9 @@ import { normalizePath } from "../../packages/protocol/src/paths";
 
 // Match Tauri's pathScope.join: normalize against the machine's absolute base,
 // refusing UNC, home expansion without fs.roots and traversal above the root.
-function candidate(path:string, cwd:string) {
-  if (/^~[\\/]/.test(path) || /^[\\/]{2}/.test(path)) return undefined;
-  const raw = /^(?:[a-z]:)?[\\/]/i.test(path) ? path : cwd ? cwd+"/"+path : "";
+export function mediaPath(path:string, cwd:string) {
+  if (!path || /^~[\\/]/.test(path) || /^[\\/]{2}/.test(path) || /^[a-z]:(?![\\/])/i.test(path)) return undefined;
+  const raw = /^(?:[a-z]:)?[\\/]/i.test(path) ? path : cwd ? cwd.replace(/[\\/]$/,"")+"/"+path : "";
   const root = /^([a-z]:)?[\\/](?![\\/])/i.exec(raw);
   if (!root) return undefined;
   const body = normalizePath(raw.slice(root[0].length),"posix");
@@ -54,10 +54,10 @@ export function planVideos(doc:TextViewDocument, cwd:string, roots:string[]) {
     if (mentions.length>count) blocks.push({type:"custom", name:VIDEO_BLOCK, attributes:{block:String(block)}});
   });
   const ordered = orderMentions({mentions,embeds},
-    path => [...new Set([cwd,...roots].flatMap(base=>candidate(path,base) ?? []))],
+    path => [...new Set([cwd,...roots].flatMap(base=>mediaPath(path,base) ?? []))],
     src => {
       const path = chatImagePath(src);
-      return path ? candidate(path,cwd) : undefined;
+      return path ? mediaPath(path,cwd) : undefined;
     });
   return {...ordered, document:{...doc,blocks}};
 }

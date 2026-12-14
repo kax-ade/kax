@@ -13,7 +13,8 @@
 
 import { FileText, FileX } from "lucide-react";
 
-import { useT, type MessageKey } from "../../i18n/index.js";
+import { useT } from "../../i18n/index.js";
+import { extensionOf, formatSize, missingKey } from "./attachmentLabels.js";
 import { cn } from "../../lib/utils.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { FilePathTooltip, Tooltip } from "../ui/tooltip.js";
@@ -23,40 +24,6 @@ import { resolveFilePath } from "../transcript/pathScope.js";
 import { baseName } from "../transcript/turnImages.js";
 import { reportWorkbenchProblem } from "../../workbench/problems.js";
 import { decodeBase64 } from "./source.js";
-
-/** The reasons the producer names (`crates/kax-adapter/src/media.rs`), and one for anything newer. */
-const MISSING_KEYS = {
-  "too-large": "session.images.notKept.tooLarge",
-  "over-budget": "session.images.notKept.overBudget",
-  unreadable: "session.images.notKept.unreadable",
-  remote: "session.images.notKept.remote",
-  malformed: "session.images.notKept.malformed",
-} as const satisfies Record<string, MessageKey>;
-
-function missingKey(reason: string): MessageKey {
-  return (MISSING_KEYS as Record<string, MessageKey>)[reason] ?? "session.images.notKept.other";
-}
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-/** The extension a saved file gets when the attachment carries no name of its own. */
-function extensionOf(mediaType: string): string {
-  const known: Record<string, string> = {
-    "application/pdf": "pdf",
-    "text/plain": "txt",
-    "text/markdown": "md",
-    "application/json": "json",
-    "image/png": "png",
-    "image/jpeg": "jpg",
-    "image/gif": "gif",
-    "image/webp": "webp",
-  };
-  return known[mediaType] ?? "bin";
-}
 
 export function AttachedFiles({ attachments, className }: { attachments: readonly KaxAttachment[]; className?: string }) {
   const t = useT();

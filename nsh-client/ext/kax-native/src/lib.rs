@@ -267,6 +267,20 @@ impl LocalDaemon {
             .await.map_err(|_| "Frame encoding failed".to_owned())?
     }
 
+    /// Export retained bytes only to a file chosen in the local Save As dialog.
+    pub async fn save_chat_attachment(name: String, payload: String) -> Result<(), String> {
+        let bytes = chat_attachment_bytes(&payload)?;
+        let suggested = sanitize_attachment_name(&name);
+        if let Some(file) = rfd::AsyncFileDialog::new()
+            .set_file_name(suggested)
+            .save_file()
+            .await
+        {
+            file.write(&bytes).await.map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     /// Save a displayed chat image at a user-selected local destination.
     pub async fn save_chat_image(mime: String, payload: String) -> Result<(), String> {
         let ext = match mime.as_str() {
@@ -389,6 +403,17 @@ fn gif_frame_preserves_transparency_and_refuses_invalid_dimensions() {
     assert_eq!(image::load_from_memory(&png).unwrap().into_rgba8().as_raw(), &pixels);
     assert!(encode_frame(2, 2, &pixels).is_err());
     assert!(encode_frame(u32::MAX, u32::MAX, &pixels).is_err());
+}
+
+fn chat_attachment_bytes(payload: &str) -> Result<Vec<u8>, String> {
+    if payload.len() > MAX_CHAT_IMAGE.div_ceil(3) * 4 {
+        return Err("Attachment too large".into());
+    }
+    let bytes = base64_decode(payload).ok_or("Invalid attachment data")?;
+    if bytes.len() > MAX_CHAT_IMAGE {
+        return Err("Attachment too large".into());
+    }
+    Ok(bytes)
 }
 
 fn sanitize_attachment_name(raw: &str) -> String {
@@ -2444,6 +2469,12 @@ pub(crate) fn assemble_read_response(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn retained_attachment_decoding_preserves_binary_and_rejects_corruption() {
+        assert_eq!(super::chat_attachment_bytes("AP8=").unwrap(), [0, 255]);
+        assert!(super::chat_attachment_bytes("!!!!").is_err());
+    }
+
     #[test]
     fn subagent_commands_use_different_target_ids() {
         let cmd = |kind, text: &str| {

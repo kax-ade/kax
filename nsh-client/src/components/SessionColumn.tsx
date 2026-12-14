@@ -16,8 +16,10 @@ import type { KaxStore } from "../store";
 import type { TranscriptDisplayItem } from "../transcript";
 import { TurnEditsCard } from "./transcript/TurnEditsCard";
 import { ImageStrip } from "./transcript/ToolImages";
+import { mediaPath } from "../videoMentions";
+import { imageMimeType } from "../../../packages/client/src/components/markdown/images";
 import { ReplyMarkdown } from "./transcript/ReplyMarkdown";
-import { baseName, splitAttachmentImages } from "../../../packages/client/src/components/transcript/turnImages";
+import { attachmentImages, baseName, isDrawnImage, isImageAttachment, isInlineImageMime, partAttachments, splitAttachmentImages, type TurnImage } from "../../../packages/client/src/components/transcript/turnImages";
 import { WaitingAgents } from "./transcript/WaitingAgents";
 import { BackgroundTasks } from "./transcript/BackgroundTasks";
 import type { SessionSummary, VendorName } from "../types";
@@ -271,14 +273,35 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
             const mine = entry.authorId ? entry.authorId===store.viewerId() : !entry.title || entry.title === "You";
             const held = !!entry.mentions?.length;
             const sent=held || !host() ? {text:entry.text,paths:[]} : splitAttachmentImages(entry.text);
-            const images=[...new Set(sent.paths)].map(path=>({kind:"file" as const,path,key:"attachment:"+path,name:baseName(path)}));
+            const cwd=store.activeSession()?.cwd??"";
+            const paths=new Set<string>();
+            const images:TurnImage[]=[];
+            for (const path of sent.paths) {
+              const resolved=mediaPath(path,cwd)??path;
+              if (paths.has(resolved)) continue;
+              paths.add(resolved);
+              images.push({kind:"file",path,key:"attachment:"+path,name:baseName(path)});
+            }
+            const carried=partAttachments(entry.providerMetadata);
+            const files=carried.filter(a=>{
+              if (!a.path || !host() || !isImageAttachment(a)) return !isDrawnImage(a);
+              const resolved=mediaPath(a.path,cwd);
+              if (!resolved || (!isInlineImageMime(a.mediaType) && !imageMimeType(a.path))) return true;
+              if (!paths.has(resolved)) {
+                paths.add(resolved);
+                images.push({kind:"file",path:a.path,key:"attachment:"+a.path,name:a.name??baseName(a.path),
+                  mime:isInlineImageMime(a.mediaType)?a.mediaType.toLowerCase():undefined});
+              }
+              return false;
+            });
+            images.push(...attachmentImages(carried,entry.id,session.images.attachments));
             return (
               <View class="group w-full items-end gap-0.5 py-1">
                 <Text class="text-primary-ink text-[11px] font-medium pr-1">
                   {entry.title || "You"}
                 </Text>
-                {images.length?<View class="max-w-[85%]" style={{width:images.length*160-8}}>
-                  <ImageStrip store={store} id={"user-"+entry.id} images={images} label={session.images.attachments}/>
+                {images.length || files.length?<View class="max-w-[85%]" style={{width:Math.max(files.length?480:0,images.length*160-8)}}>
+                  <ImageStrip store={store} id={"user-"+entry.id} images={images} files={files} label={session.images.attachments}/>
                 </View>:null}
                 {sent.text?<View
                   selectable

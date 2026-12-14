@@ -13,7 +13,7 @@ import type {
   TranscriptEntry,
 } from "./types";
 import { formatTurnTimestamp } from "./ui/tokens";
-import { eventsToMessages } from "../../packages/client/src/components/transcript/convert";
+import { attachmentsOf, eventsToMessages } from "../../packages/client/src/components/transcript/convert";
 import { lifecycleKnown, sessionActivity } from "../../packages/client/src/components/transcript/activity";
 import { runningPlan } from "../../packages/client/src/components/transcript/board";
 import { screenInUse } from "../../packages/client/src/components/transcript/screen-in-use";
@@ -254,7 +254,8 @@ export function reduceSessionEvent(
   switch (kind) {
     case "user_message": {
       const text = extractText(data);
-      if (text) {
+      const attachments=attachmentsOf(data);
+      if (text || attachments) {
         const mentions = Array.isArray(data.mentions) ? data.mentions.flatMap(raw=>{
           const parsed = MentionRef.safeParse(raw);
           return parsed.success?[parsed.data]:[];
@@ -267,6 +268,7 @@ export function reduceSessionEvent(
             seq,
             ts,
             kind: "user",
+            providerMetadata:attachments?{kax:{attachments}}:undefined,
             authorId: asString(data.userId) || undefined,
             title: asString(data.name) || asString(data.userName) || asString(data.userId) || "You",
             mentions: mentions.length ? mentions : undefined,
