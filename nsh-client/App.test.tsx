@@ -417,6 +417,41 @@ test("tool rows classify vendor commands, MCP and titled JavaScript without subs
   expect(describeToolCall({ ...call, toolName: "exec_command", text: '{"cmd":"git diff"}' }).command).toBe("git diff");
 });
 
+test("turn edits wait for completion and switch from that turn to all applied changes", async () => {
+  const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 1000, height: 1300 });
+  await app.press("id:edit");
+  await app.press("id:apply-edit");
+  await app.press("id:patch");
+  expect(app.texts().includes("Edited 2 files")).toBe(false);
+  await app.press("id:settle");
+  expect(app.texts()).toContain("Edited 2 files");
+  await app.press("id:turn-review-patch");
+  expect(app.texts()).toContain("Turn 2");
+  expect(app.texts()).toContain("second line");
+  expect(app.texts().includes("const title = 'New';")).toBe(false);
+  await app.press("id:review-scope");
+  await app.press("id:review-session");
+  expect(app.texts()).toContain("Whole session");
+  expect(app.texts()).toContain("const title = 'New';");
+  expect(app.texts()).toContain("second line");
+});
+
+test("turn edits separate scratch files and expand the fourth workspace file", async () => {
+  const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 1000, height: 1100 });
+  await app.press("id:many");
+  expect(app.texts()).toContain("Edited 4 files");
+  expect(app.texts().includes("d.ts")).toBe(false);
+  await app.press("id:turn-more-many");
+  expect(app.texts()).toContain("d.ts");
+  expect(app.texts().includes("/tmp/scratch.ts")).toBe(false);
+  await app.press("id:turn-outside-many");
+  expect(app.texts()).toContain("/tmp/scratch.ts");
+  expect(app.texts()).toContain("temp");
+  await app.press("id:turn-file-many-/tmp/scratch.ts");
+  expect(app.texts().indexOf("scratch code") < app.texts().indexOf("workspace code")).toBe(true);
+  expect(app.texts()).toContain("scratch code");
+});
+
 test("edit tools show a proposed diff and preserve its disclosure when refused", async () => {
   const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1050,height:950});
   await app.press("id:edit");

@@ -8,6 +8,7 @@ import { Button, Input, Menu, MenuItem, MenuSeparator, TextView, Tooltip } from 
 import { FONT_MONO } from "../fonts";
 import type { KaxStore } from "../store";
 import type { TranscriptDisplayItem } from "../transcript";
+import { TurnEditsCard } from "./transcript/TurnEditsCard";
 import type { PermissionModeName, PresenceViewer } from "../types";
 import { Icon, MenuCheck } from "../ui/icons";
 import { ProviderIcon, providerLabel } from "../ui/ProviderIcon";
@@ -173,6 +174,7 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
         {(() => {
           const cur = item();
           if (cur.kind === "activity") return <RunningPlan store={store}/>;
+          if (cur.kind === "turn_edits") return <TurnEditsCard store={store} turn={cur.turn} anchor={cur.anchor}/>;
           if (cur.kind === "response") return <ResponseHeader store={store} row={cur} />;
           if (cur.kind === "time_divider") {
             return (

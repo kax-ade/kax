@@ -66,8 +66,8 @@ export interface ReviewReferenceTab {
   id: string;
   title: string;
   transcriptKey: string;
-  callId: string;
-  focus: number;
+  scope: {kind: "tool"; callId: string} | {kind: "turn"; key: string} | {kind: "session"};
+  focus?: string;
 }
 
 export interface TerminalReferenceTab {

@@ -2,7 +2,7 @@ import { computed, signal, Text, View } from "nsh";
 import { Button, Tooltip } from "nsh/base";
 import { buildRows } from "../../../../packages/client/src/diff/diffRows";
 import type { DiffLine } from "../../../../packages/client/src/diff/lineDiff";
-import { displayPath, type ToolFileEdit } from "../../../../packages/client/src/diff/fileEdits";
+import { aggregateEdits, displayPath, type FileDiff, type ToolFileEdit } from "../../../../packages/client/src/diff/fileEdits";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import { FONT_MONO } from "../../fonts";
 import { TOOLTIP_CLASS } from "../../ui/tokens";
@@ -33,13 +33,24 @@ function Line(props:{line:DiffLine; positioned:boolean}) {
   </View>;
 }
 
-function FileDiff(props:{edit:ToolFileEdit; cwd?:string; review?:boolean}) {
+export function FilePreview(props:{file:FileDiff}) {
+  const file = props.file;
+  return <View selectable class="max-w-[420px] gap-1">
+    <Text class="text-xs text-popover-foreground">{file.path}</Text>
+    {file.binary ? null : buildRows(file.edits,2).rows.slice(0,12).map(row =>
+      row.type === "line" ? <Line line={row.line} positioned={row.line.oldNo !== undefined || row.line.newNo !== undefined}/> :
+        row.type === "break" ? <View class="border-t border-divider"/> :
+        <Text class="text-xs text-muted-foreground">{unmodified(row.type === "gap" ? row.count : row.lines.length)}</Text>)}
+  </View>;
+}
+
+function FileBlock(props:{edit:FileDiff; cwd?:string; review?:boolean}) {
   const edit = props.edit;
   const batch = props.review ? 400 : 60;
   const limit = signal(batch);
   const revealed = signal(new Set<string>());
-  const positioned = edit.hunks.some(h => h.lines.some(l => l.oldNo !== undefined || l.newNo !== undefined));
-  const source = buildRows([edit], props.review ? 3 : 2).rows;
+  const positioned = edit.edits.some(e => e.hunks.some(h => h.lines.some(l => l.oldNo !== undefined || l.newNo !== undefined)));
+  const source = buildRows(edit.edits, props.review ? 3 : 2).rows;
   const rows = computed(() => source.flatMap<(typeof source)[number]>(row =>
     row.type === "fold" && revealed().has(row.id)
       ? row.lines.map(entry => ({type: "line" as const, ...entry})) : [row]));
@@ -53,7 +64,7 @@ function FileDiff(props:{edit:ToolFileEdit; cwd?:string; review?:boolean}) {
         <Text class="text-xs text-foreground truncate" style={{fontFamily: FONT_MONO}}>{displayPath(edit.path, props.cwd)}</Text>
       </View>
       {suffix ? <Text class="text-xs text-muted-foreground shrink truncate">{suffix}</Text> : null}
-      <DiffCounts added={edit.stats.added} removed={edit.stats.removed}/>
+      <DiffCounts added={edit.added} removed={edit.removed}/>
     </View>
     {edit.binary || !rows().length ? <Text class="text-xs text-muted-foreground px-2 py-1">{edit.binary?t.binary:t.noLines}</Text> :
       rows().slice(0,limit()).map(row => {
@@ -70,10 +81,14 @@ function FileDiff(props:{edit:ToolFileEdit; cwd?:string; review?:boolean}) {
   </View>;
 }
 
-export function ToolDiff(props:{edits:readonly ToolFileEdit[]; cwd?:string; review?:boolean}) {
+export function ToolDiff(props:{edits:readonly ToolFileEdit[]; cwd?:string; review?:boolean; focus?:string}) {
   const unapplied = props.edits.find(e=>e.status!=="applied");
+  const files = aggregateEdits(props.edits);
+  if (!files.length) return <Text class="text-sm text-muted-foreground">{t.empty}</Text>;
+  const selected = files.find(f => f.path === props.focus);
+  const ordered = selected ? [selected,...files.filter(f => f !== selected)] : files;
   return <View class="gap-2">
     {unapplied ? <Text class="text-xs text-warn">{unapplied.status==="failed"?t.toolFailed:t.toolPending}</Text> : null}
-    {props.edits.map(edit=><FileDiff edit={edit} cwd={props.cwd} review={props.review}/>)}
+    {ordered.map(edit=><FileBlock edit={edit} cwd={props.cwd} review={props.review}/>)}
   </View>;
 }

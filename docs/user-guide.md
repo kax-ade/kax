@@ -2305,6 +2305,12 @@ shows the number of lines added and removed. **Open diff** opens that tool call
 in Review, with the selected file first. Review follows the result if it arrives
 while the panel is open.
 
+After a turn finishes, **View changes** opens its applied edits. Use the menu
+in **Changes** to switch turns or see the **Whole session**. Hover a filename
+on the turn summary for a preview, or select it to review that file first.
+When a turn also edits files outside the workspace, expand **other files**
+to see them, including temporary files.
+
 While the agent works, the current plan and activity appear at the end of the transcript.
 Collapse the plan to see just the current step and completion count. In the NSH
 composer, **Esc** closes an open command or mention menu first. With no menu open,

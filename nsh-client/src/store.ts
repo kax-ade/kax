@@ -2040,20 +2040,24 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
 
   function openToolReview(callId: string, focus: number) {
-    const session = activeSession();
     const edit = activeTranscriptDisplay().edits().byToolCall.get(callId)?.[focus];
-    if (!session || !edit) return;
+    if (edit) openReview({kind:"tool",callId},edit.path);
+  }
+
+  function openReview(scope: Extract<ReferenceTab, {kind:"review"}>["scope"], focus?: string) {
+    const session = activeSession();
+    if (!session) return;
     const key = transcriptKey(session);
     referenceState.update(st => openReferenceTab(st, {
       kind: "review", id: JSON.stringify(["review", key]), transcriptKey: key,
-      callId, focus, title: "Review · " + basenameOf(edit.path),
+      scope, focus, title: "Changes",
     }));
   }
 
-  function toolReview(tab: Extract<ReferenceTab, {kind: "review"}>) {
+  function reviewEdits(tab: Extract<ReferenceTab, {kind: "review"}>) {
     const session = activeSession();
     if (!session || transcriptKey(session) !== tab.transcriptKey) return undefined;
-    return activeTranscriptDisplay().edits().byToolCall.get(tab.callId);
+    return activeTranscriptDisplay().edits();
   }
 
   function openDiffInReference(
@@ -2536,7 +2540,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     saveActiveFile,
     openDiffInReference,
     openToolReview,
-    toolReview,
+    openReview,
+    reviewEdits,
     toggleDiffLayout,
     refreshDiffTab,
     openSubagentInReference,

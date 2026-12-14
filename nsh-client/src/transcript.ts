@@ -13,7 +13,7 @@ import { eventsToMessages } from "../../packages/client/src/components/transcrip
 import { lifecycleKnown, sessionActivity } from "../../packages/client/src/components/transcript/activity";
 import { runningPlan } from "../../packages/client/src/components/transcript/board";
 import { isSubagentEvent } from "../../packages/client/src/store/subagents";
-import { sessionEdits } from "../../packages/client/src/diff/fileEdits";
+import { sessionEdits, type TurnEdits } from "../../packages/client/src/diff/fileEdits";
 
 type WireEvent = Parameters<typeof eventsToMessages>[0][number];
 interface EventNode { event: WireEvent; previous?: EventNode }
@@ -58,6 +58,7 @@ export interface TranscriptRound {
 export type TranscriptDisplayItem =
   | { kind:"activity"; id:string }
   | { kind: "time_divider"; id: string; label: string }
+  | { kind: "turn_edits"; id: string; turn: TurnEdits; anchor: TranscriptEntry }
   | { kind: "response"; id: string; anchor: TranscriptEntry; end?: string; latest: boolean; collapsible: boolean; expanded: boolean }
   | { kind: "entry"; id: string; entry: TranscriptEntry; roundIndex?: number }
   | { kind: "tool_run"; id: string; calls: TranscriptEntry[]; results: Record<string, ToolResultDetail> };
@@ -739,6 +740,19 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
     });
   }
   const indices: number[] = [];
+  function appendSummary(body: TranscriptDisplayItem[], anchor: TranscriptEntry) {
+    for (const row of body) {
+      if (row.kind !== "tool_run") continue;
+      for (const call of row.calls) {
+        if (!call.toolCallId) continue;
+        const turn = edits().turnByToolCall.get(call.toolCallId);
+        if (!turn) continue;
+        visible.push({kind:"turn_edits", id:"turn-edits-" + anchor.id, turn, anchor});
+        return;
+      }
+    }
+  }
+  if (anchor && (rounds.length || !roundOpen)) appendSummary(visible, anchor);
   for (const [i, start] of roundDisplayIndices.entries()) {
     const prompt = items[start];
     if (prompt.kind !== "entry") continue;
@@ -764,6 +778,7 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
       for (const row of body) {
         if (open || keep(row)) visible.push(row);
       }
+      if (!active) appendSummary(body, prompt.entry);
     }
     if (divider) visible.push(items[end - 1]);
   }

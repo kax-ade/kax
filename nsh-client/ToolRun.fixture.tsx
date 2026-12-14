@@ -40,6 +40,15 @@ mount(() => {
         push("tool_call",{id:"context",name:"Edit",input:{file_path:"a.ts",old_string:context+"old",new_string:context+"new"}});
         push("tool_result",{id:"context",output:"Success"});
       }}><Text>Context</Text></Button>
+      <Button testID="many" onPress={()=>{
+        push("user_message",{text:"Many files"});
+        push("tool_call",{id:"many",name:"fileChange",input:{changes:
+          ["d.ts","a.ts","b.ts","c.ts","/tmp/scratch.ts"].map(path=>({
+            path,kind:{type:"add"},diff:path.startsWith("/")?"scratch code":"workspace code",
+          }))}});
+        push("tool_result",{id:"many",output:"completed"});
+        push("state_update",{state:"idle"});
+      }}><Text>Many</Text></Button>
       </View>
       <Button testID="plan" onPress={()=>{
         push("state_update",{state:"running"});

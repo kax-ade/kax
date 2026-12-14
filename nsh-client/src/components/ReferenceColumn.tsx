@@ -2,6 +2,8 @@ import { cleanup, effect, List, Scroll, signal, Text, View } from "nsh";
 import {
   Button,
   DiffView,
+  Menu,
+  MenuItem,
   Editor,
   Terminal,
   TextView,
@@ -13,7 +15,7 @@ import type { KaxStore } from "../store";
 import { emptyTranscriptState } from "../transcript";
 import type { TranscriptEntry } from "../types";
 import { Icon } from "../ui/icons";
-import { ICON_BTN_24 } from "../ui/tokens";
+import { ICON_BTN_24, MENU_ITEM_CLASS, MENU_POPUP_CLASS } from "../ui/tokens";
 import { WindowControls } from "./chrome/WindowControls";
 import { ToolDiff } from "./transcript/ToolDiff";
 import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
@@ -28,24 +30,58 @@ import {
 
 function ReviewTabView(props: { store: KaxStore; tab: ReviewReferenceTab }) {
   const store = props.store;
-  // The shared edit parser returns the same array until this call changes.
-  // Isolate that signal so unrelated transcript updates don't reset the folds.
-  const current = signal<ReturnType<KaxStore["toolReview"]>>(undefined);
-  effect(() => current.set(store.toolReview(props.tab)));
+  const tab = props.tab;
+  const scope = tab.scope;
+  const t = session.review;
   const cwd = store.activeSession()?.cwd;
-  return <Scroll class="flex-1 bg-background" contentClass="p-3">
-    <View selectable class="gap-2">
-      <Text class="text-xs text-muted-foreground">{session.review.toolCall}</Text>
-      {(() => {
-        const edits = current();
-        if (!edits) return null;
-        if (!edits.length) return <Text class="text-sm text-muted-foreground">{session.review.noLines}</Text>;
-        const selected = edits[props.tab.focus];
-        const ordered = selected && props.tab.focus > 0 ? [selected, ...edits.filter(e => e !== selected)] : edits;
-        return <ToolDiff edits={ordered} cwd={cwd} review/>;
-      })()}
+  type Edits = NonNullable<ReturnType<KaxStore["reviewEdits"]>>;
+  const turns = signal<Edits["turns"]>([]);
+  const current = signal<Edits["turns"][number]["edits"] | undefined>(undefined);
+  const turnName = (n: number) => t.turn.replace("{{number}}",String(n));
+  const label = signal("");
+  effect(() => {
+    const data = store.reviewEdits(tab);
+    turns.set(data?.turns ?? []);
+    if (!data) { current.set(undefined); return; }
+    if (scope.kind === "tool") {
+      label.set(t.toolCall);
+      current.set(data.byToolCall.get(scope.callId) ?? []);
+      return;
+    }
+    const turn = scope.kind === "turn" ? data.turns.find(turn => turn.key === scope.key) ?? data.turns.at(-1) : undefined;
+    label.set(turn ? turnName(turn.number) : t.wholeSession);
+    // Keep disclosure and scroll while unrelated activity comes in.
+    const next = turn?.edits ?? data.turns.flatMap(turn => turn.edits);
+    current.update(prev => prev && prev.length === next.length && prev.every((e,i)=>e===next[i]) ? prev : next);
+  });
+  return <View class="flex-1 bg-background">
+    <View class="px-3 py-2 border-b border-divider">
+      <Menu placement="bottom" align="start" popupClass={MENU_POPUP_CLASS+" w-64"}
+        trigger={<Button testID="review-scope" accessibilityLabel={t.scopeAria}
+          class="self-start flex-row items-center gap-2 px-2 py-1 rounded hover:bg-accent">
+          <Text class="text-xs text-foreground">{label()}</Text><Icon name="chevronDown" size={14}/>
+        </Button>}>
+        <MenuItem testID="review-session" class={MENU_ITEM_CLASS} onSelect={()=>store.openReview({kind:"session"})}>
+          <Text class="text-xs text-popover-foreground">{t.wholeSession}</Text>
+        </MenuItem>
+        {turns().slice().reverse().map(turn =>
+          <MenuItem testID={"review-turn-"+turn.key} class={MENU_ITEM_CLASS}
+            onSelect={()=>store.openReview({kind:"turn",key:turn.key})}>
+            <Text class="text-xs text-popover-foreground truncate">{turnName(turn.number)+"  "+turn.prompt}</Text>
+          </MenuItem>)}
+      </Menu>
     </View>
-  </Scroll>;
+    <Scroll class="flex-1" contentClass="p-3">
+      <View selectable class="gap-2">
+        {(() => {
+          const edits = current();
+          if (!edits) return null;
+          if (!edits.length) return <Text class="text-sm text-muted-foreground">{t.empty}</Text>;
+          return <ToolDiff edits={edits} cwd={cwd} review focus={tab.focus}/>;
+        })()}
+      </View>
+    </Scroll>
+  </View>;
 }
 
 function FileTabView(props: { store: KaxStore; tab: () => FileReferenceTab }) {
