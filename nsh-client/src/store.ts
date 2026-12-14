@@ -164,6 +164,11 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const relayAccounts = signal<RelayAccountSummary[]>(readInitialAccounts());
   const relayState = signal<ConnectionState>("disconnected");
   const relayError = signal<string | null>(null);
+  const relayLost=signal(false);
+  const lastRoster=signal<number|null>(null);
+  let relayRevision=0;
+  let dialing=false;
+  let disconnecting=false;
   const relayUrl = signal<string | null>(null);
   const relayAccountLabel = signal<string | null>(null);
   const relayAccountId = signal<string | null>(null);
@@ -1052,11 +1057,13 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       }
 
       case "nsh.relay.state": {
-        if (msg.state === "disconnected") {
+        if (msg.state === "disconnected" && !disconnecting && relayState()==="connected") {
           clearCatalogs("relay");
           if (pending?.origin === "relay") finishSpawn("Relay disconnected.");
-          shared.clear();
+          relayRevision++;
           batch(() => {
+            shared.clear(true);
+            relayLost.set(true);
             relayState.set("disconnected");
             const reason = typeof msg.reason === "string" && msg.reason ? `: ${msg.reason}` : "";
             relayError.set(`Relay disconnected${reason}`);
@@ -1519,53 +1526,100 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     relayAccounts.set(readInitialAccounts());
   }
 
+  const outage={
+    lastRoster,
+    visible:()=>relayLost() && (!!shared.selected() || (machineFilter()!=="local" &&
+      (machineFilter()!=="all" || (!activeWorkspacePage() && (draftMode()?spawnOrigin():activeSession()?.origin)==="relay")))),
+    retry:async()=>{
+      const id=relayAccountId();
+      if (id && relayLost() && relayState()!=="connecting") await connectRelay(id);
+    },
+  };
+
   async function connectRelay(accountId?: string) {
+    if (dialing || disconnecting) return;
+    dialing=true;
+    const revision=++relayRevision;
+    const retry=relayLost() && !!accountId && relayAccountId()===accountId;
     if (pending?.origin === "relay") finishSpawn("Connection changed. Your message was not sent.");
     batch(() => {
       clearCatalogs("relay");
       relayState.set("connecting");
       relayAccountId.set(accountId ?? null);
-      relayUrl.set(relayAccounts().find(a => a.accountId === accountId)?.relayUrl ?? null);
+      if (!retry) {
+        relayLost.set(false);
+        lastRoster.set(null);
+        relayUrl.set(relayAccounts().find(a => a.accountId === accountId)?.relayUrl ?? null);
+        remoteMachines.set([]);
+        shared.clear();
+        relayProjects.set([]);
+        relaySessions.set([]);
+      }
       relayError.set(null);
     });
     try {
-      shared.clear();
-      relayProjects.set([]);
-      relaySessions.set([]);
       const raw = await relayClient.connectAccount(accountId ?? null, null);
+      if (revision!==relayRevision) {
+        await relayClient.disconnect();
+        return;
+      }
       const res = JSON.parse(raw) as {
         relayUrl?: string;
         displayName?: string;
         accountId?: string;
         machines?: RemoteMachineInfo[];
       };
+      if (retry) {
+        if (res.accountId!==accountId || res.relayUrl!==relayUrl()) {
+          throw Error("Relay account changed. Select it again in Settings.");
+        }
+        await Promise.all([shared.refresh(), shared.loadAccess()]);
+        if (revision!==relayRevision) return;
+        const failure=shared.error() || shared.accessError();
+        if (failure) throw Error(failure);
+      }
       batch(() => {
         relayState.set("connected");
+        relayLost.set(false);
+        lastRoster.set(Date.now());
         relayAccountId.set(res.accountId ?? accountId ?? null);
         relayUrl.set(res.relayUrl ?? relayClient.relayUrl ?? null);
         relayAccountLabel.set(res.displayName || res.accountId || "Relay");
         remoteMachines.set(Array.isArray(res.machines) ? res.machines : []);
         relayError.set(null);
       });
-      await Promise.all([shared.refresh(), shared.loadAccess()]);
+      if (!retry) await Promise.all([shared.refresh(), shared.loadAccess()]);
     } catch (err) {
+      if (revision!==relayRevision) return;
+      if (retry) {
+        shared.clear(true);
+        try {await relayClient.disconnect();} catch { /* preserve first failure */ }
+        if (revision!==relayRevision) return;
+      }
       batch(() => {
         relayState.set("error");
         relayError.set(err instanceof Error ? err.message : String(err));
       });
+    } finally {
+      dialing=false;
     }
   }
 
   async function disconnectRelay() {
+    disconnecting=true;
+    relayRevision++;
     if (pending?.origin === "relay") finishSpawn("Connection changed. Your message was not sent.");
     shared.clear();
     publishEvents();
     try {
       await relayClient.disconnect();
     } finally {
+      disconnecting=false;
       publishEvents();
       batch(() => {
         relayState.set("disconnected");
+        relayLost.set(false);
+        lastRoster.set(null);
         remoteMachines.set([]);
         relaySessions.set([]);
         relayProjects.set([]);
@@ -1579,15 +1633,19 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
   async function refreshRelayMachines() {
     if (relayState() !== "connected") return;
+    const revision=relayRevision;
     try {
       const raw = await relayClient.refreshMachines();
+      if (revision!==relayRevision) return;
       await Promise.all([shared.refresh(), shared.loadAccess()]);
+      if (revision!==relayRevision) return;
       const res = JSON.parse(raw) as { machines?: RemoteMachineInfo[] };
       if (Array.isArray(res.machines)) {
         remoteMachines.set(res.machines);
+        lastRoster.set(Date.now());
       }
     } catch (err) {
-      relayError.set(err instanceof Error ? err.message : String(err));
+      if (revision===relayRevision) relayError.set(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -3042,6 +3100,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     daemonInfo,
     lockSummary,
     relayAccounts,
+    outage,
     relayState,
     relayError,
     relayUrl,

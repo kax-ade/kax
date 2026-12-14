@@ -3,6 +3,7 @@ import { Button } from "nsh/base";
 import type { KaxClient, RelayFleetClient } from "kax-native";
 import { WorkspacePageHost } from "./src/components/pages/WorkspacePageHost";
 import { MachineSettingsDialog } from "./src/components/MachineSettingsDialog";
+import { RelayOfflineBar } from "./src/components/RelayOfflineBar";
 import { createKaxStore } from "./src/store";
 
 mount(() => {
@@ -16,8 +17,11 @@ mount(() => {
     users:[{userId:"Bao",displayName:"Bao",workspaceRole:"member",effective:"read",grant:null as string|null}]};
   const workspace = {workspaceId:"studio", name:"North", role:"owner" as const,
     createdAt:"2026-01-01T12:00:00Z", trustMode:"trusted" as const, projects:[]};
+  let emit!:(raw:string)=>void;
   const store = createKaxStore({onEvent:()=>{}} as unknown as KaxClient, {
-    onEvent:()=>{},
+    onEvent:(fn:typeof emit)=>{emit=fn;},
+    connectAccount:async(accountId:string)=>JSON.stringify({accountId,relayUrl:"https://workspace.invalid",machines:[]}),
+    orgTree:async()=>JSON.stringify({workspaces:[workspace]}),
     workspaceArchives:async()=>JSON.stringify({archives:[],totalBytes:0,quotaBytes:archive.archiveQuotaBytes}),
     workspaceArchiveSettings:async(id:string,patch:string|null)=>{
       if (patch) {
@@ -75,9 +79,11 @@ mount(() => {
   store.shared.selected.set(workspace.workspaceId);
   store.openWorkspacePage("workspaceSettings");
   return <View class="flex-1">
+    <RelayOfflineBar store={store}/>
     <WorkspacePageHost store={store}/>
     <MachineSettingsDialog store={store}/>
     <Text>{log()}</Text>
+    <Button testID="outage" onPress={()=>emit(JSON.stringify({type:"nsh.relay.state",state:"disconnected"}))}><Text>Outage</Text></Button>
     <Button testID="revoke" onPress={()=>store.shared.workspaces.set([{...workspace,role:"viewer"}])}><Text>Viewer</Text></Button>
     <Button testID="private" onPress={()=>store.shared.workspaces.set([{...workspace,trustMode:"private"}])}><Text>Encrypted</Text></Button>
     <Button testID="switch" onPress={()=>{

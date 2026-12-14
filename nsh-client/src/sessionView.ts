@@ -16,6 +16,10 @@ export function chatTitle(s:SessionSummary) {
 // Match selectBoundLocalMachineId. The loopback stamp may predate enrolment.
 export function boundLocalMachine(store:Pick<KaxStore,"settings"|"relayUrl"|"shared"|"remoteMachines"|"daemonInfo">) {
   if (!store.settings().hideProjectsWithoutLocalFolder) return;
+  return localBinding(store);
+}
+
+export function localBinding(store:Pick<KaxStore,"relayUrl"|"shared"|"remoteMachines"|"daemonInfo">) {
   const url=store.relayUrl();
   const workspace=store.shared.selected();
   if (!url || !workspace) return;

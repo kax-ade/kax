@@ -1821,6 +1821,73 @@ function connectedStore() {
   return {store, calls, local, relay, summary, roster, branches, recipients,efforts,rewinds,assistance};
 }
 
+test("relay outage shows the host, cached roster age, reachability and retry",async()=>{
+  const app=await open("./Workspace.fixture.tsx",{platform:"windows",width:1000,height:900});
+  await app.press("id:outage");
+  expect(app.texts()).toContain("Relay network disconnected — workspace.invalid");
+  expect(app.texts()).toContain("This machine's daemon is not reachable either.");
+  await app.press("id:relay-retry");
+  await app.waitUntil(()=>!app.layout("id:relay-offline"));
+  await app.press("id:outage");
+  expect(app.texts()).toContain("Showing machines and sessions as of now");
+});
+
+test("relay outage keeps the selected workspace read-only, local mode hides it, and retry restores access",async()=>{
+  const {store,relay}=connectedStore();
+  const workspace={workspaceId:"studio",name:"North",role:"owner" as const,projects:[]};
+  const accounts:string[]=[];
+  Object.assign(relay,{
+    connectAccount:async(account:string)=>{
+      accounts.push(account);
+      if (accounts.length===1) throw Error("Offline");
+      return JSON.stringify({accountId:account,relayUrl:"https://work.invalid",machines:store.remoteMachines()});
+    },
+    orgTree:async()=>JSON.stringify({workspaces:[workspace]}),
+    machineAccess:async()=>JSON.stringify([{machineId:"a",permission:"write"}]),
+  });
+  store.relayAccountId.set("one");
+  store.relayUrl.set("https://work.invalid");
+  store.shared.workspaces.set([workspace]);
+  store.shared.selected.set("studio");
+  relay.emit({type:"nsh.relay.state",state:"disconnected"});
+  expect(store.shared.selected()).toBe("studio");
+  expect(store.shared.writableMachine("a")).toBe(false);
+  expect(store.outage.visible()).toBe(true);
+  store.switchWorkspace("local");
+  expect(store.outage.visible()).toBe(false);
+  store.switchWorkspace("all","studio");
+  await store.outage.retry();
+  expect(store.shared.selected()).toBe("studio");
+  expect(store.outage.visible()).toBe(true);
+  await store.outage.retry();
+  expect(accounts).toEqual(["one","one"]);
+  expect(store.outage.visible()).toBe(false);
+  expect(store.shared.selected()).toBe("studio");
+  expect(store.shared.writableMachine("a")).toBe(true);
+});
+
+test("relay outage keeps retry available after incomplete recovery and ignores intentional disconnect",async()=>{
+  const {store,relay}=connectedStore();
+  Object.assign(relay,{
+    connectAccount:async()=>JSON.stringify({accountId:"one",relayUrl:"https://work.invalid",machines:store.remoteMachines()}),
+    orgTree:async()=>{throw Error("Workspace offline");},
+    machineAccess:async()=>JSON.stringify([{machineId:"a",permission:"write"}]),
+    disconnect:async()=>{},
+  });
+  store.relayAccountId.set("one");
+  store.relayUrl.set("https://work.invalid");
+  store.shared.selected.set("studio");
+  relay.emit({type:"nsh.relay.state",state:"disconnected"});
+  await store.outage.retry();
+  expect(store.outage.visible()).toBe(true);
+  expect(store.shared.writableMachine("a")).toBe(false);
+  expect(store.relayError()?.includes("Workspace offline")).toBe(true);
+  await store.disconnectRelay();
+  relay.emit({type:"nsh.relay.state",state:"disconnected"});
+  store.switchWorkspace("a");
+  expect(store.outage.visible()).toBe(false);
+});
+
 test("agent terminal mounts without a composer and detaches on return to chat",async()=>{
   const app=await open("./SessionViews.fixture.tsx",{platform:"windows",width:960,height:740});
   await app.press("id:term-demo");

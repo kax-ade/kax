@@ -44,14 +44,18 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
   let request = 0;
   let revision = 0;
 
-  function clear() {
+  const offline=signal(false);
+  function clear(keepSnapshot=false) {
     generation++;
+    offline.set(keepSnapshot);
     permissions.set(null);
     removedOnHost.clear();
     accessError.set("");
     for (const job of requests.values()) job.finish(undefined, "Relay disconnected.");
-    workspaces.set([]);
-    selected.set("");
+    if (!keepSnapshot) {
+      workspaces.set([]);
+      selected.set("");
+    }
     error.set("");
   }
 
@@ -66,6 +70,7 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
       const resolved = url ? await Promise.all(tree.workspaces.map((w:SharedWorkspace) => resolveWorkspaceTrust(url,w))) : tree.workspaces;
       if (rev !== revision || epoch !== generation) return;
       workspaces.set(resolved);
+      offline.set(false);
       if (selected() && !workspaces().some(w => w.workspaceId === selected())) selected.set("");
       error.set("");
     } catch (err) {
@@ -79,7 +84,7 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
     const user = client.relayUserId;
     function current() {
       const w = workspaces().find(w => w.workspaceId === id);
-      if (!w || selected() !== id || epoch !== generation || !url || !user ||
+      if (offline() || !w || selected() !== id || epoch !== generation || !url || !user ||
           url !== client.relayUrl || user !== client.relayUserId || !canManageWorkspace(w)) {
         throw new Error("This workspace is no longer editable.");
       }
@@ -108,7 +113,7 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
     function current() {
       const w = workspaces().find(w => w.workspaceId === id);
       const project = w?.projects.find(p => p.projectId === projectId);
-      if (!w || !project || generation !== epoch || selected() !== id) throw new Error("This project is no longer available.");
+      if (offline() || !w || !project || generation !== epoch || selected() !== id) throw new Error("This project is no longer available.");
       return { w, project };
     }
     const roster = signal<{directory:WorkspaceMemberInfo[]; members:WorkspaceMemberInfo[]} | null>(null);
@@ -210,7 +215,7 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
 
   function requireWorkspace(id: string, epoch: number) {
     const found = workspaces().find(w => w.workspaceId === id);
-    if (!found || generation !== epoch || !writable(found)) throw new Error("This workspace is no longer writable.");
+    if (offline() || !found || generation !== epoch || !writable(found)) throw new Error("This workspace is no longer writable.");
     return found;
   }
 

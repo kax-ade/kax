@@ -2283,6 +2283,10 @@ Choose **Add project** from the project menu to create one and return to the dra
 **Add folder…** in the folder menu registers a folder and selects it for the chat.
 Both actions keep the prompt you typed.
 
+If a relay disconnects while you’re in a shared workspace, NSH keeps the last
+workspace visible and shows when it last fetched the machine list. Choose
+**Retry** to reconnect the same account. Local views stay available.
+
 When a machine offers an agent terminal, select **Terminal** in the NSH session
 pane. Entering terminal mode restarts the agent in the same conversation. A
 busy agent may refuse the switch. **Chat** returns to the transcript, which
