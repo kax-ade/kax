@@ -225,6 +225,8 @@ test("LocalGit, RelayAccounts, and NativePlugins native modules return valid str
 
 test("Phase 5 settings normalization, theme cycling, and approval notification routing", () => {
   expect(normalizeSettings(null)).toEqual(DEFAULT_SETTINGS);
+  expect(normalizeSettings({stallMinutes:0}).stallMinutes).toBe(0);
+  expect(normalizeSettings({stallMinutes:-5}).stallMinutes).toBe(10);
   expect(
     normalizeSettings({
       theme: "dark",
@@ -248,6 +250,7 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
     notificationsEnabled: false,
     autoRegisterFolders: false,
     autoRegisterChosen: false,
+    stallMinutes:10,
     autoRegisteredFolders: [],
     summaryCardDefaultOpen: false,
     railAutoHide: true,
@@ -1636,6 +1639,10 @@ test("1:1 Visual Parity Headless UI: Sidebar collapse, Workspace Pages, DraftPan
   expect(app.texts()).toContain("14px");
   await app.press("id:settings-nav-keybindings");
   expect(app.texts()).toContain("KEYBOARD SHORTCUTS");
+  await app.press("id:settings-nav-notifications");
+  await app.press("id:settings-stall-minutes");
+  await app.press("id:stall-after-15");
+  expect(app.texts()).toContain("After 15 min");
   await app.press("id:settings-nav-about");
   expect(app.texts()).toContain("ABOUT KAX");
   await app.press("id:settings-reset-btn");
@@ -1759,6 +1766,29 @@ function connectedStore() {
   store.selectedSessionId.set("chat");
   return {store, calls, local, relay, summary, roster, branches, recipients};
 }
+
+test("background tasks honor a changed stall threshold without waiting for another event", async () => {
+  const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1000,height:900});
+  await app.press("id:quiet");
+  expect(app.texts()).toContain("Logo — no update for 11 min");
+  await app.press("id:never");
+  expect(app.texts()).toContain("Background tasks: 1 running");
+});
+
+test("background tasks show shell and plugin activity, fold, and remove settled jobs at the next message", async () => {
+  const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1000,height:900});
+  expect(app.layout("id:background-tasks")).toBeNull();
+  await app.press("id:tasks");
+  expect(app.texts()).toContain("Background tasks: 1 running · 1 done");
+  expect(app.texts()).toContain("App icon");
+  await app.press("id:background-tasks");
+  expect(app.layout("id:task-rows")).toBeNull();
+  await app.press("id:next-task");
+  expect(app.texts()).toContain("Background tasks: 1 running");
+  expect(app.layout("id:task-rows")).toBeNull();
+  await app.press("id:background-tasks");
+  expect(app.texts()).toContain("Start dev server");
+});
 
 test("held mentions offer people from presence and explain the recipient before submission", async () => {
   const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1000,height:780});

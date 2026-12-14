@@ -18,6 +18,8 @@ import { isSubagentEvent } from "../../packages/client/src/store/subagents";
 import { sessionEdits, type TurnEdits } from "../../packages/client/src/diff/fileEdits";
 import { contextUsageOf } from "../../packages/client/src/components/transcript/longConversation";
 import { backgroundAgents, type BackgroundAgents } from "../../packages/client/src/components/transcript/waiting-agents";
+import { backgroundTasks, type BackgroundTask } from "../../packages/client/src/components/transcript/background-tasks";
+import { DEFAULT_STALL_MINUTES } from "../../packages/client/src/components/transcript/stallTiming";
 import { SubagentData } from "../../packages/protocol/src/events";
 
 type WireEvent = Parameters<typeof eventsToMessages>[0][number];
@@ -43,6 +45,7 @@ export interface SessionTranscriptState {
   liveEventAt?: number;
   promptEvents?: WireEvent[];
   history?: EventNode;
+  taskCache?: {rows?:BackgroundTask[];minutes?:number};
   editCache?: { value?: ReturnType<typeof sessionEdits> };
   entries: TranscriptEntry[];
   approvals: PendingApproval[];
@@ -67,6 +70,7 @@ export type TranscriptDisplayItem =
   | { kind:"activity"; id:string }
   | { kind: "time_divider"; id: string; label: string }
   | { kind: "waiting"; id: string; agents: BackgroundAgents }
+  | { kind: "tasks"; id: string; tasks: BackgroundTask[] }
   | { kind: "turn_edits"; id: string; turn: TurnEdits; anchor: TranscriptEntry }
   | { kind: "response"; id: string; anchor: TranscriptEntry; end?: string; latest: boolean; collapsible: boolean; expanded: boolean }
   | { kind: "entry"; id: string; entry: TranscriptEntry; roundIndex?: number }
@@ -570,6 +574,7 @@ export function reduceSessionEvent(
 
   return {
     history: { event: wire, previous: prev.history },
+    taskCache: kind==="tool_result" || kind==="user_message" || kind==="status" ? {} : prev.taskCache,
     mcp: kind === "mcp_status" && (prev.mcp?.seq ?? -1) < wire.seq ? mcpStatusOf([wire]) ?? prev.mcp : prev.mcp,
     reports: kind === "status" && data.phase === "exited" ? undefined : prev.reports,
     agents: kind === "status" && data.phase === "exited" ? undefined : prev.agents,
@@ -657,7 +662,7 @@ function projectTools(state: SessionTranscriptState, roundEnds: string[], events
  * - Round index metadata for `RoundNav` dot rail
  */
 export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?: Pick<ReadonlySet<TranscriptEntry>, "has">,
-  session?: SessionSummary|null) {
+  session?: SessionSummary|null, stallMinutes=DEFAULT_STALL_MINUTES) {
   const items: TranscriptDisplayItem[] = [];
   const rounds: TranscriptRound[] = [];
   const roundDisplayIndices: number[] = [];
@@ -813,6 +818,12 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
     if (divider) visible.push(items[end - 1]);
   }
   if (live && state.agents?.running.length) visible.push({kind:"waiting",id:"waiting",agents:state.agents});
+  if (state.taskCache && state.taskCache.minutes!==stallMinutes) {
+    state.taskCache.rows = backgroundTasks(events,0,stallMinutes*60_000);
+    state.taskCache.minutes = stallMinutes;
+  }
+  const tasks = state.taskCache?.rows;
+  if (tasks?.length) visible.push({kind:"tasks",id:"background-tasks",tasks});
   if (plan || activity.kind !== "idle") visible.push({kind:"activity",id:"activity"});
   return { items: visible, rounds, roundDisplayIndices: indices, activity, plan, roundOpen, edits, usage };
 }

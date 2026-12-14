@@ -28,9 +28,9 @@ mount(() => {
     {sessionId:"fixture",machineId:"local",vendor:"codex",cwd:"/repo",state:"alive",lastSeq:0}]});
   emit(roster);
   let seq = 0;
-  function push(kind: string, data: Record<string, unknown>) {
+  function push(kind: string, data: Record<string, unknown>, ts = "") {
     emit(JSON.stringify({
-      type: "session.event", sessionId: "fixture", seq: ++seq, ts: "", event: { kind, data },
+      type: "session.event", sessionId: "fixture", seq: ++seq, ts, event: { kind, data },
     }));
     emit(roster);
   }
@@ -39,6 +39,19 @@ mount(() => {
     <View class="flex-1">
       <View class="flex-row flex-wrap gap-2">
       <Button testID="connect" onPress={()=>store.connectionState.set("connected")}><Text>Connect</Text></Button>
+      <Button testID="quiet" onPress={()=>{
+        const ts = new Date(Date.now()-11*60_000).toISOString();
+        push("tool_call",{id:"quiet",name:"mcp__kax__asset_studio__generate_image",input:{}},ts);
+        push("tool_result",{id:"quiet",output:{structuredContent:{id:"quiet",status:"running",prompt:"Logo"}}},ts);
+      }}><Text>Quiet</Text></Button>
+      <Button testID="never" onPress={()=>store.settings.set({...store.settings(),stallMinutes:0})}><Text>Never</Text></Button>
+      <Button testID="tasks" onPress={()=>{
+        push("tool_call",{id:"build",name:"Bash",input:{command:"npm run dev",description:"Start dev server"}});
+        push("tool_result",{id:"build",output:"started",backgroundTaskId:"job-1"});
+        push("tool_call",{id:"image",name:"mcp__kax__asset_studio__generate_image",input:{}});
+        push("tool_result",{id:"image",output:{structuredContent:{id:"art",status:"completed",prompt:"App icon"}}});
+      }}><Text>Tasks</Text></Button>
+      <Button testID="next-task" onPress={()=>push("user_message",{text:"What else?"})}><Text>Next</Text></Button>
       <Button testID="held" onPress={()=>push("user_message",{
         userId:"author",name:"Taylor",text:"📂 @Old and @Lee",
         mentions:[{userId:"sam",name:"Old",start:2,len:4},

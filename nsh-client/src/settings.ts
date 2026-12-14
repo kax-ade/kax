@@ -2,6 +2,7 @@ import { Notifications, setColorScheme, signal, Storage, type NotificationPermis
 import { applyKaxTheme, isKaxThemeId } from "./theme";
 import type { AppSettings, DiffLayoutPreference, ThemePreference } from "./types";
 import { loadMachineSessionViews } from "../../packages/client/src/store/machineSessionView";
+import { DEFAULT_STALL_MINUTES, isStallMinutes } from "../../packages/client/src/components/transcript/stallTiming";
 
 export const SETTINGS_STORAGE_KEY = "kax.settings.v1";
 
@@ -9,6 +10,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   theme: "system",
   themePreset: "alaya-lab",
   notificationsEnabled: true,
+  stallMinutes:DEFAULT_STALL_MINUTES,
   editorFontSize: 13,
   editorSoftWrap: false,
   defaultDiffLayout: "split",
@@ -46,6 +48,7 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
     themePreset: isKaxThemeId(raw.themePreset)
       ? raw.themePreset
       : DEFAULT_SETTINGS.themePreset,
+    stallMinutes:isStallMinutes(raw.stallMinutes)?raw.stallMinutes:DEFAULT_STALL_MINUTES,
     notificationsEnabled:
       typeof raw.notificationsEnabled === "boolean"
         ? raw.notificationsEnabled

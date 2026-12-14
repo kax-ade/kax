@@ -12,6 +12,7 @@ import type { KaxStore } from "../store";
 import type { TranscriptDisplayItem } from "../transcript";
 import { TurnEditsCard } from "./transcript/TurnEditsCard";
 import { WaitingAgents } from "./transcript/WaitingAgents";
+import { BackgroundTasks } from "./transcript/BackgroundTasks";
 import type { SessionSummary, VendorName } from "../types";
 import { PresenceAvatars } from "./ViewerCard";
 import { MentionedText } from "./transcript/MentionedText";
@@ -215,6 +216,7 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
           const cur = item();
           if (cur.kind === "activity") return <RunningPlan store={store}/>;
           if (cur.kind === "waiting") return <WaitingAgents store={store} agents={cur.agents}/>;
+          if (cur.kind === "tasks") return <BackgroundTasks store={store} tasks={cur.tasks}/>;
           if (cur.kind === "turn_edits") return <TurnEditsCard store={store} turn={cur.turn} anchor={cur.anchor}/>;
           if (cur.kind === "response") return <ResponseHeader store={store} row={cur} />;
           if (cur.kind === "time_divider") {

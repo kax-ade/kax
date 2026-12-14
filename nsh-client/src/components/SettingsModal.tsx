@@ -12,6 +12,8 @@ import { KAX_THEME_LIST } from "../theme";
 import type { DiffLayoutPreference, SettingsSection, ThemePreference } from "../types";
 import { Icon, MenuCheck } from "../ui/icons";
 import { settingsFrame, SettingsSectionPicker } from "./SettingsSectionPicker";
+import { STALL_MINUTES_OPTIONS } from "../../../packages/client/src/components/transcript/stallTiming";
+import { settings as labels } from "../../../packages/client/src/i18n/catalogs/en/settings";
 import {
   ICON_BTN_24,
   MENU_ITEM_CLASS, MENU_POPUP_CLASS,
@@ -57,6 +59,9 @@ const KEYBINDINGS_LIST: { action: string; chord: string }[] = [
  * Dual-pane 820×560 App Settings dialog mirroring `packages/client/src/components/SettingsModal.tsx`
  * (`w-44 bg-accent` navigation rail on left + section header & scrollable body on right).
  */
+const stallLabel = (minutes:number)=>minutes===0 ? labels.notifications.stallOff :
+  labels.notifications.stallAfter.replace("{{minutes}}",String(minutes));
+
 export function SettingsModal(props: { store: KaxStore }) {
   const { store } = props;
   const updateStatus = signal<string | null>(null);
@@ -332,6 +337,21 @@ export function SettingsModal(props: { store: KaxStore }) {
                     onChange={(e) => store.updateSettings({ notificationsEnabled: e.checked })}
                   />
                 </View>
+                <View class="flex-row flex-wrap items-center gap-2 justify-between">
+                  <Text class="text-foreground text-xs font-medium">{labels.notifications.stall}</Text>
+                  <Menu placement="bottom" align="end" popupClass={"w-48 "+MENU_POPUP_CLASS}
+                    trigger={<Button testID="settings-stall-minutes" class="px-2 py-1 rounded-md bg-accent flex-row gap-1">
+                      <Text class="text-xs text-foreground">{stallLabel(store.settings().stallMinutes)}</Text>
+                      <Icon name="chevronDown" size={12}/>
+                    </Button>}>
+                    {STALL_MINUTES_OPTIONS.map(minutes=><MenuItem testID={"stall-after-"+minutes} class={MENU_ITEM_CLASS}
+                      onSelect={()=>store.updateSettings({stallMinutes:minutes})}>
+                      <MenuCheck selected={store.settings().stallMinutes===minutes}/>
+                      <Text class="text-xs text-foreground">{stallLabel(minutes)}</Text>
+                    </MenuItem>)}
+                  </Menu>
+                </View>
+                <Text class="text-muted-foreground text-[11px]">Mark background jobs as stuck when no update arrives within this time.</Text>
 
                 <View class="h-[1px] bg-divider" />
 

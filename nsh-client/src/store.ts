@@ -610,6 +610,14 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   });
 
   const waitingExpanded = signal(false);
+  const tasksExpanded = signal(true);
+  let tasksKey: string | undefined;
+  effect(()=>{
+    const current = activeSession();
+    const key = current ? transcriptKey(current) : undefined;
+    if (tasksKey !== key) tasksExpanded.set(true);
+    tasksKey = key;
+  });
   let waitingKey: string | undefined;
   effect(() => {
     const current = activeSession();
@@ -625,7 +633,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
   const activeTranscriptDisplay = computed(() => {
     roundRevision();
-    return buildTranscriptDisplay(activeTranscript(), expandedRounds, activeSession());
+    return buildTranscriptDisplay(activeTranscript(), expandedRounds, activeSession(),settingsStore.settings().stallMinutes);
   });
 
   const activeSummaryHasContent = computed<boolean>(() => {
@@ -2690,6 +2698,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     activeSession,
     activeSessionSubagents,
     waitingExpanded,
+    tasksExpanded,
     activeTranscript,
     activeTranscriptDisplay,
     toggleRound,

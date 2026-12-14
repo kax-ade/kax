@@ -53,6 +53,7 @@ export interface AppSettings {
   theme: ThemePreference;
   themePreset: KaxThemeId;
   notificationsEnabled: boolean;
+  stallMinutes:number;
   editorFontSize: number;
   editorSoftWrap: boolean;
   defaultDiffLayout: DiffLayoutPreference;

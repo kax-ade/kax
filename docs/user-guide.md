@@ -2346,6 +2346,11 @@ reading stays visible with a stale warning. **Compact now** or `/compact`
 asks an idle agent to summarize its context while keeping the transcript.
 Check the transcript for the outcome after the request is acknowledged.
 
+Expand **Background tasks** to see background shell commands and plugin jobs.
+The list starts open. Completed jobs disappear at the next message. A plugin
+job with no updates for ten minutes is marked **stuck**. Change this interval
+or select **Never** in **Settings → Notifications**.
+
 On a completed shell step, **Open command in the right panel** shows the command,
 full recorded output and exit code when available. If a batch returned only
 combined output, look on the first operation for that output.
