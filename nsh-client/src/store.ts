@@ -3569,6 +3569,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     refresh,
     reloadRelayAccounts,
     serverLogin: {
+      password: (url:string,email:string,password:string) => relayClient.passwordLogin(url,email,password),
       begin: (url:string) => relayClient.beginLogin(url),
       poll: () => relayClient.pollLogin(),
       cancel: () => relayClient.cancelLogin(),

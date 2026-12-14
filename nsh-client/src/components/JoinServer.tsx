@@ -1,15 +1,20 @@
-import { cleanup, openUrl, signal, Text, View } from "nsh";
+import { cleanup, openUrl, Scroll, signal, Text, View } from "nsh";
 import { Button, Dialog, Input } from "nsh/base";
 import { shellInfo } from "nsh/updater";
 import { signin } from "../../../packages/client/src/i18n/catalogs/en/signin";
 import { parseServerInvite } from "../../../packages/client/src/relay/invite";
-import { probeRelay, type RelayProbe } from "../../../packages/client/src/relay/version";
+import { isInsecureRelayUrl, probeRelay, type RelayProbe } from "../../../packages/client/src/relay/version";
+import { withRequestTimeout } from "../../../packages/client/src/relay/timeout";
+import { AuthConfigResponse } from "../../../packages/protocol/src/relay";
 import type { KaxStore } from "../store";
 import { Icon } from "../ui/icons";
 import { ICON_BTN_24 } from "../ui/tokens";
+import { PhoneApproval, type ApprovalRequest } from "./PhoneApproval";
 
 const t = signin.relayStep;
 const d = signin.dialog;
+const c = signin.credentialsStep;
+const field = "h-9 px-3 text-sm text-foreground rounded-md border border-input";
 const label = "text-xs font-medium text-foreground";
 const muted = "text-xs text-muted-foreground";
 const button = "h-8 px-3 rounded-md bg-primary hover:bg-primary/90 items-center justify-center disabled:opacity-40";
@@ -34,7 +39,15 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;fetchImpl?:typeo
   const warning = signal("");
   const error = signal("");
   const resolved = signal("");
-  const request = signal<{userCode:string;verificationUrl:string;interval:number}|null>(null);
+  const config = signal<AuthConfigResponse | null | undefined>(undefined);
+  const email = signal("");
+  const password = signal("");
+  const entering = signal(false);
+  let discovery:AbortController|undefined;
+  const request = signal<ApprovalRequest|null>(null);
+  const phone = signal(false);
+  const terminal = signal<"denied"|"expired"|null>(null);
+  const retryAfter = signal(0);
   const login = props.store.serverLogin;
   const target = () => custom() ? address() : official;
   const version = shellInfo().version || "dev";
@@ -43,17 +56,74 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;fetchImpl?:typeo
   function cancel() {
     revision++;
     clearTimeout(timer);
+    discovery?.abort();
+    password.set("");
+    email.set("");
+    entering.set(false);
     if (resolved()) login.cancel();
   }
   cleanup(cancel);
 
   function reset() {
     cancel();
+    phone.set(false);
     request.set(null);
     busy.set(false);
     warning.set("");
     error.set("");
     resolved.set("");
+    config.set(undefined);
+  }
+
+  async function discover(url:string) {
+    discovery?.abort();
+    const controller = new AbortController();
+    discovery = controller;
+    config.set(undefined);
+    try {
+      const response = await withRequestTimeout(props.fetchImpl ?? fetch)(url+"/auth/config",{
+        redirect:"error", signal:controller.signal,
+      });
+      if (!response.ok && response.status!==404) throw Error();
+      const methods = response.status===404
+        ? {emailVerificationRequired:true,localLoginEnabled:true,clerkEnabled:false}
+        : AuthConfigResponse.parse(await response.json());
+      if (!controller.signal.aborted) config.set(methods);
+    } catch {
+      if (!controller.signal.aborted) config.set(null);
+    }
+  }
+
+  async function finish(id:number,account:string) {
+    try {
+      await login.finish(account);
+      if (id===revision) props.close();
+    } catch {
+      if (id!==revision) return;
+      busy.set(false);
+      error.set("Account saved. Open Servers to retry the connection.");
+    }
+  }
+
+  const canSignIn = () => !!(config()?.localLoginEnabled && resolved() && !busy() && email().trim() && password());
+  async function signIn() {
+    if (!canSignIn()) return;
+    const id = ++revision;
+    busy.set(true);
+    entering.set(true);
+    error.set("");
+    try {
+      const account = await login.password(resolved(),email().trim(),password());
+      if (id!==revision) return;
+      password.set("");
+      await finish(id,account);
+    } catch (err) {
+      if (id!==revision) return;
+      busy.set(false);
+      error.set(err instanceof Error ? err.message : signin.clerk.failed);
+    } finally {
+      if (id===revision) entering.set(false);
+    }
   }
 
   async function launch(url:string) {
@@ -63,36 +133,56 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;fetchImpl?:typeo
     } catch { /* The verification address remains available to copy. */ }
   }
 
-  async function begin() {
+  function back() {
+    cancel();
+    phone.set(false);
+    request.set(null);
+    busy.set(false);
+    error.set("");
+  }
+
+  async function begin(byPhone=false) {
     if (busy() || !resolved()) return;
     const id = ++revision;
+    password.set("");
+    phone.set(byPhone);
+    terminal.set(null);
+    retryAfter.set(0);
     busy.set(true);
     error.set("");
-    const fail = () => {
+    const fail = (reason="failed") => {
       if (revision!==id) return;
       login.cancel();
       request.set(null);
       busy.set(false);
-      error.set(signin.clerk.failed);
+      if (byPhone && (reason==="denied" || reason==="expired")) terminal.set(reason);
+      error.set(!byPhone ? signin.clerk.failed :
+        reason==="denied" ? signin.phone.deniedTitle :
+        reason==="expired" ? signin.phone.expiredTitle : signin.clerk.failed);
+    };
+    const schedule = (details:ApprovalRequest) => {
+      const wait = Math.max(details.interval,retryAfter())*1000;
+      const remaining = Math.max(0,details.expiresAt-Date.now());
+      timer = remaining<=wait ? setTimeout(()=>fail("expired"),remaining) : setTimeout(poll,wait);
     };
     const poll = async () => {
       if (id!==revision) return;
+      const details=request()!;
+      if (Date.now()>=details.expiresAt) {fail("expired");return;}
       try {
-        const account = await login.poll();
+        const result = await login.poll();
         if (id!==revision) return;
-        if (!account) {
-          timer = setTimeout(poll, request()!.interval*1000);
+        if (result==="pending" || (byPhone && result==="rate-limited")) {
+          // The daemon HTTP transport exposes status and body only. Match
+          // Tauri's fallback for a response without a Retry-After header.
+          retryAfter.set(result==="pending"?0:Math.max(10,details.interval*2));
+          schedule(details);
           return;
         }
+        if (!result.startsWith("approved:")) {fail(result);return;}
         request.set(null);
-        try {
-          await login.finish(account);
-          if (id===revision) props.close();
-        } catch {
-          if (id!==revision) return;
-          busy.set(false);
-          error.set("Account saved. Open Servers to retry the connection.");
-        }
+        phone.set(false);
+        await finish(id,result.slice("approved:".length));
       } catch { fail(); }
     };
     try {
@@ -100,8 +190,8 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;fetchImpl?:typeo
       if (id!==revision) return;
       const details = JSON.parse(raw);
       request.set(details);
-      timer = setTimeout(poll, details.interval*1000);
-      void launch(details.verificationUrl);
+      schedule(details);
+      if (!byPhone) void launch(details.verificationUrl);
     } catch { fail(); }
   }
 
@@ -118,7 +208,10 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;fetchImpl?:typeo
       const result = await probeRelay(url,{fetchImpl:props.fetchImpl, clientVersion:version, allowInsecure:accepted});
       if (id !== revision) return;
       warning.set("");
-      if (result.kind === "ok") resolved.set(result.url);
+      if (result.kind === "ok") {
+        resolved.set(result.url);
+        void discover(result.url);
+      }
       else if (result.kind === "insecure" && !accepted) warning.set(result.url);
       else error.set(explain(result,host,version));
     } catch {
@@ -143,12 +236,48 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;fetchImpl?:typeo
         <Icon name="x" size={14}/>
       </Button>
     </View>
-    <View class="gap-4 p-5">
+    <Scroll class="shrink" contentClass="gap-4 p-5">
       {resolved() ? <>
-        <Text class={muted}>{resolved()}</Text>
-        <Button testID="join-browser" class={button} disabled={busy()} onPress={()=>void begin()}>
-          <Text class="text-xs text-primary-foreground">Continue in browser</Text>
-        </Button>
+        <Text class={muted}>{c.relayLine.replace("{{host}}",new URL(resolved()).host)}</Text>
+        {phone() ? <>
+          {request() ? <PhoneApproval request={request()!} retryAfter={retryAfter}/> :
+            busy() ? <Text class={muted}>{signin.phone.starting}</Text> : <>
+              <Text role="alert" class="text-sm font-medium text-destructive">{error()}</Text>
+              {terminal()==="denied"?<Text class={muted}>{signin.phone.deniedBody}</Text>:
+                terminal()==="expired"?<Text class={muted}>{signin.phone.expiredBody}</Text>:null}
+              <Button testID="phone-retry" class={button} onPress={()=>void begin(true)}>
+                <Text class="text-xs text-primary-foreground">{terminal()?signin.phone.newCode:signin.phone.retry}</Text>
+              </Button>
+            </>}
+          <Button testID="phone-back" class={link} onPress={back}><Text class={muted}>{signin.phone.back}</Text></Button>
+        </> : <>
+        {config()===undefined ? <Text class={muted}>{signin.clerk.checking}</Text> :
+          config()===null ? <>
+            <Text role="alert" class="text-xs text-destructive">{signin.clerk.unavailable}</Text>
+            <Button testID="providers-retry" class={button} onPress={()=>void discover(resolved())}>
+              <Text class="text-xs text-primary-foreground">{signin.clerk.retry}</Text>
+            </Button>
+          </> : null}
+        {config()?.clerkEnabled ? <Button testID="join-browser" class={button} disabled={busy()} onPress={()=>void begin()}>
+          <Text class="text-xs text-primary-foreground">{signin.clerk.continue}</Text>
+        </Button> : null}
+        {config()?.localLoginEnabled && (!busy() || entering()) ? <View class="gap-2">
+          {isInsecureRelayUrl(resolved()) ? <Text class="text-xs text-warn" role="alert">
+            {c.cleartextWarning.replace(/<\/?(emph|url)>/g,"").replace("{{relayUrl}}",resolved())}
+          </Text> : null}
+          <Text class={label}>{c.emailLabel}</Text>
+          <Input testID="join-email" class={field} accessibilityLabel={c.emailAria} autoComplete="email"
+            disabled={busy()} value={email()} onChange={e=>email.set(e.value)}/>
+          <Text class={label}>{c.passwordLabel}</Text>
+          <Input testID="join-password" class={field} accessibilityLabel={c.passwordAria} masked autoComplete="current-password"
+            disabled={busy()} value={password()} onChange={e=>password.set(e.value)} onSubmit={()=>void signIn()}/>
+          <Button testID="join-submit" class={button} disabled={!canSignIn()} onPress={()=>void signIn()}>
+            <Text class="text-xs text-primary-foreground">{busy()?c.busyCta:c.signInCta}</Text>
+          </Button>
+        </View> : null}
+        {config() && !busy() ? <Button testID="join-phone" class={link} onPress={()=>void begin(true)}>
+          <Text class={label}>{signin.phone.trigger}</Text>
+        </Button> : null}
         {request() ? <>
           <View selectable><Text class="text-lg font-mono text-center text-foreground">{request()!.userCode}</Text></View>
           <Button class={link} onPress={()=>void launch(request()!.verificationUrl)}>
@@ -156,8 +285,9 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;fetchImpl?:typeo
           </Button>
           <View selectable><Text class={muted}>{request()!.verificationUrl}</Text></View>
         </> : null}
-        {busy() ? <Text class={muted}>{signin.clerk.waiting}</Text> : null}
+        {busy() && !entering() ? <Text class={muted}>{signin.clerk.waiting}</Text> : null}
         {error() ? <Text role="alert" class="text-xs text-destructive">{error()}</Text> : null}
+        </>}
       </> : <>
         {custom() ? <View class="gap-2">
           <Text class={label}>{t.customLabel}</Text>
@@ -187,6 +317,6 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;fetchImpl?:typeo
       {official ? <Button testID="join-switch" class={link} onPress={()=>switchAddress(!custom())}>
         <Text class={muted}>{custom()?d.useOfficialRelay:d.useCustomRelay}</Text>
       </Button> : null}
-    </View>
+    </Scroll>
   </Dialog>;
 }

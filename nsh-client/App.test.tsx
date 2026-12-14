@@ -1654,6 +1654,69 @@ test("join server binds cleartext consent to the checked address and verifies th
   await app.waitUntil(()=>app.texts().includes("lab.invalid answered, but it isn't a KAX relay."));
 });
 
+test("join server offers password login for older servers and accepts existing short passwords",async()=>{
+  const app=await open("./JoinServer.fixture.tsx",{platform:"windows",width:980,height:700});
+  await app.type("id:join-address","old.invalid");
+  await app.press("id:join-check");
+  await app.waitFor("id:join-email");
+  expect(app.layout("id:join-browser")).toBeNull();
+  await app.type("id:join-email"," member@example.org ");
+  expect(app.enabled("id:join-submit")).toBe(false);
+  await app.type("id:join-password","pass");
+  await app.press("id:join-submit");
+  await app.waitUntil(()=>app.texts().includes("connected:member"));
+});
+
+test("join server offers phone approval even when browser and password login are disabled",async()=>{
+  const app=await open("./JoinServer.fixture.tsx",{platform:"windows",width:980,height:700});
+  await app.type("id:join-address","phone.invalid");
+  await app.press("id:join-check");
+  await app.waitFor("id:join-phone");
+  expect(app.layout("id:join-browser")).toBeNull();
+  expect(app.layout("id:join-email")).toBeNull();
+  await app.press("id:join-phone");
+  await app.waitFor("id:phone-qr");
+  expect(app.texts()).toContain("123-456");
+  expect(app.texts()).toContain("ABCD-1234");
+  await app.press("id:phone-back");
+  await app.wait(1150);
+  expect(app.texts()).not.toContain("connected:demo");
+});
+
+test("join server keeps denied and expired phone requests terminal until explicit retry",async()=>{
+  const app=await open("./JoinServer.fixture.tsx",{platform:"windows",width:980,height:840});
+  await app.type("id:join-address","deny.invalid");
+  await app.press("id:join-check");
+  await app.press("id:join-phone");
+  await app.waitUntil(()=>app.texts().includes("Sign-in was denied."));
+  await app.wait(1100);
+  expect(app.layout("id:phone-qr")).toBeNull();
+  await app.press("id:phone-retry");
+  await app.waitUntil(()=>app.texts().includes("This sign-in code has expired."));
+  await app.press("id:phone-retry");
+  await app.waitUntil(()=>app.texts().includes("connected:demo"));
+});
+
+test("join server shows phone polling backoff and retains the code",async()=>{
+  const app=await open("./JoinServer.fixture.tsx",{platform:"windows",width:980,height:840});
+  await app.type("id:join-address","limit.invalid");
+  await app.press("id:join-check");
+  await app.press("id:join-phone");
+  await app.waitUntil(()=>app.texts().some(s=>s.includes("Retrying automatically in 10s")));
+  expect(app.texts()).toContain("ABCD-1234");
+});
+
+test("join server retries failed provider discovery before allowing sign-in",async()=>{
+  const app=await open("./JoinServer.fixture.tsx",{platform:"windows",width:980,height:700});
+  await app.type("id:join-address","retry.invalid");
+  await app.press("id:join-check");
+  await app.waitFor("id:providers-retry");
+  expect(app.layout("id:join-browser")).toBeNull();
+  await app.press("id:providers-retry");
+  await app.waitFor("id:join-browser");
+  expect(app.layout("id:join-password")).toBeNull();
+});
+
 test("join server shows the checked browser code, switches after approval and cancels on restart",async()=>{
   const app=await open("./JoinServer.fixture.tsx",{platform:"windows",width:980,height:700});
   await app.type("id:join-address","kax://join?relay=https%3A%2F%2Fserver.invalid");

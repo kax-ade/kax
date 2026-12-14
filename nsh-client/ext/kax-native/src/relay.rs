@@ -251,6 +251,30 @@ impl RelayFleetClient {
         self.login = None;
     }
 
+    /// Register the device after password sign-in. Only return the saved account ID.
+    pub async fn password_login(
+        this: Instance<Self>,
+        relay: String,
+        email: String,
+        password: String,
+    ) -> Result<String, String> {
+        let revision = this.with_mut(|c| {
+            c.cancel_login();
+            c.login_revision
+        });
+        let dir = resolve_state_dir(None);
+        let http = DaemonHttpTransport::new();
+        let account = kaxd::desktop_login::password_login(&http, &dir, &relay, &email, &password).await?;
+        let result = this.with_mut(|c| {
+            if c.login_revision != revision {
+                return Err("Sign-in cancelled.".into());
+            }
+            account.save(&dir)
+        });
+        account.retire_unused(&http, result.is_ok()).await;
+        result
+    }
+
     /// Start browser approval; only return its public URL, user code and poll interval.
     pub async fn begin_login(this: Instance<Self>, relay: String) -> Result<String, String> {
         let revision = this.with_mut(|c| {
@@ -262,30 +286,39 @@ impl RelayFleetClient {
             if c.login_revision != revision {
                 return Err("Sign-in cancelled.".into());
             }
-            let public = grant.public_request();
+            let public = grant.public_request()?;
             c.login = Some(Arc::new(grant));
             Ok(public)
         })
     }
 
-    /// Return the saved account ID on approval, or null while still waiting.
-    pub async fn poll_login(this: Instance<Self>) -> Result<Option<String>, String> {
+    /// Return only the public poll state or saved account ID.
+    pub async fn poll_login(this: Instance<Self>) -> Result<String, String> {
+        use kaxd::desktop_login::LoginPoll;
         let grant = this.with(|c| c.login.clone()).ok_or("Sign-in cancelled.")?;
         let dir = resolve_state_dir(None);
         let http = DaemonHttpTransport::new();
-        let Some(account) = grant.poll(&http, &dir).await? else {
-            return Ok(None);
+        let account = match grant.poll(&http, &dir).await? {
+            LoginPoll::Pending => return Ok("pending".into()),
+            LoginPoll::RateLimited => return Ok("rate-limited".into()),
+            terminal @ (LoginPoll::Denied | LoginPoll::Expired) => {
+                this.with_mut(|c| {
+                    if c.login.as_ref().is_some_and(|active| Arc::ptr_eq(active, &grant)) {
+                        c.cancel_login();
+                    }
+                });
+                return Ok(if matches!(terminal, LoginPoll::Denied) { "denied" } else { "expired" }.into());
+            }
+            LoginPoll::Approved(account) => account,
         };
         let result = this.with_mut(|c| {
             if !c.login.as_ref().is_some_and(|active| Arc::ptr_eq(active, &grant)) {
                 return Err("Sign-in cancelled.".into());
             }
             c.cancel_login();
-            account.save(&dir).map(Some)
+            account.save(&dir).map(|id| format!("approved:{id}"))
         });
-        if result.is_err() {
-            account.discard(&http).await;
-        }
+        account.retire_unused(&http, result.is_ok()).await;
         result
     }
 

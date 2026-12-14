@@ -20,6 +20,26 @@ pub struct Approved {
     previous: Option<Account>,
 }
 
+pub enum LoginPoll {
+    Pending,
+    RateLimited,
+    Denied,
+    Expired,
+    Approved(Box<Approved>),
+}
+
+// Same domain and high 20 bits as the phone's deviceKeyFingerprint.
+fn fingerprint(public_key: &str) -> Result<String, String> {
+    use sha2::{Digest, Sha512};
+    let key = kax_crypto::b64_decode(public_key).map_err(|_| "Invalid device key.")?;
+    let digest = Sha512::new()
+        .chain_update(b"kax-device-auth-fp ")
+        .chain_update(key)
+        .finalize();
+    let bits = u32::from_be_bytes([0, digest[0], digest[1], digest[2]]) >> 4;
+    Ok(format!("{:03}-{:03}", (bits / 1000) % 1000, bits % 1000))
+}
+
 impl Approved {
     /// # Errors
     /// Refuses a stale account write, including an identity changed by another
@@ -32,14 +52,19 @@ impl Approved {
         Ok(self.account.account_id.clone())
     }
 
-    /// Discard a newly issued credential after cancellation or a failed save.
-    /// A re-used device's previous credential belongs to an existing session.
-    pub async fn discard(self, http: &dyn HttpTransport) {
-        if self.previous.is_none() {
-            let _ = crate::sign_out::revoke_refresh_token(
-                http,
-                &self.account.relay_url,
-                self.account.refresh_token.as_deref(),
+    /// Run after the guarded save, outside the UI lock. On cancellation or
+    /// failure the old token is still current; on success it is superseded.
+    pub async fn retire_unused(self, http: &dyn HttpTransport, saved: bool) {
+        let old = self
+            .previous
+            .as_ref()
+            .and_then(|a| a.refresh_token.as_deref());
+        let new = self.account.refresh_token.as_deref();
+        if old != new {
+            let unused = if saved { old } else { new };
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                crate::sign_out::revoke_refresh_token(http, &self.account.relay_url, unused),
             )
             .await;
         }
@@ -127,22 +152,21 @@ impl Grant {
         })
     }
 
-    #[must_use]
-    pub fn public_request(&self) -> String {
-        serde_json::json!({"userCode":self.request.user_code,
-            "verificationUrl":self.request.verification_url,"interval":self.request.interval.clamp(1,30)}).to_string()
+    /// # Errors
+    /// Reject an invalid locally generated public key.
+    pub fn public_request(&self) -> Result<String, String> {
+        Ok(serde_json::json!({"userCode":self.request.user_code,
+            "keyFingerprint": fingerprint(&self.keys.public_key)?,
+            "expiresAt":self.expires.unix_timestamp()*1000,
+            "verificationUrl":self.request.verification_url,"interval":self.request.interval.clamp(1,30)}).to_string())
     }
 
     /// # Errors
     /// Refuses expired, denied or malformed responses. No disk writes occur
     /// until the caller confirms this is still the current dialog.
-    pub async fn poll(
-        &self,
-        http: &dyn HttpTransport,
-        dir: &Path,
-    ) -> Result<Option<Approved>, String> {
+    pub async fn poll(&self, http: &dyn HttpTransport, dir: &Path) -> Result<LoginPoll, String> {
         if OffsetDateTime::now_utc() >= self.expires {
-            return Err("Device login expired.".into());
+            return Ok(LoginPoll::Expired);
         }
         let response = post_json(
             http,
@@ -151,26 +175,115 @@ impl Grant {
             &serde_json::json!({"deviceCode":self.request.device_code}),
         )
         .await?;
+        if response.status == 429 {
+            return Ok(LoginPoll::RateLimited);
+        }
         if !response.ok() {
             return Err("Device login poll refused.".into());
         }
         let grant = match serde_json::from_value(response.body)
             .map_err(|_| "Invalid device login response.")?
         {
-            DeviceAuthPollResponse::DeviceAuthPollPending(_) => return Ok(None),
+            DeviceAuthPollResponse::DeviceAuthPollPending(_) => return Ok(LoginPoll::Pending),
             DeviceAuthPollResponse::DeviceAuthPollOk(grant) => grant,
-            _ => return Err("Device login expired or denied.".into()),
+            DeviceAuthPollResponse::DeviceAuthPollDenied(_) => return Ok(LoginPoll::Denied),
+            DeviceAuthPollResponse::DeviceAuthPollExpired(_) => return Ok(LoginPoll::Expired),
         };
-        let result = self.register(http, dir, &grant).await;
+        let credentials = Credentials {
+            relay: &self.relay,
+            keys: &self.keys,
+            method: Method::Device {
+                expires: self.expires,
+            },
+        };
+        credentials
+            .complete(http, dir, &grant)
+            .await
+            .map(Box::new)
+            .map(LoginPoll::Approved)
+    }
+}
+
+/// Submit to exactly the verified origin via the non-redirecting transport.
+/// # Errors
+/// Refuses invalid origins, rejected passwords and failed device registration.
+pub async fn password_login(
+    http: &dyn HttpTransport,
+    dir: &Path,
+    relay: &str,
+    email: &str,
+    password: &str,
+) -> Result<Approved, String> {
+    let url = Url::parse(relay).map_err(|_| "Invalid server origin.")?;
+    if !matches!(url.scheme(), "http" | "https") || url.origin().ascii_serialization() != relay {
+        return Err("Invalid server origin.".into());
+    }
+    let response = post_json(
+        http,
+        &format!("{relay}/auth/login"),
+        None,
+        &serde_json::json!({"email":email.trim(),"password":password}),
+    )
+    .await
+    .map_err(|_| "Could not reach the server.")?;
+    if !response.ok() {
+        return Err(match response.status {
+            401=>"That email or password was not recognised.",
+            403 if response.body["error"]=="account suspended"=>"This account has been suspended by the relay's operator.",
+            403 if response.body["error"]=="email not verified"=>"This account's email address has not been confirmed yet. Use the link the relay sent you, then sign in.",
+            _=>"The server refused sign-in.",
+        }.into());
+    }
+    let login: kax_protocol::generated::LoginResponse =
+        serde_json::from_value(response.body).map_err(|_| "Invalid sign-in response.")?;
+    let keys = kax_crypto::generate_signing_key_pair();
+    let credentials = Credentials {
+        relay,
+        keys: &keys,
+        method: Method::Password {
+            display_name: &login.display_name,
+        },
+    };
+    credentials
+        .complete(
+            http,
+            dir,
+            &kax_protocol::generated::DeviceAuthPollOk {
+                user_id: login.user_id,
+                token: login.token,
+                refresh_token: login.refresh_token,
+                status: "ok".to_owned(),
+                device_id: None,
+            },
+        )
+        .await
+}
+
+enum Method<'a> {
+    Device { expires: OffsetDateTime },
+    Password { display_name: &'a str },
+}
+
+struct Credentials<'a> {
+    relay: &'a str,
+    keys: &'a kax_crypto::SigningKeyPairB64,
+    method: Method<'a>,
+}
+
+impl Credentials<'_> {
+    async fn complete(
+        &self,
+        http: &dyn HttpTransport,
+        dir: &Path,
+        grant: &kax_protocol::generated::DeviceAuthPollOk,
+    ) -> Result<Approved, String> {
+        let result = self.register(http, dir, grant).await;
         if result.is_err() {
-            let _ = crate::sign_out::revoke_refresh_token(
-                http,
-                &self.relay,
-                Some(&grant.refresh_token),
-            )
-            .await;
+            let _ =
+                crate::sign_out::revoke_refresh_token(http, self.relay, Some(&grant.refresh_token))
+                    .await;
         }
-        result.map(Some)
+        result
     }
 
     async fn register(
@@ -182,15 +295,15 @@ impl Grant {
         if grant.user_id.is_empty()
             || grant.token.is_empty()
             || grant.refresh_token.is_empty()
-            || OffsetDateTime::now_utc() >= self.expires
+            || matches!(self.method, Method::Device { expires } if OffsetDateTime::now_utc() >= expires)
         {
             return Err("Invalid or expired grant.".into());
         }
-        let id = paths::account_id_for(&self.relay, &grant.user_id);
-        let previous = membership(dir, &self.relay, &grant.user_id)?;
+        let id = paths::account_id_for(self.relay, &grant.user_id);
+        let previous = membership(dir, self.relay, &grant.user_id)?;
         let mut account = previous.clone().unwrap_or_else(|| Account {
             account_id: id,
-            relay_url: self.relay.clone(),
+            relay_url: self.relay.to_owned(),
             user_id: grant.user_id.clone(),
             display_name: grant.user_id.clone(),
             public_key: self.keys.public_key.clone(),
@@ -198,7 +311,7 @@ impl Grant {
             ..Account::default()
         });
         if account.user_id != grant.user_id
-            || !paths::same_relay_url(&account.relay_url, &self.relay)
+            || !paths::same_relay_url(&account.relay_url, self.relay)
             || account.secret_key.is_empty()
         {
             return Err("Saved identity does not match.".into());
@@ -206,7 +319,7 @@ impl Grant {
         // Use the existing device key on re-entry: archive grants are sealed to it.
         let proof = key_proof(
             http,
-            &self.relay,
+            self.relay,
             &account.public_key,
             &account.secret_key,
             "device-register",
@@ -225,7 +338,14 @@ impl Grant {
         {
             return Err("Device identity mismatch.".into());
         }
-        if account.public_key == self.keys.public_key {
+        if let Method::Password { display_name } = self.method {
+            if !display_name.trim().is_empty() {
+                account.display_name = display_name.trim().to_owned();
+            }
+        }
+        if matches!(self.method, Method::Password { .. })
+            || account.public_key == self.keys.public_key
+        {
             if grant
                 .device_id
                 .as_ref()
@@ -237,12 +357,9 @@ impl Grant {
         } else {
             // The browser grant belongs to the temporary device, never to
             // the existing archive key. Discard its credential on re-entry.
-            let _ = crate::sign_out::revoke_refresh_token(
-                http,
-                &self.relay,
-                Some(&grant.refresh_token),
-            )
-            .await;
+            let _ =
+                crate::sign_out::revoke_refresh_token(http, self.relay, Some(&grant.refresh_token))
+                    .await;
         }
         account.device_id = Some(registered.device_id);
         account.signed_out = false;
@@ -264,6 +381,23 @@ mod tests {
         ) -> kax_archive::Result<kax_archive::HttpResponse> {
             let body: serde_json::Value = serde_json::from_slice(&req.body.unwrap()).unwrap();
             let data = match req.url.strip_prefix("https://site.invalid/").unwrap() {
+                "auth/login" => {
+                    assert_eq!(body["email"], "member@example.org");
+                    match body["password"].as_str().unwrap() {
+                        "valid" => {
+                            json!({"userId":"me","displayName":"Member","refreshToken":"refresh","token":"temporary"})
+                        }
+                        "returning" => {
+                            json!({"userId":"me","displayName":"  ","refreshToken":"new","token":"temporary"})
+                        }
+                        reason => {
+                            return Ok(kax_archive::HttpResponse {
+                                status: if reason == "wrong" { 401 } else { 403 },
+                                body: serde_json::to_vec(&json!({"error":reason})).unwrap(),
+                            })
+                        }
+                    }
+                }
                 "auth/challenge" => {
                     json!({"challengeId":"abc","nonce":kax_crypto::b64_encode(&[7;32])})
                 }
@@ -289,36 +423,115 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn password_errors_do_not_create_accounts_and_success_persists_the_display_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let login = |password| {
+            password_login(
+                &Relay,
+                dir,
+                "https://site.invalid",
+                " member@example.org ",
+                password,
+            )
+        };
+        for (input, detail) in [
+            ("wrong", "not recognised"),
+            ("email not verified", "not been confirmed"),
+            ("disabled", "refused"),
+            ("account suspended", "suspended"),
+        ] {
+            assert!(login(input).await.err().unwrap().contains(detail));
+        }
+        assert!(paths::read_accounts(dir).is_empty());
+        let account = login("valid").await.unwrap();
+        let id = account.save(dir).unwrap();
+        let saved = paths::resolve_named_account(dir, Some(&id), None).unwrap();
+        assert_eq!(saved.display_name, "Member");
+        assert_eq!(saved.refresh_token.as_deref(), Some("refresh"));
+    }
+
+    #[tokio::test]
+    async fn password_reentry_keeps_the_saved_name_and_only_retires_the_unused_token() {
+        #[derive(Default)]
+        struct Log(std::sync::Mutex<Vec<String>>);
+        #[async_trait::async_trait]
+        impl HttpTransport for Log {
+            async fn send(
+                &self,
+                req: kax_archive::HttpRequest,
+            ) -> kax_archive::Result<kax_archive::HttpResponse> {
+                if req.url.ends_with("/auth/logout") {
+                    let body: serde_json::Value =
+                        serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
+                    self.0
+                        .lock()
+                        .unwrap()
+                        .push(body["refreshToken"].as_str().unwrap().to_owned());
+                }
+                Relay.send(req).await
+            }
+        }
+        let http = Log::default();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let login = |password| {
+            password_login(
+                &http,
+                dir,
+                "https://site.invalid",
+                "member@example.org",
+                password,
+            )
+        };
+        let id = login("valid").await.unwrap().save(dir).unwrap();
+        let saved = || paths::resolve_named_account(dir, Some(&id), None).unwrap();
+        let cancelled = login("returning").await.unwrap();
+        assert_eq!(cancelled.account.display_name, "Member");
+        cancelled.retire_unused(&http, false).await;
+        assert_eq!(saved().refresh_token.as_deref(), Some("refresh"));
+        assert_eq!(*http.0.lock().unwrap(), ["new"]);
+        let approved = login("returning").await.unwrap();
+        assert_eq!(*http.0.lock().unwrap(), ["new"]);
+        approved.save(dir).unwrap();
+        approved.retire_unused(&http, true).await;
+        assert_eq!(saved().refresh_token.as_deref(), Some("new"));
+        assert_eq!(*http.0.lock().unwrap(), ["new", "refresh"]);
+    }
+
+    #[tokio::test]
     async fn approval_waits_for_commit_reuses_keys_and_rejects_stale_records() {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
         let relay = "https://site.invalid";
         let start = || Grant::start(&Relay, relay.to_owned());
         let first = start().await.unwrap();
-        assert!(!first.public_request().contains("private"));
-        let approved = first.poll(&Relay, dir).await.unwrap().unwrap();
+        let public = first.public_request().unwrap();
+        assert!(!public.contains("private"));
+        assert!(!public.contains(&first.keys.secret_key));
+        assert_eq!(
+            fingerprint(&kax_crypto::b64_encode(&[0; 32])).unwrap(),
+            "713-821"
+        );
+        let LoginPoll::Approved(approved) = first.poll(&Relay, dir).await.unwrap() else {
+            panic!()
+        };
         assert!(paths::read_accounts(dir).is_empty());
         let id = approved.save(dir).unwrap();
         let mut account = paths::resolve_named_account(dir, Some(&id), None).unwrap();
         let original = account.public_key.clone();
         account.usk = Some("existing-root".into());
         paths::append_account(dir, &account).unwrap();
-        let stale = start()
-            .await
-            .unwrap()
-            .poll(&Relay, dir)
-            .await
-            .unwrap()
-            .unwrap();
+        let LoginPoll::Approved(stale) = start().await.unwrap().poll(&Relay, dir).await.unwrap()
+        else {
+            panic!()
+        };
         paths::sign_out_account(dir, relay, "me").unwrap();
         assert!(stale.save(dir).is_err());
-        let next = start()
-            .await
-            .unwrap()
-            .poll(&Relay, dir)
-            .await
-            .unwrap()
-            .unwrap();
+        let LoginPoll::Approved(next) = start().await.unwrap().poll(&Relay, dir).await.unwrap()
+        else {
+            panic!()
+        };
         assert_eq!(next.save(dir).unwrap(), id);
         let saved = paths::resolve_named_account(dir, Some(&id), None).unwrap();
         assert_eq!(saved.public_key, original);
