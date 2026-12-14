@@ -9,6 +9,18 @@ mount(() => {
   const state=signal("");
   const store = createKaxStore({
     onEvent(fn:typeof emit) {emit=fn;},
+    listWorktrees(projectId:string) {
+      setTimeout(()=>emit(JSON.stringify({type:"worktree.list.result",projectId,worktrees:[{
+        worktreeId:"tree",projectId,path:"/repo",ref:"feature/topic",isPrimary:false,
+        status:{state:"clean",changedFiles:0},
+      }]})),5);
+    },
+    worktreeAction(id:string,action:string) {
+      state.set(action+":"+id);
+      if(action==="discard") setTimeout(()=>emit(JSON.stringify({type:"session.event",sessionId:"vcs",
+        requestId:"req",event:{kind:"error",data:{message:"Stop the running chat first."}}})),5);
+      return action==="discard"?"req":"";
+    },
     agentTerminal(sessionId:string,action:string) {
       if (action==="attach") {
         state.set("Attached");
@@ -35,7 +47,7 @@ mount(() => {
       <Button testID="diff-demo" onPress={()=>{
         store.connectionState.set("connected");
         emit(JSON.stringify({type:"project.list.result",projects:[{projectId:"alpha",name:"Alpha",path:"/repo",
-          vcs:{capabilities:{fileStatus:true}}}]}));
+          vcs:{kind:"git",refKind:"branch",capabilities:{fileStatus:true,isolation:"worktree",merge:true}}}]}));
         emit(roster.replace('"lastSeq":0','"lastSeq":0,"projectId":"alpha","worktreeId":"tree"'));
       }}><Text>Tree</Text></Button>
       <Button testID="diff-clean" onPress={()=>status([])}><Text>Clean</Text></Button>

@@ -498,7 +498,10 @@ export function SessionColumn(props: { store: KaxStore }) {
     () => measuredPaneWidth() > 0 && measuredPaneWidth() < 440,
   );
 
-  const titleMaxWidth = () => (narrowHeader() ? 110 : compactHeader() ? 200 : 480);
+  const tree = store.headerTree;
+  const foldTree = () => measuredPaneWidth()>0 && measuredPaneWidth()<760;
+  const titleMaxWidth = () => tree.ref() && measuredPaneWidth()>0 && !narrowHeader() ? Math.max(64,Math.min(320,measuredPaneWidth()-(foldTree()?360:660))) :
+    (narrowHeader() ? 110 : compactHeader() ? 200 : 480);
 
   return (
     <View
@@ -573,6 +576,15 @@ export function SessionColumn(props: { store: KaxStore }) {
               <Text class="text-muted-foreground text-xs">{session.providerFork.suspendedLabel}</Text>
             </View> : null}
           {store.activeSession()?.branchedFrom ? <BranchOrigin store={store}/> : null}
+          {tree.ref() && !narrowHeader()?<View class="max-w-[140px] shrink" tooltip={<HeaderTooltip label={tree.ref()}/>}>
+            <Text class="text-xs text-muted-foreground truncate">{tree.ref()}</Text>
+          </View>:null}
+          {!foldTree()?tree.actions().map(action=>
+            <Button testID={"tree-"+action.action} class="px-1 py-1 rounded hover:bg-accent"
+              disabled={!!tree.reason() || tree.busy()} onPress={action.run}
+              tooltip={tree.reason()?<HeaderTooltip label={tree.reason()!}/>:undefined}>
+              <Text class="text-xs text-foreground">{action.label}</Text>
+            </Button>):null}
 
           {/* SummaryToggle (`ListTodo` 24px ghost button) */}
           {store.activeSession() ? (
@@ -641,6 +653,12 @@ export function SessionColumn(props: { store: KaxStore }) {
               </Button>
             }
           >
+            {foldTree()?tree.actions().map(action=>
+              <MenuItem testID={"tree-menu-"+action.action} class={MENU_ITEM_CLASS}
+                tooltip={tree.reason()?<HeaderTooltip label={tree.reason()!}/>:undefined}
+                disabled={!!tree.reason() || tree.busy()} onSelect={action.run}>
+                <Text class="text-xs text-popover-foreground">{action.label}</Text>
+              </MenuItem>):null}
             {compactHeader() && store.activeSession()?.cwd ? (
               <MenuItem
                 class={MENU_ITEM_CLASS}
@@ -731,6 +749,12 @@ export function SessionColumn(props: { store: KaxStore }) {
       </View>
 
       {/* Main Session Body: Inline DraftPanel OR Live Transcript + RoundNav + SummaryCard */}
+      {tree.error()?<View class="mx-3 flex-row items-center gap-2">
+        <Text role="alert" class="flex-1 text-xs text-destructive">{tree.error()}</Text>
+        <Button accessibilityLabel="Dismiss" class={ICON_BTN_24} onPress={()=>tree.error.set("")}>
+          <Icon name="x" size={12} tone="muted"/>
+        </Button>
+      </View>:null}
       {!store.draftMode() ? <SessionViewSwitch view={store.sessionView}/> : null}
       {store.draftMode() ? (
         <DraftPanel store={store} />

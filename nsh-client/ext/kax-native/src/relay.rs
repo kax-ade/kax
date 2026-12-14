@@ -807,6 +807,31 @@ impl RelayFleetClient {
             .ok_or_else(|| "Folder removal cancelled".to_owned())
     }
 
+    /// List worktrees only on the host of the selected project.
+    pub fn list_worktrees(&self, machine_id: String, project_id: String) -> Result<(), String> {
+        use kax_protocol::generated::WorktreeListCmd;
+        let (pool, _) = self.pool()?;
+        let command = ClientCommand::WorktreeListCmd(WorktreeListCmd {
+            project_id,
+            sizes: None,
+            r#type: WorktreeListCmd::TYPE.into(),
+        });
+        if !pool.worktree_on(&machine_id, &command) {
+            return Err("The selected machine is not connected.".into());
+        }
+        Ok(())
+    }
+
+    /// Pin a worktree header action to its originating host.
+    pub fn worktree_action(&self, machine_id: String, id: String, action: String) -> Result<String, String> {
+        let (pool, _) = self.pool()?;
+        let (request, command) = crate::worktree_action(id, &action)?;
+        if !pool.worktree_on(&machine_id, &command) {
+            return Err("The selected machine is not connected.".into());
+        }
+        Ok(request)
+    }
+
     /// Probe a file on the selected session machine under its current grants.
     pub fn stat_file(&self, machine_id: String, path: String) -> Result<String, String> {
         let (pool, _) = self.pool()?;

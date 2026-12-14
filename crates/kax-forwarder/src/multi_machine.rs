@@ -1131,6 +1131,25 @@ impl MultiMachineTransport {
         true
     }
 
+    /// Worktree commands carry no machine ID on the wire. Pin the inventory
+    /// request and header actions to the machine that owns the current chat.
+    pub fn worktree_on(&self, machine_id: &str, command: &ClientCommand) -> bool {
+        if !matches!(
+            command,
+            ClientCommand::WorktreeListCmd(_)
+                | ClientCommand::WorktreeMergeCmd(_)
+                | ClientCommand::WorktreeRemoveCmd(_)
+                | ClientCommand::WorktreeOpenReviewCmd(_)
+        ) {
+            return false;
+        }
+        let Some(client) = self.member(machine_id) else {
+            return false;
+        };
+        client.send(command);
+        true
+    }
+
     /// Pin a keyboard handoff to the host whose holder the user saw.
     pub fn keyboard_on(&self, machine_id: &str, command: &ClientCommand) -> bool {
         let lease = match command {

@@ -979,6 +979,13 @@ impl KaxClient {
         Ok(())
     }
 
+    /// Dispatch one header operation on the local session's worktree.
+    pub fn worktree_action(&self, id: String, action: String) -> Result<String, String> {
+        let (request, command) = worktree_action(id, &action)?;
+        self.active_transport()?.send(&command);
+        Ok(request)
+    }
+
     /// Request a worktree inventory. Disk measurement is opt-in on the cleanup dialog.
     pub fn list_worktrees(&self, project_id: String, sizes: bool) -> Result<(), String> {
         use kax_protocol::generated::WorktreeListCmd;
@@ -1863,6 +1870,45 @@ fn parse_effort(effort: Option<String>) -> Result<Option<String>, String> {
         }
     }
     Ok(effort)
+}
+
+fn worktree_action(id: String, action: &str) -> Result<(String, ClientCommand), String> {
+    use kax_protocol::generated::{WorktreeMergeCmd, WorktreeOpenReviewCmd, WorktreeRemoveCmd};
+    let mut request = String::new();
+    let command = match action {
+        "merge" => ClientCommand::WorktreeMergeCmd(WorktreeMergeCmd {
+            r#type: WorktreeMergeCmd::TYPE.into(),
+            worktree_id: id,
+            into: None,
+        }),
+        "review" => ClientCommand::WorktreeOpenReviewCmd(WorktreeOpenReviewCmd {
+            r#type: WorktreeOpenReviewCmd::TYPE.into(),
+            worktree_id: id,
+        }),
+        "discard" => {
+            request = format!("discard-{}", uuid::Uuid::new_v4());
+            ClientCommand::WorktreeRemoveCmd(WorktreeRemoveCmd {
+                r#type: WorktreeRemoveCmd::TYPE.into(),
+                worktree_id: id,
+                request_id: Some(request.clone()),
+                force: None,
+                delete_ref: None,
+                only_if_idle: None,
+            })
+        }
+        _ => return Err("Unknown worktree action".into()),
+    };
+    Ok((request, command))
+}
+
+#[test]
+fn header_discard_correlates_and_never_forces_or_deletes_the_branch() {
+    let (request, cmd) = worktree_action("tree".into(), "discard").unwrap();
+    assert!(!request.is_empty());
+    assert_eq!(serde_json::to_value(cmd).unwrap(), serde_json::json!({
+        "type":"worktree.remove","worktreeId":"tree","requestId":request
+    }));
+    assert!(worktree_action("tree".into(), "force").is_err());
 }
 
 fn stat_command(machine_id: String, path: String) -> (String, ClientCommand) {

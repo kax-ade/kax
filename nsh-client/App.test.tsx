@@ -4268,6 +4268,66 @@ test("relay outage keeps retry available after incomplete recovery and ignores i
   expect(store.outage.visible()).toBe(false);
 });
 
+test("worktree header uses the selected checkout and shows a refused discard",async()=>{
+  const app=await open("./SessionViews.fixture.tsx",{platform:"windows",width:1100,height:740});
+  await app.press("id:diff-demo");
+  await app.wait(100);
+  expect(app.texts()).toContain("branch feature/topic");
+  await app.press("id:tree-merge");
+  expect(app.texts()).toContain("merge:tree");
+  await app.press("id:tree-review");
+  expect(app.texts()).toContain("review:tree");
+  await app.press("id:tree-discard");
+  await app.wait(70);
+  expect(app.texts().join()).toContain("Stop the running chat first.");
+  await app.press("id:diff-removed");
+  expect(app.layout("id:tree-merge")).toBeNull();
+});
+
+test("worktree header folds actions into More in a narrow session",async()=>{
+  const app=await open("./SessionViews.fixture.tsx",{platform:"windows",width:710,height:820});
+  await app.press("id:diff-demo");
+  await app.wait(100);
+  expect(app.layout("id:tree-merge")).toBeNull();
+  await app.press("id:session-header-more");
+  await app.press("id:tree-menu-review");
+  expect(app.texts()).toContain("review:tree");
+});
+
+test("worktree header rejects a sibling machine, a stale selection, read-only changes and primary discard",async()=>{
+  const {store,relay,roster,calls}=connectedStore();
+  Object.assign(relay,{
+    listWorktrees(machine:string,project:string){calls.push(machine+":"+project);},
+    worktreeAction(machine:string,id:string,action:string){calls.push(machine+":"+id+":"+action);return "";},
+  });
+  const projectId="alpha";
+  const worktreeId="tree";
+  const vcs={kind:"git",refKind:"branch",capabilities:{isolation:"worktree",merge:false}};
+  relay.emit({type:"project.list.result",sourceMachineId:"a",projects:[
+    {machineId:"a",name:"A",path:"/repo",projectId,vcs},
+  ]});
+  store.draftMode.set(false);
+  roster({projectId,worktreeId});
+  const inventory=(sourceMachineId:string)=>relay.emit({sourceMachineId,type:"worktree.list.result",projectId,worktrees:[
+    {worktreeId,projectId,path:"/repo",ref:"main",isPrimary:true,status:{state:"clean",changedFiles:0}},
+  ]});
+  const tree=store.headerTree;
+  inventory("b");
+  expect(tree.actions().length).toBe(0);
+  inventory("a");
+  expect(tree.actions().map(a=>a.label)).toEqual(["Open Review"]);
+  const review=tree.actions()[0];
+  store.shared.permissions.set({a:"read"});
+  review.run();
+  expect(calls).toEqual(["a:alpha"]);
+  store.shared.permissions.set({a:"write"});
+  review.run();
+  expect(calls).toEqual(["a:alpha","a:tree:review"]);
+  store.selectedSessionId.set("different");
+  review.run();
+  expect(calls.length).toBe(2);
+});
+
 test("agent terminal mounts without a composer and detaches on return to chat",async()=>{
   const app=await open("./SessionViews.fixture.tsx",{platform:"windows",width:960,height:740});
   await app.press("id:term-demo");

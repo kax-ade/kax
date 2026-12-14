@@ -35,6 +35,7 @@ import { findMentionQuery, matchPeople, replaceMentionQuery } from "../../packag
 import { permissionBarState } from "../../packages/client/src/components/permissionBar";
 import { agentQuestionState } from "../../packages/client/src/components/agentQuestions";
 import { localWorktrees } from "./worktrees";
+import { sessionWorktree } from "./sessionWorktree";
 import { isAutomatedSession, isListedRow, partitionAutomated } from "../../packages/client/src/store/automated";
 import {
   KaxClient,
@@ -1201,6 +1202,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }
     if (type==="session.event") terminal.receive(origin,msg);
     if (origin === "relay") shared.settle(msg);
+    if (type.startsWith("worktree.") || (type==="session.event" && msg.sessionId==="vcs")) {
+      headerTree.receive(origin,msg);
+    }
     if (origin === "local" && worktrees.handle(msg)) return;
     if (type !== "session.event") publishEvents();
     if (branch.receive(origin,msg)) return;
@@ -1763,6 +1767,16 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     try { return new URL(value).href.replace(/\/$/,""); } catch {return value;}
   }
   const relayIdentity=()=>JSON.stringify([relayAccountId(),serverAddress(relayUrl())]);
+  const headerTree=sessionWorktree({
+    chat:()=>draftMode()?null:activeSession(),
+    projects:origin=>origin==="relay"?relayProjects():localProjects(),
+    context:origin=>origin==="relay"?JSON.stringify([relayIdentity(),shared.selected()]):
+      JSON.stringify([daemonInfo()?.machineId,daemonInfo()?.pid,daemonUrl()]),
+    blocked:chat=>writeBlock(chat,false,"machine"),
+    offline:machineOffline,
+    list:(origin,machine,project)=>origin==="relay"?relayClient.listWorktrees(machine,project):localClient.listWorktrees(project,false),
+    send:(origin,machine,id,action)=>origin==="relay"?relayClient.worktreeAction(machine,id,action):localClient.worktreeAction(id,action),
+  });
   effect(()=>{
     if (reauthenticating() && (!viewingRelay() || reauthenticating()!==relayIdentity()))
       reauthenticating.set(null);
@@ -3588,6 +3602,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     projects,
     localProjects,
     worktrees,
+    headerTree,
     shared,
     projectDialog,
     draftProject,

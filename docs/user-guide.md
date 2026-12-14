@@ -2782,6 +2782,10 @@ The header of a chat in a worktree has **Merge**, **Discard** (not on the reposi
 checkout) and **Open Review**. When the chat is too narrow to fit them beside its title, they move
 into the chat's **⋯** menu.
 
+In NSH, each action goes to the machine that hosts the chat. **Discard** asks that
+machine to remove the checkout while keeping the branch. If the checkout is dirty
+or still in use, the header shows the machine's reason for refusing.
+
 ### Managing a repository's worktrees
 
 A worktree is a second checkout of a repository on its own branch. KAX surfaces merge, review, and

@@ -381,6 +381,37 @@ async fn prompt_replies_are_pinned_even_when_another_machine_claims_the_session(
 }
 
 #[tokio::test]
+async fn worktree_actions_are_pinned_even_for_identical_worktree_ids() {
+    let a = FakeTransport::new("m-a");
+    let b = FakeTransport::new("m-b");
+    let pool = pool_over(vec![Arc::clone(&a), Arc::clone(&b)]);
+    pool.add_machine("m-a").await;
+    pool.add_machine("m-b").await;
+    let before_a = a.sent().len();
+    let before_b = b.sent().len();
+    for kind in ["worktree.merge", "worktree.remove", "worktree.openReview"] {
+        let command: ClientCommand = serde_json::from_value(serde_json::json!({
+            "type": kind, "worktreeId":"shared"
+        }))
+        .unwrap();
+        assert!(pool.worktree_on("m-b", &command));
+        assert!(!pool.worktree_on("offline", &command));
+    }
+    let list: ClientCommand = serde_json::from_value(serde_json::json!({
+        "type":"worktree.list", "projectId":"project"
+    }))
+    .unwrap();
+    assert!(pool.worktree_on("m-b", &list));
+    let unrelated: ClientCommand = serde_json::from_value(serde_json::json!({
+        "type":"project.remove", "projectId":"project"
+    }))
+    .unwrap();
+    assert!(!pool.worktree_on("m-b", &unrelated));
+    assert_eq!(a.sent().len(), before_a);
+    assert_eq!(b.sent().len(), before_b + 4);
+}
+
+#[tokio::test]
 async fn removing_a_registration_reaches_only_the_selected_machine() {
     let a = FakeTransport::new("m-a");
     let b = FakeTransport::new("m-b");
