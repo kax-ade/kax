@@ -11,6 +11,7 @@ mount(() => {
   const store = createKaxStore({
     onEvent(fn:typeof emit) {emit = fn;},
     rebindModel(_id:string,model:string) {store.workspaceNotice.set("Confirmed: "+model);},
+    grantRole(_id:string,user:string,role:string) {store.workspaceNotice.set("Requested "+role+" for "+user);},
     contextControl(sessionId:string,action:string) {
       const requestId = "fixture-"+action;
       const failed = action === "quota" && ++refreshes > 1;
@@ -38,6 +39,16 @@ mount(() => {
     <View class="flex-1">
       <View class="flex-row flex-wrap gap-2">
       <Button testID="connect" onPress={()=>store.connectionState.set("connected")}><Text>Connect</Text></Button>
+      <Button testID="viewers" onPress={()=>{
+        store.connectionState.set("connected");
+        emit(JSON.stringify({type:"presence",sessionId:"fixture",viewers:[
+          {userId:"local-nsh",name:"Alex",role:"owner"},
+          {userId:"sam",name:"Sam Taylor",role:"collaborator",verified:true},
+          {userId:"lee",name:"Lee",role:"observer"},
+          {userId:"pat",name:"Pat Gomez",role:"observer"},
+        ]}));
+        emit(JSON.stringify({type:"mention.state",sessionId:"fixture",pending:{sam:2}}));
+      }}><Text>Viewers</Text></Button>
       <Button testID="mcp" onPress={()=>{
         store.connectionState.set("connected");
         push("mcp_status",{servers:[

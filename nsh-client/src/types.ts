@@ -199,6 +199,7 @@ export interface SessionSummary {
 }
 
 export interface PresenceViewer {
+  verified?: boolean;
   role?: string;
   userId: string;
   name: string;

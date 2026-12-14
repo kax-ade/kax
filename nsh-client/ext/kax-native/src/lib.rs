@@ -1019,6 +1019,13 @@ impl KaxClient {
         Ok(())
     }
 
+    /// Grant a session role to another viewer.
+    pub fn grant_role(&self, session_id: String, user_id: String, role: String) -> Result<(), String> {
+        let command = role_command(session_id, user_id, &role)?;
+        self.active_transport()?.send(&command);
+        Ok(())
+    }
+
     /// Manage a held input without resubmitting its text.
     pub fn queue_action(
         &self,
@@ -1456,6 +1463,22 @@ fn resume_command(session_id: String) -> (String, ClientCommand) {
     (id, command)
 }
 
+fn role_command(session_id: String, user_id: String, role: &str) -> Result<ClientCommand, String> {
+    use kax_protocol::generated::{Role, RoleGrant};
+    let role = match role {
+        "owner" => Role::Owner,
+        "observer" => Role::Observer,
+        "collaborator" => Role::Collaborator,
+        _ => return Err("Invalid session role".into()),
+    };
+    Ok(ClientCommand::RoleGrant(RoleGrant {
+        session_id,
+        user_id,
+        role,
+        r#type: RoleGrant::TYPE.to_owned(),
+    }))
+}
+
 fn mcp_command(session_id: String, user_id: String, restart: bool) -> ClientCommand {
     use kax_protocol::generated::SessionMcpRefresh;
     if restart {
@@ -1648,6 +1671,17 @@ mod tests {
             serde_json::to_value(cmd).unwrap(),
             serde_json::json!({"type":"session.rebind","sessionId":"chat",
                 "to":{"model":"next"},"acceptTier":"T1","interrupt":false})
+        );
+    }
+
+    #[test]
+    fn role_grants_name_the_recipient_and_reject_workspace_roles() {
+        let grant = |role| super::role_command("chat".into(), "peer".into(), role);
+        assert!(grant("admin").is_err());
+        assert_eq!(
+            serde_json::to_value(grant("observer").unwrap()).unwrap(),
+            serde_json::json!({"type":"role.grant","sessionId":"chat",
+                "userId":"peer","role":"observer"})
         );
     }
 

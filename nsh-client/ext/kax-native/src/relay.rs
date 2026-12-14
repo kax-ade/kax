@@ -1019,6 +1019,14 @@ impl RelayFleetClient {
         Ok(())
     }
 
+    /// Grant a session role to another viewer on the session's machine.
+    pub fn grant_role(&self, session_id: String, user_id: String, role: String) -> Result<(), String> {
+        let (pool, _) = self.pool()?;
+        let command = crate::role_command(session_id, user_id, &role)?;
+        SessionTransport::send(pool.as_ref(), &command);
+        Ok(())
+    }
+
     /// Manage a held input as the authenticated relay user.
     pub fn queue_action(
         &self,

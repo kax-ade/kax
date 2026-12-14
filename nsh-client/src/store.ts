@@ -16,6 +16,7 @@ import { contextControlState } from "./contextControls";
 import { messageQueue } from "./messageQueue";
 import { mcpState } from "./mcp";
 import { vendorCanSetModel } from "../../packages/protocol/src/binding";
+import { MentionState, Presence } from "../../packages/protocol/src/events";
 import { permissionBarState } from "../../packages/client/src/components/permissionBar";
 import { agentQuestionState } from "../../packages/client/src/components/agentQuestions";
 import { localWorktrees } from "./worktrees";
@@ -312,7 +313,26 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   function clearCatalogs(origin:"local"|"relay") {
     catalogs.update(prev => new Map([...prev].filter(([k]) => (k === "local") !== (origin === "local"))));
   }
-  const presenceBySession = signal<Record<string, PresenceViewer[]>>({});
+  const presenceBySession = signal(new Map<string, PresenceViewer[]>());
+  const mentions = signal(new Map<string,Record<string,number>>());
+  const presenceKey = (origin:string,machine:string,sessionId:string) =>
+    JSON.stringify([origin,origin==="local"?"local":machine,sessionId]);
+  function viewersFor(s:SessionSummary) {
+    return s.origin ? presenceBySession().get(presenceKey(s.origin,s.machineId,s.sessionId)) ?? [] : [];
+  }
+  effect(()=>{
+    const local = connectionState()==="connected";
+    const relay = relayState()==="connected";
+    const online = new Set(remoteMachines().filter(m=>m.online).map(m=>m.machineId));
+    function live(key:string) {
+      const [origin,machine] = JSON.parse(key);
+      return origin==="local" ? local : relay && online.has(machine);
+    }
+    const viewers = presenceBySession();
+    const owed = mentions();
+    if ([...viewers.keys()].some(k=>!live(k))) presenceBySession.set(new Map([...viewers].filter(([k])=>live(k))));
+    if ([...owed.keys()].some(k=>!live(k))) mentions.set(new Map([...owed].filter(([k])=>live(k))));
+  });
   const modelPickerOpen = signal<boolean>(false);
   let lastSwitch: {binding:string;id:string;at:number;sessionId:string;machine:string;origin?:string;state?:string}|undefined;
 
@@ -632,10 +652,31 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   });
 
   const activeViewers = computed<PresenceViewer[]>(() => {
-    const id = selectedSessionId();
-    if (!id) return [];
-    return presenceBySession()[id] ?? [];
+    const s = activeSession();
+    return !s || draftMode() ? [] : viewersFor(s);
   });
+  const viewerId = () => activeSession()?.origin==="relay" ? relayClient.relayUserId : "local-nsh";
+  function viewerOwed(user:string) {
+    const origin = activeSession()?.origin;
+    let count = 0;
+    for (const [key,pending] of mentions()) {
+      if (JSON.parse(key)[0]===origin && Object.hasOwn(pending,user)) count += pending[user];
+    }
+    return count;
+  }
+  function canGrantViewerRole(viewer:PresenceViewer) {
+    const s = activeSession();
+    const roster = activeViewers();
+    const me = viewerId();
+    return !!s && s.state==="alive" && !writeBlock(s) && !!me && viewer.userId!==me &&
+      (s.origin!=="relay" || !relaySessions().some(row=>row.sessionId===s.sessionId && row.machineId!==s.machineId)) &&
+      roster.includes(viewer) && roster.some(v=>v.userId===me && v.role==="owner");
+  }
+  function grantViewerRole(viewer:PresenceViewer,role:"owner"|"observer"|"collaborator") {
+    publishEvents();
+    if (!canGrantViewerRole(viewer) || role===viewer.role) return;
+    writeSession(activeSession(),(id,remote)=>(remote?relayClient:localClient).grantRole(id,viewer.userId,role));
+  }
 
   const activeVendorModels = computed<MachineModel[]>(() => {
     const s = activeSession();
@@ -862,11 +903,19 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         break;
       }
 
+      case "mention.state":
       case "presence": {
         const sid = typeof msg.sessionId === "string" ? msg.sessionId : "";
-        const viewers = Array.isArray(msg.viewers) ? (msg.viewers as PresenceViewer[]) : [];
-        if (sid) {
-          presenceBySession.update((prev) => ({ ...prev, [sid]: viewers }));
+        const machine = origin==="local" ? "local" : String(msg.sourceMachineId ?? "");
+        if (!sid || !machine || machineOffline(origin,machine)) break;
+        const key = presenceKey(origin,machine,sid);
+        if (type==="mention.state") {
+          const parsed = MentionState.safeParse(msg);
+          if (parsed.success) mentions.update(prev=>new Map(prev).set(key,parsed.data.pending));
+        } else if (Array.isArray(msg.viewers)) {
+          const viewers = msg.viewers.map(v=>({...v,name:v?.name || v?.userId}));
+          const parsed = Presence.safeParse({...msg,viewers});
+          if (parsed.success) presenceBySession.update(prev=>new Map(prev).set(key,parsed.data.viewers));
         }
         break;
       }
@@ -962,6 +1011,20 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
               .map((s) => ({ ...s, origin }))
           : [];
         batch(() => {
+          const ids = new Set(list.map(s=>s.sessionId));
+          const removed = (origin==="local"?localSessions():relaySessions()).filter(s=>
+            (origin==="local" || s.machineId===msg.sourceMachineId) && !ids.has(s.sessionId));
+          if (removed.length) {
+            const viewers = new Map(presenceBySession());
+            const pending = new Map(mentions());
+            for (const row of removed) {
+              const key = presenceKey(origin,row.machineId,row.sessionId);
+              viewers.delete(key);
+              pending.delete(key);
+            }
+            presenceBySession.set(viewers);
+            mentions.set(pending);
+          }
           const previous = new Map((origin === "local" ? localSessions() : relaySessions()).map(s => [transcriptKey(s), s.state]));
           transcriptCache.update(cache => {
             let next = cache;
@@ -1634,7 +1697,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   function writeBlock(sess: SessionSummary | null | undefined, resuming = false) {
     if (!sess?.origin) return session.sessionPanel.composerNotLoaded;
     const userId = sess.origin === "relay" ? relayClient.relayUserId : "local-nsh";
-    if (presenceBySession()[sess.sessionId]?.some(v => v.userId === userId && v.role === "observer")) {
+    if (viewersFor(sess).some(v => v.userId === userId && v.role === "observer")) {
       return session.sessionPanel.composerObserver;
     }
     const unavailable = machineWriteBlock(sess.origin, sess.machineId);
@@ -2568,6 +2631,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     activeApprovals,
     totalPendingApprovals,
     activeViewers,
+    viewerId,
+    viewerOwed,
+    canGrantViewerRole,
+    grantViewerRole,
     machineModels,
     catalogs,
     activeVendorModels,

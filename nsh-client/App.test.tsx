@@ -1711,6 +1711,7 @@ function connectedStore() {
       setModel() { calls.push(origin + ":model"); },
       rebindModel(id:string,model:string) { calls.push(origin+":rebind:"+id+":"+model); },
       refreshMcp(id:string,restart:boolean) { calls.push(origin+":"+id+":"+(restart?"restart":"refresh")); },
+      grantRole(id:string,user:string,role:string) { calls.push([origin,id,user,role].join(":")); },
       resumeSession(id:string) {calls.push(origin+":resume:"+id); return "resume-1";},
       setPermissionMode() { calls.push(origin + ":mode"); },
       decidePermission(machine:string) { calls.push(origin + ":decide:" + machine); },
@@ -1756,6 +1757,65 @@ function connectedStore() {
   store.selectedSessionId.set("chat");
   return {store, calls, local, relay, summary, roster, branches};
 }
+
+test("session profiles display verification, access and outstanding mentions on click", async () => {
+  const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1080,height:720});
+  await app.press("id:viewers");
+  await app.press("id:viewer-sam");
+  expect(app.texts()).toContain("Sam Taylor");
+  expect(app.texts()).toContain("relay-verified");
+  expect(app.texts()).toContain("2 chats");
+  await app.press("id:viewer-access");
+  expect(app.texts()).toContain("Observer");
+  await app.press("id:grant-observer");
+  expect(app.texts()).toContain("Requested observer for sam");
+});
+
+test("session profiles remain accessible behind the additional viewer count", async () => {
+  const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1080,height:720});
+  await app.press("id:viewers");
+  await app.press("id:more-viewers");
+  await app.press("id:viewer-pat");
+  expect(app.texts()).toContain("pat");
+  expect(app.texts()).toContain("Observer");
+});
+
+test("session profiles grant only to another current viewer and reject cross-machine presence", () => {
+  const {store,calls,relay} = connectedStore();
+  store.draftMode.set(false);
+  const me = {userId:"me",name:"Li",role:"owner"};
+  const other = {userId:"peer",name:"Sam",verified:true,role:"observer"};
+  const present = {type:"presence",sessionId:"chat",sourceMachineId:"a",viewers:[me,other]};
+  relay.emit(present);
+  relay.emit({...present,sourceMachineId:"b",viewers:[{...me,role:"observer"}]});
+  expect(store.activeViewers().length).toBe(2);
+  expect(store.composerBlock()).toBeNull();
+  const peer = store.activeViewers()[1];
+  store.grantViewerRole(store.activeViewers()[0],"observer");
+  store.grantViewerRole(peer,"collaborator");
+  expect(store.activeViewers()[1].role).toBe("observer");
+  relay.emit({...present,viewers:[{...me,role:"collaborator"},other]});
+  store.grantViewerRole(store.activeViewers()[1],"owner");
+  relay.emit({...present,viewers:[me]});
+  store.grantViewerRole(peer,"owner");
+  expect(calls).toEqual(["relay:chat:peer:collaborator"]);
+});
+
+test("session profiles drop removed mention counts and guard ambiguous relay grants", () => {
+  const {store,relay,summary,roster,calls} = connectedStore();
+  store.draftMode.set(false);
+  const list = {type:"session.list.result",sourceMachineId:"a",sessions:[summary,{...summary,sessionId:"two"}]};
+  relay.emit(list);
+  for (const s of list.sessions) relay.emit({type:"mention.state",sourceMachineId:"a",sessionId:s.sessionId,pending:{peer:2}});
+  expect(store.viewerOwed("peer")).toBe(4);
+  roster();
+  expect(store.viewerOwed("peer")).toBe(2);
+  relay.emit({type:"presence",sourceMachineId:"a",sessionId:"chat",viewers:[
+    {name:"Me",userId:"me",role:"owner"},{name:"Taylor",userId:"peer",verified:false}]});
+  relay.emit({...list,sourceMachineId:"b",sessions:[{...summary,machineId:"b"}]});
+  store.grantViewerRole(store.activeViewers()[1],"owner");
+  expect(calls.length).toBe(0);
+});
 
 test("MCP status appears only after a report and opens the session server list", async () => {
   const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:900,height:720});

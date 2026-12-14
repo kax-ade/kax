@@ -12,7 +12,8 @@ import type { KaxStore } from "../store";
 import type { TranscriptDisplayItem } from "../transcript";
 import { TurnEditsCard } from "./transcript/TurnEditsCard";
 import { WaitingAgents } from "./transcript/WaitingAgents";
-import type { PresenceViewer, SessionSummary, VendorName } from "../types";
+import type { SessionSummary, VendorName } from "../types";
+import { PresenceAvatars } from "./ViewerCard";
 import { Icon } from "../ui/icons";
 import { ProviderIcon, providerLabel } from "../ui/ProviderIcon";
 import { elapsedMs, elapsedParts } from "../../../packages/client/src/components/transcript/elapsed";
@@ -75,14 +76,6 @@ function ModeBadge(props:{store: KaxStore; chat: SessionSummary; width: number; 
       </View>
     </Scroll>
   </Popover>;
-}
-
-function viewerInitials(viewer: PresenceViewer): string {
-  const src = (viewer.name || viewer.userId || "?").trim();
-  const parts = src.split(/[\s\-_]+/).filter(Boolean);
-  if (parts.length === 0) return "?";
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
 }
 
 function HeaderTooltip(props: { label: string }) {
@@ -679,28 +672,7 @@ export function SessionColumn(props: { store: KaxStore }) {
 
           {/* Circular PresenceAvatars (`PresenceAvatars.tsx`, hidden below 440px) */}
           {!narrowHeader() && store.activeViewers().length > 0 ? (
-            <View testID="presence-badge" class="flex-row items-center gap-0.5 pl-1">
-              {store
-                .activeViewers()
-                .slice(0, 3)
-                .map((viewer) => (
-                  <View
-                    tooltip={<HeaderTooltip label={viewer.name || viewer.userId} />}
-                    class="w-5 h-5 rounded-full bg-accent border border-border items-center justify-center"
-                  >
-                    <Text class="text-foreground text-[9px] font-semibold">
-                      {viewerInitials(viewer)}
-                    </Text>
-                  </View>
-                ))}
-              {store.activeViewers().length > 3 ? (
-                <View class="w-5 h-5 rounded-full bg-muted items-center justify-center">
-                  <Text class="text-muted-foreground text-[9px] font-semibold">
-                    {`+${store.activeViewers().length - 3}`}
-                  </Text>
-                </View>
-              ) : null}
-            </View>
+            <PresenceAvatars store={store}/>
           ) : null}
         </View>
 

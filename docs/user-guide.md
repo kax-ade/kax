@@ -2326,6 +2326,10 @@ the current turn to send the queue. On agents that support steering, choose
 to put it back in the queue. If disconnected, check the conversation before
 resending a recovered message.
 
+Click a viewer’s initials in the chat header to see their ID, session access,
+relay verification and outstanding mentions. **+N** opens the remaining viewers.
+Session owners can change another viewer’s role from **Access**.
+
 Select the plug beside Attach to see the agent’s MCP servers. The badge counts
 servers that failed or need sign-in. If there’s no plug, use **Show the MCP
 servers** in the command palette to see whether the agent reported any servers.
