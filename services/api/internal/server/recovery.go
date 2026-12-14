@@ -157,6 +157,7 @@ func registerRecoveryWrites(mux *http.ServeMux, routes *RecoveryRoutes, guarded 
 	// The PUT that pairs with the GET registered above. Method-qualified patterns are what let one
 	// path carry a read and a write with different handlers.
 	guarded("PUT /auth/recovery/code-wrap", handlers.replaceCodeWrap)
+	guarded("PUT /auth/recovery/code-wrap/conditional", handlers.replaceCodeWrapConditional)
 	guarded("PUT /auth/recovery/root-wrap/{kind}", handlers.putRootWrap)
 	guarded("DELETE /auth/recovery/root-wrap/{kind}", handlers.deleteRootWrap)
 	guarded("POST /auth/recovery/wrap", handlers.wrap)
@@ -166,7 +167,7 @@ func registerRecoveryWrites(mux *http.ServeMux, routes *RecoveryRoutes, guarded 
 	guarded("DELETE /workspaces/{id}/org-recovery", handlers.clearOrgRecovery)
 }
 
-// writeRoutePatterns is the nine mutating routes, in one place so the served and the refused
+// writeRoutePatterns lists the mutating routes, in one place so the served and the refused
 // registration cannot disagree about which paths exist.
 //
 // A route missing from this list is a route that 404s on a deployment with no writer -- and on
@@ -177,6 +178,7 @@ var writeRoutePatterns = []string{
 	"POST /auth/recovery/provision",
 	"POST /auth/recovery/reset",
 	"PUT /auth/recovery/code-wrap",
+	"PUT /auth/recovery/code-wrap/conditional",
 	// Both methods on the root-wrap path, for the reason the comment above gives about
 	// `/auth/recovery/code-wrap`: the GET on this same path answers 404 for a wrap that does not
 	// exist, so a missing write registration would be indistinguishable from "you have no wrap of
@@ -423,6 +425,7 @@ func (h *recoveryHandlers) codeWrap(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w)
 		return
 	}
+	w.Header().Set("ETag", key.CodeWrapETag())
 	writeJSON(w, http.StatusOK, codeWrapResponse{
 		RecoveryPublicKey: key.RecoveryPublicKey,
 		RecoveryCodeWrap:  key.RecoveryCodeWrap,

@@ -20,6 +20,22 @@ pub(super) fn membership(dir: &Path, id: &str, url: &str, user: &str) -> Result<
         .ok_or_else(|| "The saved membership changed.".into())
 }
 
+pub(super) fn still_current(dir: &Path, account: &Account) -> bool {
+    membership(
+        dir,
+        &account.account_id,
+        &account.relay_url,
+        &account.user_id,
+    )
+    .is_ok_and(|a| {
+        a.public_key == account.public_key
+            && a.device_id == account.device_id
+            && a.recovery_public_key == account.recovery_public_key
+            && a.usk == account.usk
+            && a.recovery_secret_key == account.recovery_secret_key
+    })
+}
+
 /// Read recovery status and pending machines, or approve a previously reviewed machine.
 ///
 /// # Errors
@@ -39,16 +55,24 @@ pub async fn account_recovery(
         token: &token,
         http: http.as_ref(),
     };
-    let result = inspect(&session, &account, review, || {
-        membership(dir, id, url, user).is_ok_and(|a| {
-            a.public_key == account.public_key
-                && a.device_id == account.device_id
-                && a.recovery_public_key == account.recovery_public_key
-                && a.usk == account.usk
-                && a.recovery_secret_key == account.recovery_secret_key
-        })
-    })
-    .await?;
+    let mut result = inspect(&session, &account, review, || still_current(dir, &account)).await?;
+    if review.is_none() && result["state"] == "configured" {
+        if let Some(public) = account
+            .recovery_public_key
+            .as_deref()
+            .filter(|key| !key.is_empty())
+        {
+            if result["publicKey"] == public {
+                match super::pending_code(dir, http.as_ref(), &account, &token).await {
+                    Ok(pending) => {
+                        result["canRotate"] = json!(true);
+                        result["unsaved"] = json!(pending.is_some());
+                    }
+                    Err(_) => result["codeUnavailable"] = json!(true),
+                }
+            }
+        }
+    }
     Ok(result.to_string())
 }
 

@@ -7,9 +7,23 @@ mount(()=>{
   let attempts=0, reads=0;
   let keys=0, downloads=0;
   let uploads=0;
+  let unsaved=false, retries=0;
   const hello=signal("");
   const store=createKaxStore({onEvent:()=>{},renameLocal:(name:string)=>hello.set(name)} as unknown as KaxClient,{
     onEvent:()=>{},
+    rotateCode:async(id:string,url:string,user:string,key:string,resume:boolean)=>{
+      if(id!=="one" || user!=="me" || url!=="https://example.invalid" || key!=="reviewed-root" || resume!==unsaved)
+        throw Error("Wrong account");
+      if (resume && !retries++) throw Error("Could not verify code");
+      unsaved=true;
+      return "ABCD-EFGH-JKLM-NPQR";
+    },
+    saveKit:async(text:string,name:string)=>text.includes("Recovery code:  ABCD-EFGH-JKLM-NPQR") &&
+      text.includes("Account:        Alex") && name.startsWith("kax-recovery-code-example.invalid-"),
+    acknowledgeCode:(id:string,code:string)=>{
+      if(id!=="one" || code!=="ABCD-EFGH-JKLM-NPQR") throw Error("Wrong code");
+      unsaved=false;
+    },
     accountPicture:async(id:string,url:string,user:string,action:string)=>{
       if (id!=="one" || url!=="https://example.invalid" || user!=="me") throw Error("Wrong account");
       if (action!=="select") return "";
@@ -39,7 +53,7 @@ mount(()=>{
         return "";
       }
       if (!reads++) throw Error("offline");
-      return JSON.stringify({state:"configured",secure:true,publicKey:"reviewed-root",
+      return JSON.stringify({state:"configured",secure:true,publicKey:"reviewed-root",canRotate:true,unsaved,
         devices:[{id:"new",name:"Laptop",digits:"123-456",review:"bound"}]});
     },
   } as unknown as RelayFleetClient);

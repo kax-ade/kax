@@ -2305,6 +2305,15 @@ export. **Export recovery key** saves a separate file that can unlock the
 account. Keep it in a password manager and remove the original file. Changing
 your recovery code does not revoke that key.
 
+If you lost your recovery code, choose **Regenerate recovery code** on a
+device that holds the account key. The new code replaces the old one. Choose
+**Save to file** to keep a recovery kit, then **I saved it**. If you close
+Settings first, reopen Account and choose **Show unsaved recovery code**.
+Regeneration keeps the same account key, so it cannot revoke access for
+someone who already used a leaked code. NSH requires a server with conditional
+recovery updates. If another device changes the code or resets the account key
+first, reopen Account to review the current state.
+
 NSH keeps each account’s cached chats and unsent drafts separate in memory until you close the app.
 **Sign out** clears the selected account’s cached chats and drafts on this device.
 It keeps your archive keys, machine connections and running sessions. If the server

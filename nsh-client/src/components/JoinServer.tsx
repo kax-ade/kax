@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, openUrl, Scroll, signal, Text, View } from "nsh";
+import { cleanup, openUrl, Scroll, signal, Text, View } from "nsh";
 import { Button, Dialog, Input } from "nsh/base";
 import { shellInfo } from "nsh/updater";
 import { signin } from "../../../packages/client/src/i18n/catalogs/en/signin";
@@ -16,7 +16,7 @@ import { RecoverDevice } from "./RecoverDevice";
 const t = signin.relayStep;
 const d = signin.dialog;
 const c = signin.credentialsStep;
-const recovery = signin.recoveryStep;
+import { RecoveryCode } from "./RecoveryCode";
 const label = "text-xs font-medium text-foreground";
 const muted = "text-xs text-muted-foreground";
 const button = "h-8 px-3 rounded-md bg-primary hover:bg-primary/90 items-center justify-center disabled:opacity-40";
@@ -43,9 +43,8 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;fetchImpl?:typeo
   const resolved = signal("");
   const config = signal<AuthConfigResponse | null | undefined>(undefined);
   const entering = signal(false);
-  const firstDevice=signal<{accountId:string;recoveryCode:string}|null>(null);
+  const firstDevice=signal<{accountId:string;recoveryCode:string;displayName:string;relayUrl:string}|null>(null);
   const recovering=signal<{accountId:string;verification:string}|null>(null);
-  const copied=signal("");
   let discovery:AbortController|undefined;
   const request = signal<ApprovalRequest|null>(null);
   const phone = signal(false);
@@ -113,13 +112,7 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;fetchImpl?:typeo
     await connect(id,saved.accountId);
   }
 
-  async function copyCode() {
-    const id=revision;
-    try {
-      const result=await Clipboard.writeText(firstDevice()!.recoveryCode);
-      if (id===revision) copied.set(result==="written"?recovery.copied:recovery.copyFailed);
-    } catch {if (id===revision) copied.set(recovery.copyFailed);}
-  }
+
 
   async function connect(id:number,account:string) {
     error.set("");
@@ -259,29 +252,11 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;fetchImpl?:typeo
         <RecoverDevice accountId={recovering()!.accountId} verification={recovering()!.verification} login={login}
           complete={()=>connect(revision,recovering()!.accountId)}/>
         {error()?<Text role="alert" class="text-xs text-destructive">{error()}</Text>:null}
-      </>:firstDevice() ? <View class="p-4 gap-3 border border-border rounded-md">
-        <Text class="text-sm text-foreground font-semibold">{recovery.saveTitle}</Text>
-        <Text class={muted}>{recovery.saveBody}</Text>
-        <View selectable class="p-3 border border-border rounded-md">
-          <Text class="text-lg font-mono text-foreground">{firstDevice()!.recoveryCode}</Text>
-        </View>
-        <View class="flex-row gap-2">
-          <Button testID="recovery-copy" accessibilityLabel={recovery.copyAria} class={link} onPress={()=>void copyCode()}>
-            <Text class={label}>{recovery.copyCta}</Text>
-          </Button>
-          <Button testID="recovery-saved" class={button} disabled={busy()} onPress={()=>{
-            if (busy()) return;
-            try { login.acknowledge(firstDevice()!.accountId,firstDevice()!.recoveryCode); }
-            catch {error.set("Unable to confirm the recovery code. Try again.");return;}
-            busy.set(true);error.set("");
-            void connect(revision,firstDevice()!.accountId);
-          }}>
-            <Text class="text-xs text-primary-foreground">{recovery.acknowledgeCta}</Text>
-          </Button>
-        </View>
-        {copied()?<Text class={muted} accessibilityLiveRegion="polite">{copied()}</Text>:null}
+      </>:firstDevice() ? <>
+        <RecoveryCode store={props.store} account={firstDevice()!} code={firstDevice()!.recoveryCode} busy={busy()}
+          onSaved={()=>{busy.set(true);error.set("");void connect(revision,firstDevice()!.accountId);}}/>
         {error()?<Text role="alert" class="text-xs text-destructive">{error()}</Text>:null}
-      </View> : resolved() ? <>
+      </> : resolved() ? <>
         <Text class={muted}>{c.relayLine.replace("{{host}}",new URL(resolved()).host)}</Text>
         {phone() ? <>
           {request() ? <PhoneApproval request={request()!} retryAfter={retryAfter}/> :

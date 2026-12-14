@@ -267,6 +267,30 @@ impl RelayFleetClient {
         kaxd::desktop_login::acknowledge(&resolve_state_dir(None), &id, &code)
     }
 
+    /// Replace only the code wrap, or resume a prior unacknowledged code.
+    pub async fn rotate_code(
+        this: Instance<Self>, id: String, url: String, user: String, public: String, resume: bool,
+    ) -> Result<String, String> {
+        drop(this);
+        kaxd::desktop_login::rotate_code(&resolve_state_dir(None), Arc::new(DaemonHttpTransport::new()),
+            &id, &url, &user, &public, resume).await
+    }
+
+    /// Only the OS dialog chooses a path; never take one from the UI.
+    pub async fn save_kit(this: Instance<Self>, text: String, name: String) -> Result<bool, String> {
+        drop(this);
+        if !name.starts_with("kax-recovery-code-") || !name.ends_with(".txt") ||
+            !name.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b)) ||
+            text.len()>16_384 || !text.starts_with("KAX recovery code\n") {
+            return Err("Invalid recovery kit.".into());
+        }
+        let Some(file) = rfd::AsyncFileDialog::new().set_file_name(name)
+            .add_filter("Text", &["txt"]).save_file().await else {return Ok(false)};
+        tokio::task::spawn_blocking(move || kaxd::recovery_export::write_private_file(file.path(), text.as_bytes(), true))
+            .await.map_err(|_| "Could not save the recovery kit.".to_owned())??;
+        Ok(true)
+    }
+
     /// Read versioned viewer pictures only through the matching active membership.
     pub async fn viewer_picture(
         this: Instance<Self>, url: String, user: String, viewer: String, version: String,

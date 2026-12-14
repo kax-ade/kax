@@ -2,6 +2,7 @@ package recovery
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -246,6 +247,29 @@ func (s *Session) SetUserRecoveryKey(ctx context.Context, userID, recoveryPublic
 		}
 	}
 	return nil
+}
+
+// CodeWrapETag binds a rotation to both the root and the previous wrap.
+// PostgreSQL text cannot contain NUL, so the separator is unambiguous.
+func (key Key) CodeWrapETag() string {
+	return fmt.Sprintf(`"%x"`, sha256.Sum256([]byte(key.RecoveryPublicKey+"\x00"+key.RecoveryCodeWrap)))
+}
+
+// LockCodeWrap checks the reviewed version and holds the User row lock until
+// the caller's transaction commits. A concurrent reset or rotation must either
+// complete before this check or wait for the replacement.
+func (s *Session) LockCodeWrap(ctx context.Context, userID, expected string) (bool, error) {
+	var key Key
+	err := s.tx.QueryRowContext(ctx,
+		`SELECT "recoveryPublicKey", "recoveryCodeWrap" FROM public."User" WHERE `+userKeyPredicate+` FOR UPDATE`,
+		userID).Scan(&key.RecoveryPublicKey, &key.RecoveryCodeWrap)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("recovery: locking code wrap: %w", err)
+	}
+	return key.CodeWrapETag() == expected, nil
 }
 
 // ReplaceUserRecoveryCodeWrap re-seals an already-provisioned account's recovery secret under a

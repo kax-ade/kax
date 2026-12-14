@@ -9,7 +9,9 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use url::Url;
 
 mod enrolment;
-pub use enrolment::{account_recovery, acknowledge, recover, sign_in_request, AccountFile};
+pub use enrolment::{
+    account_recovery, acknowledge, recover, rotate_code, sign_in_request, AccountFile,
+};
 pub mod registration;
 
 fn check_origin(relay: &str) -> Result<(), String> {
@@ -125,7 +127,8 @@ impl Approved {
                     } else {
                         None
                     };
-                    Ok(serde_json::json!({"accountId":id,"recoveryCode":code,"verification":verification}).to_string())
+                    Ok(serde_json::json!({"accountId":id,"recoveryCode":code,"verification":verification,
+                        "displayName":self.account.display_name,"relayUrl":self.account.relay_url}).to_string())
                 })
             }
             Err(error) => Err(error.clone()),

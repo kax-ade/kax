@@ -3677,6 +3677,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     accountRecovery: (acc:RelayAccountSummary,review:string|null) =>
       relayClient.accountRecovery(acc.accountId,acc.relayUrl,acc.userId,review),
     serverLogin: {
+      rotate:(a:RelayAccountSummary,publicKey:string,resume:boolean)=>
+        relayClient.rotateCode(a.accountId,a.relayUrl,a.userId,publicKey,resume),
+      saveKit:(text:string,name:string)=>relayClient.saveKit(text,name),
       refresh: reloadRelayAccounts,
       acknowledge: (id:string,code:string) => relayClient.acknowledgeCode(id,code),
       recover: (id:string,method:string,value:string) => relayClient.recoverDevice(id,method,value),

@@ -6,6 +6,7 @@ import type { KaxStore } from "../store";
 import type { RelayAccountSummary } from "../types";
 import { JoinServer } from "./JoinServer";
 import { AccountExport } from "./AccountExports";
+import { RotateCode } from "./RecoveryCode";
 import { ApproveSignIn, signedIn } from "./ApproveSignIn";
 import { signin } from "../../../packages/client/src/i18n/catalogs/en/signin";
 
@@ -13,7 +14,7 @@ const t=settings.deviceApprovals;
 const muted="text-xs text-muted-foreground";
 const button="px-3 h-8 justify-center rounded-md border border-input hover:bg-accent disabled:opacity-40";
 type Device={id:string;name:string|null;digits:string;review:string};
-type Listing={state:"configured"|"different"|"unset"|"missing";secure:boolean;devices:Device[];publicKey?:string};
+type Listing={state:"configured"|"different"|"unset"|"missing";secure:boolean;devices:Device[];publicKey?:string;canRotate?:boolean;unsaved?:boolean;codeUnavailable?:boolean};
 const status={
   configured:"configured",different:"configured, with a different key",
   unset:"never set up",missing:"configured, but not on this device",
@@ -70,6 +71,9 @@ function Recovery(props:{store:KaxStore;account:RelayAccountSummary}) {
         <Text class={muted}>{settings.secureMode.body} {settings.secureMode.recovery}</Text>
       </View> : null}
       {listing()!.state==="configured" ? <View class="gap-2">
+        {listing()!.codeUnavailable?<Text role="alert" class="text-xs text-destructive">Could not check for an unsaved code. Reopen Account to try again.</Text>:null}
+        {listing()!.canRotate && listing()!.publicKey?<RotateCode store={store} account={account}
+          publicKey={listing()!.publicKey!} unsaved={!!listing()!.unsaved}/>:null}
         {listing()!.publicKey?<AccountExport store={store} account={account} publicKey={listing()!.publicKey}/>:null}
         <Text class="text-foreground text-xs font-medium">{t.heading}</Text>
         {!listing()!.devices.length ? <Text class={muted}>{approved()?t.noneLeft:t.none}</Text> :

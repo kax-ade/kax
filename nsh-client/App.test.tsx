@@ -1806,7 +1806,9 @@ test("join server holds the first device at the one-time code until acknowledgem
   expect(app.texts()).toContain("ABCD-EFGH-JKLM-NPQR");
   expect(app.texts()).not.toContain("connected:new");
   expect(app.layout("id:join-reset")).toBeNull();
-  await app.press("id:recovery-saved");
+  await app.press("id:recovery-file-new");
+  await app.waitUntil(()=>app.texts().includes("Saved."));
+  await app.press("id:recovery-saved-new");
   await app.waitUntil(()=>app.texts().includes("connected:new"));
 });
 
@@ -2016,6 +2018,43 @@ test("local profile refreshes local presence with a trimmed name and updates the
   await app.press("id:local-name-save");
   await app.waitUntil(()=>app.texts().includes("Hello: Alex Taylor"));
   expect(app.texts()).toContain("AT");
+});
+
+test("account rotation requires consent and keeps the new code until saved and acknowledged",async()=>{
+  const app=await open("./Account.fixture.tsx",{platform:"windows",width:1050,height:820});
+  await app.press("id:recovery-retry-one");
+  await app.waitFor("id:rotate-one");
+  await app.press("id:rotate-one");
+  expect(app.texts()).toContain("This does not help if your old code leaked.");
+  await app.press("id:rotate-cancel-one");
+  await app.press("id:rotate-one");
+  await app.press("id:rotate-confirm-one");
+  await app.waitUntil(()=>app.texts().includes("ABCD-EFGH-JKLM-NPQR"));
+  await app.press("id:recovery-file-one");
+  await app.waitUntil(()=>app.texts().includes("Saved."));
+  expect(app.texts()).toContain("ABCD-EFGH-JKLM-NPQR");
+  await app.press("id:recovery-saved-one");
+  await app.waitFor("id:rotate-one");
+  expect(app.texts().includes("ABCD-EFGH-JKLM-NPQR")).toBe(false);
+});
+
+test("account rotation resumes the unsaved code after reopening, including after a failed read",async()=>{
+  const app=await open("./Account.fixture.tsx",{platform:"windows",width:1050,height:820});
+  await app.press("id:recovery-retry-one");
+  await app.waitFor("id:rotate-one");
+  await app.press("id:rotate-one");
+  await app.press("id:rotate-confirm-one");
+  await app.waitFor("id:recovery-saved-one");
+  await app.press("id:settings-nav-about");
+  await app.press("id:settings-nav-account");
+  await app.waitUntil(()=>app.texts().includes("Show unsaved recovery code"));
+  await app.press("id:rotate-one");
+  await app.waitUntil(()=>app.texts().includes("Could not verify code"));
+  await app.press("id:rotate-one");
+  await app.waitFor("id:recovery-saved-one");
+  expect(app.texts()).toContain("ABCD-EFGH-JKLM-NPQR");
+  await app.press("id:recovery-saved-one");
+  await app.waitUntil(()=>app.texts().includes("Regenerate recovery code"));
 });
 
 test("account exports distinguish cancellation from saving and require consent before key export",async()=>{

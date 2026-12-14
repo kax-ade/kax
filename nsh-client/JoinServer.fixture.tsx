@@ -23,6 +23,8 @@ mount(()=>{
   const member=JSON.stringify({accountId:"member",recoveryCode:null});
   const store={officialRelay:()=>"",serverLogin:{
     refresh:()=>{},
+    saveKit:async(text:string,name:string)=>text.includes("Recovery code:  ABCD-EFGH-JKLM-NPQR")
+      && text.includes("Account:        Alex") && name.startsWith("kax-recovery-code-fresh.invalid-"),
     recover:async(id:string,method:string,value:string)=>{
       if (id!=="existing") throw Error("Incorrect account");
       if (method==="approval") {
@@ -58,7 +60,7 @@ mount(()=>{
     },
     poll:async()=>server.includes("deny.invalid")?["denied","expired",approved][polls++]:
       /recover.invalid|approve.invalid/.test(server)?'approved:{"accountId":"existing","verification":"567-890"}':
-      server.includes("fresh.invalid")?'approved:{"accountId":"new","recoveryCode":"ABCD-EFGH-JKLM-NPQR"}':
+      server.includes("fresh.invalid")?'approved:{"accountId":"new","relayUrl":"https://fresh.invalid","displayName":"Alex","recoveryCode":"ABCD-EFGH-JKLM-NPQR"}':
       server.includes("limit.invalid")?"rate-limited":approved,
     password:async(url:string,email:string,password:string)=>{
       if (url.includes("created.old.invalid")) throw Error("Offline");

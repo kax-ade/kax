@@ -15,6 +15,8 @@ mod approvals;
 pub use approvals::account_recovery;
 mod export;
 pub use export::AccountFile;
+mod rotation;
+pub use rotation::rotate_code;
 mod sign_in;
 pub use sign_in::sign_in_request;
 
@@ -47,23 +49,36 @@ impl Session<'_> {
         path: &str,
         body: Option<Value>,
     ) -> Result<HttpResponse, String> {
-        let response = self
-            .http
-            .send(HttpRequest {
-                method,
-                url: format!("{}/auth/{path}", self.origin.trim_end_matches('/')),
-                headers: vec![
-                    ("authorization".into(), format!("Bearer {}", self.token)),
-                    ("content-type".into(), "application/json".into()),
-                ],
-                body: body.map(|v| v.to_string().into_bytes()),
-            })
-            .await
-            .map_err(|_| "Could not reach account recovery.")?;
+        let response = self.request_if_match(method, path, body, None).await?;
         if !response.ok() && !(method == "GET" && response.status == 404) {
             return Err(format!("Account recovery failed ({}).", response.status));
         }
         Ok(response)
+    }
+
+    async fn request_if_match(
+        &self,
+        method: &'static str,
+        path: &str,
+        body: Option<Value>,
+        version: Option<String>,
+    ) -> Result<HttpResponse, String> {
+        let mut headers = vec![
+            ("authorization".into(), format!("Bearer {}", self.token)),
+            ("content-type".into(), "application/json".into()),
+        ];
+        if let Some(version) = version {
+            headers.push(("if-match".into(), format!("\"{version}\"")));
+        }
+        self.http
+            .send(HttpRequest {
+                method,
+                url: format!("{}/auth/{path}", self.origin.trim_end_matches('/')),
+                headers,
+                body: body.map(|v| v.to_string().into_bytes()),
+            })
+            .await
+            .map_err(|_| "Could not reach account recovery.".into())
     }
 
     async fn read<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<Option<T>, String> {
@@ -272,6 +287,7 @@ pub fn acknowledge(dir: &std::path::Path, id: &str, code: &str) -> Result<(), St
         .as_deref()
         .ok_or("Missing account key.")?;
     let receipt = Receipt::new(dir, &account, public);
+    let _lock = receipt.lock()?;
     if let Some((_, pending)) = receipt.read()? {
         if pending != code {
             return Err("Recovery code changed.".into());
