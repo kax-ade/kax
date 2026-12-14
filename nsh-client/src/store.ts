@@ -1203,7 +1203,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }
     if (machineError || type==="machine.plugins.result" || type==="plugin.result" || type==="plugin.error")
       for(const receive of pluginListeners) receive(origin,msg);
-    if (origin==="local" && (type==="machine.providers.result" || type==="machine.node.result" || machineError))
+    if (origin==="local" && (type==="machine.providers.result" || type==="machine.node.result" ||
+        type==="machine.environment.result" || type==="machine.environment.fix.result" || machineError))
       for (const receive of setupListeners) receive(origin,msg);
     if (type==="machine.computerUse.result" || machineError) {
       for (const receive of computerListeners) receive(origin,msg);
@@ -3850,6 +3851,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     considerQuickSetup,
     sandbox:(action:"status"|"logs"|"setup"|"uninstall")=>LocalDaemon.sandbox(action),
     readSetupProviders:(machine:string)=>localClient.readProviders(machine),
+    machineEnvironment:(id:string,body:object)=>localClient.machineEnvironment(id,JSON.stringify(body)),
     watchSetup:(listener:MachineListener)=>{
       setupListeners.add(listener);
       return ()=>{setupListeners.delete(listener);};

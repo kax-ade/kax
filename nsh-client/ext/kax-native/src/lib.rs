@@ -11,6 +11,7 @@ mod git;
 mod upload;
 mod assistance;
 mod branch;
+mod environment;
 mod draft;
 mod machine_name;
 mod machine_node;
@@ -1412,6 +1413,13 @@ impl KaxClient {
     /// Request a private provider account operation or a confirmed Codex restart.
     pub fn provider_control(&self, machine_id: String, action: String, vendor: String, value: Option<String>) -> Result<String, String> {
         let (id, cmd) = provider_control::command(machine_id, &action, &vendor, value)?;
+        self.active_transport()?.send(&cmd);
+        Ok(id)
+    }
+
+    /// Check the local environment, apply one reviewed change, or restore a backup.
+    pub fn machine_environment(&self, machine_id: String, raw: String) -> Result<String, String> {
+        let (id, cmd) = environment::command(machine_id, &raw)?;
         self.active_transport()?.send(&cmd);
         Ok(id)
     }

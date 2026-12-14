@@ -5287,6 +5287,47 @@ test("embedded media reads on the chat machine, retries the clip and leaves remo
   expect(app.texts()).toContain("out.png");
 });
 
+test("home environment previews a key, handles a refused change, saves and undoes",async()=>{
+  const app=await open("./Environment.fixture.tsx",{platform:"windows",width:1000,height:1100});
+  await app.wait(80);
+  await app.press("id:env-edit-unknown");
+  expect(app.texts()).toContain("/repo/config.toml");
+  expect(app.texts()).toContain("obsolete");
+  expect(app.texts()).toContain("true");
+  expect(app.texts()).toContain("removed");
+  await app.press("id:env-cancel");
+  expect(app.texts()).toContain("check");
+  await app.press("id:env-edit-unknown");
+  await app.press("id:env-confirm");
+  expect(app.enabled("id:env-cancel")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.waitUntil(()=>app.texts().includes("The file changed"));
+  await app.press("id:env-confirm");
+  await app.waitUntil(()=>app.texts().includes("check,fix,fix,check"));
+  expect(app.texts()).toContain("Backup: /repo/config.bak");
+  await app.waitUntil(()=>app.texts().includes("Unable to refresh"));
+  expect(app.texts()).toContain("example-model");
+  expect(app.layout("id:env-edit-unknown")).toBeNull();
+  await app.press("id:env-undo");
+  await app.waitUntil(()=>app.texts().includes("check,fix,fix,check,undo,check"));
+  expect(app.texts().join(" ")).toContain("Changes made to the rest of the file since were kept.");
+  await app.press("id:disconnect");
+  expect(app.texts()).not.toContain("Backup: /repo/config.bak");
+});
+
+test("home environment hides unavailable models, undoes and drops stale findings",async()=>{
+  const app=await open("./Environment.fixture.tsx",{platform:"windows",width:1000,height:1100});
+  await app.wait(80);
+  await app.press("id:env-hide");
+  expect(app.texts()).not.toContain("example-model");
+  await app.press("id:env-unhide");
+  expect(app.texts()).toContain("example-model");
+  await app.press("id:disconnect");
+  expect(app.texts()).not.toContain("example-model");
+  expect(app.layout("id:home-auto-register-switch")).toBeNull();
+  expect(app.layout("id:home-open-projects-btn")).toBeNull();
+});
+
 test("image pane distinguishes revised files and inline bytes and rejects stale accounts",()=>{
   const {store,roster}=connectedStore();
   store.draftMode.set(false);

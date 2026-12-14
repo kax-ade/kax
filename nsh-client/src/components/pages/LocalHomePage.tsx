@@ -3,6 +3,7 @@ import { Button, Switch } from "nsh/base";
 import type { KaxStore } from "../../store";
 import { Icon } from "../../ui/icons";
 import { IdleWorktrees } from "./IdleWorktrees";
+import { HomeEnvironment } from "./HomeEnvironment";
 import { QuickSetupButton } from "../QuickSetup";
 import { EYEBROW, PAGE_TITLE, SECTION_LABEL } from "../../ui/tokens";
 
@@ -60,17 +61,7 @@ export function LocalHomePage(props: { store: KaxStore }) {
 
         {/* Environment Check Panel */}
         <View class="p-4 rounded-lg bg-card border border-border gap-3">
-          <View class="flex-row items-center justify-between gap-2">
-            <Text class={SECTION_LABEL}>Environment Check</Text>
-            <Button
-              testID="home-check-again-btn"
-              class="px-2.5 py-1 rounded-md bg-accent hover:bg-row-selected flex-row items-center gap-1"
-              onPress={() => store.refresh()}
-            >
-              <Icon name="refresh" size={12} tone="foreground" />
-              <Text class="text-foreground text-xs">Check again</Text>
-            </Button>
-          </View>
+          <HomeEnvironment store={store}/>
 
           <View class="gap-2">
             <View class="flex-row items-center justify-between gap-2">
@@ -125,7 +116,7 @@ export function LocalHomePage(props: { store: KaxStore }) {
         </View>
 
         {/* Projects Section */}
-        <View class="pt-4 border-t border-divider gap-3">
+        {isLocalConnected()?<View class="pt-4 border-t border-divider gap-3">
           <Text class={SECTION_LABEL}>Projects</Text>
           <View class="p-3.5 rounded-lg bg-card border border-border flex-row items-center justify-between gap-4">
             <View class="flex-1 gap-0.5">
@@ -156,7 +147,6 @@ export function LocalHomePage(props: { store: KaxStore }) {
           </View>
 
           <View class="flex-row flex-wrap gap-2">
-            <QuickSetupButton store={store} source="home"/>
             <Button
               testID="home-open-projects-btn"
               class="px-3 py-1.5 rounded-md bg-card border border-border hover:bg-row-hover flex-row items-center gap-1.5"
@@ -171,6 +161,10 @@ export function LocalHomePage(props: { store: KaxStore }) {
             <Button class="px-3 py-1.5 rounded-md bg-card border border-border hover:bg-row-hover" onPress={() => store.openWorkspacePage("importProjects")}>
               <Text class="text-foreground text-xs font-medium">Import projects</Text>
             </Button>
+          </View>
+        </View>:null}
+        <View class="flex-row flex-wrap gap-2">
+            <QuickSetupButton store={store} source="home"/>
             <Button
               testID="home-open-plugins-btn"
               class="px-3 py-1.5 rounded-md bg-card border border-border hover:bg-row-hover flex-row items-center gap-1.5"
@@ -187,7 +181,6 @@ export function LocalHomePage(props: { store: KaxStore }) {
               <Icon name="sliders" size={13} tone="muted" />
               <Text class="text-foreground text-xs font-medium">Machine Settings</Text>
             </Button>
-          </View>
         </View>
 
         <View class="pt-2">
