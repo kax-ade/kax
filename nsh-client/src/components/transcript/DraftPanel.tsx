@@ -2,10 +2,10 @@ import { signal, Text, View } from "nsh";
 import { Button, Input, Menu, MenuItem, Tooltip } from "nsh/base";
 import { pickAttachmentsForSend } from "../../attachments";
 import { AttachmentChips } from "./AttachmentChips";
-import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
+import { ApprovalPicker } from "./ApprovalPicker";
 import { FONT_MONO } from "../../fonts";
 import type { KaxStore } from "../../store";
-import type { PermissionModeName, VendorName } from "../../types";
+import type { VendorName } from "../../types";
 import { Icon, MenuCheck } from "../../ui/icons";
 import { ModelEffortPicker } from "./ModelEffortPicker";
 import {
@@ -27,8 +27,6 @@ const VENDORS: { id: VendorName; label: string }[] = [
   { id: "codex", label: "Codex" },
   { id: "gemini", label: "Antigravity" },
 ];
-
-const PERMISSION_MODES: PermissionModeName[] = ["ask", "auto", "plan", "bypass"];
 
 import { AssistanceActions, AssistanceCard } from "./PromptAssistance";
 export function DraftPanel(props: { store: KaxStore }) {
@@ -190,32 +188,7 @@ export function DraftPanel(props: { store: KaxStore }) {
                 <Icon name="paperclip" size={14} tone="muted" />
               </Button>
 
-              {/* Permission mode pill */}
-              <Menu
-                placement="top"
-                align="start"
-                offset={4}
-                popupClass={`w-40 ${MENU_POPUP_CLASS}`}
-                trigger={
-                  <Button testID="draft-permission-btn" disabled={store.spawning()} class={COMPOSER_PILL}>
-                    <Icon name="shield" size={13} tone="muted" />
-                    <Text class="text-foreground text-xs">
-                      {session.permissions[store.draftPermissionMode()]}
-                    </Text>
-                    <Icon name="chevronUp" size={12} tone="muted" />
-                  </Button>
-                }
-              >
-                {PERMISSION_MODES.map((mode) => (
-                  <MenuItem
-                    class={MENU_ITEM_CLASS}
-                    onSelect={() => store.draftPermissionMode.set(mode)}
-                  >
-                    <MenuCheck selected={store.draftPermissionMode() === mode} />
-                    <Text class="text-popover-foreground text-xs">{session.permissions[mode]}</Text>
-                  </MenuItem>
-                ))}
-              </Menu>
+              <ApprovalPicker store={store} draft/>
               <AssistanceActions store={store}/>
               <View class="flex-1" />
               <ModelEffortPicker store={store} draft label={chosenLabel()} rows={VENDORS.flatMap(v=>models(v.id))}/>

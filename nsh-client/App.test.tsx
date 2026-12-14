@@ -1041,6 +1041,34 @@ test("draft model typeahead and context keys choose only advertised 1M variants"
   expect(app.texts()).toContain("Opus (1M context)");
 });
 
+test("approval picker keeps a newer daemon's unknown approval mode visible",async()=>{
+  const app=await open("./SessionViews.fixture.tsx",{platform:"windows",width:960,height:740});
+  await app.press("id:future-mode");
+  expect(app.texts()).toContain("Unknown (future)");
+  await app.press("id:composer-permission-btn");
+  expect(app.texts()).toContain("This session is in a mode this version of KAX does not know about.");
+  expect(app.enabled("id:composer-permission-plan")).toBe(false);
+  expect(app.enabled("id:composer-permission-auto")).toBe(false);
+  expect(app.texts()).toContain("Antigravity has no reviewer that can approve for you.");
+  await app.press("id:composer-permission-ask");
+  expect(app.texts()).toContain("Ask for approval");
+  expect(app.texts().includes("Unknown (future)")).toBe(false);
+});
+
+test("approval picker explains Full access and disables Plan only after switching to Codex",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:430,height:800});
+  await app.press("id:draft-permission-btn");
+  expect(app.texts()).toContain("Every tool call runs immediately. Nobody is asked, including you.");
+  expect(app.enabled("id:draft-permission-plan")).toBe(true);
+  await app.press("id:draft-permission-bypass");
+  expect(app.texts()).toContain("Full access");
+  await app.press("id:draft-model-btn");
+  await app.press("id:draft-model-codex-example");
+  await app.press("id:draft-permission-btn");
+  expect(app.enabled("id:draft-permission-plan")).toBe(false);
+  expect(app.texts()).toContain("Codex has no plan mode.");
+});
+
 test("draft controls fit the narrow column and select provider with model", async () => {
   const app = await open("./Controls.fixture.tsx", { platform: "windows", width: 430, height: 800 });
   const card = app.layout("id:draft-card")!;

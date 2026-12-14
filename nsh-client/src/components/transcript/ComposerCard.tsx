@@ -1,5 +1,5 @@
 import { computed, effect, keymap, Scroll, signal, Text, View } from "nsh";
-import { Button, Dialog, Input, Menu, MenuItem, Tooltip } from "nsh/base";
+import { Button, Dialog, Input, Tooltip } from "nsh/base";
 import { parseSlashInput } from "../../../../packages/client/src/components/transcript/slashCommands";
 import { OccupiedNotice } from "./OccupiedNotice";
 import { CleanupThreatHint } from "./CleanupThreatHint";
@@ -14,26 +14,16 @@ import { spawn } from "../../../../packages/client/src/i18n/catalogs/en/spawn";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import { FONT_MONO } from "../../fonts";
 import type { KaxStore } from "../../store";
-import type { PermissionModeName } from "../../types";
-import { Icon, MenuCheck } from "../../ui/icons";
+import { ApprovalPicker } from "./ApprovalPicker";
+import { Icon } from "../../ui/icons";
 import { ModelEffortPicker } from "./ModelEffortPicker";
 import { providerLabel } from "../../ui/ProviderIcon";
 import {
   COMPOSER_CARD,
   COMPOSER_ICON_BTN,
-  COMPOSER_PILL,
   COMPOSER_SEND,
-  MENU_ITEM_CLASS,
-  MENU_POPUP_CLASS,
   TOOLTIP_CLASS,
 } from "../../ui/tokens";
-
-function permissionLabel(mode?: string) {
-  if (mode === "auto" || mode === "plan" || mode === "bypass") return session.permissions[mode];
-  return mode && mode !== "ask" ? mode : session.permissions.ask;
-}
-
-const PERMISSION_MODES: PermissionModeName[] = ["ask", "auto", "plan", "bypass"];
 
 interface SlashCommandDef {
   command: string;
@@ -356,35 +346,7 @@ export function ComposerCard(props: { store: KaxStore }) {
 
               {store.activeSession() ? (
                 <>
-                  {/* Permission mode picker pill */}
-                  <Menu
-                    placement="top"
-                    align="start"
-                    offset={4}
-                    popupClass={`w-40 ${MENU_POPUP_CLASS}`}
-                    trigger={
-                      <Button testID="composer-permission-btn" disabled={!!store.composerBlock()} class={COMPOSER_PILL}>
-                        <Icon name="shield" size={13} tone="muted" />
-                        <Text class="text-foreground text-xs">
-                          {permissionLabel(store.activeSession()?.permissionMode)}
-                        </Text>
-                        <Icon name="chevronUp" size={12} tone="muted" />
-                      </Button>
-                    }
-                  >
-                    {PERMISSION_MODES.map((mode) => {
-                      const active = (store.activeSession()?.permissionMode || "ask") === mode;
-                      return (
-                        <MenuItem
-                          class={MENU_ITEM_CLASS}
-                          onSelect={() => store.setSessionPermissionMode(mode)}
-                        >
-                          <MenuCheck selected={active} />
-                          <Text class="text-popover-foreground text-xs">{session.permissions[mode]}</Text>
-                        </MenuItem>
-                      );
-                    })}
-                  </Menu>
+                  <ApprovalPicker store={store}/>
                   <View class="flex-1" />
                   {/* Model picker pill (`ComposerModelPicker`) */}
                   <ModelEffortPicker store={store} label={modelLabel()} working={isRunning()} rows={store.activeVendorModels()}/>

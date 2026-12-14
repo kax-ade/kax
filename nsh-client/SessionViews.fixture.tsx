@@ -9,6 +9,9 @@ mount(() => {
   const state=signal("");
   const store = createKaxStore({
     onEvent(fn:typeof emit) {emit=fn;},
+    setPermissionMode(_sessionId:string,mode:string) {
+      emit(roster.replace('"lastSeq":0','"lastSeq":0,"permissionMode":"'+mode+'"'));
+    },
     listWorktrees(projectId:string) {
       setTimeout(()=>emit(JSON.stringify({type:"worktree.list.result",projectId,worktrees:[{
         worktreeId:"tree",projectId,path:"/repo",ref:"feature/topic",isPrimary:false,
@@ -54,6 +57,10 @@ mount(() => {
       <Button testID="diff-files" onPress={()=>status([{status:"modified",path:"docs/user-guide.md"},
         {status:"added",path:"src/session.ts"},{status:"conflicted",path:"src/index.ts"}])}><Text>Files</Text></Button>
       <Button testID="diff-removed" onPress={()=>emit(roster)}><Text>Detach</Text></Button>
+      <Button testID="future-mode" onPress={()=>{
+        store.connectionState.set("connected");
+        emit(roster.replace('"codex"','"gemini"').replace('"lastSeq":0','"lastSeq":0,"permissionMode":"future"'));
+      }}><Text>Mode</Text></Button>
     </View>
     <SessionColumn store={store}/>
   </View>;

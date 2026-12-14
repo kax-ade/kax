@@ -1306,6 +1306,10 @@ To start one inside a project instead, press the **+** on that project's heading
 | **Plan only** | The agent writes a plan instead of acting on it. |
 
 When a new chat draft is restored after a restart, it keeps the approval mode you selected.
+In NSH, open the shield menu to see what each mode allows. Unavailable modes
+explain why they are disabled. A red shield means **Full access**. If a newer
+daemon reports a mode NSH doesn't recognize, the shield shows a question mark
+and the menu displays the mode's name.
 
 **Approve for me** uses the agent's own reviewer: Claude's auto mode, or Codex's automatic review
 (`approvalsReviewer: auto_review`). It is greyed out for Gemini, which has none. Like **Full access**,
