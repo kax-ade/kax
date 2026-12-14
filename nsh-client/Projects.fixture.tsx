@@ -151,6 +151,10 @@ mount(() => {
     <Button testID="complete" onPress={()=>complete?.()}><Text>Complete</Text></Button>
     <Button testID="replace-host" onPress={()=>store.daemonInfo.set({machineId:store.daemonInfo()?.machineId==="m"?"replacement":"m"})}><Text>Replace host</Text></Button>
     <Button testID="import" onPress={()=>store.openWorkspacePage("importProjects")}><Text>Import</Text></Button>
+    <Button testID="discover" onPress={()=>managed.importableFolders.update(rows=>[
+      ...rows.map(row=>({...row,path:row.path.toLowerCase()})),
+      {name:"Gamma",path:"C:/work/Gamma",sessionCount:1,lastActiveAt:""}
+    ])}><Text>Discover</Text></Button>
     <Button testID="viewer" onPress={()=>fake.workspaces.update(rows=>rows.map(w=>({...w,role:"viewer"})))}>
       <Text>View only</Text>
     </Button>

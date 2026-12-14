@@ -313,7 +313,19 @@ function LocalImport(props: {store: KaxStore}) {
   const {store} = props;
   let mounted = true;
   effect(()=>()=>{mounted=false;});
-  const selected = signal<string[]>([]);
+  // Select all follows new discoveries on this machine. Individual choices
+  // override it even when a refresh changes the spelling of a Windows path.
+  const selectAll = signal(false);
+  const overrides = signal(new Map<string,boolean>());
+  const machineKey=()=>store.daemonInfo()?.machineId;
+  let owner=machineKey();
+  effect(()=>{
+    const machine=machineKey();
+    if (owner===machine) return;
+    owner=machine;
+    selectAll.set(false);
+    overrides.set(new Map());
+  });
   const busy = store.importing;
   const error = signal("");
   const labels = settingsLabels.quickSetup;
@@ -329,7 +341,8 @@ function LocalImport(props: {store: KaxStore}) {
   });
   const paths = () => store.importableFolders().map(f => f.path);
   const key = (path:string) => JSON.stringify([store.daemonInfo()?.machineId,pathKey(path)]);
-  const ticked = (path:string) => selected().includes(key(path));
+  const ticked = (path:string) => overrides().get(key(path)) ?? selectAll();
+  const setTick=(id:string,value:boolean)=>overrides.update(prev=>new Map(prev).set(id,value));
   const chosen = () => paths().filter(ticked);
   const all = () => paths().length > 0 && chosen().length === paths().length;
   const added = signal(0);
@@ -342,7 +355,7 @@ function LocalImport(props: {store: KaxStore}) {
     return auto() ? labels.autoSkipped.replace("{{reason}}",reason) : reason;
   }
   async function submit() {
-    if (busy() || auto() || store.shared.selected()) return;
+    if (busy() || auto() || store.shared.selected() || !machineKey()) return;
     const machine = store.daemonInfo()?.machineId;
     const started = revision;
     const current = () => mounted && revision === started && !auto() && !store.shared.selected() && store.activeWorkspacePage() === "importProjects" &&
@@ -360,7 +373,7 @@ function LocalImport(props: {store: KaxStore}) {
           if (!allowed()) throw new Error("This folder is no longer available to import.");
           await store.changeProject({path},allowed);
           if (!current()) return;
-          selected.update(rows => rows.filter(p => p !== id));
+          setTick(id,false);
           added.update(n=>n+1);
         } catch (e) {
           if (!current()) return;
@@ -386,18 +399,20 @@ function LocalImport(props: {store: KaxStore}) {
         <Text class="text-xs text-muted-foreground pt-4 border-t border-divider">{labels.importNotice}</Text>
         {store.vetting() ? <Text class="text-xs text-muted-foreground">{labels.vetting}</Text> : null}
         {!paths().length && !store.vetting() ? <Text class="text-sm text-muted-foreground">{workspaceLabels.home.importNone}</Text> : null}
-        {!auto() && paths().length ? <Button class="flex-row items-center gap-3" disabled={busy()}
-          onPress={() => selected.set(all() ? [] : paths().map(key))}>
-          <Tick checked={all()} /><Text class="text-foreground text-sm">{labels.selectAll}</Text>
+        {!auto() && paths().length ? <Button class="flex-row items-center gap-3" disabled={busy() || !machineKey()}
+          role="checkbox" testID="import-all" accessibilityState={{checked:all() || (chosen().length ? "mixed" : false)}}
+          onPress={() => {selectAll.set(!all());overrides.set(new Map());}}>
+          <Tick checked={all()} mixed={chosen().length>0 && !all()} /><Text class="text-foreground text-sm">{labels.selectAll}</Text>
         </Button> : null}
         <View>{store.importableFolders().map((f,i) =>
           <Button testID={"import-folder-"+i} class="flex-row gap-3 items-start border-t border-divider py-3"
-            disabled={busy() || auto()} accessibilityLabel={f.path}
-            onPress={() => selected.update(prev => ticked(f.path) ? prev.filter(p => p !== key(f.path)) : [...prev,key(f.path)])}>
+            disabled={busy() || auto() || !machineKey()} accessibilityLabel={f.path}
+            role={auto()?"button":"checkbox"} accessibilityState={auto()?{}:{checked:ticked(f.path)}}
+            onPress={() => setTick(key(f.path),!ticked(f.path))}>
             {!auto() ? <Tick checked={ticked(f.path)} /> : null}
             <View class="flex-1 gap-1">
               <Text class="text-sm font-medium text-foreground">{f.name}</Text>
-              <Text class="text-xs text-muted-foreground">{f.path}</Text>
+              <Text class="font-mono text-xs text-muted-foreground">{f.path}</Text>
               {f.caution ? <Text class="text-xs text-warn">{caution(f.caution)}</Text> : null}
             </View>
             <Text class="text-muted-foreground text-xs">{labels.sessions.replace("{{count}}",String(f.sessionCount))}</Text>
@@ -410,8 +425,8 @@ function LocalImport(props: {store: KaxStore}) {
             <Text class="text-xs text-muted-foreground">{refusals.get(f.refusal) ?? labels.refusedOther}</Text>
           </View>)}
         </View> : null}
-        {added() ? <Text class="text-sm text-ok">{labels.imported.replace("{{count}}",String(added()))}</Text> : null}
-        {error() ? <Text class="text-destructive text-xs">{error()}</Text> : null}
+        {added() ? <Text accessibilityLiveRegion="polite" class="text-sm text-ok">{labels.imported.replace("{{count}}",String(added()))}</Text> : null}
+        {error() ? <Text role="alert" class="text-destructive text-xs">{error()}</Text> : null}
       </View>
     </Scroll>
     <View class="items-center p-4 border-t border-divider gap-2">
@@ -423,6 +438,8 @@ function LocalImport(props: {store: KaxStore}) {
   </View>;
 }
 
-function Tick(props: {checked: boolean}) {
-  return <View class="w-3.5 h-3.5 rounded-sm border border-input items-center justify-center">{props.checked ? <Icon name="check" size={12} /> : null}</View>;
+function Tick(props: {checked: boolean;mixed?:boolean}) {
+  return <View class="w-3.5 h-3.5 rounded-sm border border-input items-center justify-center">
+    {props.checked ? <Icon name="check" size={12} /> : props.mixed?<Icon name="minus" size={12}/>:null}
+  </View>;
 }

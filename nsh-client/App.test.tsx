@@ -1155,6 +1155,23 @@ test("a folder withdrawn while registering another never reaches the daemon", as
   expect(app.texts().includes("Alpha,Beta")).toBe(false);
 });
 
+test("import selection includes later discoveries, preserves exclusions and stays on the selected machine",async()=>{
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1100,height:900});
+  await app.press("id:manage");
+  await app.press("id:import");
+  await app.press("Select all folders");
+  await app.press("id:import-folder-1");
+  await app.press("id:discover");
+  expect(app.accessibility("id:import-all")?.checked).toBe("mixed");
+  expect(app.texts()).toContain("Import selected folders (2)");
+  await app.press("id:import-folder-1");
+  expect(app.texts()).toContain("Import selected folders (3)");
+  await app.press("id:replace-host");
+  expect(app.texts()).toContain("Import selected folders (0)");
+  await app.press("id:replace-host");
+  expect(app.texts()).toContain("Import selected folders (0)");
+});
+
 test("a partial import keeps the failed folder selected and reports the successful one", async () => {
   const app = await open("./Projects.fixture.tsx", {platform:"windows",width:1100,height:900});
   await app.press("id:manage");
