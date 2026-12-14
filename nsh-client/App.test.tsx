@@ -315,6 +315,65 @@ test("engine notices show the restart cost before action, cancel safely and dism
   expect(app.layout("id:engine-notice")).toBeNull();
 });
 
+test("engine boot starts once after an eligible failure, follows another startup and respects changed addresses",async()=>{
+  for (const state of ["stopped","starting","failed","custom","running"]) {
+    const calls:string[]=[];
+    let current=state==="custom"?"stopped":state;
+    let local=true;
+    const engine=engineControl(async action=>{
+      calls.push(action);
+      if (action==="start") current="starting";
+      if (state==="custom") local=false;
+      return JSON.stringify({state:current,canStart:true,appVersion:"dev"});
+    },async()=>{calls.push("connect");});
+    await engine.boot(()=>local);
+    current="running";
+    await engine.poll();
+    current="stopped";
+    await engine.poll();
+    await engine.boot(()=>true);
+    expect(calls.filter(x=>x!=="status")).toEqual(state==="stopped"?["start","connect"]:state==="starting"?["connect"]:[]);
+  }
+});
+
+test("engine boot keeps actions hidden while checking eligibility and clears start errors on recovery",async()=>{
+  let state="stopped";
+  const engine=engineControl(async action=>{
+    if (action==="start") throw new Error("Start refused");
+    return JSON.stringify({state,canStart:true});
+  },async()=>{});
+  const boot=engine.boot(()=>true);
+  expect(engine.checking()).toBe(true);
+  await boot;
+  expect(engine.checking()).toBe(false);
+  expect(engine.failure()).toBe("Start refused");
+  state="running";
+  await engine.poll();
+  expect(engine.failure()).toBe("");
+});
+
+test("engine boot panel keeps startup free of retry actions and limits recovery to the local workspace",async()=>{
+  const app=await open("./Engine.fixture.tsx",{platform:"windows",width:1024,height:720});
+  await app.press("id:starting");
+  expect(app.texts()).toContain("Starting the engine");
+  expect(app.layout("id:window-close-btn")?.width).toBe(46);
+  expect(app.texts()).toContain("ws://127.0.0.1:8012");
+  expect(app.layout("id:engine-notice")).toBeNull();
+  expect(app.layout("id:engine-retry")).toBeNull();
+  await app.press("id:stopped");
+  expect(app.texts()).toContain("No daemon reachable");
+  expect(app.texts()).toContain("Start engine");
+  await app.press("id:conflict");
+  expect(app.texts()).toContain("Port already in use");
+  expect(app.texts()).not.toContain("Start engine");
+  await app.press("id:remote");
+  expect(app.layout("id:engine-retry")).toBeNull();
+  await app.press("id:local");
+  await app.press("id:engine-retry");
+  expect(app.layout("id:engine-retry")).toBeNull();
+  expect(app.texts()).toContain("Reconnected");
+});
+
 test("engine notices reset after recovery, wait for a successful start and reattach once",async()=>{
   let state="stopped";
   let connects=0;

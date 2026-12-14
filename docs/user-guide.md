@@ -3529,6 +3529,11 @@ cannot exclude, is DESIGN.md §10.
 
 ## 8. Useful places
 
+On launch, NSH tries once to start the default local engine if it is stopped
+and safe to start. While it starts, the local workspace shows the address
+and waits. If the connection fails, choose **Retry** or **Open settings**
+to check the address. Custom addresses never trigger an automatic start.
+
 In NSH, the sidebar checks the default local engine even while you use a
 shared workspace. Select **Start engine** when it is stopped. If its version
 differs from the app or its build is older, **Restart engine** shows how many

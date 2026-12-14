@@ -217,6 +217,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const replies=replyCommands(localClient,connectionState,()=>settingsStore.settings().daemonAddress?.trim()??"");
   const connectionError = signal<string | null>(null);
   const daemonUrl = signal<string | null>(null);
+  const attemptedUrl = signal("");
   const daemonInfo = signal<DaemonInfo | null>(null);
   const lockSummary = signal<LockSummary | null>(readInitialLock());
 
@@ -1738,6 +1739,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     try {
       const name=settingsStore.settings().localDisplayName;
       const address=settingsStore.settings().daemonAddress?.trim() || null;
+      attemptedUrl.set(address || "ws://127.0.0.1:"+(lockSummary()?.port || 7878));
       const resRaw = await localClient.connect(stateDir ?? null, address, name);
       const res = JSON.parse(resRaw) as { url?: string };
       batch(() => {
@@ -3779,7 +3781,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (reply.error || !reply.content) throw Error(reply.error || session.images.failed);
     return reply.content as string;
   }
-  const engine=engineControl((action,receipt)=>LocalDaemon.engine(action,receipt),()=>connect());
+  const engine=engineControl((action,receipt)=>LocalDaemon.engine(action,receipt),async()=>{
+    if (!settingsStore.settings().daemonAddress && connectionState()!=="connecting") await connect();
+  });
+  const engineBlocked=computed(()=>connectionState()==="error" && !viewingRelay());
   const enrollment=machineEnrollment({
     engine,
     target:()=>({account:relayAccountId(),url:relayUrl(),online:relayState()==="connected" && !relayBusy(),
@@ -3806,6 +3811,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     },
     connectionState,
     connectionError,
+    attemptedUrl,engineBlocked,
     daemonUrl,
     daemonInfo,
     lockSummary,

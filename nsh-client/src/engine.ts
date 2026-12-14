@@ -17,7 +17,7 @@ function describe(status:Status|null) {
     const stuck=isUnresponsive(status);
     return {id:"down",title:status.state==="starting"?down.starting:stuck?down.titleUnresponsive:status.state==="failed"?down.titleFailed:down.title,
       body:stuck?down.bodyUnresponsive:status.error?.message || down.body,
-      action:stuck && status.receipt?"restart":status.state==="stopped" && status.canStart?"start":null,
+      action:stuck && status.receipt?"restart":status.state==="stopped" && status.canStart && !status.error?"start":null,
       confirm:down.confirmRestart};
   }
   const skew=daemonVersionSkew(status,status.appVersion);
@@ -39,16 +39,19 @@ export function engineControl(read:Read,reconnect:()=>Promise<void>) {
   const dismissed=signal("");
   const confirming=signal("");
   const busy=signal<Action|null>(null);
+  const checking=signal(false);
   const failure=signal("");
   const notice=computed(()=>describe(status()));
   const visible=()=>notice() && notice()?.id!==dismissed();
   const confirm=()=>!!confirming() && confirming()===status()?.receipt;
   let waiting=false;
+  let probeFailed=false;
+  let bootChecked=false;
   let polling:Promise<void>|null=null;
-  async function run(action:Action,allowDismissedStart=false) {
+  async function run(action:Action,allowDismissed=false) {
     if (busy()) return;
     const receipt=status()?.receipt;
-    const permitted=()=>action===notice()?.action && (visible() || (allowDismissedStart && action==="start"));
+    const permitted=()=>action===notice()?.action && (visible() || (allowDismissed && notice()?.id==="down"));
     if (action!=="status" && !permitted()) return;
     if (action==="restart" && (!receipt || !confirm())) return;
     if (action!=="status") busy.set(action);
@@ -59,6 +62,8 @@ export function engineControl(read:Read,reconnect:()=>Promise<void>) {
         if (!permitted() || status()?.receipt!==receipt) return;
       }
       const next=JSON.parse(await read(action,action==="restart"?receipt!:null)) as Status;
+      if (probeFailed || next.state==="running") failure.set("");
+      probeFailed=false;
       if (next.receipt!==receipt) confirming.set("");
       if (next.state==="running" && dismissed()==="down") dismissed.set("");
       status.set(next);
@@ -68,6 +73,7 @@ export function engineControl(read:Read,reconnect:()=>Promise<void>) {
         await reconnect();
       } else if (next.state!=="starting") waiting=false;
     } catch (err) {
+      probeFailed=action==="status";
       confirming.set("");
       failure.set(err instanceof Error?err.message:String(err));
       if (action!=="status") {
@@ -82,15 +88,28 @@ export function engineControl(read:Read,reconnect:()=>Promise<void>) {
     if (!polling) polling=run("status").finally(()=>{polling=null;});
     return polling;
   }
-  return {status,busy,notice,visible,confirm,failure,poll,
+  // This is a first-probe action, never a supervisor. A user stopping the
+  // engine later must not cause the next status poll to launch it again.
+  async function boot(eligible:()=>boolean) {
+    if (bootChecked || !eligible()) return;
+    bootChecked=true;
+    checking.set(true);
+    try {
+      await poll();
+      if (!eligible() || busy() || failure()) return;
+      if (status()?.state==="starting") waiting=true;
+      if (notice()?.action==="start") await run("start",true);
+    } finally {checking.set(false);}
+  }
+  return {status,busy,checking,notice,visible,confirm,failure,poll,boot,
     startIfStopped:()=>run("start",true),
     dismiss:()=>{if (!busy()){dismissed.set(notice()?.id ?? "");confirming.set("");failure.set("");}},
     cancel:()=>confirming.set(""),
-    perform:()=>{
-      if (busy() || !visible()) return;
+    perform:(fromPanel=false)=>{
+      if (busy() || (!visible() && !(fromPanel && notice()?.id==="down"))) return;
       if (notice()?.action==="start") return run("start");
       if (notice()?.action!=="restart") return;
-      if (confirm()) return run("restart");
+      if (confirm()) return run("restart",fromPanel);
       confirming.set(status()?.receipt ?? "");
     }};
 }

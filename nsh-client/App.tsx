@@ -18,6 +18,7 @@ import { createKaxStore } from "./src/store";
 import { shouldStackReference } from "./src/workspace";
 import { RelayOfflineBar } from "./src/components/RelayOfflineBar";
 import { RelayAuthRequired } from "./src/components/RelayAuthRequired";
+import { EnginePanel } from "./src/components/EnginePanel";
 import { DAEMON_POLL_INTERVAL_MS } from "../packages/client/src/daemon/status";
 
 const RAIL_WIDTH = 60;
@@ -36,6 +37,8 @@ export function KaxApp() {
   });
 
   let bootConnected=false;
+  let setupOwned=false;
+  let routedToSettings=false;
   effect(()=>{
     if (!store.settingsLoaded() || store.settings().daemonAddress) return;
     const first=setTimeout(()=>void store.engine.poll(),0);
@@ -46,7 +49,24 @@ export function KaxApp() {
     if (bootConnected || !store.settingsLoaded()) return;
     bootConnected=true;
     store.considerQuickSetup();
-    if (store.connectionState()==="disconnected") void store.connect();
+    setupOwned=store.setupOpen();
+    if (store.connectionState()==="disconnected") {
+      const managed=!store.settings().daemonAddress;
+      void store.connect().then(()=>{
+        if (!managed || store.settings().daemonAddress) return;
+        if (store.connectionState()==="error")
+          return store.engine.boot(()=>!store.settings().daemonAddress && store.connectionState()==="error");
+      });
+    }
+  });
+  effect(()=>{
+    if (routedToSettings || setupOwned || !store.engineBlocked() || store.settings().daemonAddress ||
+        store.engine.checking() || store.engine.busy() || store.engine.failure()) return;
+    const status=store.engine.status();
+    if (status?.state!=="stopped" || status.canStart!==false || status.error) return;
+    routedToSettings=true;
+    if (!store.setupOpen() && !store.settingsOpen() && !store.machineSettingsTarget())
+      store.openMachineSettings(store.daemonInfo()?.machineId || "local","daemon","local");
   });
 
   const sidebarWidth = () => store.settings().sidebarWidth;
@@ -62,7 +82,7 @@ export function KaxApp() {
   });
 
   const workspaceArea = () => (
-    <View class="flex-1 bg-background">
+    <View class="flex-1 relative bg-background">
       <RelayOfflineBar store={store}/>
       {store.requiresRelayAuth() ? <RelayAuthRequired store={store}/> : store.activeWorkspacePage() !== null ? (
         <WorkspacePageHost store={store} />
@@ -98,6 +118,7 @@ export function KaxApp() {
           </ResizablePanel>
         </ResizablePanelGroup>
       )}
+      {store.engineBlocked()?<EnginePanel store={store}/>:null}
     </View>
   );
 

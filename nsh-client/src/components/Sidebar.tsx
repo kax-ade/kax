@@ -308,7 +308,7 @@ export function Sidebar(props: { store: KaxStore }) {
         </Button>
       </View>
 
-      {!store.settings().daemonAddress && store.engine.visible()?<EngineNotice store={store}/>:
+      {store.engineBlocked()?null:!store.settings().daemonAddress && store.engine.visible()?<EngineNotice store={store}/>:
       store.connectionState() !== "connected" && store.connectionState() !== "connecting" &&
         (!store.engine.notice() || store.engine.status()?.state==="running" || store.settings().daemonAddress) ? (
         <View class="mx-2 mb-2 px-2.5 py-2 rounded-md bg-background flex-row items-center justify-between gap-2">
