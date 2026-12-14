@@ -984,6 +984,7 @@ impl KaxClient {
         session_id: String,
         text: String,
         user_id: Option<String>,
+        steer: bool,
     ) -> Result<String, String> {
         let client = self.active_transport()?;
         let client_msg_id = format!("nsh-{}", uuid::Uuid::new_v4());
@@ -995,7 +996,7 @@ impl KaxClient {
             queue_when_busy: true,
             reply_language: None,
             session_id,
-            steer: false,
+            steer,
             text,
             r#type: SessionInput::TYPE.to_owned(),
             user_id: user_id.unwrap_or_else(|| "local-nsh".to_owned()),
@@ -1015,6 +1016,18 @@ impl KaxClient {
             r#type: SessionInterrupt::TYPE.to_owned(),
             user_id: user_id.unwrap_or_else(|| "local-nsh".to_owned()),
         }));
+        Ok(())
+    }
+
+    /// Manage a held input without resubmitting its text.
+    pub fn queue_action(
+        &self,
+        session_id: String,
+        action: String,
+        queued_id: Option<String>,
+    ) -> Result<(), String> {
+        let cmd = queue_command(session_id, "local-nsh".to_owned(), &action, queued_id)?;
+        self.active_transport()?.send(&cmd);
         Ok(())
     }
 
@@ -1427,6 +1440,49 @@ fn resume_command(session_id: String) -> (String, ClientCommand) {
     (id, command)
 }
 
+fn queue_command(
+    session_id: String,
+    user_id: String,
+    action: &str,
+    queued_id: Option<String>,
+) -> Result<ClientCommand, String> {
+    use kax_protocol::generated::{
+        SessionQueueClear, SessionQueueDefer, SessionQueueFlush, SessionQueueRemove, SessionQueueSteer,
+    };
+    let queued_id = queued_id.filter(|id| !id.is_empty());
+    Ok(match (action, queued_id) {
+        ("clear", None) => ClientCommand::SessionQueueClear(SessionQueueClear {
+            session_id,
+            user_id,
+            r#type: SessionQueueClear::TYPE.to_owned(),
+        }),
+        ("flush", None) => ClientCommand::SessionQueueFlush(SessionQueueFlush {
+            session_id,
+            user_id,
+            r#type: SessionQueueFlush::TYPE.to_owned(),
+        }),
+        ("remove", Some(queued_id)) => ClientCommand::SessionQueueRemove(SessionQueueRemove {
+            session_id,
+            user_id,
+            queued_id,
+            r#type: SessionQueueRemove::TYPE.to_owned(),
+        }),
+        ("steer", Some(queued_id)) => ClientCommand::SessionQueueSteer(SessionQueueSteer {
+            session_id,
+            user_id,
+            queued_id,
+            r#type: SessionQueueSteer::TYPE.to_owned(),
+        }),
+        ("defer", Some(queued_id)) => ClientCommand::SessionQueueDefer(SessionQueueDefer {
+            session_id,
+            user_id,
+            queued_id,
+            r#type: SessionQueueDefer::TYPE.to_owned(),
+        }),
+        _ => return Err("Invalid queue action or message id".into()),
+    })
+}
+
 fn context_command(
     session_id: String,
     user_id: String,
@@ -1535,6 +1591,22 @@ pub(crate) fn assemble_read_response(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn queue_commands_require_an_entry_only_for_targeted_operations() {
+        for action in ["clear", "flush", "steer", "remove", "defer"] {
+            let targeted = !matches!(action, "flush" | "clear");
+            let command = |entry: bool| {
+                super::queue_command("chat".into(), "me".into(), action, entry.then(|| "q".into()))
+            };
+            assert!(command(!targeted).is_err());
+            let json = serde_json::to_value(command(targeted).unwrap()).unwrap();
+            assert_eq!(json["type"], format!("session.queue.{action}"));
+            assert_eq!(json["sessionId"], "chat");
+            assert_eq!(json["userId"], "me");
+            assert_eq!(json["queuedId"].as_str(), targeted.then_some("q"));
+        }
+    }
+
     #[test]
     fn context_operations_are_correlated_commands_not_prompts() {
         for action in ["read", "quota", "compact"] {

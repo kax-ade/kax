@@ -37,6 +37,14 @@ mount(() => {
     <View class="flex-1">
       <View class="flex-row flex-wrap gap-2">
       <Button testID="connect" onPress={()=>store.connectionState.set("connected")}><Text>Connect</Text></Button>
+      <Button testID="queue" onPress={()=>{
+        store.connectionState.set("connected");
+        const at = new Date().toISOString();
+        emit(JSON.stringify({type:"queue.state",sessionId:"fixture",entries:[
+          {id:"one",userId:"local-nsh",name:"Alex",text:"Review the changes\n"+"📚".repeat(130),at},
+          {id:"two",userId:"other",name:"Taylor",text:"Check navigation",steering:true,at},
+        ]}));
+      }}><Text>Queue</Text></Button>
       <Button testID="missing-cli" onPress={()=>emit(JSON.stringify({type:"daemon.info.result",machineId:"local",capabilities:[],
         unavailable:[{vendor:"codex",reason:"The configured command is missing."}]}))}><Text>Missing CLI</Text></Button>
       <Button testID="adapter" onPress={()=>emit(JSON.stringify({type:"daemon.info.result",machineId:"local",capabilities:["codex"],

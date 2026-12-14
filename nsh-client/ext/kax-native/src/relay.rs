@@ -983,7 +983,7 @@ impl RelayFleetClient {
     }
 
     /// Sends a user message to a remote session.
-    pub fn send_input(&self, session_id: String, text: String) -> Result<String, String> {
+    pub fn send_input(&self, session_id: String, text: String, steer: bool) -> Result<String, String> {
         let (pool, user_id) = self.pool()?;
         let client_msg_id = format!("nsh-{}", uuid::Uuid::new_v4());
         SessionTransport::send(
@@ -996,7 +996,7 @@ impl RelayFleetClient {
                 queue_when_busy: true,
                 reply_language: None,
                 session_id,
-                steer: false,
+                steer,
                 text,
                 r#type: SessionInput::TYPE.to_owned(),
                 user_id,
@@ -1016,6 +1016,19 @@ impl RelayFleetClient {
                 user_id,
             }),
         );
+        Ok(())
+    }
+
+    /// Manage a held input as the authenticated relay user.
+    pub fn queue_action(
+        &self,
+        session_id: String,
+        action: String,
+        queued_id: Option<String>,
+    ) -> Result<(), String> {
+        let (pool, user_id) = self.pool()?;
+        let cmd = crate::queue_command(session_id, user_id, &action, queued_id)?;
+        SessionTransport::send(pool.as_ref(), &cmd);
         Ok(())
     }
 

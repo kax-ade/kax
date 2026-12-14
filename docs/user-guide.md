@@ -2316,6 +2316,13 @@ on the turn summary for a preview, or select it to review that file first.
 When a turn also edits files outside the workspace, expand **other files**
 to see them, including temporary files.
 
+When messages are waiting for the agent, NSH shows their authors and text above
+the composer. **Discard mine** withdraws your messages. **Stop and send** interrupts
+the current turn to send the queue. On agents that support steering, choose
+**Steer now** to send your message during the turn or **Send after this turn**
+to put it back in the queue. If disconnected, check the conversation before
+resending a recovered message.
+
 Open the gauge beside Send or type `/status` to check context and provider limits.
 **Refresh limits** asks the provider for a reading. If it fails, the previous
 reading stays visible with a stale warning. **Compact now** or `/compact`

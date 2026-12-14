@@ -1703,7 +1703,11 @@ function connectedStore() {
       relayUserId: "me",
       onEvent(handler: typeof receive) { receive = handler; },
       emit(msg: object) { receive(JSON.stringify(msg)); },
-      sendInput(_sid: string, text: string) { calls.push(origin + ":" + text); return "input-" + calls.length; },
+      queueAction(id:string, action:string, entry:string|null) { calls.push([origin,id,action,entry].join(":")); },
+      sendInput(_sid: string, text: string, third:boolean|null, fourth?:boolean) {
+        calls.push(origin + ((origin==="relay"?third:fourth) ? ":steer:" : ":") + text);
+        return "input-" + calls.length;
+      },
       setModel() { calls.push(origin + ":model"); },
       resumeSession(id:string) {calls.push(origin+":resume:"+id); return "resume-1";},
       setPermissionMode() { calls.push(origin + ":mode"); },
@@ -1750,6 +1754,93 @@ function connectedStore() {
   store.selectedSessionId.set("chat");
   return {store, calls, local, relay, summary, roster, branches};
 }
+
+test("waiting messages attribute everyone's text and only offer removal on your own", async () => {
+  const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 900, height: 720 });
+  expect(app.layout("id:queue-strip")).toBeNull();
+  await app.press("id:queue");
+  expect(app.texts()).toContain("Taylor");
+  expect(app.texts()).toContain("Review the changes "+"📚".repeat(120)+"…");
+  expect(app.layout("id:queue-remove-one")!.hidden).toBe(false);
+  expect(app.layout("id:queue-remove-two")).toBeNull();
+  await app.press("id:queue-toggle-one");
+  expect(app.texts()).toContain("Review the changes\n"+"📚".repeat(130));
+});
+
+test("waiting messages follow their machine, owner, turn and current agent capabilities", () => {
+  const {store,relay,calls,roster} = connectedStore();
+  store.draftMode.set(false);
+  const mine = {id:"a1",name:"Alex",userId:"me",text:"Hi",at:new Date().toISOString()};
+  const theirs = {...mine,id:"b1",userId:"other"};
+  const state = {type:"queue.state",sourceMachineId:"a",sessionId:"chat",entries:[mine,theirs]};
+  const commands = {type:"session.commands",sourceMachineId:"a",sessionId:"chat",commands:[],canSteer:true};
+  relay.emit({...state,sourceMachineId:"b"});
+  const queue = store.queue;
+  expect(queue.entries().length).toBe(0);
+  relay.emit(state);
+  const first = queue.entries()[0];
+  queue.act("remove",queue.entries()[1]);
+  queue.act("steer",first);
+  relay.emit(commands);
+  relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",seq:1,
+    event:{kind:"state_update",data:{state:"running"}}});
+  queue.act("steer",first);
+  relay.emit({...state,entries:[{...mine,steering:true},theirs]});
+  queue.act("remove",first);
+  queue.act("defer",queue.entries()[0]);
+  queue.act("clear");
+  store.shared.permissions.set({a:"read"});
+  expect(queue.entries().length).toBe(2);
+  queue.act("flush");
+  queue.act("remove",queue.entries()[0]);
+  store.shared.permissions.set({a:"write"});
+  queue.act("flush");
+  relay.emit({...state,entries:[theirs]});
+  queue.act("clear");
+  expect(calls).toEqual(["relay:chat:steer:a1","relay:chat:defer:a1","relay:chat:clear:","relay:chat:flush:"]);
+  roster({state:"dead"});
+  expect(queue.entries().length).toBe(0);
+});
+
+test("waiting messages recover only my own words and reconcile held entries after reconnect", () => {
+  const {store,relay} = connectedStore();
+  store.draftMode.set(false);
+  const mine = {id:"1",name:"Alex",userId:"me",text:"Check logs",at:new Date().toISOString()};
+  const state = {type:"queue.state",sourceMachineId:"a",sessionId:"chat",entries:[
+    mine,{...mine,id:"2",text:"generated",pluginOrigin:{pluginId:"org.plugin"}},
+    {...mine,id:"3",text:"private",userId:"other"}]};
+  relay.emit(state);
+  store.relayState.set("disconnected");
+  expect(store.queue.entries().length).toBe(0);
+  expect(store.sendFailure()?.text).toBe("Check logs");
+  store.relayState.set("connected");
+  relay.emit(state);
+  expect(store.sendFailure()).toBeNull();
+});
+
+test("waiting messages accept early advertisements, withdraw steer and keep successive recoveries", () => {
+  const {store,local,relay,calls,summary} = connectedStore();
+  const early = {type:"session.commands",sessionId:"desk",commands:[],canSteer:true};
+  local.emit(early);
+  local.emit({type:"session.list.result", sessions:[{...summary,sessionId:"desk",machineId:"desk"}]});
+  store.selectedSessionId.set("desk");
+  store.sendMessage("local");
+  store.selectedSessionId.set("chat");
+  store.draftMode.set(false);
+  const ad = {...early,sessionId:"chat",sourceMachineId:"a"};
+  relay.emit(ad);
+  store.sendMessage("remote");
+  relay.emit({...ad,canSteer:false});
+  store.sendMessage("queued");
+  expect(calls).toEqual(["local:steer:local","relay:steer:remote","relay:queued"]);
+  for (const text of ["first","second"]) {
+    relay.emit({type:"queue.state",sourceMachineId:"a",sessionId:"chat",
+      entries:[{id:text,name:"Alex",userId:"me",text,at:new Date().toISOString()}]});
+    store.relayState.set("disconnected");
+    store.relayState.set("connected");
+  }
+  expect(store.sendFailure()?.text).toBe("first\n\nsecond");
+});
 
 test("context controls show zero usage and explain why an older reading remains visible", async () => {
   const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 900, height: 720 });

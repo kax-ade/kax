@@ -3,6 +3,7 @@ import { Button, Input, Menu, MenuItem, Tooltip } from "nsh/base";
 import { OccupiedNotice } from "./OccupiedNotice";
 import { ContextMeter, LongConversationHint } from "./ContextMeter";
 import { ContextControls } from "./ContextControls";
+import { QueueStrip } from "./QueueStrip";
 import { SuspensionNotice } from "./SuspensionNotice";
 import { pickAttachmentsForSend } from "../../attachments";
 import { spawn } from "../../../../packages/client/src/i18n/catalogs/en/spawn";
@@ -152,6 +153,7 @@ export function ComposerCard(props: { store: KaxStore }) {
     <View class="relative px-4 pb-2 pt-1.5 bg-background items-center">
       <View class="relative w-full max-w-[800px]">
         {store.activeTranscriptDisplay().usage ? <LongConversationHint store={store}/> : null}
+        {store.queue.entries().length ? <QueueStrip store={store}/> : null}
         {store.sendFailure() ? (
           <View testID="send-failure" class="my-2 rounded-md bg-destructive/10 px-3 py-2 gap-1">
             <View class="flex-row items-start gap-2">
@@ -161,7 +163,7 @@ export function ComposerCard(props: { store: KaxStore }) {
                     .replace("{{reason}}", () => store.sendFailure()?.reason ?? "")
                   : spawn.sendFailure.message}
               </Text>
-              {!store.composerBlock() ? (
+              {!store.composerBlock() && store.sendFailure()?.text ? (
                 <Button testID="resend-message" class="px-2 py-1 border border-border rounded-md hover:bg-accent"
                   onPress={() => store.resendFailed()}>
                   <Text class="text-foreground text-xs">{spawn.sendFailureNotice.resend}</Text>

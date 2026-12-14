@@ -13,6 +13,7 @@ import { canManageWorkspace } from "./workspaceTrust";
 import { takeoverState } from "./takeover";
 import { branchState } from "./branch";
 import { contextControlState } from "./contextControls";
+import { messageQueue } from "./messageQueue";
 import { permissionBarState } from "../../packages/client/src/components/permissionBar";
 import { agentQuestionState } from "../../packages/client/src/components/agentQuestions";
 import { localWorktrees } from "./worktrees";
@@ -760,6 +761,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (type !== "session.event") publishEvents();
     if (branch.receive(origin,msg)) return;
     if (contextControls.receive(origin,msg)) return;
+    if (queue.receive(origin,msg)) return;
     switch (type) {
       case "nsh.connection": {
         if (origin === "local" && msg.state === "disconnected") {
@@ -1710,6 +1712,20 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     flush: publishEvents,
     send: (s,action) => (s.origin === "relay" ? relayClient : localClient).contextControl(s.sessionId,action),
   });
+  const queue = messageQueue({
+    active: () => draftMode() ? null : activeSession(),
+    roster: () => [...localSessions(),...relaySessions()].filter(s=>s.origin && !machineOffline(s.origin,s.machineId)),
+    key: transcriptKey,
+    writable: s => !writeBlock(s),
+    mine: s => s.origin === "relay" ? relayClient.relayUserId : "local-nsh",
+    account: s => s.origin === "relay" ? JSON.stringify([relayUrl(),relayAccountId()]) : "local",
+    disconnected: s => !!s.origin && !!machineOffline(s.origin,s.machineId),
+    online: (origin,machine) => !machineOffline(origin,machine),
+    busy: () => activeTranscriptDisplay().activity.kind === "running",
+    flush: publishEvents,
+    send: (s,action,id) => writeSession(s,(sid,remote) =>
+      (remote ? relayClient : localClient).queueAction(sid,action,id)),
+  });
   localClient.onEvent((raw) => handleIncomingEvent("local", raw));
   relayClient.onEvent((raw) => handleIncomingEvent("relay", raw));
 
@@ -1736,21 +1752,21 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   // The native call only confirms dispatch. A later daemon refusal carries
   // the client message id as requestId. Only recover text this client sent.
   type Sent = { sessionId: string; machineId: string; origin: "local" | "relay"; text: string };
-  type Refusal = Sent & { reason: string; requestId: string };
+  type Refusal = Sent & { reason: string; requestId: string; queueKey?:string };
   const sentMessages = new Map<string, Sent>();
   const refusals = signal<Refusal[]>([]);
   const sendFailure = computed(() => {
     const sess = activeSession();
     return refusals().find(f => sess && f.sessionId === sess.sessionId &&
-      f.origin === sess.origin && f.machineId === sess.machineId) ?? null;
+      f.origin === sess.origin && f.machineId === sess.machineId) ?? queue.recovery();
   });
 
   function dispatchInput(sess: SessionSummary, text: string) {
     const { sessionId, machineId, origin } = sess;
     if (!origin) throw new Error(session.sessionPanel.composerNotLoaded);
     const id = origin === "relay"
-      ? relayClient.sendInput(sessionId, text)
-      : localClient.sendInput(sessionId, text, null);
+      ? relayClient.sendInput(sessionId, text, queue.canSteer(sess))
+      : localClient.sendInput(sessionId, text, null, queue.canSteer(sess));
     sentMessages.set(`${origin}:${id}`, { sessionId, machineId, origin, text });
     if (sentMessages.size > 64) sentMessages.delete(sentMessages.keys().next().value!);
   }
@@ -1772,6 +1788,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
 
   function dismissFailure(failure = sendFailure()) {
+    if (failure?.queueKey) return queue.clearRecovery(failure.queueKey);
     refusals.update(prev => prev.filter(f => f !== failure));
   }
 
@@ -1780,7 +1797,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (question().blocking) return;
     const failure = sendFailure();
     const sess = activeSession();
-    if (failure && sess && writeSession(sess, () => dispatchInput(sess, failure.text))) dismissFailure(failure);
+    if (failure?.text && sess && writeSession(sess, () => dispatchInput(sess, failure.text))) dismissFailure(failure);
   }
 
   async function sendMessage(explicitText?: string) {
@@ -2575,6 +2592,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     canStopSubagent,
     stopSubagent,
     contextControls,
+    queue,
     setSessionModel,
     setSessionPermissionMode,
     decidePermission,
