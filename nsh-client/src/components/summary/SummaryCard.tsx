@@ -4,6 +4,7 @@ import type { KaxStore } from "../../store";
 import { Icon } from "../../ui/icons";
 import { ICON_BTN_24, TOOLTIP_CLASS } from "../../ui/tokens";
 import { basenameOf } from "../../workspace";
+import { AgentRows } from "./AgentRows";
 import { LoopSection } from "./LoopSection";
 import { statusLabel } from "../McpPanel";
 import { sortForDisplay } from "../../../../packages/client/src/components/transcript/mcp";
@@ -48,7 +49,7 @@ export function SummaryCard(props: { store: KaxStore; overlay?: boolean }) {
   const outputs = computed(()=>store.activeTranscriptDisplay().outputs());
   const loop = computed(()=>store.activeTranscript().loop);
   const servers = computed(()=>sortForDisplay(store.activeTranscript().mcp?.servers ?? []));
-  const subagents = () => store.activeSessionSubagents();
+  const subagents = computed(()=>store.activeTranscriptDisplay().delegations(store.activeSessionSubagents()));
   const gitFiles = () => store.gitStatus().files;
   const doneSteps = () => plan().filter((s) => s.status === "completed").length;
 
@@ -74,11 +75,7 @@ export function SummaryCard(props: { store: KaxStore; overlay?: boolean }) {
             </View>)}</View>
           </Section>:null}
           {subagents().length?<Section store={store} id="subagents" label={t.subagents.title} aside={String(subagents().length)}>
-            <Rows id="subagents" chat={chat()} items={subagents()} render={child=><Button class={rowClass} onPress={()=>
-              store.openSubagentInReference(child.sessionId,child.title || child.name,child.vendor)}>
-              <Text class="text-foreground text-xs truncate flex-1">{child.title || child.name || child.sessionId.slice(0,8)}</Text>
-              <Text class="text-muted-foreground text-xs">{child.vendor}</Text>
-            </Button>}/>
+            <AgentRows store={store} rows={subagents()}/>
           </Section>:null}
           <Section store={store} id="outputs" label={t.outputs.title}>
             {outputs().length?<Rows id="outputs" chat={chat()} items={outputs()} render={out=>

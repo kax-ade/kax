@@ -2,7 +2,7 @@ import { Notifications, setColorScheme, signal, Storage, type NotificationPermis
 import { applyKaxTheme, isKaxThemeId } from "./theme";
 import type { AppSettings, DiffLayoutPreference, ThemePreference } from "./types";
 import { loadMachineSessionViews } from "../../packages/client/src/store/machineSessionView";
-import { loadSummaryCardSections } from "../../packages/client/src/components/summary/summaryModel";
+import { loadSummaryCardSections, loadSummarySubagents } from "../../packages/client/src/components/summary/summaryModel";
 import { DEFAULT_STALL_MINUTES, isStallMinutes } from "../../packages/client/src/components/transcript/stallTiming";
 
 export const SETTINGS_STORAGE_KEY = "kax.settings.v1";
@@ -21,6 +21,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoRegisteredFolders: [],
   summaryCardDefaultOpen: false,
   summaryFolds: {},
+  summaryAgents: {},
   railAutoHide: false,
   pinnedSessions: [],
   pinnedProjects: [],
@@ -79,6 +80,7 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
         ? raw.summaryCardDefaultOpen
         : DEFAULT_SETTINGS.summaryCardDefaultOpen,
     summaryFolds: loadSummaryCardSections(raw.summaryFolds),
+    summaryAgents: loadSummarySubagents(raw.summaryAgents),
     pinnedSessions: Array.isArray(raw.pinnedSessions)
       ? raw.pinnedSessions.filter(key => typeof key === "string")
       : [],

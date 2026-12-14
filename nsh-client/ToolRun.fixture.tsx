@@ -146,6 +146,13 @@ mount(() => {
       <Button testID="adapter" onPress={()=>emit(JSON.stringify({type:"daemon.info.result",machineId:"local",capabilities:["codex"],
         adapters:[{vendor:"codex",mode:"pty"}]}))}><Text>Adapter</Text></Button>
       <Button testID="pty" onPress={()=>emit(roster.replace('"state":"alive"','"state":"alive","mode":"pty"'))}><Text>PTY</Text></Button>
+      <Button testID="delegations" onPress={()=>{
+        for (let i=1;i<=7;i++) {
+          push("tool_call",{toolCallId:"team-"+i,name:"Agent",input:{description:"Check part "+i,prompt:"Check the package"}});
+          push("subagent",{subagentId:"worker-"+i,toolCallId:"team-"+i,background:false,status:i===1?"completed":"running",
+            summary:"Inspecting part "+i,totalTokens:100+i});
+        }
+      }}><Text>Team</Text></Button>
       <Button testID="workers" onPress={()=>{
         push("subagent",{subagentId:"reader",background:true,status:"running",name:"Read files"});
         push("subagent",{subagentId:"reader",background:true,status:"completed",name:"Read files",totalTokens:203});

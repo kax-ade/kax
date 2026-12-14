@@ -2365,6 +2365,10 @@ changed text file to see its edits in Review, or a server under **Sources**
 to open the MCP panel. Lists show five items at first. Folded sections stay
 folded when you reopen Summary.
 
+**Subagents** shows running work first, including activity and token counts
+when available. Expand the running and completed lists separately. Select an
+agent once its child chat is available to inspect it beside the parent.
+
 Select a command under **Summary → Background commands** to follow its
 output in a read-only panel. Scroll up to pause following the latest text,
 or scroll back to the bottom to resume. Use the chat link below the log to

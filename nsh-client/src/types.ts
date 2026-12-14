@@ -63,6 +63,7 @@ export interface AppSettings {
   autoRegisteredFolders: string[];
   summaryCardDefaultOpen: boolean;
   summaryFolds: import("../../packages/client/src/components/summary/summaryModel").SummaryCardSections;
+  summaryAgents: import("../../packages/client/src/components/summary/summaryModel").SummarySubagentsPrefs;
   railAutoHide: boolean;
   pinnedSessions: string[];
   pinnedProjects: string[];

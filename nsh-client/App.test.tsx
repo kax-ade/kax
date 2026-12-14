@@ -254,6 +254,7 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
     autoRegisteredFolders: [],
     summaryCardDefaultOpen: false,
     summaryFolds: {},
+    summaryAgents: {},
     railAutoHide: true,
     pinnedSessions: [],
     pinnedProjects: [],
@@ -1815,6 +1816,42 @@ test("background command opens a read-only log, matches the owner and fetches a 
   expect(app.texts()).toContain("Building…\nReady!");
   await app.press("id:shell-parent");
   expect(app.layout("id:composer-input")).not.toBeNull();
+});
+
+test("summary agents match a later child session without duplicating the delegation", () => {
+  const {store,relay,summary} = connectedStore();
+  store.draftMode.set(false);
+  relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",seq:1,
+    event:{kind:"tool_call",data:{toolCallId:"runner",name:"Agent",input:{description:"Check files",prompt:"Review"}}}});
+  relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",seq:2,
+    event:{kind:"subagent",data:{toolCallId:"runner",subagentId:"agent",background:true,status:"running",totalTokens:387}}});
+  const child = {...summary,sessionId:"child",parentSessionId:"chat",parentToolCallId:"runner"};
+  relay.emit({type:"session.list.result",sourceMachineId:"b",sessions:[{...child,machineId:"b",sessionId:"other"}]});
+  const rows = ()=>store.activeTranscriptDisplay().delegations(store.activeSessionSubagents());
+  expect(rows()[0]?.sessionId).toBeUndefined();
+  relay.emit({type:"session.list.result",sourceMachineId:"a",sessions:[summary,child]});
+  expect(rows().length).toBe(1);
+  expect(rows()[0]?.sessionId).toBe("child");
+  expect(rows()[0]?.tokens).toBe(387);
+  relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",seq:3,
+    event:{kind:"status",data:{phase:"exited"}}});
+  relay.emit({type:"session.list.result",sourceMachineId:"a",sessions:[summary,child]});
+  expect(rows()[0]?.status).toBe("cancelled");
+});
+
+test("summary agents include live delegations before child sessions arrive and separate running from completed", async () => {
+  const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1450,height:1050});
+  await app.press("id:delegations");
+  await app.press("id:summary-toggle-btn");
+  expect(app.texts()).toContain("Inspecting part 2");
+  expect(app.texts()).toContain("102 tokens");
+  expect(app.texts()).toContain("1 more running agent");
+  await app.press("id:summary-subagents-more-running");
+  expect(app.texts()).toContain("107 tokens");
+  expect(app.texts()).toContain("101 tokens");
+  await app.press("id:summary-close-btn");
+  await app.press("id:summary-toggle-btn");
+  expect(app.texts()).toContain("107 tokens");
 });
 
 test("summary sections hide empty lists, remember folds and link sources to the MCP panel", async () => {

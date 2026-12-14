@@ -15,7 +15,8 @@ import { eventsToMessages } from "../../packages/client/src/components/transcrip
 import { lifecycleKnown, sessionActivity } from "../../packages/client/src/components/transcript/activity";
 import { runningPlan } from "../../packages/client/src/components/transcript/board";
 import { screenInUse } from "../../packages/client/src/components/transcript/screen-in-use";
-import { sessionBoard, sessionOutputs } from "../../packages/client/src/components/summary/summaryModel";
+import { sessionBoard, sessionOutputs, summarySubagents, type SummaryChild } from "../../packages/client/src/components/summary/summaryModel";
+import { joinSessionSubagents } from "../../packages/client/src/components/transcript/sessionAgents";
 import { automationOf, type LoopRow } from "../../packages/client/src/components/transcript/automation";
 import { isSubagentEvent } from "../../packages/client/src/store/subagents";
 import { sessionEdits, type TurnEdits } from "../../packages/client/src/diff/fileEdits";
@@ -45,6 +46,7 @@ export interface SessionTranscriptState {
   loop?: LoopRow;
   mcp?: McpStatus;
   reports?: Map<string,WireEvent>;
+  summaryReports?: Map<string,WireEvent>;
   agents?: BackgroundAgents;
   liveEventAt?: number;
   promptEvents?: WireEvent[];
@@ -189,11 +191,16 @@ export function reduceSessionEvent(
   if (wire.event.kind === "subagent" && isSubagentEvent(wire)) {
     const parsed = SubagentData.safeParse(wire.event.data);
     const lastSeq = Math.max(prev.lastSeq, seq);
-    if (!parsed.success) return {...prev,lastSeq};
+    if (!parsed.success || seq < 0 || (seq===0 && prev.summaryReports?.has(parsed.data.subagentId))) {
+      return {...prev,lastSeq};
+    }
     const reports = new Map(prev.reports);
+    const summaryReports = new Map(prev.summaryReports);
+    if (!parsed.data.ambient) summaryReports.set(parsed.data.subagentId,wire);
+    else summaryReports.delete(parsed.data.subagentId);
     if (parsed.data.background && !parsed.data.ambient) reports.set(parsed.data.subagentId,wire);
     else reports.delete(parsed.data.subagentId);
-    return {...prev,lastSeq,reports,agents:backgroundAgents([...reports.values()])};
+    return {...prev,lastSeq,reports,summaryReports,agents:backgroundAgents([...reports.values()])};
   }
   if (isSubagentEvent(wire)) return { ...prev, lastSeq: Math.max(prev.lastSeq, seq) };
   const kind = ev.event?.kind ?? "";
@@ -586,6 +593,7 @@ export function reduceSessionEvent(
     taskCache: kind==="tool_result" || kind==="user_message" || kind==="status" ? {} : prev.taskCache,
     mcp: kind === "mcp_status" && (prev.mcp?.seq ?? -1) < wire.seq ? mcpStatusOf([wire]) ?? prev.mcp : prev.mcp,
     reports: kind === "status" && data.phase === "exited" ? undefined : prev.reports,
+    summaryReports: prev.summaryReports,
     agents: kind === "status" && data.phase === "exited" ? undefined : prev.agents,
     // Retain a single lazy result while text and activity stream. Even non-edit
     // tool calls can change the ID assigned to the next edit.
@@ -682,6 +690,36 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
   const cache = state.editCache ?? {};
   const usage = contextUsageOf(events);
   const board = () => sessionBoard(events);
+  const delegations = (children:SessionSummary[])=>{
+    if (!session) return [];
+    // Only use roster children from this machine. Progress records stay out of
+    // the main message stream and don't change a tool's transcript index.
+    const roster = children.map(child=>({
+      session:child as SummaryChild["session"],
+      title:child.title || child.name || child.sessionId.slice(0,8),
+    }));
+    const runs = joinSessionSubagents(session.sessionId,[...events,...(state.summaryReports?.values() ?? [])],
+      roster.map(row=>row.session),new Map());
+    // A process can die before emitting a final progress snapshot. Settle
+    // only its open calls; a later process may have started new ones.
+    const exit = events.findLastIndex(ev=>ev.event.kind==="status" &&
+      (ev.event.data as {phase?:string}|undefined)?.phase==="exited");
+    if (exit>=0 && runs.some(run=>run.status==="running")) {
+      const ended = new Set<unknown>();
+      for (let i=0;i<exit;i++) {
+        const event = events[i].event;
+        if (event.kind!=="tool_call") continue;
+        const data = event.data as Record<string,unknown>|undefined;
+        ended.add(data?.toolCallId ?? data?.id);
+      }
+      for (const run of runs) if (run.status==="running" && ended.has(run.toolCallId)) {
+        run.status="cancelled";
+        run.endedAt=events[exit].ts;
+        delete run.activity;
+      }
+    }
+    return summarySubagents(runs,roster);
+  };
   const outputs = () => cache.outputs ??= sessionOutputs(events);
   const edits = () => cache.value ??= sessionEdits(events);
   const projection = projectTools(state, roundEnds, events);
@@ -769,7 +807,7 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
   }
 
   flushTools();
-  if (!expanded) return { items, rounds, roundDisplayIndices, activity, plan, roundOpen, edits, usage, board, outputs };
+  if (!expanded) return { items, rounds, roundDisplayIndices, activity, plan, roundOpen, edits, usage, board, outputs, delegations };
 
   // Fold after pairing results, so a hidden tool's output never becomes an
   // orphan. Navigation indexes must refer to the visible list, not raw events.
@@ -838,5 +876,5 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
   const tool = screenInUse(events);
   if (tool !== undefined) visible.push({kind:"screen",id:"screen-control",tool});
   if (plan || activity.kind !== "idle") visible.push({kind:"activity",id:"activity"});
-  return { items: visible, rounds, roundDisplayIndices: indices, activity, plan, roundOpen, edits, usage, board, outputs };
+  return { items: visible, rounds, roundDisplayIndices: indices, activity, plan, roundOpen, edits, usage, board, outputs, delegations };
 }
