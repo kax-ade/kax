@@ -798,6 +798,23 @@ test("response header folds the work while retaining the answer", async () => {
   expect(app.texts()).toContain("One change");
 });
 
+test("feedback requires review again after editing and exports the selected redacted diagnostics",async()=>{
+  const app=await open("./Diagnostics.fixture.tsx",{platform:"windows",width:1060,height:820});
+  await app.press("id:feedback-open");
+  await app.type("id:feedback-subject","Example");
+  await app.type("id:feedback-description","/home/person/docs token=secret");
+  await app.press("id:feedback-review");
+  expect(app.texts().some(s=>s.includes("KAX feedback") && s.includes("~/docs") && !s.includes("secret") && !s.includes("Diagnostics"))).toBe(true);
+  await app.type("id:feedback-description"," edited");
+  expect(app.layout("id:feedback-preview")).toBeNull();
+  await app.press("id:feedback-diagnostics");
+  await app.wait(120);
+  await app.press("id:feedback-review");
+  expect(app.texts().some(s=>s.includes("KAX feedback") && s.includes("ready ~/repo") && !s.includes("secret"))).toBe(true);
+  await app.press("id:feedback-save");
+  await app.waitUntil(()=>app.texts().includes("Report saved. Attach it to your feedback when ready."));
+});
+
 test("diagnostics freezes logs until refresh and copies only the edited preview",async()=>{
   const app=await open("./Diagnostics.fixture.tsx",{platform:"windows",width:1060,height:820});
   await app.press("id:diagnostics-open");

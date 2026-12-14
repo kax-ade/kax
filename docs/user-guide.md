@@ -3286,6 +3286,8 @@ computer. **Review report** shows the redacted text; changing any field or attac
 another review. Screenshots are decoded and saved as PNG without the original filename or
 metadata, but their visible contents are not redacted. Check the image before sharing it.
 PNG, JPEG and WebP inputs are limited to 5 MiB and 16 million pixels.
+In NSH, selecting **Include redacted diagnostics** reads the local log.
+Wait for that read to finish before choosing **Review report**.
 
 **Save report (.json)** exports the reviewed text and selected image locally. **Open issue
 tracker** opens GitHub without sending the report; attach the saved file yourself. Nothing is

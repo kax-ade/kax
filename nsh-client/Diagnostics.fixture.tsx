@@ -7,7 +7,16 @@ mount(()=>{
   const store=createKaxStore();
   store.openSettings("about");
   let reads=0;
-  const fixture={...store,diagnosticsSnapshot:async()=>{
+  const fixture={...store,
+    redactionHome:()=>"/home/person",
+    feedbackScreenshot:async()=>null,
+    saveFeedback:async(report:string)=>{
+      const data=JSON.parse(report);
+      if (data.format!=="kax-feedback/v1" || data.screenshot!==null || data.text.includes("secret") ||
+          !data.text.includes("ready ~/repo") || !data.text.includes("Example")) throw Error("unexpected report");
+      return true;
+    },
+    diagnosticsSnapshot:async()=>{
     if (++reads>1) throw Error("test failure");
     return new Promise<string>(resolve=>setTimeout(()=>resolve(JSON.stringify({
       home:"/home/person",lines:["ready /home/person/repo token=secret"],

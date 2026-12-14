@@ -12,6 +12,7 @@ mod upload;
 mod assistance;
 mod branch;
 mod diagnostics;
+mod feedback;
 mod plugins;
 mod relay;
 mod tool_batch;
@@ -164,6 +165,31 @@ pub struct LocalDaemon;
 
 #[module]
 impl LocalDaemon {
+    /// Home path for redaction, independent of log access or a custom state directory.
+    pub fn redaction_home() -> String {
+        home_dir().to_string_lossy().into_owned()
+    }
+
+    /// Return metadata-free PNG pixels for the user-selected screenshot.
+    pub async fn feedback_screenshot() -> Result<Option<String>, String> {
+        let Some(file) = rfd::AsyncFileDialog::new()
+            .add_filter("Screenshot", &["png","jpg","jpeg","webp"])
+            .pick_file().await else { return Ok(None) };
+        let path = file.path().to_owned();
+        tokio::task::spawn_blocking(move || feedback::prepare(&path))
+            .await.map_err(|_| "Could not prepare screenshot".to_string())?.map(Some)
+    }
+
+    /// Save the reviewed report locally. False means the user cancelled.
+    pub async fn save_feedback(report: String) -> Result<bool, String> {
+        let Some(file) = rfd::AsyncFileDialog::new()
+            .set_file_name("kax-feedback.json")
+            .add_filter("JSON", &["json"])
+            .save_file().await else { return Ok(false) };
+        file.write(report.as_bytes()).await.map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
     /// Read only the default local daemon's recent log for the diagnostics preview.
     pub async fn diagnostics_snapshot() -> Result<String, String> {
         tokio::task::spawn_blocking(diagnostics::snapshot)

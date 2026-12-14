@@ -8,9 +8,21 @@ const t=misc.diagnostics;
 const button="h-8 px-3 justify-center rounded-md bg-accent hover:bg-row-selected";
 const stripTime=(text:string)=>text.replace(/^generated: .*$/m,"");
 
+export type Log={home:string;lines:string[]};
+export function reportSnapshot(store:KaxStore,version:string,data:Log|null,failed:boolean) {
+  const info=store.connectionState()==="connected"?store.daemonInfo():null;
+  return buildDiagnostics({
+    appVersion:version,platform:platform.os+" "+platform.version,
+    engine:info?.kaxVersion?{kaxVersion:info.kaxVersion,protocolVersion:info.protocolVersion??"unknown",build:info.build}:null,
+    engineNote:t.engineNotRunning,relayUrls:store.relayAccounts().map(a=>a.relayUrl),
+    transportMode:store.relayState()==="connected"?"relay":info?"direct":undefined,transportLog:[],
+    daemonLog:data?.lines,homeDir:data?.home,
+    daemonLogNote:failed?t.logUnavailable:data?"No recent log lines.":t.logLoading,now:new Date(),
+  });
+}
+
 export function CopyDiagnostics(props:{store:KaxStore;version:string}) {
   const store=props.store;
-  type Log={home:string;lines:string[]};
   const log=signal<Log|null>(null);
   const text=signal<string|null>(null);
   const applied=signal("");
@@ -22,17 +34,7 @@ export function CopyDiagnostics(props:{store:KaxStore;version:string}) {
   cleanup(()=>{generation++;copyId++;});
   const latest=computed(()=>{
     if (!visible()) return "";
-    const info=store.connectionState()==="connected"?store.daemonInfo():null;
-    const relay=store.relayState()==="connected";
-    const data=log();
-    return buildDiagnostics({
-      appVersion:props.version,platform:platform.os+" "+platform.version,
-      engine:info?.kaxVersion?{kaxVersion:info.kaxVersion,protocolVersion:info.protocolVersion??"unknown",build:info.build}:null,
-      engineNote:t.engineNotRunning,relayUrls:store.relayAccounts().map(a=>a.relayUrl),
-      transportMode:relay?"relay":info?"direct":undefined,transportLog:[],
-      daemonLog:data?.lines,homeDir:data?.home,
-      daemonLogNote:failure()?t.logUnavailable:data?"No recent log lines.":t.logLoading,now:new Date(),
-    });
+    return reportSnapshot(store,props.version,log(),failure());
   });
   function edit(value:string|null) {
     copyId++;
