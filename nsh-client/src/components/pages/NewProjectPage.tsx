@@ -1,7 +1,7 @@
 import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
 import { Button, Input, Menu, MenuItem, Switch, Tooltip } from "nsh/base";
 import { moveConfirmation, MoveFolderConfirm } from "./MoveFolderConfirm";
-import { MachineAccessNotice, MachinePermissionIcon } from "../MachineAccess";
+import { MachineAccessMark, MachineAccessNotice } from "../MachineAccess";
 import { RemoteFolderPicker, type RemoteTarget } from "./RemoteFolderPicker";
 import { draftField, type KaxStore } from "../../store";
 import { project as projectLabels } from "../../../../packages/client/src/i18n/catalogs/en/project";
@@ -87,7 +87,7 @@ export function ProjectMachine(props: {
               <Icon name="chevronDown" size={14} />
             </Button>}>
             {props.store.remoteMachines().filter(m => m.online).map(m => <MenuItem testID={"project-machine-" + m.machineId} class={MENU_ITEM_CLASS} onSelect={() => props.choose(m.machineId)}>
-              <MachinePermissionIcon store={props.store} machineId={m.machineId}/>
+              <MachineAccessMark store={props.store} machineId={m.machineId}/>
               <Text class="text-xs text-popover-foreground">{m.name}</Text>
             </MenuItem>)}
           </Menu>

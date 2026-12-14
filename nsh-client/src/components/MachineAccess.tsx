@@ -1,14 +1,47 @@
-import { Text, View } from "nsh";
+import { signal, Text, View } from "nsh";
 import { Button, Tooltip } from "nsh/base";
 import { machine } from "../../../packages/client/src/i18n/catalogs/en/machine";
 import type { KaxStore } from "../store";
 import { Icon } from "../ui/icons";
-import { TOOLTIP_CLASS } from "../ui/tokens";
+import { ICON_BTN_24, TOOLTIP_CLASS } from "../ui/tokens";
 
 const icons = {write:"keyboard",read:"eye",none:"ban"} as const;
 const t=machine.settings;
 
 type Props = {store:KaxStore; machineId:string};
+
+export function MachineAccessMark(props:Props & {interactive?:boolean}) {
+  const store=props.store;
+  const shared=()=>store.shared.sharing().get(props.machineId);
+  const t=machine.sharing;
+  const busy=signal(false);
+  const failed=signal<Map<string,boolean>|null>(null);
+  const label=()=>shared()?t.stateShared:t.statePrivate;
+  const disabled=()=>busy() || store.shared.checkingAccess() || store.relayState()!=="connected" ||
+    !store.relayAccountId() || !store.relayUrl() || store.sharingLocked();
+  async function flip() {
+    if (disabled()) return;
+    busy.set(true);
+    failed.set(null);
+    try { if (await store.toggleMachineSharing(props.machineId)===false) failed.set(store.shared.sharing()); }
+    finally { busy.set(false); }
+  }
+  return <>
+    {shared()===undefined ? props.interactive && store.shared.machineAccess(props.machineId)!=="write" ?
+      <MachineAccessNotice store={store} machineId={props.machineId}/> :
+      <MachinePermissionIcon store={store} machineId={props.machineId}/> :
+      props.interactive ? <Button testID={"machine-share-"+props.machineId} class={ICON_BTN_24}
+        disabled={disabled()} selected={!!shared()} accessibilityLabel={shared()?t.stopAria:t.startAria}
+        tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{store.sharingLocked()?label():shared()?t.stopTitle:t.startTitle}</Text></Tooltip>}
+        onPress={()=>void flip()}>
+        <Icon name={shared()?"users":"lock"} size={12} tone="muted"/>
+      </Button> : <View accessible accessibilityLabel={label()}
+        tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{label()}</Text></Tooltip>}>
+        <Icon name={shared()?"users":"lock"} size={12} tone="muted"/>
+      </View>}
+    {failed()===store.shared.sharing()?<Text role="alert" class="text-xs text-destructive">{t.changeFailed}</Text>:null}
+  </>;
+}
 
 export function MachinePermissionIcon(props:Props) {
   const mark = () => {

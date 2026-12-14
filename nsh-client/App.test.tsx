@@ -1382,6 +1382,83 @@ test("workspace machines keep refused writes out of the grid and prevent edits a
   expect(writes).toBe(1);
 });
 
+test("machine sharing rechecks ownership and trust before submitting an owner write",async()=>{
+  const {store,relay}=connectedStore();
+  const url="https://workspace.invalid";
+  const report={machineId:"a",roles:{},users:[],shared:false,workspaceId:"studio"};
+  let refused=false;
+  let reads=0;
+  let saved=false;
+  let writes=0;
+  Object.assign(relay,{relayUrl:url,
+    machineAccess:async()=>JSON.stringify([{machineId:"a",permission:"write",shared:saved}]),
+    machinePermissions:async()=>{
+      reads++;
+      if (saved) throw Error("Follow-up failed");
+      return JSON.stringify(refused?null:report);
+    },
+    setMachinePermissions:async()=>{writes++;saved=true;},
+  });
+  store.relayAccountId.set("account");
+  store.relayUrl.set(url);
+  store.shared.selected.set("studio");
+  await store.shared.loadAccess();
+  await store.toggleMachineSharing("a");
+  const w={workspaceId:"studio",role:"owner" as const,name:"North",projects:[]};
+  store.shared.workspaces.set([{...w,trustMode:"private"}]);
+  await store.toggleMachineSharing("a");
+  expect(reads).toBe(0);
+  store.shared.workspaces.set([{...w,trustMode:"trusted"}]);
+  refused=true;
+  expect(await store.toggleMachineSharing("a")).toBe(false);
+  refused=false;
+  report.workspaceId="";
+  expect(await store.toggleMachineSharing("a")).toBe(false);
+  report.workspaceId="studio";
+  report.shared=true;
+  expect(await store.toggleMachineSharing("a")).toBe(false);
+  expect(writes).toBe(0);
+  report.shared=false;
+  expect(await store.toggleMachineSharing("a")).toBe(true);
+  expect(writes).toBe(1);
+  expect(store.shared.sharing().get("a")).toBe(true);
+  saved=false;
+  await store.shared.loadAccess();
+  const change=store.toggleMachineSharing("a");
+  relay.emit({type:"nsh.relay.state",state:"disconnected"});
+  expect(await change).toBe(undefined);
+  expect(writes).toBe(1);
+  expect(store.shared.sharing().size).toBe(0);
+});
+
+test("machine sharing is owner-only, waits for the relay, and restores the actual state after refusal",async()=>{
+  const app=await open("./Workspace.fixture.tsx",{platform:"windows",width:1100,height:1020});
+  await app.press("id:workspace-nav-machines");
+  await app.press("id:load-sharing");
+  const toggle="id:machine-share-Desktop";
+  const stop="Shared with your workspace. Click to make it private.";
+  const start="Private — only you can see this machine. Click to share it with your workspace.";
+  await app.waitFor(toggle);
+  expect(app.layout("id:machine-share-other")).toBeNull();
+  await app.hover(toggle);
+  await app.waitUntil(()=>app.texts().includes(stop));
+  await app.press(toggle);
+  expect(app.enabled(toggle)).toBe(false);
+  await app.press("id:finish-sharing");
+  await app.waitUntil(()=>app.enabled(toggle));
+  await app.hover(toggle);
+  await app.waitUntil(()=>app.texts().includes(start));
+  await app.press(toggle);
+  await app.press("id:fail-sharing");
+  await app.waitUntil(()=>app.texts().includes("Could not change sharing for this machine"));
+  await app.hover(toggle);
+  await app.waitUntil(()=>app.texts().includes(start));
+  await app.press("id:load-sharing");
+  await app.waitUntil(()=>!app.texts().includes("Could not change sharing for this machine"));
+  await app.press("id:private");
+  expect(app.enabled(toggle)).toBe(false);
+});
+
 test("machine rows distinguish refusal, relay-bound identity and cached reachability",async()=>{
   const app=await open("./Workspace.fixture.tsx",{platform:"windows",width:1100,height:1020});
   await app.press("id:workspace-nav-machines");

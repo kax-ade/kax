@@ -8,6 +8,8 @@ import { createKaxStore } from "./src/store";
 
 mount(() => {
   const log = signal("");
+  let finishShare:(()=>void)|undefined;
+  let failShare=false;
   let archive = {id:"studio",name:"North",archiveEnabled:false,archiveMode:"raw",
     archiveRetentionDays:30,archiveQuotaBytes:1048577,recoveryMode:"none",orgRecoveryPublicKey:null};
   const users = ["Alex","Bao","Cam"].map(displayName=>({displayName,userId:displayName,createdAt:"2026-01-01T00:00:00Z"}));
@@ -49,14 +51,19 @@ mount(() => {
       if (machineId === "offline") throw new Error("unavailable");
       return JSON.stringify(permissions);
     },
-    machineAccess:async()=>JSON.stringify([{machineId:"Desktop",permission:"write"}]),
+    machineAccess:async()=>JSON.stringify([{machineId:"Desktop",permission:"write",shared:permissions.shared},
+      {machineId:"other",permission:"write"}]),
     setMachinePermissions:async(machine:string,raw:string)=>{
       const action=JSON.parse(raw);
       if (action.roles) permissions.roles=action.roles;
       else if (action.userId) {
         permissions.users[0].grant=action.permission;
         permissions.users[0].effective=action.permission;
-      } else permissions.shared=action.shared;
+      } else {
+        await new Promise<void>(resolve=>{finishShare=resolve;});
+        if (failShare) {log.set("refused");throw Error("Sharing refused");}
+        permissions.shared=action.shared;
+      }
       log.set([machine,permissions.roles.viewer,permissions.users[0].effective].join(":"));
     },
     changeWorkspaceMember:async(id:string,person:string,role:string|null,adding:boolean)=>{
@@ -83,6 +90,9 @@ mount(() => {
     <WorkspaceSettingsPage store={store}/>
     <MachineSettingsDialog store={store}/>
     <Text>{log()}</Text>
+    <Button testID="load-sharing" onPress={()=>void store.shared.loadAccess()}><Text>Load sharing</Text></Button>
+    <Button testID="finish-sharing" onPress={()=>finishShare?.()}><Text>Finish</Text></Button>
+    <Button testID="fail-sharing" onPress={()=>{failShare=true;finishShare?.();}}><Text>Fail</Text></Button>
     <Button testID="machine-marks" onPress={()=>{
       store.outage.lastRoster.set(Date.now());
       store.daemonInfo.set({machineId:"Desktop",bindings:[

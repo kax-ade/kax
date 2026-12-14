@@ -1,5 +1,5 @@
-import { signal } from "nsh";
-import type { WorkspaceMemberInfo, RedeemableRole, MachinePermission } from "../../packages/protocol/src/relay";
+import { batch, signal } from "nsh";
+import type { WorkspaceMemberInfo, RedeemableRole, MachineAccess, MachinePermission } from "../../packages/protocol/src/relay";
 import type { RelayFleetClient } from "kax-native";
 import { addFolder } from "../../packages/client/src/components/addFolder";
 import { machineAccessState } from "../../packages/client/src/components/machineAccessState";
@@ -18,6 +18,8 @@ type Client = Pick<RelayFleetClient, "orgTree" | "createOrgProject" | "registerF
 
 export function sharedProjectStore(client: Client, machines: () => RemoteMachineInfo[], registrations: () => ProjectInfo[] = () => []) {
   const permissions = signal<Record<string,MachinePermission> | null>(null);
+  // The relay omits shared for non-owners. False is an owner's private machine.
+  const sharing=signal(new Map<string,boolean>());
   const accessError = signal("");
   const checkingAccess = signal(false);
   const machineAccess = (id:string) => {
@@ -33,14 +35,22 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
     const ticket = ++accessRevision;
     checkingAccess.set(true);
     try {
-      const rows: {machineId:string;permission:MachinePermission}[] = JSON.parse(await client.machineAccess());
+      const rows:MachineAccess[] = JSON.parse(await client.machineAccess());
       if (generation !== epoch || ticket !== accessRevision) return;
-      permissions.set(Object.fromEntries(rows.map(row => [row.machineId,row.permission])));
-      accessError.set("");
+      const owned=new Map<string,boolean>();
+      for (const row of rows) if (typeof row.shared==="boolean") owned.set(row.machineId,row.shared);
+      batch(()=>{
+        permissions.set(Object.fromEntries(rows.map(row => [row.machineId,row.permission])));
+        sharing.set(owned);
+        accessError.set("");
+      });
     } catch (err) {
       if (generation !== epoch || ticket !== accessRevision) return;
-      permissions.set({});
-      accessError.set(String(err));
+      batch(()=>{
+        permissions.set({});
+        sharing.set(new Map());
+        accessError.set(String(err));
+      });
     } finally {
       if (generation === epoch && ticket === accessRevision) checkingAccess.set(false);
     }
@@ -59,6 +69,7 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
     generation++;
     offline.set(keepSnapshot);
     permissions.set(null);
+    sharing.set(new Map());
     checkingAccess.set(false);
     removedOnHost.clear();
     accessError.set("");
@@ -327,5 +338,5 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
     return result.path;
   }
   return {workspaces,selected,error,clear,refresh,create,add,settle,edit,workspaceEditor,writableMachine,loadAccess,permissions,accessError,
-    machineAccess,checkingAccess};
+    machineAccess,checkingAccess,sharing};
 }

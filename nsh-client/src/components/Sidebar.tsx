@@ -15,7 +15,7 @@ import {
   navRowClass,
   TOOLTIP_CLASS,
 } from "../ui/tokens";
-import { MachinePermissionIcon } from "./MachineAccess";
+import { MachineAccessMark } from "./MachineAccess";
 import { MachineBadges, MachineStatusDot } from "./MachineRowMarks";
 import { ChatList } from "./ChatList";
 import { BulkDone } from "./BulkDone";
@@ -157,7 +157,7 @@ export function Sidebar(props: { store: KaxStore }) {
                 onSelect={() => { store.switchWorkspace(m.machineId); }}
               >
                 <MenuCheck selected={active} tone="foreground" />
-                <MachinePermissionIcon store={store} machineId={m.machineId}/>
+                <MachineAccessMark store={store} machineId={m.machineId}/>
                 <View class="flex-1 flex-col">
                   <Text class="text-popover-foreground text-sm font-medium truncate">
                     {m.name || m.machineId}

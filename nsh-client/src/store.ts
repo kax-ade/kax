@@ -1876,16 +1876,46 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     });
   }
 
+  function requiresSignedGrants(id:string) {
+    const w = shared.workspaces().find(row=>row.workspaceId===id);
+    return !w || !!w.pinnedPrivate || !!w.trustUnknown || w.trustMode==="private";
+  }
   function grantEditor() {
     const req = machineSettingsTarget()!;
     const remote = req.relay;
     return machineGrants(relayClient,req.machineId,()=>!!remote &&
       machineSettingsTarget()?.relay===remote && remote.accountId===relayAccountId() &&
       remote.url===relayUrl() && relayState()==="connected",
-      id=>{
-        const w = shared.workspaces().find(row=>row.workspaceId===id);
-        return !w || !!w.pinnedPrivate || !!w.trustUnknown || w.trustMode==="private";
-      },shared.loadAccess);
+      requiresSignedGrants,shared.loadAccess);
+  }
+  const shareRequests=new Map<string,number>();
+  const sharingLocked=()=>!shared.selected() || requiresSignedGrants(shared.selected());
+  async function toggleMachineSharing(id:string) {
+    const before=shared.sharing().get(id);
+    const revision=relayRevision;
+    const account=relayAccountId();
+    const server=relayUrl();
+    const current=()=>revision===relayRevision && !!account && account===relayAccountId() &&
+      !!server && server===relayUrl() && relayState()==="connected";
+    if (before===undefined || !current() || sharingLocked() || shared.checkingAccess() || shareRequests.get(id)===revision) return;
+    shareRequests.set(id,revision);
+    // A cached switch is not proof of ownership or permission to edit a private workspace.
+    const editor=machineGrants(relayClient,id,current,requiresSignedGrants,async()=>{});
+    let submitted=false;
+    try {
+      await editor.load();
+      const report=editor.report();
+      if (!sharingLocked() && !editor.locked() && report?.workspaceId && shared.sharing().get(id)===before && report.shared===before) {
+        submitted=true;
+        await editor.write({shared:!before});
+      }
+    } finally {
+      editor.close();
+      if (current()) await shared.loadAccess();
+      if (shareRequests.get(id)===revision) shareRequests.delete(id);
+    }
+    if (!current() || !shared.sharing().has(id)) return;
+    return submitted && shared.sharing().get(id)===!before;
   }
   const projectActionError=signal("");
   effect(()=>{
@@ -3328,6 +3358,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     reconnectProject,
     projectActionError,
     grantEditor,
+    toggleMachineSharing,
+    sharingLocked,
     closeMachineSettings,
     toggleSidebar,
     toggleSummary,

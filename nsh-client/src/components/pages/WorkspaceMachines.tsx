@@ -3,7 +3,7 @@ import { Button, Tooltip } from "nsh/base";
 import { workspace } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
 import type { KaxStore } from "../../store";
 import { TOOLTIP_CLASS } from "../../ui/tokens";
-import { MachineAccessNotice, MachinePermissionIcon } from "../MachineAccess";
+import { MachineAccessMark } from "../MachineAccess";
 import { MachineBadges, MachineStatusDot } from "../MachineRowMarks";
 import { smallButton } from "./NewProjectPage";
 
@@ -40,8 +40,7 @@ export function WorkspaceMachines(props:{store:KaxStore}) {
         </Button>
       </View>
       <View class="px-4 gap-1">
-        {!connected() ? null : store.shared.machineAccess(m.machineId)==="write" ? <MachinePermissionIcon store={store} machineId={m.machineId}/> :
-          <MachineAccessNotice store={store} machineId={m.machineId}/>}
+        {connected() ? <MachineAccessMark store={store} machineId={m.machineId} interactive/> : null}
         {store.dialFailures()[m.machineId] ? <Text class="text-xs text-destructive">{store.dialFailures()[m.machineId].reason}</Text>:null}
         <View class="flex-row flex-wrap gap-1">{m.capabilities.map(cap=><View class="rounded bg-accent px-1 py-0.5">
           <Text class="text-[11px] text-muted-foreground">{cap}</Text></View>)}</View>
