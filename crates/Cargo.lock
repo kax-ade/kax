@@ -1570,22 +1570,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kax-provider-worker"
-version = "0.3.0"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "futures",
- "kax-adapter",
- "kax-protocol",
- "kax-provider-host",
- "kax-provider-ipc",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "kax-relay-client"
 version = "0.3.0"
 dependencies = [
@@ -3024,9 +3008,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.1"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -3998,9 +3982,9 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "9.8.2"
+version = "9.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d8dbe089cf6b0448b78f5fc50139ab5aaa40d08ac07cdc1baf2c13add35fcce"
+checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
 dependencies = [
  "constant_time_eq",
  "crc32fast",
