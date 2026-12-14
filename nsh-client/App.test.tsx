@@ -1739,6 +1739,7 @@ function connectedStore() {
     return {
       relayUserId: "me",
       keyboardAction(...args:string[]){calls.push([origin,...args].join(":"));},
+      agentTerminal(...args:string[]){calls.push([origin,...args].join(":"));},
       promptAction(raw:string){
         const input=JSON.parse(raw);
         const requestId=input.cancel ?? "assist-"+(assistance.length+1);
@@ -1819,6 +1820,101 @@ function connectedStore() {
   store.selectedSessionId.set("chat");
   return {store, calls, local, relay, summary, roster, branches, recipients,efforts,rewinds,assistance};
 }
+
+test("agent terminal mounts without a composer and detaches on return to chat",async()=>{
+  const app=await open("./SessionViews.fixture.tsx",{platform:"windows",width:960,height:740});
+  await app.press("id:term-demo");
+  await app.press("id:view-terminal");
+  await app.waitFor("id:agent-terminal");
+  await app.waitUntil(()=>app.texts().includes("Attached") && !app.texts().includes("Waiting for the terminal…"));
+  expect(app.layout("id:transcript-list")).toBeNull();
+  await app.press("id:view-chat");
+  await app.waitFor("id:transcript-list");
+  expect(app.texts()).toContain("Detached");
+});
+
+test("agent terminal rebinds once and only when the machine advertises the adapter",()=>{
+  const {store,roster,relay,calls}=connectedStore();
+  store.draftMode.set(false);
+  const view=store.sessionView;
+  roster({status:"running",mode:"sdk"});
+  view.open("terminal");
+  expect(view.kind()).toBe("chat");
+  store.remoteMachines.set([{machineId:"a",name:"Alpha",online:true,capabilities:["codex"],adapters:[{vendor:"codex",mode:"pty"}]}]);
+  view.open("terminal");
+  view.open("terminal");
+  expect(view.kind()).toBe("terminal");
+  expect(calls).toEqual(["relay:a:chat:enter:"]);
+  relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",seq:1,event:{kind:"error",data:{message:"Agent busy"}}});
+  expect(view.terminal.error()).toBe("Agent busy");
+  relay.emit({type:"turn",sourceMachineId:"a",sessionId:"chat",
+    holder:{userId:"other",name:"Taylor"},expiresAt:new Date(Date.now()+60000).toISOString()});
+  view.open("chat");
+  view.open("terminal");
+  expect(calls.length).toBe(1);
+  view.open("chat");
+  roster({status:"running",mode:"sdk",state:"occupied"});
+  view.open("terminal");
+  expect(view.kind()).toBe("chat");
+  expect(calls.length).toBe(1);
+});
+
+test("agent terminal isolates output, resyncs after one gap and blocks observer input and resize",()=>{
+  const {store,roster,relay,calls}=connectedStore();
+  store.draftMode.set(false);
+  roster({status:"running",mode:"pty"});
+  const view=store.sessionView;
+  view.open("terminal");
+  const screen:string[]=[];
+  const term=view.terminal;
+  const close=term.mount({write:text=>screen.push(text),reset:()=>screen.push("reset")});
+  const frame=(seq:number,snapshot=false,sourceMachineId="a")=>relay.emit({
+    type:snapshot?"pty.snapshot":"pty.output",sourceMachineId,sessionId:"chat",seq,
+    dataB64:btoa(String(seq)),cols:80,rows:24,truncated:false,
+  });
+  frame(1,true,"b");
+  frame(2);
+  frame(3,true);
+  roster({status:"running",mode:"pty",name:"Another title"});
+  frame(4);
+  frame(4);
+  frame(6);
+  frame(7);
+  expect(screen).toEqual(["reset","3","4"]);
+  expect(calls).toEqual(["relay:a:chat:attach:","relay:a:chat:attach:"]);
+  frame(8,true);
+  term.input("a".repeat(80000));
+  expect(calls.length).toBe(5);
+  expect(calls.slice(2).every(c=>c.startsWith("relay:a:chat:input:") && c.length<65536)).toBe(true);
+  relay.emit({type:"presence",sourceMachineId:"a",sessionId:"chat",viewers:[{userId:"me",role:"observer"}]});
+  term.input("x");
+  term.resize(100,45);
+  close();
+  frame(9);
+  expect(screen).toEqual(["reset","3","4","reset","8"]);
+  expect(calls.slice(5)).toEqual(["relay:a:chat:detach:"]);
+});
+
+test("agent terminal clears stale output and asks for a new snapshot on reconnect",()=>{
+  const {store,roster,relay,calls}=connectedStore();
+  store.draftMode.set(false);
+  roster({status:"running",mode:"pty"});
+  const view=store.sessionView;
+  view.open("terminal");
+  let screen="";
+  const close=view.terminal.mount({write:text=>{screen+=text;},reset:()=>{screen="";}});
+  view.terminal.resize(123,45);
+  relay.emit({type:"pty.snapshot",sessionId:"chat",sourceMachineId:"a",cols:80,rows:24,
+    seq:-1,truncated:false,dataB64:btoa("connected")});
+  expect(screen).toBe("connected");
+  expect(calls[1]).toBe("relay:a:chat:resize:[123,45]");
+  store.relayState.set("disconnected");
+  expect(screen).toBe("");
+  store.relayState.set("connected");
+  view.terminal.input("x");
+  expect(calls).toEqual(["relay:a:chat:attach:","relay:a:chat:resize:[123,45]","relay:a:chat:attach:"]);
+  close();
+});
 
 test("session diff stays in the pane, distinguishes missing status and clean, and survives worktree loss",async()=>{
   const app=await open("./SessionViews.fixture.tsx",{platform:"windows",width:960,height:940});

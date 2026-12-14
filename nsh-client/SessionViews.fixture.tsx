@@ -1,4 +1,4 @@
-import { mount, Text, View } from "nsh";
+import { mount, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { createKaxStore } from "./src/store";
 import { SessionColumn } from "./src/components/SessionColumn";
@@ -6,8 +6,16 @@ import type { KaxClient } from "kax-native";
 
 mount(() => {
   let emit!: (raw:string) => void;
+  const state=signal("");
   const store = createKaxStore({
     onEvent(fn:typeof emit) {emit=fn;},
+    agentTerminal(sessionId:string,action:string) {
+      if (action==="attach") {
+        state.set("Attached");
+        setTimeout(()=>emit(JSON.stringify({type:"pty.snapshot",sessionId,cols:80,rows:24,seq:1,
+          truncated:false,dataB64:btoa("Session terminal\r\n> Review the release notes\r\n")})),10);
+      } else if (action==="detach") state.set("Detached");
+    },
   } as unknown as KaxClient);
   store.selectedSessionId.set("fixture");
   const roster = JSON.stringify({type:"session.list.result",sessions:[
@@ -19,6 +27,11 @@ mount(() => {
   }));
   return <View class="flex-1">
     <View class="flex-row gap-2">
+      <Button testID="term-demo" onPress={()=>{
+        store.connectionState.set("connected");
+        emit(roster.replace('"lastSeq":0','"lastSeq":0,"mode":"pty","status":"running"'));
+      }}><Text>PTY</Text></Button>
+      <Text>{state()}</Text>
       <Button testID="diff-demo" onPress={()=>{
         store.connectionState.set("connected");
         emit(JSON.stringify({type:"project.list.result",projects:[{projectId:"alpha",name:"Alpha",path:"/repo",

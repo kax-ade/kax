@@ -1124,6 +1124,13 @@ impl KaxClient {
         Ok(())
     }
 
+    /// Manage the agent PTY independently of the workspace shell.
+    pub fn agent_terminal(&self, session_id: String, action: String, data: String) -> Result<(), String> {
+        let cmd = terminal_command(session_id, &action, data)?;
+        self.active_transport()?.send(&cmd);
+        Ok(())
+    }
+
     /// Acquire, release or explicitly take a shared turn.
     pub fn keyboard_action(&self, session_id: String, action: String) -> Result<(), String> {
         let cmd = keyboard_command(session_id, "local-nsh".into(), &action)?;
@@ -1853,6 +1860,47 @@ fn stop_subagent_command(
     })
 }
 
+fn terminal_command(session_id: String, action: &str, data: String) -> Result<ClientCommand, String> {
+    use kax_protocol::generated::{PtyAttach, PtyDetach, PtyInput, PtyResize, SessionMode};
+    Ok(match action {
+        "enter" => {
+            let ClientCommand::SessionRebind(mut request) = rebind(session_id, None) else {
+                unreachable!()
+            };
+            request.to.restart = None;
+            request.to.mode = Some(SessionMode::Pty);
+            ClientCommand::SessionRebind(request)
+        }
+        "attach" => ClientCommand::PtyAttach(PtyAttach {
+            session_id,
+            binary: None,
+            r#type: PtyAttach::TYPE.into(),
+        }),
+        "detach" => ClientCommand::PtyDetach(PtyDetach {
+            session_id,
+            r#type: PtyDetach::TYPE.into(),
+        }),
+        "input" if !data.is_empty() && data.len() <= 65536 => ClientCommand::PtyInput(PtyInput {
+            session_id,
+            data_b64: data,
+            r#type: PtyInput::TYPE.into(),
+        }),
+        "resize" => {
+            let [cols, rows]: [i64; 2] = serde_json::from_str(&data).map_err(|e| e.to_string())?;
+            if !(1..=1000).contains(&cols) || !(1..=1000).contains(&rows) {
+                return Err("Invalid terminal dimensions".into());
+            }
+            ClientCommand::PtyResize(PtyResize {
+                session_id,
+                cols,
+                rows,
+                r#type: PtyResize::TYPE.into(),
+            })
+        }
+        _ => return Err("Invalid terminal command".into()),
+    })
+}
+
 fn keyboard_command(session_id: String, user_id: String, action: &str) -> Result<ClientCommand, String> {
     use kax_protocol::generated::{SessionTakeover, TurnAcquire, TurnRelease};
     match action {
@@ -1964,6 +2012,16 @@ pub(crate) fn assemble_read_response(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn terminal_entry_is_a_non_interrupting_mode_change_only() {
+        let command = |action, data| super::terminal_command("chat".into(), action, data);
+        assert_eq!(serde_json::to_value(command("enter", String::new()).unwrap()).unwrap(),
+            serde_json::json!({"type":"session.rebind","sessionId":"chat",
+                "to":{"mode":"pty"},"acceptTier":"T1","interrupt":false}));
+        assert!(command("resize", "[0,10]".into()).is_err());
+        assert!(command("input", "A".repeat(65537)).is_err());
+    }
+
     #[test]
     fn confirmed_model_switch_never_interrupts_or_changes_other_settings() {
         let cmd = super::rebind("chat".into(), Some("next".into()));

@@ -2283,6 +2283,12 @@ Choose **Add project** from the project menu to create one and return to the dra
 **Add folder…** in the folder menu registers a folder and selects it for the chat.
 Both actions keep the prompt you typed.
 
+When a machine offers an agent terminal, select **Terminal** in the NSH session
+pane. Entering terminal mode restarts the agent in the same conversation. A
+busy agent may refuse the switch. **Chat** returns to the transcript, which
+updates as whole messages and tools finish. The separate workspace shell
+remains available in the reference column.
+
 For a session with a worktree that reports file status, switch between **Chat**
 and **Diff** in the same NSH pane. Diff lists changed paths and their status.
 Until the machine reports file status, the pane says it is unknown. If the

@@ -1145,6 +1145,35 @@ impl MultiMachineTransport {
         true
     }
 
+    /// PTY streams have independent sequence numbers even on hosts with identical session IDs.
+    pub fn agent_terminal_on(&self, machine_id: &str, command: &ClientCommand) -> bool {
+        let Some(client) = self.member(machine_id) else {
+            return false;
+        };
+        match command {
+            ClientCommand::PtyAttach(_)
+            | ClientCommand::PtyDetach(_)
+            | ClientCommand::PtyInput(_)
+            | ClientCommand::PtyResize(_) => {}
+            ClientCommand::SessionRebind(r)
+                if !r.interrupt
+                    && r.accept_tier == kax_protocol::generated::RebindTier::T1
+                    && r.to.mode == Some(kax_protocol::generated::SessionMode::Pty)
+                    && r.to.restart.is_none()
+                    && r.to.model.is_none()
+                    && r.to.profile_id.is_none()
+                    && r.to.mcp_servers.is_none()
+                    && r.to.endpoint.is_none()
+                    && r.to.permission_mode.is_none()
+                    && r.to.vendor.is_none()
+                    && r.to.cols.is_none()
+                    && r.to.rows.is_none() => {}
+            _ => return false,
+        }
+        client.send(command);
+        true
+    }
+
     /// Project IDs can collide across hosts. Recheck only the selected checkout.
     pub fn reconnect_project_on(&self, machine_id: &str, project_id: &str) -> bool {
         use kax_protocol::generated::ProjectReconnectCmd;

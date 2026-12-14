@@ -350,6 +350,14 @@ async fn prompt_replies_are_pinned_even_when_another_machine_claims_the_session(
     assert!(pool.keyboard_on("m-a", &takeover(true, false)));
     assert!(!pool.keyboard_on("m-a", &takeover(true, true)));
     assert!(!pool.keyboard_on("m-a", &takeover(false, false)));
+    let keys = ClientCommand::PtyInput(kax_protocol::generated::PtyInput {
+        data_b64: "eA==".into(),
+        session_id: "chat".into(),
+        r#type: "pty.input".into(),
+    });
+    assert!(pool.agent_terminal_on("m-a", &keys));
+    assert!(!pool.agent_terminal_on("missing", &keys));
+    assert!(!pool.agent_terminal_on("m-a", &takeover(true, false)));
     assert!(!pool.set_done_on("missing", done.clone()));
     assert!(!pool.rename_session_on("missing", rename.clone()));
     assert!(!pool.send_input_on("missing", input.clone()));
@@ -367,6 +375,7 @@ async fn prompt_replies_are_pinned_even_when_another_machine_claims_the_session(
             acquire,
             release,
             takeover(true, false),
+            keys,
         ]
     );
 }

@@ -22,6 +22,8 @@ import { contextControlState } from "./contextControls";
 import { messageQueue } from "./messageQueue";
 import { mcpState } from "./mcp";
 import { vendorCanSetModel } from "../../packages/protocol/src/binding";
+import { terminalAvailability } from "../../packages/client/src/components/terminalAvailability";
+import { agentTerminal } from "./agentTerminal";
 import { MentionState, Presence, Turn, WorktreeStatusEvent, type TurnMsg } from "../../packages/protocol/src/events";
 import type { FileStatusEntry } from "../../packages/protocol/src/vcs";
 import type { MentionRef } from "../../packages/protocol/src/mentions";
@@ -621,11 +623,40 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     return sessions().find((s) => s.sessionId === id) ?? null;
   });
 
-  const selectedView=draftField<"chat"|"diff">(()=>JSON.stringify([namespace(activeSession()?.origin ?? "local"),chatKey()]),"chat");
+  type Kind="chat"|"terminal"|"diff";
+  const selectedView=draftField<Kind>(()=>JSON.stringify([namespace(activeSession()?.origin ?? "local"),chatKey()]),"chat");
+  const canEnterTerminal=computed(()=>{
+    const s=activeSession();
+    if (!s?.origin || !viewerId() || s.status!=="running" || s.mode==="pty" ||
+        (keyboard.turn()?.holder && !keyboard.mine()) ||
+        (!s.mode && s.state!=="dead") || writeBlock(s,false,"machine")) return false;
+    const machine=s.origin==="relay"?remoteMachines().find(m=>m.machineId===s.machineId):daemonInfo();
+    const vendor=s.vendor;
+    return (vendor==="codex" || vendor==="claude" || vendor==="gemini") &&
+      terminalAvailability(machine?{...machine,capabilities:(machine.capabilities??[]) as VendorName[]}:undefined,vendor).supported;
+  });
+  const terminal=agentTerminal({
+    active:activeSession,key:selectedView.key,account:namespace,
+    offline:s=>machineOffline(s.origin,s.machineId),
+    writable:s=>!!viewerId() && !writeBlock(s,false,"machine") && (!keyboard.turn()?.holder || keyboard.mine()),
+    send(s,action,data){
+      if (s.origin==="relay") relayClient.agentTerminal(s.machineId,s.sessionId,action,data);
+      else localClient.agentTerminal(s.sessionId,action,data);
+    },
+  });
   const sessionView = {
     // A fresh roster must not remount the transcript, losing scroll and open galleries.
     kind:computed(()=>activeSession()?selectedView():"chat"),
-    open:selectedView.set,
+    terminal,
+    canTerminal:computed(()=>activeSession()?.mode==="pty" || canEnterTerminal()),
+    open(next:Kind) {
+      if (next===sessionView.kind()) return;
+      if (next==="terminal" && activeSession()?.mode!=="pty") {
+        if (!canEnterTerminal()) return;
+        terminal.enter();
+      }
+      selectedView.set(next);
+    },
     canDiff:computed(()=>{
       const s=activeSession();
       if (!s?.worktreeId || !s.projectId || !s.origin) return false;
@@ -962,6 +993,11 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }
 
     const type = typeof msg.type === "string" ? msg.type : "";
+    if (type==="pty.output" || type==="pty.snapshot") {
+      terminal.receive(origin,msg);
+      return;
+    }
+    if (type==="session.event") terminal.receive(origin,msg);
     if (origin === "relay") shared.settle(msg);
     if (origin === "local" && worktrees.handle(msg)) return;
     if (type !== "session.event") publishEvents();

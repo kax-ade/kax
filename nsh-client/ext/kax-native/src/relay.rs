@@ -1111,6 +1111,16 @@ impl RelayFleetClient {
         Ok(())
     }
 
+    /// Manage the agent PTY on the selected host.
+    pub fn agent_terminal(&self, machine_id: String, session_id: String, action: String, data: String) -> Result<(), String> {
+        let (pool, _) = self.pool()?;
+        let command = crate::terminal_command(session_id, &action, data)?;
+        if !pool.agent_terminal_on(&machine_id, &command) {
+            return Err("The selected machine is not connected.".into());
+        }
+        Ok(())
+    }
+
     /// Send a shared turn action to the selected host.
     pub fn keyboard_action(&self, machine_id: String, session_id: String, action: String) -> Result<(), String> {
         let (pool, user_id) = self.pool()?;
