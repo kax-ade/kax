@@ -10,13 +10,13 @@ import { chatTitle } from "../sessionView";
 import { RewindDialog } from "./transcript/RewindDialog";
 import { ProviderConfirmation, ProviderDraft } from "./transcript/ProviderFork";
 import type { TranscriptEntry } from "../types";
-import { Button, Input, Menu, MenuItem, MenuSeparator, Popover, TextView, Tooltip } from "nsh/base";
+import { Button, Input, Menu, MenuItem, MenuSeparator, Popover, Tooltip } from "nsh/base";
 import { FONT_MONO } from "../fonts";
 import type { KaxStore } from "../store";
 import type { TranscriptDisplayItem } from "../transcript";
 import { TurnEditsCard } from "./transcript/TurnEditsCard";
 import { ImageStrip } from "./transcript/ToolImages";
-import { embeddedMedia } from "./transcript/ChatMedia";
+import { ReplyMarkdown } from "./transcript/ReplyMarkdown";
 import { baseName, splitAttachmentImages } from "../../../packages/client/src/components/transcript/turnImages";
 import { WaitingAgents } from "./transcript/WaitingAgents";
 import { BackgroundTasks } from "./transcript/BackgroundTasks";
@@ -307,14 +307,7 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
           if (entry.kind === "assistant") {
             return (
               <View class="px-1 py-1.5 gap-1">
-                <TextView
-                  markdown={entry.text}
-                  renderImage={image => embeddedMedia(store, image)}
-                  options={{ streaming: true }}
-                  selectable
-                  codeBlockActions={[{ id: "copy" }]}
-                  onLinkPress={(e) => store.openLinkInReference(e.url)}
-                />
+                <ReplyMarkdown store={store} text={entry.text}/>
                 <MessageActions store={store} entry={entry}/>
               </View>
             );

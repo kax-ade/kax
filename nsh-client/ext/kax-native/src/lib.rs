@@ -1372,6 +1372,13 @@ impl KaxClient {
         Ok(id)
     }
 
+    /// Probe a file through the local daemon without reading its contents.
+    pub fn stat_file(&self, machine_id: String, path: String) -> Result<String, String> {
+        let (id, command) = stat_command(machine_id, path);
+        self.active_transport()?.send(&command);
+        Ok(id)
+    }
+
     /// Only the local daemon can authorize a desktop file action.
     pub fn open_native(
         &self,
@@ -1827,6 +1834,18 @@ fn parse_effort(effort: Option<String>) -> Result<Option<String>, String> {
         }
     }
     Ok(effort)
+}
+
+fn stat_command(machine_id: String, path: String) -> (String, ClientCommand) {
+    use kax_protocol::generated::FsStatCmd;
+    let id = format!("stat-{}", uuid::Uuid::new_v4());
+    let command = FsStatCmd {
+        machine_id,
+        path,
+        request_id: id.clone(),
+        r#type: FsStatCmd::TYPE.into(),
+    };
+    (id, ClientCommand::FsStatCmd(command))
 }
 
 fn task_output_command(

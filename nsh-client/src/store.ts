@@ -45,6 +45,7 @@ import {
   RelayFleetClient,
 } from "kax-native";
 import { parseFileTarget } from "./links";
+import { fileChecks } from "./fileChecks";
 import { createSettingsStore } from "./settings";
 import { createCatalog } from "./catalog";
 import { MachinePluginState as PluginRow } from "../../packages/protocol/src/plugins";
@@ -177,6 +178,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const pluginListeners=new Set<MachineListener>();
   const providerControlListeners=new Set<MachineListener>();
   const fileActionListeners=new Set<MachineListener>();
+  const probes=fileChecks((origin,machine,path)=>{
+    if (machineOffline(origin,machine)) throw Error(session.images.videoUnavailable);
+    return (origin==="relay"?relayClient:localClient).statFile(machine,path);
+  });
   const computerListeners=new Set<MachineListener>();
   const projectDialog = signal<{ entry: ProjectEntry; section: "General" | "Folders" | "Permissions" | "add" } | null>(null);
   const draftLocationMenu = signal<"folder" | "project" | null>(null);
@@ -1157,6 +1162,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
     const type = typeof msg.type === "string" ? msg.type : "";
     const machineError=type==="session.event" && msg.sessionId==="vcs" && msg.requestId;
+    if (type==="fs.stat.result") {
+      probes.receive(origin,msg);
+      return;
+    }
     if (type==="fs.openNative.result") {
       if (origin==="local") for (const receive of fileActionListeners) receive(origin,msg);
       return;
@@ -3534,6 +3543,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
   return {
     readChatImage,
+    checkFile:probes.check,
     onFileAction:(listener:MachineListener)=>{
       fileActionListeners.add(listener);
       return ()=>{fileActionListeners.delete(listener);};

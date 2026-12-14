@@ -11,13 +11,24 @@ mount(() => {
   let copyCount = 0;
   let reads = 0;
   let movies = 0;
+  let probes = 0;
   let schedule = {mode:"interval",everySeconds:300};
   let prompt = "Check the build";
   function reportLoop(status:string) {
     push("loop",{source:"kax",status,prompt,schedule,fires:2,maxFires:5,setBy:"Alex"});
   }
   const store = createKaxStore({
+    statFile(machineId:string,path:string) {
+      const requestId="stat-"+(++probes);
+      const reply={type:"fs.stat.result",machineId,path,requestId,stat:{size:3,isDir:false}};
+      setTimeout(()=>{
+        emit(JSON.stringify({...reply,machineId:"other"}));
+        emit(JSON.stringify(path.includes("absent")?{...reply,stat:undefined,error:"missing"}:reply));
+      },5);
+      return requestId;
+    },
     readFile:async(_machine:string,path:string,image:boolean)=>{
+      if (image && path.startsWith("/repo/clips/")) return JSON.stringify({content:"AP+A",bytes:3});
       if (image && _machine==="local" && path==="/repo/out/my clip.mp4") {
         if (++movies===1) throw Error("fs.readFile timed out");
         return JSON.stringify({content:"AP+A",bytes:3});
@@ -87,7 +98,7 @@ mount(() => {
   push("tool_call", { id: "1", name: "Bash", input: { command: "git status" } });
   return (
     <View class="flex-1">
-      <View class="flex-row flex-wrap gap-2">
+      <View class="flex-row flex-wrap gap-1">
       <Button testID="connect" onPress={()=>store.connectionState.set("connected")}><Text>Connect</Text></Button>
       <Button testID="keyboard-demo" onPress={()=>{
         store.connectionState.set("connected");
@@ -283,6 +294,10 @@ mount(() => {
           { i: 0, status: "fulfilled", value: { output: "* feature", exit_code: 0, chunk_id: "a", wall_time_seconds: 0.1 } },
         ]) });
       }}><Text>Batch</Text></Button>
+      <Button testID="mentions" onPress={()=>{
+        store.connectionState.set("connected");
+        push("assistant_text",{text:"See clips/absent.mp4 and clips/a.mp4 twice: clips/a.mp4. Also `clips/b.mov` and [demo](clips/c.webm). Next clips/d.mp4\n\n~~~sh\nclips/skip.mp4\n~~~\n\nhttps://example.invalid/clip.mp4"});
+      }}><Text>Clips</Text></Button>
       <Button testID="media" onPress={()=>{
         store.connectionState.set("connected");
         push("assistant_text",{text:"![Recording](out/my%20clip.mp4)\n\n![Poster](out.png)\n\n![Remote](https://example.invalid/clip.mp4)"});

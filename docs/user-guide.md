@@ -1788,8 +1788,7 @@ your system cannot decode says so in its place.
 
 In NSH, an embedded video plays from a temporary local copy of the file read from the
 chat’s machine. Use **Loop** on the player to repeat it. Available playback controls
-depend on your desktop. External media appear as links. NSH currently requires an
-explicit embed to show a video player. Embedded videos are limited to 64 MiB and
+depend on your desktop. External media appear as links. Videos are limited to 64 MiB and
 images to 16 MiB. Each embedded image opens in its own viewer.
 
 The agent does not have to embed a video for you to watch it. When a message just names a video

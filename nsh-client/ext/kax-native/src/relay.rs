@@ -807,6 +807,17 @@ impl RelayFleetClient {
             .ok_or_else(|| "Folder removal cancelled".to_owned())
     }
 
+    /// Probe a file on the selected session machine under its current grants.
+    pub fn stat_file(&self, machine_id: String, path: String) -> Result<String, String> {
+        let (pool, _) = self.pool()?;
+        if !pool.connected_machines().contains(&machine_id) {
+            return Err("The selected machine is not connected.".into());
+        }
+        let (id, command) = crate::stat_command(machine_id, path);
+        SessionTransport::send(pool.as_ref(), &command);
+        Ok(id)
+    }
+
     /// Send project.add only to the selected machine. Its lifecycle event acknowledges the request.
     pub fn register_folder(&self, machine_id: String, path: String, request_id: String) -> Result<(), String> {
         use kax_protocol::generated::ProjectAddCmd;

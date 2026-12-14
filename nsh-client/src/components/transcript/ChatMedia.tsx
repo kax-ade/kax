@@ -27,7 +27,7 @@ export function embeddedMedia(store: KaxStore, {src,alt}: {src:string;alt?:strin
     images={[{kind:"file",key:path,path,name}]}/>;
 }
 
-export function ChatVideo(props:{store:KaxStore;path:string;alt?:string}) {
+export function ChatVideo(props:{store:KaxStore;path:string;alt?:string;quiet?:boolean}) {
   const store = props.store;
   const path = props.path;
   const chat = store.activeSession();
@@ -85,7 +85,8 @@ export function ChatVideo(props:{store:KaxStore;path:string;alt?:string}) {
     if (!current()) fail(t.videoUnavailable);
   });
   const label = t.video.replace("{{name}}", () => props.alt || baseName(path));
-  return <View class="group relative w-[420px] max-w-full h-[240px] items-center justify-center rounded-md overflow-hidden bg-muted border border-border">
+  const compact = () => props.quiet && !!failure();
+  return <View class={compact() ? "max-w-full" : "group relative w-[420px] max-w-full h-[240px] items-center justify-center rounded-md overflow-hidden bg-muted border border-border"}>
     {source() && current() ? <>
       <Video testID={"video-"+path} class="w-full h-full bg-black" accessibilityLabel={label}
         src={source()} controls paused repeat={loop()} onError={() => fail(t.unplayable)}/>
@@ -96,8 +97,8 @@ export function ChatVideo(props:{store:KaxStore;path:string;alt?:string}) {
         testID={"loop-video-"+path} onPress={() => loop.update(on => !on)}>
         <Text testID={loop()?"looping-"+path:undefined} class={loop()?"text-xs text-primary-foreground":"text-xs text-foreground"}>{t.loop}</Text>
       </Button>
-    </> : <View class="items-center gap-1">
-      <Text class="text-sm text-foreground">{baseName(path)}</Text>
+    </> : <View class={compact()?"flex-row items-center gap-1":"items-center gap-1"}>
+      <Text class={compact()?"text-xs text-muted-foreground max-w-32 truncate":"text-sm text-foreground"}>{baseName(path)}</Text>
       <Text class="text-xs text-muted-foreground">{current() ? failure() || t.loadingVideo : t.videoUnavailable}</Text>
       {current() && retryable() ?
         <Button testID={"retry-video-"+path} class="px-2 py-1 rounded hover:bg-accent" onPress={() => void load()}>

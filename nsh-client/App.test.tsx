@@ -1,4 +1,7 @@
 import { expect, open, test } from "nsh/test";
+import { fileChecks } from "./src/fileChecks";
+import { planVideos } from "./src/videoMentions";
+import { allocateVideos } from "../packages/client/src/components/markdown/videoMentions";
 import { createKaxStore, listedSessions } from "./src/store";
 import { rewindState } from "./src/rewind";
 import { sessionList } from "./src/sessionView";
@@ -4846,6 +4849,50 @@ test("tool images keep documents as text and draw each staged or generated path 
   expect(app.layout("id:image-content-user-u-2-0")!.height).toBeGreaterThan(50);
   expect(app.layout("id:image-user-u-2-1")).toBeNull();
   expect(app.layout("id:image-content-turn-u-2-0")!.height).toBeGreaterThan(50);
+});
+
+test("mentioned videos accept native Windows replies only from the requested relay machine and workspace",async()=>{
+  let calls = 0;
+  const probes = fileChecks(()=>"stat"+(++calls));
+  const check = (context:string)=>probes.check("relay",context,"worker","D:/out/demo.mov");
+  const first=check("workspace");
+  const result={type:"fs.stat.result",machineId:"worker",requestId:"stat1",path:"D:\\out\\demo.mov",stat:{size:1,isDir:false}};
+  probes.receive("relay",{...result,sourceMachineId:"wrong",stat:undefined});
+  probes.receive("local",{...result,stat:undefined});
+  probes.receive("relay",{...result,sourceMachineId:"worker"});
+  expect(await first).toBe(true);
+  expect(await check("workspace")).toBe(true);
+  const next=check("another");
+  probes.receive("relay",{...result,requestId:"stat2",sourceMachineId:"worker",stat:undefined,error:"missing"});
+  expect(await next).toBe(undefined);
+  expect(calls).toBe(2);
+});
+
+test("mentioned videos omit embeds and try project roots after the cwd",()=>{
+  const plan=planVideos({blocks:[
+    {type:"paragraph",content:[{type:"text",text:"Saved out/demo.mp4 and out/other.mp4"}]},
+    {type:"paragraph",content:[{type:"image",src:"./out/demo.mp4"}]},
+  ]},"/repo",["/repo","/outside"]);
+  const {shown}=allocateVideos(plan.videos,plan.embedded,v=>v.candidates[0],0);
+  expect(shown.map(v=>v.absolute).join()).toBe("/repo/out/other.mp4");
+  expect(plan.videos[0].candidates.join()).toBe("/repo/out/demo.mp4,/outside/out/demo.mp4");
+});
+
+test("mentioned videos confirm files, fold duplicate paths and expand after three real recordings",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1080,height:2100});
+  await app.press("id:mentions");
+  await app.wait(260);
+  expect(app.texts()).toContain("1 more video");
+  for (const name of ["a.mp4","b.mov","c.webm"])
+    expect(app.layout("id:video-/repo/clips/"+name)).not.toBeNull();
+  for (const name of ["d.mp4","absent.mp4","skip.mp4"])
+    expect(app.layout("id:video-/repo/clips/"+name)).toBeNull();
+  await app.press("id:loop-video-/repo/clips/a.mp4");
+  expect(app.layout("id:looping-/repo/clips/a.mp4")).not.toBeNull();
+  await app.press("id:more-videos");
+  await app.wait(120);
+  expect(app.layout("id:video-/repo/clips/d.mp4")).not.toBeNull();
+  expect(app.layout("id:looping-/repo/clips/a.mp4")).not.toBeNull();
 });
 
 test("embedded media reads on the chat machine, retries the clip and leaves remote URLs unloaded",async()=>{

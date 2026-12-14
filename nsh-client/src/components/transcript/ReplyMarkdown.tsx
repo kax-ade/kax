@@ -1,0 +1,113 @@
+import { cleanup, computed, signal, Text, View, windowSize, type ViewRef } from "nsh";
+import { Button, TextView } from "nsh/base";
+import { allocateVideos, type MentionedVideo } from "../../../../packages/client/src/components/markdown/videoMentions";
+import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
+import type { KaxStore } from "../../store";
+import { planVideos, VIDEO_BLOCK } from "../../videoMentions";
+import { ChatVideo, embeddedMedia } from "./ChatMedia";
+
+// A long answer can fill several screens inside one virtualized list row.
+// Hold the same space until a confirmed player comes within one screen.
+function NearbyVideo(props:{store:KaxStore;path:string}) {
+  const seen = signal(false);
+  let timer:ReturnType<typeof setTimeout> | undefined;
+  let active:ViewRef | null = null;
+  let live = true;
+  cleanup(()=>{live=false;clearTimeout(timer);});
+  async function check(view:ViewRef) {
+    const position = await view.measure();
+    if (!live || active!==view) return;
+    if (!position) {
+      timer=setTimeout(()=>void check(view),250);
+      return;
+    }
+    const height = windowSize().height;
+    const y = position.pagePosition.y;
+    if (y <= height*2 && y+240 >= -height) seen.set(true);
+    else timer=setTimeout(()=>void check(view),250);
+  }
+  return <View class="max-w-full" ref={v=>{
+    if (active===v) return;
+    clearTimeout(timer);
+    active=v;
+    if(v && !seen()) void check(v);
+  }}>
+    {seen()?<ChatVideo store={props.store} path={props.path} quiet/> :
+      <View class="w-[420px] max-w-full h-[240px] rounded-md bg-muted"/>}
+  </View>;
+}
+
+export function ReplyMarkdown(props:{store:KaxStore;text:string}) {
+  const store = props.store;
+  const chat = store.activeSession();
+  const origin = chat?.origin;
+  const renderImage = (image:{src:string;alt?:string}) => embeddedMedia(store,image);
+  const options = {streaming:true};
+  const actions = [{id:"copy"}];
+  const link = (event:{url:string}) => store.openLinkInReference(event.url);
+  if (!origin || !chat || !/\.(mp4|webm|ogv|mov|m4v)\b/i.test(props.text)) {
+    return <TextView markdown={props.text} options={options} selectable renderImage={renderImage}
+      codeBlockActions={actions} onLinkPress={link}/>;
+  }
+  const machine = chat.machineId;
+  const context = store.pluginContext(origin);
+  const roots = store.projects().filter(p=>p.machineId===machine && (!p.origin || p.origin===origin)).flatMap(p=>p.path ?? []);
+  const {document,videos,embedded} = planVideos(TextView.parse(props.text,options),chat.cwd,roots);
+  const found = signal(new Map<MentionedVideo,string>());
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  let live = true;
+  function current() {
+    const now = store.activeSession();
+    return live && now?.origin===origin && now?.machineId===machine && now?.sessionId===chat?.sessionId &&
+      now?.cwd===chat?.cwd && store.pluginContext(origin!)===context;
+  }
+  cleanup(()=>{
+    live = false;
+    for (const timer of timers) clearTimeout(timer);
+  });
+  async function confirm(video:MentionedVideo) {
+    for (const path of video.candidates) {
+      if (!current()) return;
+      if (await store.checkFile(origin!,context,machine,path)) {
+        if (current()) found.update(prev=>new Map(prev).set(video,path));
+        return;
+      }
+    }
+    if (!current()) return;
+    const timer = setTimeout(()=>{
+      timers.delete(timer);
+      void confirm(video);
+    },15000);
+    timers.add(timer);
+  }
+  for (const video of videos) void confirm(video);
+
+  function players(block:number) {
+    const expanded = signal(false);
+    const selection = computed(()=>allocateVideos(videos,embedded,v=>found().get(v),block));
+    const more = () => selection().more.length;
+    // The first three players keep their native controls and playback state
+    // when a sibling confirms or the reader expands the overflow.
+    const slots = videos.filter(v=>v.block===block).map(v=>computed(()=>{
+      const path=found().get(v);
+      return path && selection().shown.some(s=>s.absolute===path) &&
+        videos.find(other=>found().get(other)===path)===v ? path : undefined;
+    }));
+    const stable = slots.map(path=><View class={path()?"max-w-full":"hidden"}>
+      {path()?<NearbyVideo store={store} path={path()!}/>:null}
+    </View>);
+    const overflow = <View class="max-w-full gap-2">
+      {expanded()?selection().more.map(video=><NearbyVideo store={store} path={video.absolute}/>):null}
+      {more() && !expanded() ? <Button testID="more-videos" class="p-2 rounded hover:bg-accent" onPress={()=>expanded.set(true)}>
+        <Text class="text-xs text-muted-foreground underline">{(more()===1 ? session.images.moreVideos_one :
+          session.images.moreVideos_other).replace("{{count}}",String(more()))}</Text>
+      </Button> : null}
+    </View>;
+    return <View class={selection().shown.length || more()?"flex-row flex-wrap items-start gap-2":"hidden"}>
+      {stable}
+      {overflow}
+    </View>;
+  }
+  return <TextView document={document} selectable codeBlockActions={actions} onLinkPress={link}
+    renderImage={renderImage} renderCustom={node=>node.name===VIDEO_BLOCK ? players(Number(node.attributes?.block)) : null}/>;
+}
