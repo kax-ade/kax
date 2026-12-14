@@ -13,6 +13,7 @@ import { session } from "../../packages/client/src/i18n/catalogs/en/session";
 import { recentChips } from "../../packages/client/src/components/draft/recentChips";
 import { isControllable, isTerminal, type LoopRow } from "../../packages/client/src/components/transcript/automation";
 import { projectEntries, registeredProject, projectKey, pathKey, sharedFolders, type ProjectEntry } from "./projects";
+import { rememberDraftLocation, type DraftLocationReceipt } from "../../packages/client/src/store/draftLocations";
 import { sharedProjectStore } from "./sharedProjects";
 import { memberRoster } from "./workspaceMembers";
 import { workspaceInvites } from "./workspaceInvites";
@@ -187,7 +188,6 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const projectDialog = signal<{ entry: ProjectEntry; section: "General" | "Folders" | "Permissions" | "add" } | null>(null);
   const draftLocationMenu = signal<"folder" | "project" | null>(null);
   const projectFromDraft = signal<{key: string; machine: string; workspace: string} | null>(null);
-  const draftProjectKey = signal<string | null>(null);
   const machineSettingsTarget = signal<MachineSettingsRequest | null>(null);
   const sidebarHidden = signal<boolean>(false);
   const summaryOpen = signal<boolean>(false);
@@ -481,7 +481,6 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   // Inline New Chat draft (DraftPanel parity)
   const draftMode = signal<boolean>(false);
   const spawnVendor = signal<VendorName>("claude");
-  const spawnCwd = signal<string>("");
   let draftWorkspace = "";
   const spawnMachineId = signal<string>("local");
   const draftModel = signal<string>("default");
@@ -494,7 +493,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const draftAttachError = draftField<string | null>(draftKey, null);
   const draftFiles = draftField<PendingAttachment[]>(draftKey, []);
   const draftText = draftField(draftKey, "");
+  const draftChoice = draftField<{projectKey:string|null;path:string}|null>(draftKey,null);
   type Spawn = {
+    location?: DraftLocationReceipt;
     effort?: string;
     origin: "relay" | "local";
     machine: string;
@@ -697,6 +698,27 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       return folders.length || entry.root.sharedId ? [{...entry,folders}] : [];
     });
   });
+  const locationKey = () => JSON.stringify([namespace(spawnOrigin()), shared.selected(), draftMachine()]);
+  // Only explicit choices (including a clear) override remembered defaults.
+  // Re-resolve defaults as settings and the machine's registrations arrive.
+  const draftLocation = computed(() => {
+    const choice = draftChoice();
+    if (choice?.path && !choice.projectKey) {
+      const match = draftGroups().find(g => g.folders.some(f =>
+        pathKey(f.path || f.repoRoot || "") === pathKey(choice.path)));
+      return {projectKey:match?.key ?? null,path:match ? choice.path : ""};
+    }
+    if (choice) return choice;
+    const saved = settingsStore.settings().lastChatLocations[locationKey()];
+    const groups = draftGroups();
+    const remembered = saved && groups.find(g => g.key === saved.projectKey && g.folders.length);
+    const group = remembered || groups.find(g => g.folders.length);
+    const folder = (remembered && remembered.folders.find(f => pathKey(f.path || f.repoRoot || "") === pathKey(saved.path)))
+      || group?.folders[0];
+    return {projectKey:group?.key ?? null,path:folder?.path || folder?.repoRoot || ""};
+  });
+  const draftProjectKey = () => draftLocation().projectKey;
+  const spawnCwd = () => draftLocation().path;
   const draftProject = computed(() => draftGroups().find(p => p.key === draftProjectKey()) ?? null);
   const draftFolder = computed(() => draftProject()?.folders.find(p =>
     !!spawnCwd() && pathKey(p.path || p.repoRoot || "") === pathKey(spawnCwd())));
@@ -704,8 +726,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (spawning()) return;
     batch(() => {
       draftError.set(null);
-      draftProjectKey.set(entry?.key ?? null);
-      spawnCwd.set(path);
+      draftChoice.set({projectKey:entry?.key ?? null,path});
     });
   }
   const recentFolders = computed(() => {
@@ -1601,7 +1622,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
             break;
           }
           batch(() => {
+            if (queued.location) {
+              settingsStore.update({lastChatLocations:rememberDraftLocation(
+                settingsStore.settings().lastChatLocations,queued.location.key,queued.location.location)});
+            }
             finishSpawn(null);
+            draftChoice.set(null);
             draftText.set("");
             draftFiles.set([]);
             selectSession(sid, true);
@@ -1939,7 +1965,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         const matches = (key:string) => JSON.parse(key)[0] === scope;
         transcriptCache.update(cache => Object.fromEntries(Object.entries(cache).filter(([key]) => !matches(key))));
         for (const field of [composerDraft, composerFiles, composerAttachError, picked, sending,
-          draftText, draftFiles, draftAttachError, selectedView]) field.forget(matches);
+          draftText, draftFiles, draftAttachError, draftChoice, selectedView]) field.forget(matches);
         relayAccounts.update(rows => rows.map(a => a.accountId === accountId ? {...a, signedOut:true} : a));
         if (relayAccountId() !== accountId) return;
         relayAccountId.set(null);
@@ -2363,15 +2389,13 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       const implicitOrigin = remoteFilter ? "relay" : filter === "local" ? "local" : activeOrigin();
       spawnMachineId.set(target || "local");
       spawnOrigin.set(origin ?? (draftWorkspace ? "relay" : explicitMachineId ? (local ? "local" : "relay") : implicitOrigin));
-      const path = explicitCwd || (draftWorkspace ? (checkout && checkout.path) || "" : activeCwd());
-      const groups = draftGroups();
-      const matching = groups.find(p => p.folders.some(f => pathKey(f.path || f.repoRoot || "") === pathKey(path)));
-      const project = entry ? groups.find(group => group.key === entry.key)
-        : matching ?? (!explicitCwd ? groups.find(group => group.folders.length) : undefined);
-      const first = project?.folders[0];
-      chooseDraftLocation(project ?? null, project && matching?.key === project.key ? path :
-        !explicitCwd ? first?.path || first?.repoRoot || "" : "");
       draftMode.set(true);
+      if (!explicitCwd && !entry) return;
+      const path = explicitCwd || "";
+      const project = entry ?? draftGroups().find(p =>
+        p.folders.some(f => pathKey(f.path || f.repoRoot || "") === pathKey(path)));
+      const first = project?.folders[0];
+      chooseDraftLocation(project ?? null, path || first?.path || first?.repoRoot || "");
     });
   }
 
@@ -2379,6 +2403,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (!draftMode()) return;
     finishSpawn(null);
     assistance.cancel();
+    draftChoice.set(null);
     draftText.set("");
     draftFiles.set([]);
     draftAttachError.set(null);
@@ -2430,6 +2455,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       const original = draftText();
       const files = draftFiles();
       const group = draftProjectKey();
+      if (group) job.location = {key:locationKey(),location:{projectKey:group,path:cwd}};
       let projectId = folder.projectId;
       // A checkout can be replaced at the same path during registration or upload.
       const current = () => {

@@ -283,6 +283,7 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
     hideProjectsWithoutLocalFolder: false,
     turnLockExperiment: false,
     projectNames: {},
+    lastChatLocations: {},
     showAutomatedSessions: false,
     machineSessionViews: {},
   });
@@ -6601,6 +6602,67 @@ test("recent folders require a registered exact match on this machine and disamb
   expect(store.recentFolders().map(c => c.label)).toEqual(["one/app","two/app"]);
   store.connectionState.set("disconnected");
   expect(store.recentFolders()).toEqual([]);
+});
+
+test("draft location remembers only successful starts across reload and ignores a refiled path",async()=>{
+  const {store,relay,summary}=connectedStore();
+  const projects=[
+    {name:"A",machineId:"a",projectId:"alpha",path:"/repo"},
+    {name:"Extra",machineId:"a",projectId:"extra",parentProjectId:"alpha",path:"/extra"},
+  ];
+  relay.emit({type:"project.list.result",sourceMachineId:"a",projects});
+  store.openNewChatDraft("/extra","a");
+  await store.spawnNewSession("hello");
+  expect(store.settings().lastChatLocations).toEqual({});
+  relay.emit({type:"session.lifecycle",change:"created",sourceMachineId:"a",requestId:"start",sessionId:"new",
+    summary:{...summary,sessionId:"new",cwd:"/extra"}});
+  const restored=connectedStore();
+  restored.store.openNewChatDraft(undefined,"a");
+  expect(restored.store.spawnCwd()).toBe("/repo");
+  restored.store.settings.set(normalizeSettings(JSON.parse(JSON.stringify(store.settings()))));
+  expect(restored.store.spawnCwd()).toBe("/repo");
+  restored.relay.emit({type:"project.list.result",sourceMachineId:"a",projects});
+  expect(restored.store.spawnCwd()).toBe("/extra");
+  restored.store.openNewChatDraft("/repo","a");
+  expect(restored.store.spawnCwd()).toBe("/repo");
+  restored.store.cancelDraft();
+  restored.store.openNewChatDraft(undefined,"a");
+  expect(restored.store.spawnCwd()).toBe("/extra");
+  restored.store.cancelDraft();
+  restored.relay.emit({type:"project.list.result",sourceMachineId:"a",projects:[
+    projects[0],{...projects[1],parentProjectId:undefined},
+  ]});
+  restored.store.openNewChatDraft(undefined,"a");
+  expect(restored.store.spawnCwd()).toBe("/repo");
+});
+
+test("draft location resolves an explicit path only when its own machine reports the folder",()=>{
+  const {store,relay}=connectedStore();
+  store.openNewChatDraft("/late","a");
+  const report=(machineId:string)=>relay.emit({type:"project.list.result",sourceMachineId:machineId,
+    projects:[{name:"Late",machineId,projectId:"late-"+machineId,path:"/late"}]});
+  report("b");
+  expect(store.spawnCwd()).toBe("");
+  report("a");
+  expect(store.draftFolder()?.projectId).toBe("late-a");
+});
+
+test("draft location keeps an explicit selection or clear with its unsent prompt across machines",()=>{
+  const {store,relay}=connectedStore();
+  relay.emit({type:"project.list.result",sourceMachineId:"a",projects:[
+    {name:"A",machineId:"a",projectId:"alpha",path:"/repo"},
+    {name:"Extra",machineId:"a",projectId:"extra",path:"/extra"},
+  ]});
+  store.openNewChatDraft("/extra","a");
+  store.draftText.set("keep");
+  store.openNewChatDraft(undefined,"local");
+  store.openNewChatDraft(undefined,"a");
+  expect(store.spawnCwd()).toBe("/extra");
+  store.chooseDraftLocation(null);
+  store.openNewChatDraft(undefined,"local");
+  store.openNewChatDraft(undefined,"a");
+  expect(store.draftText()).toBe("keep");
+  expect(store.draftProject()).toBeNull();
 });
 
 function sharedDraft(registered = true) {

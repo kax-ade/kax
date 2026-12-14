@@ -2,6 +2,7 @@ import { Notifications, setColorScheme, signal, Storage, type NotificationPermis
 import { applyKaxTheme, isKaxThemeId } from "./theme";
 import type { AppSettings, DiffLayoutPreference, ThemePreference } from "./types";
 import { loadMachineSessionViews } from "../../packages/client/src/store/machineSessionView";
+import { loadDraftLocations } from "../../packages/client/src/store/draftLocations";
 import { parseQuickSetup } from "../../packages/client/src/store/quickSetup";
 import { isLocaleSetting } from "../../packages/client/src/i18n/locale";
 import { DEFAULT_REPLY_LANGUAGE, isReplyLanguageSetting } from "../../packages/client/src/store/replyLanguage";
@@ -42,6 +43,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   hideProjectsWithoutLocalFolder: false,
   turnLockExperiment: false,
   projectNames: {},
+  lastChatLocations: {},
   showAutomatedSessions: false,
   machineSessionViews: {},
 };
@@ -124,6 +126,7 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
     hideProjectsWithoutLocalFolder: raw.hideProjectsWithoutLocalFolder === true,
     turnLockExperiment: raw.turnLockExperiment === true,
     machineSessionViews: loadMachineSessionViews(raw.machineSessionViews),
+    lastChatLocations: loadDraftLocations(raw.lastChatLocations),
     railAutoHide:
       typeof raw.railAutoHide === "boolean"
         ? raw.railAutoHide

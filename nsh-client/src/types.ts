@@ -87,6 +87,7 @@ export interface AppSettings {
   hideProjectsWithoutLocalFolder: boolean;
   turnLockExperiment: boolean;
   projectNames: Record<string, string>;
+  lastChatLocations: import("../../packages/client/src/store/draftLocations").DraftLocations;
   showAutomatedSessions: boolean;
   machineSessionViews: Record<string,import("../../packages/client/src/store/machineSessionView").MachineSessionView>;
 }

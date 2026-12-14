@@ -2695,6 +2695,9 @@ In NSH, a new chat uses the selected folder's registration on the chosen machine
 Two machines can have the same path. In a shared workspace, the chat belongs to
 that folder's checkout. If the checkout changes while files are uploading, NSH
 keeps the draft so you can review the destination before sending again.
+When you switch machines, NSH keeps any folder you explicitly picked or cleared
+with the unsent draft. After a restart, **New chat** defaults to the last folder
+where you successfully started a chat on that machine in that workspace.
 
 When nothing is open, the editor area shows this machine's page, which offers **Create
 project** and **Import projects**. Import projects opens a page of its own with the same choices as
