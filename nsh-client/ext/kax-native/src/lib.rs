@@ -1086,7 +1086,17 @@ impl KaxClient {
 
     /// Request a confirmed model restart without interrupting a turn.
     pub fn rebind_model(&self, session_id: String, model: String) -> Result<(), String> {
-        self.active_transport()?.send(&model_rebind(session_id, model));
+        self.active_transport()?.send(&rebind(session_id, Some(model)));
+        Ok(())
+    }
+
+    /// Re-query the roster, or reconnect through an explicitly confirmed restart.
+    pub fn refresh_mcp(&self, session_id: String, restart: bool) -> Result<(), String> {
+        self.active_transport()?.send(&mcp_command(
+            session_id,
+            "local-nsh".to_owned(),
+            restart,
+        ));
         Ok(())
     }
 
@@ -1446,14 +1456,27 @@ fn resume_command(session_id: String) -> (String, ClientCommand) {
     (id, command)
 }
 
-fn model_rebind(session_id: String, model: String) -> ClientCommand {
+fn mcp_command(session_id: String, user_id: String, restart: bool) -> ClientCommand {
+    use kax_protocol::generated::SessionMcpRefresh;
+    if restart {
+        return rebind(session_id, None);
+    }
+    ClientCommand::SessionMcpRefresh(SessionMcpRefresh {
+        session_id,
+        user_id,
+        r#type: SessionMcpRefresh::TYPE.to_owned(),
+    })
+}
+
+fn rebind(session_id: String, model: Option<String>) -> ClientCommand {
     use kax_protocol::generated::{RebindTarget, RebindTier, SessionRebind};
     ClientCommand::SessionRebind(SessionRebind {
         session_id,
         accept_tier: RebindTier::T1,
         interrupt: false,
         to: RebindTarget {
-            model: Some(model),
+            restart: model.is_none().then_some(true),
+            model,
             cols: None,
             rows: None,
             endpoint: None,
@@ -1461,7 +1484,6 @@ fn model_rebind(session_id: String, model: String) -> ClientCommand {
             mode: None,
             permission_mode: None,
             profile_id: None,
-            restart: None,
             vendor: None,
         },
         r#type: SessionRebind::TYPE.to_owned(),
@@ -1621,11 +1643,27 @@ pub(crate) fn assemble_read_response(
 mod tests {
     #[test]
     fn confirmed_model_switch_never_interrupts_or_changes_other_settings() {
-        let cmd = super::model_rebind("chat".into(), "next".into());
+        let cmd = super::rebind("chat".into(), Some("next".into()));
         assert_eq!(
             serde_json::to_value(cmd).unwrap(),
             serde_json::json!({"type":"session.rebind","sessionId":"chat",
                 "to":{"model":"next"},"acceptTier":"T1","interrupt":false})
+        );
+    }
+
+    #[test]
+    fn only_confirmed_mcp_reconnect_restarts_the_agent() {
+        let command = |restart| {
+            serde_json::to_value(super::mcp_command("chat".into(), "me".into(), restart)).unwrap()
+        };
+        assert_eq!(
+            command(false),
+            serde_json::json!({"type":"session.mcp.refresh","sessionId":"chat","userId":"me"})
+        );
+        assert_eq!(
+            command(true),
+            serde_json::json!({"type":"session.rebind","sessionId":"chat",
+                "to":{"restart":true},"acceptTier":"T1","interrupt":false})
         );
     }
 

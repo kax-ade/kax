@@ -5,6 +5,7 @@ import { OccupiedNotice } from "./OccupiedNotice";
 import { ContextMeter, LongConversationHint } from "./ContextMeter";
 import { ContextControls } from "./ContextControls";
 import { QueueStrip } from "./QueueStrip";
+import { McpStrip } from "../McpPanel";
 import { SuspensionNotice } from "./SuspensionNotice";
 import { pickAttachmentsForSend } from "../../attachments";
 import { spawn } from "../../../../packages/client/src/i18n/catalogs/en/spawn";
@@ -38,6 +39,7 @@ interface SlashCommandDef {
 }
 
 const SLASH_COMMANDS: SlashCommandDef[] = [
+  { command: "/mcp", description: session.mcp.open, run: s=>s.openMcp() },
   { command: "/status", description: session.commands.label.status, run: s => s.contextControls.open() },
   { command: "/compact", description: session.commands.label.compact, run: s => s.contextControls.compact() },
   { command: "/diff", description: "Open Git diff in Reference Column", run: (s) => s.openDiffInReference(null) },
@@ -308,6 +310,7 @@ export function ComposerCard(props: { store: KaxStore }) {
               >
                 <Icon name="paperclip" size={14} tone="muted" />
               </Button>
+              {store.mcp.rows().length ? <McpStrip store={store}/> : null}
 
               {store.activeSession() ? (
                 <>

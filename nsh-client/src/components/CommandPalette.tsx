@@ -35,6 +35,12 @@ export function CommandPalette(props: { store: KaxStore }) {
         disabled: !connected,
       },
       {
+        id: "action:open-mcp",
+        label: "Show the MCP servers",
+        keywords: ["mcp", "tools", "servers"],
+        group: "Actions",
+      },
+      {
         id: "action:open-diff",
         label: "Open Git Diff",
         keywords: ["changes", "vcs", "patch", "review"],
@@ -192,6 +198,9 @@ export function CommandPalette(props: { store: KaxStore }) {
         break;
       case "action:open-terminal":
         void store.openTerminalInReference();
+        break;
+      case "action:open-mcp":
+        store.openMcp();
         break;
       case "action:open-diff":
         store.openDiffInReference(null);

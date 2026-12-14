@@ -38,6 +38,14 @@ mount(() => {
     <View class="flex-1">
       <View class="flex-row flex-wrap gap-2">
       <Button testID="connect" onPress={()=>store.connectionState.set("connected")}><Text>Connect</Text></Button>
+      <Button testID="mcp" onPress={()=>{
+        store.connectionState.set("connected");
+        push("mcp_status",{servers:[
+          {name:"Files",origin:"vendor",status:"connected",tools:4},
+          {name:"Tracker",origin:"session",status:"failed",error:"Could not reach the server."},
+          {name:"Docs",status:"pending"},
+        ]});
+      }}><Text>MCP</Text></Button>
       <Button testID="models" onPress={()=>{
         store.connectionState.set("connected");
         emit(roster.replace('"state":"alive"','"state":"alive","tracked":true'));

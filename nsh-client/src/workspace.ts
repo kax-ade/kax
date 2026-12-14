@@ -93,6 +93,7 @@ export interface SubagentReferenceTab {
 }
 
 export type ReferenceTab =
+  | {kind:"mcp";id:"mcp";title:string}
   | PlaceholderReferenceTab
   | FileReferenceTab
   | DiffReferenceTab

@@ -14,6 +14,7 @@ import { takeoverState } from "./takeover";
 import { branchState } from "./branch";
 import { contextControlState } from "./contextControls";
 import { messageQueue } from "./messageQueue";
+import { mcpState } from "./mcp";
 import { vendorCanSetModel } from "../../packages/protocol/src/binding";
 import { permissionBarState } from "../../packages/client/src/components/permissionBar";
 import { agentQuestionState } from "../../packages/client/src/components/agentQuestions";
@@ -1291,15 +1292,21 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       draftMode.set(false);
       modelPickerOpen.set(false);
       if (prevId !== sessionId) {
+        const globalTab = referenceState().tabs.find(tab=>tab.kind==="mcp");
+        const foreground = activeReferenceTab()?.kind==="mcp";
         const swapped = switchSessionWorkspace(
           referenceMemory(),
-          referenceState(),
+          globalTab ? closeReferenceTab(referenceState(),globalTab.id) : referenceState(),
           prevId,
           sessionId,
           REFERENCE_CAP,
         );
         referenceMemory.set(swapped.nextMemory);
-        referenceState.set(swapped.nextState);
+        const next = swapped.nextState;
+        referenceState.set(globalTab ? {
+          tabs:[...next.tabs,globalTab],
+          activeTabId:foreground ? globalTab.id : next.activeTabId ?? globalTab.id,
+        } : next);
         if (swapped.dropped.length > 0) {
           workspaceNotice.set(
             `Remembered the ${REFERENCE_CAP} most recent references for the previous chat (${swapped.dropped.length} dropped).`,
@@ -2164,6 +2171,20 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (edit) openReview({kind:"tool",callId},edit.path);
   }
 
+  const mcp = mcpState({
+    active: () => draftMode() ? null : activeSession(),
+    key: transcriptKey,
+    status: () => activeTranscript().mcp,
+    writable: s => !writeBlock(s),
+    flush: publishEvents,
+    send: (s,restart) => writeSession(s,(id,remote)=>(remote?relayClient:localClient).refreshMcp(id,restart)),
+  });
+  function openMcp() {
+    referenceState.update(st=>openReferenceTab(st,{kind:"mcp",id:"mcp",title:session.mcp.paneTitle}));
+  }
+  effect(()=>{
+    if (activeReferenceTab()?.kind !== "mcp") mcp.cancel();
+  });
   function openReview(scope: Extract<ReferenceTab, {kind:"review"}>["scope"], focus?: string) {
     const session = activeSession();
     if (!session) return;
@@ -2673,6 +2694,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     openDiffInReference,
     openToolReview,
     openReview,
+    mcp,
+    openMcp,
     reviewEdits,
     reviewIsCurrent,
     toggleDiffLayout,

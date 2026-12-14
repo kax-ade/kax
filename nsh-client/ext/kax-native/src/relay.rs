@@ -1091,7 +1091,14 @@ impl RelayFleetClient {
     /// Request a confirmed model restart without interrupting a remote turn.
     pub fn rebind_model(&self, session_id: String, model: String) -> Result<(), String> {
         let (pool, _) = self.pool()?;
-        SessionTransport::send(pool.as_ref(), &crate::model_rebind(session_id, model));
+        SessionTransport::send(pool.as_ref(), &crate::rebind(session_id, Some(model)));
+        Ok(())
+    }
+
+    /// Re-query the remote roster, or reconnect through a confirmed restart.
+    pub fn refresh_mcp(&self, session_id: String, restart: bool) -> Result<(), String> {
+        let (pool, user_id) = self.pool()?;
+        SessionTransport::send(pool.as_ref(), &crate::mcp_command(session_id, user_id, restart));
         Ok(())
     }
 

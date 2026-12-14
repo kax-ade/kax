@@ -1710,6 +1710,7 @@ function connectedStore() {
       },
       setModel() { calls.push(origin + ":model"); },
       rebindModel(id:string,model:string) { calls.push(origin+":rebind:"+id+":"+model); },
+      refreshMcp(id:string,restart:boolean) { calls.push(origin+":"+id+":"+(restart?"restart":"refresh")); },
       resumeSession(id:string) {calls.push(origin+":resume:"+id); return "resume-1";},
       setPermissionMode() { calls.push(origin + ":mode"); },
       decidePermission(machine:string) { calls.push(origin + ":decide:" + machine); },
@@ -1755,6 +1756,65 @@ function connectedStore() {
   store.selectedSessionId.set("chat");
   return {store, calls, local, relay, summary, roster, branches};
 }
+
+test("MCP status appears only after a report and opens the session server list", async () => {
+  const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:900,height:720});
+  expect(app.layout("id:mcp-strip")).toBeNull();
+  await app.press("id:mcp");
+  await app.press("id:mcp-strip");
+  expect(app.texts()).toContain("1 MCP server connected · 1 failed · 1 starting");
+  expect(app.texts()).toContain("Could not reach the server.");
+  expect(app.texts()).toContain("4 tools");
+});
+
+test("MCP status keeps the newest full roster, confirms restart and scopes pending checks", () => {
+  const {store,relay,calls,roster} = connectedStore();
+  store.draftMode.set(false);
+  const emit = (seq:number,servers:unknown,vendor="codex")=>{
+    relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",seq,event:{kind:"mcp_status",data:{servers}}});
+    roster({vendor});
+  };
+  expect(store.mcp.status()).toBeUndefined();
+  emit(1,[{name:"ready",status:"connected"},{name:"broken",status:"failed"}]);
+  store.openMcp();
+  store.openMcp();
+  expect(store.referenceState().tabs.length).toBe(1);
+  expect(store.mcp.rows()[0].name).toBe("broken");
+  store.mcp.ask("broken");
+  emit(2,null);
+  store.mcp.ask("ready");
+  expect(store.mcp.pending()).toBe("broken");
+  emit(3,[{name:"ready",status:"needs-auth"}],"claude");
+  store.mcp.ask("ready");
+  expect(store.mcp.confirming()).toBe("ready");
+  store.selectedSessionId.set(null);
+  store.selectedSessionId.set("chat");
+  expect(store.mcp.confirming()).toBeNull();
+  store.mcp.ask("ready");
+  store.shared.permissions.set({a:"read"});
+  store.mcp.confirm();
+  expect(calls).toEqual(["relay:chat:refresh"]);
+  store.shared.permissions.set({a:"write"});
+  store.mcp.ask("ready");
+  store.mcp.confirm();
+  store.mcp.confirm();
+  expect(calls).toEqual(["relay:chat:refresh","relay:chat:restart"]);
+  emit(4,[],"claude");
+  expect(store.mcp.status()?.servers.length).toBe(0);
+  expect(store.mcp.pending()).toBeNull();
+});
+
+test("MCP status tab follows the active chat without being restored after closing it", () => {
+  const {store,relay,summary} = connectedStore();
+  store.draftMode.set(false);
+  relay.emit({type:"session.list.result",sourceMachineId:"a",sessions:[summary,{...summary,sessionId:"second"}]});
+  store.openMcp();
+  store.selectSession("second");
+  expect(store.activeReferenceTab()?.kind).toBe("mcp");
+  store.closeTab("mcp");
+  store.selectSession("chat");
+  expect(store.referenceState().tabs.length).toBe(0);
+});
 
 test("model changes share a cancellable restart prompt for the picker and slash command", async () => {
   const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:900,height:720});

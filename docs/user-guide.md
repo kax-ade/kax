@@ -2326,6 +2326,11 @@ the current turn to send the queue. On agents that support steering, choose
 to put it back in the queue. If disconnected, check the conversation before
 resending a recovered message.
 
+Select the plug beside Attach to see the agent’s MCP servers. The badge counts
+servers that failed or need sign-in. If there’s no plug, use **Show the MCP
+servers** in the command palette to see whether the agent reported any servers.
+**Refresh** checks the whole list. **Reconnect** requires a confirmed agent restart.
+
 Open the gauge beside Send or type `/status` to check context and provider limits.
 **Refresh limits** asks the provider for a reading. If it fails, the previous
 reading stays visible with a stale warning. **Compact now** or `/compact`

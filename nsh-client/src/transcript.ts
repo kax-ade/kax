@@ -1,4 +1,5 @@
 import { extractToolFileTarget } from "./links";
+import { mcpStatusOf, type McpStatus } from "../../packages/client/src/components/transcript/mcp";
 import type {
   PendingApproval,
   PlanStep,
@@ -35,6 +36,7 @@ export interface ToolResultDetail {
 }
 
 export interface SessionTranscriptState {
+  mcp?: McpStatus;
   reports?: Map<string,WireEvent>;
   agents?: BackgroundAgents;
   liveEventAt?: number;
@@ -561,6 +563,7 @@ export function reduceSessionEvent(
 
   return {
     history: { event: wire, previous: prev.history },
+    mcp: kind === "mcp_status" && (prev.mcp?.seq ?? -1) < wire.seq ? mcpStatusOf([wire]) ?? prev.mcp : prev.mcp,
     reports: kind === "status" && data.phase === "exited" ? undefined : prev.reports,
     agents: kind === "status" && data.phase === "exited" ? undefined : prev.agents,
     // Retain a single lazy result while text and activity stream. Even non-edit
