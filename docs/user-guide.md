@@ -1536,6 +1536,10 @@ starts a new run, and **Command output** unfolds the retained output. **Open ter
 that same command, with keyboard input while it is running; closing the view leaves it running.
 The Copy button still copies the original command.
 
+In NSH, the controls appear below a top-level code block once the reply settles.
+If a connection drops before the engine replies, use **Check status** to
+reconnect to the original command. Reconnecting does not run it again.
+
 ![Reply commands on a Windows host, with completed output and Stop for a running command](images/windows-reply-commands/light-1280.png)
 
 A command that exits normally (including a nonzero exit code) submits its result once to the

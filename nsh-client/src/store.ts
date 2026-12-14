@@ -2,6 +2,7 @@ import { batch, computed, effect, localeSettings, openUrl, signal } from "nsh";
 import { replyLanguageForMessage } from "../../packages/client/src/store/replyLanguage";
 import { attachmentReference, foldAttachmentPaths, type PendingAttachment } from "./attachments";
 import { rewindState } from "./rewind";
+import { replyCommands } from "./replyCommands";
 import { draftRecovery, type DraftStorage } from "./draftRecovery";
 import { engineControl } from "./engine";
 import { machineEnrollment } from "./enrol";
@@ -212,6 +213,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
   // Local daemon state
   const connectionState = signal<ConnectionState>("disconnected");
+  const replies=replyCommands(localClient,connectionState,()=>settingsStore.settings().daemonAddress?.trim()??"");
   const connectionError = signal<string | null>(null);
   const daemonUrl = signal<string | null>(null);
   const daemonInfo = signal<DaemonInfo | null>(null);
@@ -1187,6 +1189,11 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }
 
     const type = typeof msg.type === "string" ? msg.type : "";
+    if (type.startsWith("reply.command.") || ((type==="shell.output" || type==="shell.snapshot") &&
+        typeof msg.terminalId==="string" && msg.terminalId.startsWith("reply-"))) {
+      if (origin==="local") replies.receive(msg);
+      return;
+    }
     const machineError=type==="session.event" && msg.sessionId==="vcs" && msg.requestId;
     if (type==="fs.stat.result") {
       probes.receive(origin,msg);
@@ -3691,6 +3698,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   });
   return {
     readChatImage,imageOwner,openImage,
+    replies,
     checkFile:probes.check,
     onFileAction:(listener:MachineListener)=>{
       fileActionListeners.add(listener);

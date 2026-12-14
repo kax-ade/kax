@@ -3,6 +3,9 @@ import { Button, TextView } from "nsh/base";
 import { allocateVideos, type MentionedVideo } from "../../../../packages/client/src/components/markdown/videoMentions";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import type { KaxStore } from "../../store";
+import type { TranscriptEntry } from "../../types";
+import { runnableReplyCommand } from "../../../../packages/client/src/replyCommands/text";
+import { ReplyActions } from "./ReplyActions";
 import { planVideos, VIDEO_BLOCK } from "../../videoMentions";
 import { ChatVideo, embeddedMedia } from "./ChatMedia";
 import { ChatLinkPreview, LINK, linkPreviews } from "./ChatLinkPreview";
@@ -38,7 +41,7 @@ function NearbyVideo(props:{store:KaxStore;path:string}) {
   </View>;
 }
 
-export function ReplyMarkdown(props:{store:KaxStore;text:string}) {
+export function ReplyMarkdown(props:{store:KaxStore;text:string;entry?:TranscriptEntry}) {
   const store = props.store;
   const chat = store.activeSession();
   const origin = chat?.origin;
@@ -47,7 +50,8 @@ export function ReplyMarkdown(props:{store:KaxStore;text:string}) {
   const actions = [{id:"copy"}];
   const link = (event:{url:string}) => store.openLinkInReference(event.url);
   const links=/https?:/i.test(props.text);
-  if (!links && (!origin || !chat || !/\.(mp4|webm|ogv|mov|m4v)\b/i.test(props.text))) {
+  const fenced=!!props.entry && origin==="local" && /(?:`{3}|~{3})/.test(props.text);
+  if (!links && !fenced && (!origin || !chat || !/\.(mp4|webm|ogv|mov|m4v)\b/i.test(props.text))) {
     return <TextView markdown={props.text} options={options} selectable renderImage={renderImage}
       codeBlockActions={actions} onLinkPress={link}/>;
   }
@@ -113,8 +117,25 @@ export function ReplyMarkdown(props:{store:KaxStore;text:string}) {
     </View>;
   }
   const prepared=links?linkPreviews(document,true):document;
-  return <TextView document={prepared} selectable codeBlockActions={actions} onLinkPress={link}
+  // CommonMark also makes a block from an unfinished fence at EOF. Probe
+  // with a trailing paragraph: a closed block's code must not absorb it.
+  function complete(index:number,code:string) {
+    if (index<prepared.blocks.length-1) return true;
+    const probe=TextView.parse(props.text+"\n\nend",options).blocks;
+    const previous=probe.at(-2);
+    return previous?.type==="codeBlock" && previous.code===code && probe.at(-1)?.type==="paragraph";
+  }
+  const blocks=prepared.blocks.flatMap((block,i)=>block.type==="codeBlock" && fenced &&
+    runnableReplyCommand(block.code,block.language??"") && complete(i,block.code)?
+    [block,{type:"custom" as const,name:"reply-command",attributes:{index:String(i)}}]:[block]);
+  return <TextView document={{...prepared,blocks}} selectable codeBlockActions={actions} onLinkPress={link}
     renderImage={renderImage} renderCustom={node=>node.name===VIDEO_BLOCK ? players(Number(node.attributes?.block)) :
+      node.name==="reply-command"?(()=>{
+        const index=Number(node.attributes?.index);
+        const block=prepared.blocks[index];
+        return props.entry && block?.type==="codeBlock" && runnableReplyCommand(block.code,block.language??"")?
+          <ReplyActions store={store} entry={props.entry} block={index} code={block.code}/>:null;
+      })():
       node.name===LINK?<ChatLinkPreview store={store} url={node.attributes!.url!} href={node.attributes!.href!} label={node.text!}
         machine={machine} sessionId={chat.sessionId} origin={origin} context={context}/>:null}/>;
 }

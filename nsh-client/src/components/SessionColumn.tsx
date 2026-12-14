@@ -307,7 +307,7 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
           if (entry.kind === "assistant") {
             return (
               <View class="px-1 py-1.5 gap-1">
-                <ReplyMarkdown store={store} text={entry.text}/>
+                <ReplyMarkdown store={store} text={entry.text} entry={entry}/>
                 <MessageActions store={store} entry={entry}/>
               </View>
             );

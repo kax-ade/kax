@@ -5287,6 +5287,32 @@ test("embedded media reads on the chat machine, retries the clip and leaves remo
   expect(app.texts()).toContain("out.png");
 });
 
+test("reply command requires a settled single shell line and reattaches instead of replaying after reconnect",async()=>{
+  const app=await open("./Reply.fixture.tsx",{platform:"windows",width:1000,height:1100});
+  expect(app.texts()).not.toContain("Run");
+  await app.press("id:finish");
+  expect(app.texts().filter(t=>t==="Run")).toHaveLength(1);
+  expect(app.texts()).toContain("No commands");
+  await app.press("id:reply-run");
+  expect(app.texts()).toContain("Check status");
+  expect(app.enabled("id:reply-run")).toBe(false);
+  await app.press("id:offline");
+  expect(app.enabled("id:reply-check")).toBe(false);
+  await app.press("id:online");
+  await app.waitUntil(()=>app.texts().includes("run,attach"));
+  await app.press("id:reply-output");
+  expect(app.texts()).toContain("/repo✓");
+  await app.press("id:reply-terminal");
+  expect(app.layout("id:reply-pty")).not.toBeNull();
+  await app.press("id:reply-close");
+  await app.press("id:reply-stop");
+  expect(app.texts()).toContain("Stopped");
+  expect(app.texts()).toContain("run,attach,stop");
+  expect(app.enabled("id:reply-run")).toBe(true);
+  await app.press("id:observe");
+  expect(app.layout("id:reply-run")).toBeNull();
+});
+
 test("home environment retests only the failing agent and refreshes the configured runtime",async()=>{
   const app=await open("./Environment.fixture.tsx",{platform:"windows",width:1000,height:1250});
   await app.wait(100);

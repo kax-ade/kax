@@ -608,6 +608,16 @@ fn shell_target(terminal_id: String) -> ShellPtyTarget {
 }
 
 pub(crate) fn shell_data_event_json(terminal_id: &str, bytes: &[u8], is_snapshot: bool) -> String {
+    // ReplyCommandClient owns its own streaming UTF-8 decoder. A binary frame
+    // can end halfway through a character, so preserve bytes for that reader.
+    if terminal_id.starts_with("reply-") {
+        return serde_json::json!({
+            "type": if is_snapshot { "shell.snapshot" } else { "shell.output" },
+            "terminalId": terminal_id,
+            "dataB64": base64_encode(bytes),
+        })
+        .to_string();
+    }
     serde_json::json!({
         "type": "nsh.shell.data",
         "terminalId": terminal_id,
@@ -1475,6 +1485,25 @@ impl KaxClient {
     /// Launch the confirmed provider switch with deferred input.
     pub fn switch_provider(&self, options: String) -> Result<(),String> {
         self.active_transport()?.send(&branch::switch(&options)?);
+        Ok(())
+    }
+
+    /// Only this local client exposes reply commands. Never forward an
+    /// arbitrary daemon command through the reply controls.
+    pub fn reply_command(&self, raw: String) -> Result<(), String> {
+        let cmd: ClientCommand = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        match &cmd {
+            ClientCommand::ReplyCommandRun(run)
+                if !run.command.trim().is_empty()
+                    && run.command.len() <= 8192
+                    && !run.command.contains(['\r', '\n', '\0']) => {}
+            ClientCommand::ReplyCommandAttach(_)
+            | ClientCommand::ReplyCommandStop(_)
+            | ClientCommand::ReplyCommandInput(_)
+            | ClientCommand::ReplyCommandResize(_) => {}
+            _ => return Err("Invalid reply command".into()),
+        }
+        self.active_transport()?.send(&cmd);
         Ok(())
     }
 
@@ -2364,6 +2393,17 @@ pub(crate) fn assemble_read_response(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reply_command_frames_preserve_partial_utf8() {
+        for (bytes, snapshot) in [(&[0xe2][..], true), (&[0x9c, 0x93][..], false)] {
+            let raw = super::shell_data_event_json("reply-test", bytes, snapshot);
+            let frame: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            let kind = if snapshot { "shell.snapshot" } else { "shell.output" };
+            assert_eq!(frame["type"], kind);
+            assert_eq!(super::base64_decode(frame["dataB64"].as_str().unwrap()).unwrap(), bytes);
+        }
+    }
+
     #[test]
     fn terminal_entry_is_a_non_interrupting_mode_change_only() {
         let command = |action, data| super::terminal_command("chat".into(), action, data);
