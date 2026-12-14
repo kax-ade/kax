@@ -230,6 +230,15 @@ impl RelayFleetClient {
         Self::org_request(this, "GET", "/org".into(), None).await
     }
 
+    /// Create a workspace using the relay's default trust mode.
+    pub async fn create_org_workspace(this: Instance<Self>, name: String) -> Result<String, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Enter a workspace name.".into());
+        }
+        Self::org_request(this, "POST", "/workspaces".into(), Some(serde_json::json!({"name":name}))).await
+    }
+
     /// Create one named workspace project, even before it has a checkout.
     pub async fn create_org_project(this: Instance<Self>, workspace_id: String, name: String) -> Result<String, String> {
         Self::org_request(this, "POST", format!("/workspaces/{}/projects", route_id(&workspace_id)?),

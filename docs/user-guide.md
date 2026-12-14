@@ -2283,6 +2283,11 @@ Choose **Add project** from the project menu to create one and return to the dra
 **Add folder…** in the folder menu registers a folder and selects it for the chat.
 Both actions keep the prompt you typed.
 
+In NSH, open the workspace switcher above **New chat** and select **New
+workspace…** to create one on the connected relay. Enter the name and press
+Enter or **Create**. To invite someone to the selected shared workspace,
+choose **Invite people…** from the same menu.
+
 If a relay disconnects while you’re in a shared workspace, NSH keeps the last
 workspace visible and shows when it last fetched the machine list. Choose
 **Retry** to reconnect the same account. Local views stay available.

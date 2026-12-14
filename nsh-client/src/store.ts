@@ -15,7 +15,7 @@ import { memberRoster } from "./workspaceMembers";
 import { workspaceInvites } from "./workspaceInvites";
 import { workspaceArchives } from "./workspaceArchives";
 import { machineGrants } from "./machineGrants";
-import { canManageWorkspace } from "./workspaceTrust";
+import { canManageWorkspace, resolveWorkspaceTrust } from "./workspaceTrust";
 import { takeoverState } from "./takeover";
 import { branchState } from "./branch";
 import { contextControlState } from "./contextControls";
@@ -175,6 +175,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   // Disconnect clears the roster and filter. Keep the open settings page tied
   // to its original endpoint until the user navigates away.
   const workspaceTarget = signal<{
+    invite?:boolean;
     remote: boolean; name: string; workspace: string; filter: string; accountId: string | null; url: string | null;
   }>({remote:false, name:"Local", workspace:"", filter:"local", accountId:null, url:null});
   const remoteMachines = signal<RemoteMachineInfo[]>([]);
@@ -1731,14 +1732,38 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     });
   }
 
-  function openWorkspacePage(page: WorkspacePageId, fromDraft = false) {
+  const workspaceCreateRevision=signal<number|null>(null);
+  const workspaceRequest=()=>relayState()==="connected" && workspaceCreateRevision()===relayRevision;
+  async function createWorkspace(value:string) {
+    const name=value.trim();
+    const revision=relayRevision;
+    const url=relayUrl();
+    if (!name || workspaceRequest() || !url || relayState()!=="connected") {
+      throw Error("A workspace cannot be created right now.");
+    }
+    workspaceCreateRevision.set(revision);
+    try {
+      const result=JSON.parse(await relayClient.createOrgWorkspace(name));
+      if (typeof result?.workspaceId!=="string" || !result.workspaceId) throw Error("Invalid workspace response.");
+      // A private workspace must stay pinned to the server that created it even
+      // after switching accounts. Never offer a second POST for a pin failure.
+      if (result.trustMode==="private") {
+        try {await resolveWorkspaceTrust(url,{...result,projects:[]});}
+        catch {if (revision===relayRevision) workspaceNotice.set("Workspace created. Could not save its privacy setting locally.");}
+      }
+      if (revision===relayRevision) await shared.refresh();
+    } finally {
+      if (workspaceCreateRevision()===revision) workspaceCreateRevision.set(null);
+    }
+  }
+  function openWorkspacePage(page: WorkspacePageId, fromDraft = false, invite=false) {
     batch(() => {
       if (page === "workspaceSettings") {
         const filter = machineFilter();
         const workspace = shared.selected();
         const remote = !!workspace || (filter !== "all" && filter !== "local");
         workspaceTarget.set({
-          remote, workspace, filter,
+          remote, workspace, filter, invite,
           name: workspace ? shared.workspaces().find(w => w.workspaceId === workspace)?.name ?? "Workspace"
             : machineDisplayName(filter, remote ? "relay" : "local"),
           accountId: remote ? relayAccountId() : null,
@@ -3107,6 +3132,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     relayAccountLabel,
     relayAccountId,
     workspaceTarget,
+    createWorkspace,
+    workspaceRequest,
     workspaceMembers,
     inviteManager,
     archiveManager,

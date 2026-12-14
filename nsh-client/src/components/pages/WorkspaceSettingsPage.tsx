@@ -1,4 +1,4 @@
-import { computed, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, Scroll, signal, Text, View } from "nsh";
 import { Button, Switch } from "nsh/base";
 import { workspace } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
@@ -137,6 +137,7 @@ export function WorkspaceSettingsPage(props:{store:KaxStore}) {
   };
   type Section = "view"|"connection"|"general"|"members"|"invite"|"archives"|"machines";
   const chosen = signal<Section | null>(null);
+  effect(()=>{chosen.set(store.workspaceTarget().invite?"invite":null);});
   const section = computed(() => !active() && chosen() !== "connection" ? "view" : chosen() ?? "general");
   const generalTarget = computed(() => section() === "general" ? store.workspaceTarget() : null);
   const memberTarget = computed(() => section() === "members" ? store.workspaceTarget() : null);

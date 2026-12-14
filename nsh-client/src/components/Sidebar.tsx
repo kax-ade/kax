@@ -1,4 +1,6 @@
-import { platform, Scroll, Text, View } from "nsh";
+import { effect, platform, Scroll, signal, Text, View } from "nsh";
+import { project } from "../../../packages/client/src/i18n/catalogs/en/project";
+import { NewWorkspaceDialog } from "./NewWorkspaceDialog";
 import { Button, Menu, MenuItem, MenuSeparator, Tooltip } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import type { KaxStore } from "../store";
@@ -24,6 +26,14 @@ import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
  */
 export function Sidebar(props: { store: KaxStore }) {
   const { store } = props;
+  const showCreate=signal(false);
+  const connected=()=>store.relayState()==="connected" && !!store.relayUrl();
+  effect(()=>{
+    store.relayAccountId();
+    store.relayUrl();
+    store.relayState();
+    showCreate.set(false);
+  });
 
   const isConnected = () =>
     store.connectionState() === "connected" || store.relayState() === "connected";
@@ -44,6 +54,7 @@ export function Sidebar(props: { store: KaxStore }) {
       testID="session-sidebar"
       class="flex-1 rounded-lg bg-card overflow-hidden flex-col"
     >
+      {showCreate()?<NewWorkspaceDialog store={store} close={()=>showCreate.set(false)}/>:null}
       {/* Row 1: 40px SidebarHead — ChatListToggle + KaxLogo lockup + window drag spacer */}
       <View
         class="h-10 px-2 flex-row items-center"
@@ -194,6 +205,12 @@ export function Sidebar(props: { store: KaxStore }) {
             <Icon name="settings" size={14} tone="muted"/>
             <Text class="text-popover-foreground text-sm flex-1">{workspace.page.settingsTitle}</Text>
           </MenuItem>
+          {connected() && store.shared.selected()?<MenuItem testID="switcher-invite" class={MENU_ITEM_CLASS}
+            accessibilityLabel={project.projectSwitcher.invitePeopleAria}
+            onSelect={()=>store.openWorkspacePage("workspaceSettings",false,true)}>
+            <Icon name="plus" size={14} tone="muted"/>
+            <Text class="text-sm text-popover-foreground">{project.projectSwitcher.invitePeople}</Text>
+          </MenuItem>:null}
           <MenuItem
             testID="switcher-refresh-item"
             class={MENU_ITEM_CLASS}
@@ -210,6 +227,12 @@ export function Sidebar(props: { store: KaxStore }) {
               {store.connectionState() === "connected" ? "Refresh" : "Connect engine"}
             </Text>
           </MenuItem>
+          {connected()?<MenuSeparator class={MENU_SEP_CLASS}/>:null}
+          {connected()?<MenuItem testID="switcher-new-workspace" class={MENU_ITEM_CLASS}
+            accessibilityLabel={project.projectSwitcher.newWorkspaceAria}
+            onSelect={()=>showCreate.set(true)}>
+            <Text class="text-sm text-popover-foreground">{project.projectSwitcher.newWorkspace}</Text>
+          </MenuItem>:null}
         </Menu>
 
         <Button

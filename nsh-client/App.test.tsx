@@ -1821,6 +1821,48 @@ function connectedStore() {
   return {store, calls, local, relay, summary, roster, branches, recipients,efforts,rewinds,assistance};
 }
 
+test("workspace switcher creates a named workspace, keeps errors editable and opens invite settings",async()=>{
+  const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1060,height:880});
+  await app.press("id:machine-switcher-btn");
+  await app.press("id:switcher-new-workspace");
+  await app.type("id:new-workspace-name","Taken");
+  await app.press("id:new-workspace-create");
+  await app.waitUntil(()=>app.texts().includes("Name in use"));
+  await app.press("id:new-workspace-cancel");
+  await app.press("id:machine-switcher-btn");
+  await app.press("id:switcher-new-workspace");
+  await app.type("id:new-workspace-name","  New Studio  ");
+  await app.press("id:new-workspace-create");
+  await app.waitUntil(()=>!app.layout("id:new-workspace-name"));
+  expect(app.texts()).toContain("Taken|New Studio");
+  await app.press("id:machine-switcher-btn");
+  expect(app.texts()).toContain("New Studio");
+  await app.press("id:switcher-invite");
+  await app.waitFor("id:invite-create");
+});
+
+test("workspace creation in another account cannot be blocked or completed by a stale request",async()=>{
+  const {store,relay}=connectedStore();
+  const finish:((raw:string)=>void)[]=[];
+  Object.assign(relay,{
+    createOrgWorkspace:()=>new Promise<string>(resolve=>finish.push(resolve)),
+    orgTree:async()=>JSON.stringify({workspaces:[]}),
+  });
+  store.relayUrl.set("https://one.invalid");
+  const old=store.createWorkspace("Old");
+  relay.emit({type:"nsh.relay.state",state:"disconnected"});
+  store.relayUrl.set("https://two.invalid");
+  store.relayState.set("connected");
+  expect(store.workspaceRequest()).toBe(false);
+  const next=store.createWorkspace("Next");
+  finish[0](JSON.stringify({workspaceId:"old"}));
+  await old;
+  expect(store.workspaceRequest()).toBe(true);
+  finish[1](JSON.stringify({workspaceId:"next"}));
+  await next;
+  expect(store.workspaceRequest()).toBe(false);
+});
+
 test("relay outage shows the host, cached roster age, reachability and retry",async()=>{
   const app=await open("./Workspace.fixture.tsx",{platform:"windows",width:1000,height:900});
   await app.press("id:outage");
