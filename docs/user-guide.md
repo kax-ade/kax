@@ -2276,7 +2276,9 @@ If the server supports email sign-in, choose **Create account**, enter your emai
 and display name, and confirm a password of at least eight characters. Wait for
 the verification check if shown. If asked, confirm your email using the link the
 server sends, then return to **Sign in**. Otherwise NSH signs you in automatically.
-Use the Tauri client for recovery setup.
+When you sign in on another machine, NSH can unlock an existing account key
+with your password or pick up an approval already issued for this device. Use
+the Tauri client for initial recovery setup or to enter a recovery code.
 NSH keeps each account’s cached chats and unsent drafts separate in memory until you close the app.
 **Sign out** clears the selected account’s cached chats and drafts on this device.
 It keeps your archive keys, machine connections and running sessions. If the server

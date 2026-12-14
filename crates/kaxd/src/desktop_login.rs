@@ -8,6 +8,7 @@ use std::path::Path;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use url::Url;
 
+mod enrolment;
 pub mod registration;
 
 fn check_origin(relay: &str) -> Result<(), String> {
@@ -245,6 +246,7 @@ pub async fn password_login(
         keys: &keys,
         method: Method::Password {
             display_name: &login.display_name,
+            password,
         },
     };
     credentials
@@ -263,8 +265,13 @@ pub async fn password_login(
 }
 
 enum Method<'a> {
-    Device { expires: OffsetDateTime },
-    Password { display_name: &'a str },
+    Device {
+        expires: OffsetDateTime,
+    },
+    Password {
+        display_name: &'a str,
+        password: &'a str,
+    },
 }
 
 struct Credentials<'a> {
@@ -341,14 +348,14 @@ impl Credentials<'_> {
         {
             return Err("Device identity mismatch.".into());
         }
-        if let Method::Password { display_name } = self.method {
+        if let Method::Password { display_name, .. } = self.method {
             if !display_name.trim().is_empty() {
                 account.display_name = display_name.trim().to_owned();
             }
         }
-        if matches!(self.method, Method::Password { .. })
-            || account.public_key == self.keys.public_key
-        {
+        let temporary = matches!(self.method, Method::Device { .. })
+            && account.public_key != self.keys.public_key;
+        if !temporary {
             if grant
                 .device_id
                 .as_ref()
@@ -357,14 +364,20 @@ impl Credentials<'_> {
                 return Err("Device identity mismatch.".into());
             }
             account.refresh_token = Some(grant.refresh_token.clone());
-        } else {
-            // The browser grant belongs to the temporary device, never to
-            // the existing archive key. Discard its credential on re-entry.
+        }
+        account.device_id = Some(registered.device_id);
+        let password = match self.method {
+            Method::Password { password, .. } => Some(password),
+            Method::Device { .. } => None,
+        };
+        enrolment::restore(http, &mut account, &grant.token, password).await?;
+        if temporary {
+            // Recovery also needs this bearer. Revoke only after the last
+            // request, or via complete() on error.
             let _ =
                 crate::sign_out::revoke_refresh_token(http, self.relay, Some(&grant.refresh_token))
                     .await;
         }
-        account.device_id = Some(registered.device_id);
         account.signed_out = false;
         Ok(Approved { account, previous })
     }
@@ -382,6 +395,19 @@ mod tests {
             &self,
             req: kax_archive::HttpRequest,
         ) -> kax_archive::Result<kax_archive::HttpResponse> {
+            if req.url == "https://site.invalid/auth/recovery/status" {
+                return Ok(kax_archive::HttpResponse {status:200,body:serde_json::to_vec(&json!({
+                    "provisioned":true,"devicesMissingWrap":[],"recoveryPublicKey":"ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ="
+                })).unwrap()});
+            }
+            if req.url == "https://site.invalid/auth/recovery/root-wrap/password"
+                || req.url == "https://site.invalid/auth/recovery/wrap/first"
+            {
+                return Ok(kax_archive::HttpResponse {
+                    status: 404,
+                    body: vec![],
+                });
+            }
             let body: serde_json::Value = serde_json::from_slice(&req.body.unwrap()).unwrap();
             let data = match req.url.strip_prefix("https://site.invalid/").unwrap() {
                 "auth/login" => {
@@ -416,6 +442,7 @@ mod tests {
                     "name":"desktop","revokedAt":null,"createdAt":"now","lastSeenAt":"now"})
                 }
                 "auth/logout" => json!({"ok":true}),
+                "auth/devices/first/cert" => json!({}),
                 other => panic!("unexpected route {other}"),
             };
             Ok(kax_archive::HttpResponse {
@@ -452,6 +479,74 @@ mod tests {
         let saved = paths::resolve_named_account(dir, Some(&id), None).unwrap();
         assert_eq!(saved.display_name, "Member");
         assert_eq!(saved.refresh_token.as_deref(), Some("refresh"));
+    }
+
+    #[tokio::test]
+    async fn new_machine_unlocks_a_tauri_password_wrap_and_certifies_the_local_key() {
+        struct SecondMachine(std::sync::atomic::AtomicBool);
+        #[async_trait::async_trait]
+        impl HttpTransport for SecondMachine {
+            async fn send(
+                &self,
+                request: kax_archive::HttpRequest,
+            ) -> kax_archive::Result<kax_archive::HttpResponse> {
+                let public = "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=";
+                let data = match request.url.strip_prefix("https://site.invalid/").unwrap() {
+                    "auth/login" => {
+                        json!({"userId":"me","displayName":"Member","refreshToken":"refresh","token":"temporary"})
+                    }
+                    "auth/recovery/root-wrap/password" => {
+                        json!({"kind":"password","recoveryPublicKey":public,
+                        "wrap":json!({
+                            "salt":"AAECAwQFBgcICQoLDA0ODw==",
+                            "nonce":"EBESExQVFhcYGRobHB0eHyAhIiMkJSYn",
+                            "ciphertext":"3Odza3vOYg837sjGYwwEeCOD/jM9UQdUJp789T2EuEFzyTkFA/iSXetw0SrJSlIHOVbr8B7Oy7gzEdqSjyT3tro9vDbDxWLIkOYIOYoptRsUa2ZTQg4M8UaKiuZJhoH68Q3cJXMYWs0="
+                        }).to_string()})
+                    }
+                    "auth/devices/first/cert" => {
+                        use kax_forwarder::device_cert::{verify_device_cert, CertVerdict};
+                        assert_eq!(request.method, "PUT");
+                        let body: serde_json::Value =
+                            serde_json::from_slice(&request.body.unwrap()).unwrap();
+                        let cert: kax_protocol::generated::DeviceCertBody =
+                            serde_json::from_str(body["cert"].as_str().unwrap()).unwrap();
+                        assert_eq!(
+                            verify_device_cert(
+                                public,
+                                "me",
+                                Some("first"),
+                                &cert.device_public_key,
+                                Some(&cert),
+                                body["sig"].as_str()
+                            ),
+                            CertVerdict::Ok
+                        );
+                        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+                        json!({})
+                    }
+                    _ => return Relay.send(request).await,
+                };
+                Ok(kax_archive::HttpResponse {
+                    status: 200,
+                    body: serde_json::to_vec(&data).unwrap(),
+                })
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let http = SecondMachine(Default::default());
+        let approved = password_login(
+            &http,
+            dir.path(),
+            "https://site.invalid",
+            "member@example.org",
+            "test-密码-42",
+        )
+        .await
+        .unwrap();
+        assert!(approved.account.usk.is_some());
+        assert_eq!(approved.account.usk, approved.account.recovery_secret_key);
+        assert!(http.0.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(paths::read_accounts(dir.path()).is_empty());
     }
 
     #[tokio::test]
@@ -523,7 +618,12 @@ mod tests {
         let id = approved.save(dir).unwrap();
         let mut account = paths::resolve_named_account(dir, Some(&id), None).unwrap();
         let original = account.public_key.clone();
-        account.usk = Some("existing-root".into());
+        account.usk = Some(
+            kax_crypto::signing_key_pair_from_seed(&std::array::from_fn(|i| {
+                u8::try_from(i + 1).unwrap()
+            }))
+            .secret_key,
+        );
         paths::append_account(dir, &account).unwrap();
         let LoginPoll::Approved(stale) = start().await.unwrap().poll(&Relay, dir).await.unwrap()
         else {

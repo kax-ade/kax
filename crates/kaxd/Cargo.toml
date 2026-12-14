@@ -84,6 +84,7 @@ regex = "1"
 notify = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+zeroize = { workspace = true }
 # `paths::account_id_for` -- `sha256("{relayUrl}|{userId}")[..12]`, the *file name* an account is
 # stored under, matching how the CLI derives a binding id. Linked here rather than in the CLI
 # because `paths` owns the state-dir vocabulary and the daemon will need accounts too (issue #203
