@@ -23,6 +23,7 @@ import {
 import { extractToolFileTarget, parseFileTarget } from "./src/links";
 import { DEFAULT_SETTINGS, nextThemePreference, normalizeSettings } from "./src/settings";
 import { engineControl } from "./src/engine";
+import { machineEnrollment } from "./src/enrol";
 import {
   buildTranscriptDisplay,
   emptyTranscriptState,
@@ -229,6 +230,70 @@ test("LocalGit, RelayAccounts, and NativePlugins native modules return valid str
   expect(typeof inventory.pluginsDir).toBe("string");
   expect(Array.isArray(inventory.daemonPackages)).toBe(true);
   expect(Array.isArray(inventory.nshPackages)).toBe(true);
+});
+
+test("machine enrollment suppresses stale, live and saved bindings and starts only a stopped local engine",async()=>{
+  const calls:string[]=[];
+  const engine=engineControl(async action=>{
+    calls.push(action);
+    return JSON.stringify({state:action==="start"?"running":"stopped",canStart:true,configuredBindings:[]});
+  },async()=>{});
+  const workspace={workspaceId:"w",name:"Studio",role:"owner" as const,projects:[],trustUnknown:false,
+    pinnedPrivate:true,trustMode:"private" as const};
+  const setup=machineEnrollment({engine,target:()=>({account:"a",url:"https://r",workspace,online:true,custom:false}),
+    navigation:()=>0,add:async(a,u,w,trust)=>{calls.push([a,u,w,trust].join(" "));return "m";},
+    refresh:async()=>{calls.push("refresh");},draft:id=>calls.push("draft:"+id)});
+  expect(setup.visible()).toBe(false);
+  const binding={bindingId:"b",relayUrl:"https://r/",machineId:"m"};
+  const stopped={state:"stopped" as const,canStart:true,url:"",appBuild:null,appVersion:"2"};
+  engine.status.set({...stopped,configuredBindings:[binding]});
+  expect(setup.visible()).toBe(false);
+  engine.status.set({...stopped,state:"running",configuredBindings:[],info:{pid:1,port:7878,
+    stateDir:"",logFile:"",startedBy:"app",kaxVersion:"2",protocolVersion:"1",nodeVersion:"none",
+    capabilities:[],bindings:[{...binding,workspaceId:"w"}]}});
+  expect(setup.visible()).toBe(false);
+  engine.status.set({...stopped,configuredBindings:[{...binding,workspaceId:"sibling"}]});
+  engine.dismiss();
+  expect(setup.visible()).toBe(true);
+  await Promise.all([setup.add(),setup.add()]);
+  expect(calls).toEqual(["a https://r w false","status","start","refresh","draft:m"]);
+});
+
+test("machine enrollment never steals navigation, restarts or opens a draft from settings",async()=>{
+  let nav=0;
+  const calls:string[]=[];
+  const engine=engineControl(async action=>{
+    calls.push(action);
+    return JSON.stringify({state:"running",configuredBindings:[],info:{bindings:[]}});
+  },async()=>{});
+  await engine.poll();
+  const workspace={workspaceId:"w",name:"Studio",role:"owner" as const,projects:[],trustUnknown:false,
+    pinnedPrivate:false,trustMode:"trusted" as const};
+  const setup=machineEnrollment({engine,target:()=>({account:"a",url:"https://r",workspace,online:true,custom:false}),
+    navigation:()=>nav,add:async(_a,_u,_w,trust)=>{calls.push(String(trust));return "m";},
+    refresh:async()=>{calls.push("refresh");},draft:id=>calls.push("draft:"+id)});
+  await setup.add();
+  setup.toggle();
+  const pending=setup.add();
+  nav++;
+  await pending;
+  await setup.add(false);
+  expect(calls).toEqual(["status","true","status","refresh","true","status","refresh"]);
+});
+
+test("machine enrollment scopes trusted consent and keeps a refusal retryable",async()=>{
+  const app=await open("./Enrol.fixture.tsx",{platform:"windows",width:720,height:780});
+  await app.waitFor("id:enrol-consent");
+  await app.press("id:enrol-consent");
+  await app.press("id:enrol-add");
+  await app.waitUntil(()=>app.texts().some(t=>t.includes("Attempt 1")));
+  await app.press("id:enrol-add");
+  await app.waitUntil(()=>app.texts().some(t=>t.includes("Attempt 2")));
+  await app.press("id:switch");
+  expect(app.texts().some(t=>t.includes("Attempt"))).toBe(false);
+  expect(app.enabled("id:enrol-add")).toBe(false);
+  await app.press("id:offline");
+  expect(app.texts()).toContain("Unavailable while the relay network is disconnected");
 });
 
 test("engine notices show the restart cost before action, cancel safely and dismiss the stopped episode",async()=>{

@@ -90,6 +90,7 @@ enum RelaySignal {
 }
 
 struct ActiveRelayFleet {
+    enrol_account: Option<String>,
     pool: Arc<MultiMachineTransport>,
     http: Arc<DaemonHttpTransport>,
     rest: RelayRest,
@@ -1222,6 +1223,7 @@ impl RelayFleetClient {
 
         this.with_mut(|c| {
             c.active = Some(ActiveRelayFleet {
+                enrol_account: (dir == kaxd::paths::default_config_dir()).then_some(account.account_id),
                 pool,
                 http,
                 rest,
@@ -1268,6 +1270,25 @@ impl RelayFleetClient {
             SessionTransport::close(prev.pool.as_ref()).await;
         }
         Ok(())
+    }
+
+    /// The CLI mints and redeems the key inside one process.
+    pub async fn enrol_machine(
+        this: Instance<Self>,
+        account_id: String,
+        relay_url: String,
+        workspace_id: String,
+        trust: bool,
+    ) -> Result<String, String> {
+        let current = this.with(|client| client.active.as_ref().is_some_and(|a| {
+            a.enrol_account.as_ref() == Some(&account_id) && a.relay_url == relay_url
+        }));
+        if !current {
+            return Err("The connected account changed.".into());
+        }
+        tokio::task::spawn_blocking(move || {
+            crate::enrol::add(&relay_url, &account_id, &workspace_id, trust)
+        }).await.map_err(|_| "Machine setup failed.".to_owned())?
     }
 
     /// Refreshes the remote machine roster via `GET /machines`, reconciles the

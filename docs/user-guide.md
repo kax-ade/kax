@@ -3042,6 +3042,17 @@ The machines listed under each person come from permission reports you can read.
 machine belongs to someone else or a report could not be loaded, the page tells you how
 many were omitted.
 
+### Adding this machine in NSH
+
+Select a shared workspace. If this computer is not already connected to that
+workspace, choose **Add this machine** in the sidebar or in **Workspace settings
+→ Machines**. For a trusted workspace, first confirm that the server can read and
+drive sessions here. Adding a machine this way requires an owner or admin.
+
+The sidebar opens a new chat draft on the added machine. Settings keeps you on
+the machine list. An eligible stopped engine starts automatically; a running
+engine picks up the new connection without interrupting chats.
+
 ### Naming a machine in NSH
 
 Open **Machine settings → General**. **Machine's own name** sets the daemon's

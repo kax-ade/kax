@@ -1,6 +1,9 @@
 import { signal, Text, View } from "nsh";
 import { Button, Tooltip } from "nsh/base";
 import { workspace } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
+import { project } from "../../../../packages/client/src/i18n/catalogs/en/project";
+import { connection } from "../../../../packages/client/src/i18n/catalogs/en/connection";
+import { Icon } from "../../ui/icons";
 import type { KaxStore } from "../../store";
 import { TOOLTIP_CLASS } from "../../ui/tokens";
 import { MachineAccessMark } from "../MachineAccess";
@@ -10,6 +13,7 @@ import { smallButton } from "./NewProjectPage";
 const t = workspace.machines;
 export function WorkspaceMachines(props:{store:KaxStore}) {
   const store = props.store;
+  const setup=store.enrollment;
   const busy = signal(false);
   const connected = () => store.relayState()==="connected";
   async function connect() {
@@ -19,11 +23,26 @@ export function WorkspaceMachines(props:{store:KaxStore}) {
     finally { busy.set(false); }
   }
   return <View class="gap-3">
-    <Button class={smallButton+" self-end"} disabled={!connected() || busy()} onPress={()=>void connect()}>
-      <Text class="text-xs text-foreground">{busy()?"Connecting…":t.connect}</Text>
-    </Button>
+    <View class="flex-row justify-end gap-2">
+      {setup.visible()?<Button testID="machines-add" class={smallButton+" disabled:opacity-50"}
+        disabled={setup.blocked()} accessibilityState={{busy:setup.busy()}} onPress={()=>void setup.add(false)}>
+        <Text class="text-xs text-foreground">{setup.busy()?t.adding:t.addThis}</Text>
+      </Button>:null}
+      <Button class={smallButton} disabled={!connected() || busy()} onPress={()=>void connect()}>
+        <Text class="text-xs text-foreground">{busy()?"Connecting…":t.connect}</Text>
+      </Button>
+    </View>
+    {setup.visible() && setup.trusted()?<Button testID="machines-consent" role="checkbox"
+      accessibilityLabel={project.workspaceDialog.trustedConsentLabel} accessibilityState={{checked:setup.checked()}}
+      disabled={setup.offline() || setup.busy()} class="flex-row gap-2 items-start rounded-md border border-border p-2"
+      onPress={setup.toggle}>
+      <Icon name={setup.checked()?"check":"square"} size={15}/>
+      <Text class="flex-1 text-xs text-muted-foreground">{project.workspaceDialog.trustedConsentLabel}</Text>
+    </Button>:null}
+    {setup.visible() && setup.offline()?<Text class="text-xs text-muted-foreground">{connection.relayOffline.controlTooltip}</Text>:null}
+    {setup.visible() && setup.error()?<Text role="alert" class="text-xs text-destructive">{setup.error()}</Text>:null}
     {store.relayError()?<Text class="text-xs text-destructive">{store.relayError()}</Text>:null}
-    {!store.remoteMachines().length ? <Text class="text-xs text-muted-foreground">{t.empty}</Text>:null}
+    {!store.remoteMachines().length ? <Text class="text-xs text-muted-foreground">{setup.visible()?t.emptyAddable:t.empty}</Text>:null}
     {store.remoteMachines().map(m=><View class="gap-1.5 border-b border-divider pb-3">
       <View class="flex-row items-center flex-wrap gap-2">
         <MachineStatusDot store={store} machineId={m.machineId} online={m.online}/>

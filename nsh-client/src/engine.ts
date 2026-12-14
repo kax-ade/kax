@@ -45,17 +45,18 @@ export function engineControl(read:Read,reconnect:()=>Promise<void>) {
   const confirm=()=>!!confirming() && confirming()===status()?.receipt;
   let waiting=false;
   let polling:Promise<void>|null=null;
-  async function run(action:Action) {
+  async function run(action:Action,allowDismissedStart=false) {
     if (busy()) return;
     const receipt=status()?.receipt;
-    if (action!=="status" && (!visible() || action!==notice()?.action)) return;
+    const permitted=()=>action===notice()?.action && (visible() || (allowDismissedStart && action==="start"));
+    if (action!=="status" && !permitted()) return;
     if (action==="restart" && (!receipt || !confirm())) return;
     if (action!=="status") busy.set(action);
     if (action!=="status") {confirming.set("");failure.set("");}
     try {
       if (action!=="status" && polling) {
         await polling;
-        if (!visible() || action!==notice()?.action || status()?.receipt!==receipt) return;
+        if (!permitted() || status()?.receipt!==receipt) return;
       }
       const next=JSON.parse(await read(action,action==="restart"?receipt!:null)) as Status;
       if (next.receipt!==receipt) confirming.set("");
@@ -82,6 +83,7 @@ export function engineControl(read:Read,reconnect:()=>Promise<void>) {
     return polling;
   }
   return {status,busy,notice,visible,confirm,failure,poll,
+    startIfStopped:()=>run("start",true),
     dismiss:()=>{if (!busy()){dismissed.set(notice()?.id ?? "");confirming.set("");failure.set("");}},
     cancel:()=>confirming.set(""),
     perform:()=>{

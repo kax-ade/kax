@@ -5,11 +5,29 @@ use std::sync::Mutex;
 
 static CONTROL: Mutex<()> = Mutex::new(());
 
+fn bindings(rows: &Value) -> Option<Value> {
+    let mut result = vec![];
+    for binding in rows.as_array()? {
+        let mut entry = json!({
+            "relayUrl":binding["relayUrl"].as_str()?,
+            "machineId":binding["machineId"].as_str()?,
+        });
+        if let Some(workspace) = binding["workspaceId"].as_str().filter(|v| !v.is_empty()) {
+            entry["workspaceId"] = json!(workspace);
+        }
+        result.push(entry);
+    }
+    Some(Value::Array(result))
+}
+
 fn status(raw: &Value, lock: Option<&crate::DaemonLockFile>) -> Value {
     let info = &raw["info"];
     let mut out = json!({
         "state":raw["state"],"appVersion":kaxd::KAX_VERSION,"appBuild":kaxd::build_stamp(),
     });
+    if let Some(rows) = bindings(&raw["configuredBindings"]) {
+        out["configuredBindings"] = rows;
+    }
     if let Some(kind) = raw["error"]["kind"].as_str() {
         out["state"] = json!("failed");
         out["error"] = json!({"kind":kind,"message":raw["error"]["message"].as_str().unwrap_or("Engine unavailable.")});
@@ -23,6 +41,12 @@ fn status(raw: &Value, lock: Option<&crate::DaemonLockFile>) -> Value {
         }
     } else if raw["state"] == "running" {
         let mut summary = json!({});
+        if let Some(rows) = bindings(&info["bindings"]) {
+            summary["bindings"] = rows;
+        } else if info.get("bindings").is_some() {
+            // An unreadable live set cannot prove that this machine is unbound.
+            out["configuredBindings"] = Value::Null;
+        }
         for key in ["kaxVersion", "activeSessions", "nonce"] {
             if let Some(value) = info.get(key).filter(|v| v.is_string() || v.is_u64()) {
                 summary[key] = value.clone();
@@ -111,6 +135,26 @@ pub fn run(action: &str, receipt: Option<&str>) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn projects_only_target_fields_from_both_binding_sources() {
+        let raw = json!({"state":"running","configuredBindings":[{
+            "machineId":"one","relayUrl":"https://r","workspaceId":"w","secretKey":"secret"
+        }],"info":{"bindings":[{"machineId":"two","relayUrl":"https://r","token":"secret"}]}});
+        let safe = status(&raw, None);
+        assert!(!safe.to_string().contains("secret"));
+        let malformed = json!({"state":"running","configuredBindings":[],"info":{"bindings":[{}]}});
+        assert!(status(&malformed, None)["configuredBindings"].is_null());
+        assert_eq!(safe["configuredBindings"][0]["workspaceId"], "w");
+        assert_eq!(
+            safe["info"]["bindings"][0],
+            json!({"machineId":"two","relayUrl":"https://r"})
+        );
+        assert!(
+            status(&json!({"state":"stopped"}), None)
+                .get("configuredBindings")
+                .is_none()
+        );
+    }
     #[test]
     fn local_restart_needs_same_boot_and_session_count_and_status_never_exposes_credentials() {
         let lock = crate::DaemonLockFile {

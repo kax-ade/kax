@@ -18,6 +18,7 @@ import {
   TOOLTIP_CLASS,
 } from "../ui/tokens";
 import { basenameOf } from "../workspace";
+import { AddThisMachine } from "./AddThisMachine";
 
 export function sessionDisplayTitle(session: SessionSummary): string {
   return chatTitle(session);
@@ -296,6 +297,7 @@ export function ChatList(props: { store: KaxStore }) {
       {store.projectActionError()?<Button class="p-2" onPress={()=>store.projectActionError.set("")}>
         <Text class="text-xs text-destructive">{store.projectActionError()}</Text>
       </Button>:null}
+      <AddThisMachine store={store}/>
       {pinned().length ? (
         <View class="mb-1">
           <View class="flex-row items-center gap-1.5 px-2 py-1">

@@ -496,6 +496,9 @@ pub struct MachineAddArgs {
     /// Workspace id or name. Omitted means the single workspace you manage on that relay.
     #[arg(long)]
     pub workspace: Option<String>,
+    /// Require an exact workspace id; never fall back to a workspace name.
+    #[arg(long, conflicts_with_all = ["workspace", "key_stdin"])]
+    pub workspace_id: Option<String>,
     /// The machine's name on the relay. Defaults to the configured machine name, or this host's.
     #[arg(long)]
     pub name: Option<String>,

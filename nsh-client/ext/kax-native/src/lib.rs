@@ -21,6 +21,7 @@ mod diagnostics;
 mod desktop_exec;
 mod sandbox;
 mod engine;
+mod enrol;
 mod avatar;
 mod feedback;
 mod plugins;

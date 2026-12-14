@@ -4,6 +4,7 @@ import { attachmentReference, foldAttachmentPaths, type PendingAttachment } from
 import { rewindState } from "./rewind";
 import { draftRecovery, type DraftStorage } from "./draftRecovery";
 import { engineControl } from "./engine";
+import { machineEnrollment } from "./enrol";
 import { sessionFiling } from "./filing";
 import { promptAssistance } from "./assistance";
 import { activityTime, boundLocalMachine } from "./sessionView";
@@ -3603,6 +3604,16 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (reply.error || !reply.content) throw Error(reply.error || session.images.failed);
     return reply.content as string;
   }
+  const engine=engineControl((action,receipt)=>LocalDaemon.engine(action,receipt),()=>connect());
+  const enrollment=machineEnrollment({
+    engine,
+    target:()=>({account:relayAccountId(),url:relayUrl(),online:relayState()==="connected" && !relayBusy(),
+      custom:!!settingsStore.settings().daemonAddress,workspace:shared.workspaces().find(w=>w.workspaceId===shared.selected())}),
+    navigation:()=>navigationRevision,
+    add:(account,url,id,trust)=>relayClient.enrolMachine(account,url,id,trust),
+    refresh:refreshRelayMachines,
+    draft:id=>openNewChatDraft(undefined,id,undefined,"relay"),
+  });
   return {
     readChatImage,
     checkFile:probes.check,
@@ -3670,7 +3681,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     awaitVetting,
     changeProject,
     previewFolder,
-    engine:engineControl((action,receipt)=>LocalDaemon.engine(action,receipt),()=>connect()),
+    engine,enrollment,
     browseLocal:()=>LocalDaemon.browseFolder(),
     browseExecutable:()=>LocalDaemon.browseExecutable(),
     diagnosticsSnapshot:()=>LocalDaemon.diagnosticsSnapshot(),
