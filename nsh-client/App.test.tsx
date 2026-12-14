@@ -1657,6 +1657,42 @@ test("workspace invite keeps old and newly issued links when listing finishes la
   expect(manager.links()).toEqual([]);
 });
 
+test("invite copy only confirms the newest completed write",async()=>{
+  const app=await open("./CopyField.fixture.tsx",{platform:"windows",width:650,height:480});
+  await app.press("id:invite-copy");
+  await app.press("id:invite-copy");
+  await app.press("id:request");
+  await app.press("id:complete-copy");
+  await app.wait(20);
+  expect(app.texts()).toContain("copy requested");
+  expect(app.texts().includes("copied")).toBe(false);
+  await app.press("id:invite-copy");
+  await app.press("id:failed");
+  await app.waitUntil(()=>app.texts().includes("copy failed"));
+  await app.press("id:disable");
+  await app.press("id:invite-copy");
+  expect(app.texts()).toContain("copy unavailable");
+});
+
+test("invite copy feedback follows the issued code across replacement, refusal and delayed writes",async()=>{
+  const app=await open("./CopyField.fixture.tsx",{platform:"windows",width:650,height:480});
+  await app.press("id:invite-copy");
+  await app.press("id:replace-code");
+  await app.press("id:complete-copy");
+  await app.wait(20);
+  expect(app.texts().includes("copied")).toBe(false);
+  await app.press("id:invite-copy");
+  await app.press("id:fail-copy");
+  await app.waitUntil(()=>app.texts().includes("copy failed"));
+  await app.press("id:invite-copy");
+  await app.press("id:complete-copy");
+  await app.waitUntil(()=>app.texts().includes("copied"));
+  expect(app.texts()).toContain("Copied value: code 2");
+  expect(app.texts().includes("copy failed")).toBe(false);
+  await app.press("id:replace-code");
+  expect(app.texts().includes("copied")).toBe(false);
+});
+
 test("workspace invite generates scoped links, handles invitations and clears codes on revocation", async () => {
   const app = await open("./Workspace.fixture.tsx",{platform:"windows",width:1000,height:1320});
   await app.press("id:workspace-nav-invite");

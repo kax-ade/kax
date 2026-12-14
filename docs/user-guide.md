@@ -2826,7 +2826,9 @@ Only the workspace owner and admins can create invites, send invitations, or rev
 A workspace has one owner, so an invite can never grant ownership.
 
 In NSH, copy a single-use code or link before leaving **Invite**. The page does not keep
-those codes. Reusable links show usage, expiry, and who redeemed them. Choose **Revoke**
+those codes. If **Copy** fails, select the value and copy it manually. **copy requested**
+means the system accepted the request without confirming the clipboard contents.
+Reusable links show usage, expiry, and who redeemed them. Choose **Revoke**
 to stop further use.
 
 ### Changing the workspace chat list in NSH

@@ -2,32 +2,49 @@ import { cleanup, Clipboard, effect, signal, Text, untracked, View } from "nsh";
 import { Button, Input, Menu, MenuItem, Tooltip } from "nsh/base";
 import type { RedeemableRole } from "../../../../packages/protocol/src/relay";
 import { expiresInWords } from "../../../../packages/client/src/components/workspace/expiry";
+import { workspaceInviteLink, workspaceWebInviteLink } from "../../../../packages/client/src/relay/invite";
+import { signin } from "../../../../packages/client/src/i18n/catalogs/en/signin";
+import { workspace } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
 import type { KaxStore } from "../../store";
 import { Icon } from "../../ui/icons";
 import { MENU_ITEM_CLASS, MENU_POPUP_CLASS, TOOLTIP_CLASS } from "../../ui/tokens";
 import { field, smallButton } from "./NewProjectPage";
 
-function CopyField(props:{label:string;value:string}) {
-  const feedback = signal<{value:string; ok:boolean} | null>(null);
-  const current = () => feedback()?.value === props.value ? feedback() : null;
+export function CopyField(props:{label:string;value:string;write?:typeof Clipboard.writeText|null;testID?:string}) {
+  const labels=workspace.copyField;
+  const t=signin.recoveryStep;
+  const feedback=signal<{value:string;text:string}|null>(null);
+  const current=()=>feedback()?.value===props.value?feedback()?.text:"";
   let attempt = 0;
+  cleanup(()=>{attempt++;});
   async function copy() {
     const value = props.value;
     const ticket = ++attempt;
+    feedback.set(null);
+    const show=(text:string)=>{
+      if (ticket===attempt && value===props.value) feedback.set({value,text});
+    };
     try {
-      if (await Clipboard.writeText(value) === "failed") throw new Error();
-      if (ticket===attempt) feedback.set({value,ok:true});
-    } catch { if (ticket===attempt) feedback.set({value,ok:false}); }
+      if (props.write===null || (!props.write && !Clipboard?.writeText)) return show(t.copyUnavailable);
+      const result=await (props.write?props.write(value):Clipboard.writeText(value));
+      show(result==="written"?t.copied:result==="requested"?"copy requested":t.copyFailed);
+    } catch { show(t.copyFailed); }
   }
   return <View class="gap-1">
-    <Text class="text-xs text-muted-foreground">{props.label}</Text>
+    <View class="flex-row items-center justify-between gap-2">
+      <Text class="text-xs text-foreground font-medium">{props.label}</Text>
+      {current()===t.copyFailed || current()===t.copyUnavailable?
+        <Text role="alert" class="text-xs text-destructive">{current()}</Text>:
+        <Text accessibilityLiveRegion="polite" class="text-xs text-muted-foreground">{current()}</Text>}
+    </View>
     <View class="flex-row items-center gap-1">
-      <View selectable class="flex-1"><Text class="font-mono text-xs text-foreground">{props.value}</Text></View>
-      <Button class={smallButton} accessibilityLabel={"Copy "+props.label} onPress={()=>void copy()}>
-        <Text class="text-xs text-foreground">{current()?.ok?"Copied":"Copy"}</Text>
+      <View selectable class="flex-1 bg-accent rounded-md px-2 py-1.5"><Text accessibilityLabel={props.label}
+        class="font-mono text-xs text-foreground">{props.value}</Text></View>
+      <Button testID={props.testID} class={smallButton+" flex-row gap-2 items-center"}
+        accessibilityLabel={labels.copyAria.replace("{{label}}",()=>props.label)} onPress={()=>void copy()}>
+        <Icon name="copy" size={14}/><Text class="text-xs text-foreground">{labels.copy}</Text>
       </Button>
     </View>
-    {current()?.ok===false ? <Text class="text-xs text-destructive">Could not copy. Select the text to copy it manually.</Text> : null}
   </View>;
 }
 
@@ -44,8 +61,6 @@ export function WorkspaceInvite(props:{store:KaxStore}) {
   const email = signal("");
   const notice = signal("");
   const disabled = () => manager.busy() || !manager.live();
-  const web = (code:string) => (manager.url ?? "").replace(/\/+$/,"")+"/join?code="+encodeURIComponent(code);
-  const native = (code:string) => "kax://join?code="+encodeURIComponent(code)+"&relay="+encodeURIComponent(manager.url ?? "");
   const invite = manager.invite;
   const validLimit = () => /^\d+$/.test(uses()) && Number(uses()) <= 2147483647 &&
     /^\d+$/.test(days()) && Number(days()) >= 1 && Number(days()) <= 30;
@@ -91,8 +106,8 @@ export function WorkspaceInvite(props:{store:KaxStore}) {
     {failure("single")}
     {invite() ? <View class="gap-3 bg-background rounded-md p-3">
       <CopyField label="invite code" value={invite()!.code}/>
-      <CopyField label="invite link" value={native(invite()!.code)}/>
-      <CopyField label="web invite link" value={web(invite()!.code)}/>
+      {manager.url?<CopyField label="invite link" value={workspaceInviteLink(manager.url,invite()!.code)}/>:null}
+      {manager.url?<CopyField label="web invite link" value={workspaceWebInviteLink(manager.url,invite()!.code)}/>:null}
       <Button class="self-start" tooltip={<Tooltip class={TOOLTIP_CLASS}>
         <Text class="text-xs text-popover-foreground">{invite()!.expiresAt}</Text></Tooltip>}>
         <Text class="text-xs text-muted-foreground">{invite()!.role+" · single use · "+expiresInWords(invite()!.expiresAt,Date.now())}</Text>
@@ -120,7 +135,7 @@ export function WorkspaceInvite(props:{store:KaxStore}) {
             " uses · "+(link.revokedAt?"revoked":expiresInWords(link.expiresAt,Date.now()))}</Text>
           {!link.revokedAt ? action("invite-revoke-"+link.id,"Revoke",()=>manager.write({kind:"revoke",link:link.id})) : null}
         </View>
-        {!link.revokedAt ? <CopyField label="web invite link" value={web(link.code)}/> : null}
+        {!link.revokedAt ? <CopyField label={manager.url?"reusable invite link":"invite code"} value={manager.url?workspaceWebInviteLink(manager.url,link.code):link.code}/> : null}
         {link.redemptions?.length ? <Text class="text-xs text-muted-foreground">{"Redeemed by: "+
           link.redemptions.map(r=>r.displayName || r.userId).join(", ")}</Text> : null}
       </View>)}
