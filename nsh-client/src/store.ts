@@ -35,6 +35,7 @@ import {
 } from "kax-native";
 import { parseFileTarget } from "./links";
 import { createSettingsStore } from "./settings";
+import { taskOutputReader } from "./taskOutput";
 import { rememberSectionFold } from "../../packages/client/src/components/summary/summaryModel";
 import {
   buildTranscriptDisplay,
@@ -360,6 +361,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     return JSON.stringify([sess?.origin, sess?.machineId, selectedSessionId()]);
   };
   const composerDraft = draftField(chatKey, "");
+  const focusChat = signal(0);
   const picked = draftField<PickedUser[]>(chatKey,[]);
   const composerAttachError = draftField<string | null>(chatKey, null);
   const composerFiles = draftField<PendingAttachment[]>(chatKey, []);
@@ -872,6 +874,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (origin === "local" && worktrees.handle(msg)) return;
     if (type !== "session.event") publishEvents();
     if (branch.receive(origin,msg)) return;
+    if (taskOutput.receive(origin,msg)) return;
     if (contextControls.receive(origin,msg)) return;
     if (queue.receive(origin,msg)) return;
     switch (type) {
@@ -1936,6 +1939,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     send: (s,action,id) => writeSession(s,(sid,remote) =>
       (remote ? relayClient : localClient).queueAction(sid,action,id)),
   });
+  const taskOutput = taskOutputReader(activeSession,activeReferenceTab,machineOffline,localClient,relayClient);
   localClient.onEvent((raw) => handleIncomingEvent("local", raw));
   relayClient.onEvent((raw) => handleIncomingEvent("relay", raw));
 
@@ -2399,6 +2403,18 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     flush: publishEvents,
     send: (s,restart) => writeSession(s,(id,remote)=>(remote?relayClient:localClient).refreshMcp(id,restart)),
   });
+  function openBackgroundShell(taskId:string) {
+    const s = activeSession();
+    const shell = activeTranscriptDisplay().board().shells.find(row=>row.taskId===taskId);
+    if (!s?.origin || !shell) return;
+    const tab:ReferenceTab = {
+      kind:"task",id:JSON.stringify(["task",transcriptKey(s),taskId]),taskId,
+      origin:s.origin,machineId:s.machineId,sessionId:s.sessionId,
+      title:session.shells.paneTitle.replace("{{title}}",()=>shell.label),
+    };
+    referenceState.update(st=>openReferenceTab(st,tab));
+  }
+
   function openMcp() {
     referenceState.update(st=>openReferenceTab(st,{kind:"mcp",id:"mcp",title:session.mcp.paneTitle}));
   }
@@ -2845,6 +2861,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     refreshPlugins,
     transcripts,
     composerDraft,
+    focusChat,
     personMatches,
     pickPerson,
     draftMentions,
@@ -2934,6 +2951,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     openReview,
     mcp,
     openMcp,
+    openBackgroundShell,taskOutput,
     reviewEdits,
     reviewIsCurrent,
     toggleDiffLayout,

@@ -1088,6 +1088,20 @@ impl RelayFleetClient {
         Ok(client_msg_id)
     }
 
+    /// Read a window from a background task. No offset starts at the tail.
+    pub fn read_task_output(
+        &self,
+        machine_id: String,
+        session_id: String,
+        task_id: String,
+        offset: Option<f64>,
+    ) -> Result<String, String> {
+        let (id, cmd) = crate::task_output_command(machine_id, session_id, task_id, offset)?;
+        let (pool, _) = self.pool()?;
+        SessionTransport::send(pool.as_ref(), &cmd);
+        Ok(id)
+    }
+
     /// Keep the copy on the machine that owns the transcript.
     pub fn keep_copy(&self, session_id: String) -> Result<String, String> {
         let (pool, _) = self.pool()?;

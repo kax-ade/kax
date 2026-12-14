@@ -30,6 +30,7 @@ import {
 } from "../workspace";
 
 import { McpPanel } from "./McpPanel";
+import { ShellPanel } from "./ShellPanel";
 
 function CommandPreview(props: {details: Extract<ReviewReferenceTab["scope"], {kind:"command"}>["details"]}) {
   const d = props.details;
@@ -484,7 +485,7 @@ export function ReferenceColumn(props: { store: KaxStore }) {
                         ? "fileCode"
                         : tab.kind === "diff"
                           ? "gitBranch"
-                          : tab.kind === "terminal"
+                          : tab.kind === "terminal" || tab.kind === "task"
                             ? "terminal"
                             : tab.kind === "subagent"
                               ? "cpu"
@@ -552,6 +553,7 @@ export function ReferenceColumn(props: { store: KaxStore }) {
             return <ReviewTabView store={store} tab={active}/>;
           }
           if (active.kind === "mcp") return <McpPanel store={store}/>;
+          if (active.kind === "task") return <ShellPanel store={store} tab={active}/>;
           if (active.kind === "subagent") {
             return <SubagentTabView store={store} tab={() => active} />;
           }

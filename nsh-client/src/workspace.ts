@@ -93,6 +93,7 @@ export interface SubagentReferenceTab {
 }
 
 export type ReferenceTab =
+  | {kind:"task";id:string;title:string;taskId:string;sessionId:string;machineId:string;origin:"local"|"relay"}
   | {kind:"mcp";id:"mcp";title:string}
   | PlaceholderReferenceTab
   | FileReferenceTab

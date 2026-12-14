@@ -96,14 +96,16 @@ export function SummaryCard(props: { store: KaxStore; overlay?: boolean }) {
       </Section>
       {loop() ? <LoopSection store={store} row={loop()!}/> : null}
       {board().shells.length?<Section store={store} id="shells" label={t.shells.title}>
-        <Rows id="shells" chat={chat()} items={board().shells} render={shell=><View class={row} tooltip={tooltip(shell.command)}>
+        <Rows id="shells" chat={chat()} items={board().shells} render={shell=><Button class={rowClass}
+          testID={"summary-shell-"+shell.taskId} tooltip={tooltip(session.shells.open.replace("{{title}}",()=>shell.label))}
+          onPress={()=>store.openBackgroundShell(shell.taskId)}>
           <Icon name="terminal" size={14} tone="muted"/>
           <Text class="text-xs text-foreground flex-1 truncate">{shell.label}</Text>
           <Text class={shell.status==="failed"?"text-xs text-destructive":"text-xs text-muted-foreground"}>
             {(shell.status==="failed"?session.shells.statusFailed:shell.status==="done"?session.shells.statusDone:session.shells.statusRunning)+
               (shell.exitCode===undefined?"":" · "+session.shells.exitCode.replace("{{code}}",String(shell.exitCode)))}
           </Text>
-        </View>}/>
+        </Button>}/>
       </Section>:null}
       {servers().length?<Section store={store} id="sources" label={t.sources.title}>
         <Rows id="sources" chat={chat()} items={servers()} render={server=>{

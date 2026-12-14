@@ -1079,6 +1079,19 @@ impl KaxClient {
         Ok(client_msg_id)
     }
 
+    /// Read a window from a background task. No offset starts at the tail.
+    pub fn read_task_output(
+        &self,
+        machine_id: String,
+        session_id: String,
+        task_id: String,
+        offset: Option<f64>,
+    ) -> Result<String, String> {
+        let (id, cmd) = crate::task_output_command(machine_id, session_id, task_id, offset)?;
+        self.active_transport()?.send(&cmd);
+        Ok(id)
+    }
+
     /// Capture the vendor transcript in the daemon's local vault.
     pub fn keep_copy(&self, session_id: String) -> Result<String, String> {
         let (id, command) = keep_copy_command(session_id);
@@ -1474,6 +1487,32 @@ impl KaxClient {
     }
 }
 
+fn task_output_command(
+    machine_id: String,
+    session_id: String,
+    task_id: String,
+    offset: Option<f64>,
+) -> Result<(String, ClientCommand), String> {
+    use kax_protocol::generated::SessionTaskOutputCmd;
+    if task_id.is_empty() || task_id.encode_utf16().count() > 64 {
+        return Err("Invalid background task ID".into());
+    }
+    if offset.is_some_and(|n| n.fract() != 0.0 || !(0.0..=9_007_199_254_740_991.0).contains(&n)) {
+        return Err("Invalid task output position".into());
+    }
+    let id = format!("output-{}", uuid::Uuid::new_v4());
+    let cmd = ClientCommand::SessionTaskOutputCmd(SessionTaskOutputCmd {
+        machine_id,
+        session_id,
+        task_id,
+        offset: offset.map(|n| n as i64),
+        max_bytes: None,
+        request_id: id.clone(),
+        r#type: SessionTaskOutputCmd::TYPE.to_owned(),
+    });
+    Ok((id, cmd))
+}
+
 fn keep_copy_command(session_id: String) -> (String, ClientCommand) {
     use kax_protocol::generated::SessionKeepCopy;
     let id = format!("copy-{}", uuid::Uuid::new_v4());
@@ -1756,6 +1795,22 @@ mod tests {
         let mentions = super::parse_mentions(raw).unwrap();
         assert_eq!(mentions[0].relay_url.as_deref(), Some("https://example.org"));
         assert!(super::parse_mentions("[{}]").is_err());
+    }
+
+    #[test]
+    fn background_reads_distinguish_tail_from_byte_zero() {
+        let request = |offset| {
+            super::task_output_command("desk".into(), "chat".into(), "job".into(), offset)
+        };
+        let (id, cmd) = request(None).unwrap();
+        assert_eq!(
+            serde_json::to_value(cmd).unwrap(),
+            serde_json::json!({"type":"session.taskOutput","sessionId":"chat","machineId":"desk",
+                "taskId":"job","requestId":id})
+        );
+        let (_, cmd) = request(Some(0.0)).unwrap();
+        assert_eq!(serde_json::to_value(cmd).unwrap()["offset"], 0);
+        assert!(request(Some(-1.0)).is_err());
     }
 
     #[test]

@@ -9,12 +9,24 @@ mount(() => {
   let emit!: (raw:string) => void;
   let refreshes = 0;
   let copyCount = 0;
+  let reads = 0;
   let schedule = {mode:"interval",everySeconds:300};
   let prompt = "Check the build";
   function reportLoop(status:string) {
     push("loop",{source:"kax",status,prompt,schedule,fires:2,maxFires:5,setBy:"Alex"});
   }
   const store = createKaxStore({
+    readTaskOutput(machineId:string,sessionId:string,taskId:string,offset?:number|null) {
+      const requestId = "log-"+(++reads);
+      const text = offset==null?"Building…":offset===11?"\nReady":offset===17?"!":"\nUnexpected poll";
+      const reply = {type:"session.taskOutput.result",requestId,machineId,sessionId,taskId,
+        text,offset:offset==null?11:offset===11?17:18,size:offset==null?11:18};
+      setTimeout(()=>{
+        emit(JSON.stringify({...reply,machineId:"another",text:"Wrong log"}));
+        emit(JSON.stringify(reply));
+      },10);
+      return requestId;
+    },
     keepCopy() {return "copy-"+(++copyCount);},
     setLoop(id:string,text:string,seconds:number) {
       if (id !== "fixture") return;
@@ -89,6 +101,8 @@ mount(() => {
         push("tool_call",{id:"image",name:"mcp__kax__asset_studio__generate_image",input:{}});
         push("tool_result",{id:"image",output:{structuredContent:{id:"art",status:"completed",prompt:"App icon"}}});
       }}><Text>Tasks</Text></Button>
+      <Button testID="shell-done" onPress={()=>push("status",{phase:"task_notification",detail:"done",
+        task:{taskId:"job-1",toolUseId:"build",status:"completed",summary:"completed (exit code 0)"}})}><Text>End job</Text></Button>
       <Button testID="next-task" onPress={()=>push("user_message",{text:"What else?"})}><Text>Next</Text></Button>
       <Button testID="held" onPress={()=>push("user_message",{
         userId:"author",name:"Taylor",text:"📂 @Old and @Lee",

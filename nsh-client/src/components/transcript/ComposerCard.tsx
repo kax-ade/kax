@@ -62,6 +62,10 @@ const SLASH_COMMANDS: SlashCommandDef[] = [
 export function ComposerCard(props: { store: KaxStore }) {
   const narrow = signal(false);
   const { store } = props;
+  let input:{focus():void}|undefined;
+  effect(()=>{
+    if (store.focusChat()) input?.focus();
+  });
   const occupied = () => store.activeSession()?.state === "occupied" && !store.activeSession()?.parentSessionId &&
     (store.takeover.target() !== null || store.composerBlock() === session.sessionPanel.composerObserver);
   const menuDismissed = signal<boolean>(false);
@@ -321,6 +325,7 @@ export function ComposerCard(props: { store: KaxStore }) {
           ) : null}
           {store.activeSession()?.suspension ? <SuspensionNotice store={store}/> : <View class="px-3 pt-3 pb-1">
             <Input
+              ref={node=>{input=node;}}
               testID="composer-input" disabled={store.sending() || !!store.composerBlock()}
               onFocus={()=>inputFocused.set(true)} onBlur={()=>inputFocused.set(false)}
               class="w-full bg-transparent text-foreground text-sm"

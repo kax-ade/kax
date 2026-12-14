@@ -1724,6 +1724,10 @@ function connectedStore() {
       grantRole(id:string,user:string,role:string) { calls.push([origin,id,user,role].join(":")); },
       resumeSession(id:string) {calls.push(origin+":resume:"+id); return "resume-1";},
       keepCopy(id:string) {calls.push(origin+":copy:"+id); return "copy-"+calls.length;},
+      readTaskOutput(machine:string,id:string,task:string,offset?:number|null) {
+        calls.push([origin,machine,id,task,offset??"tail"].join(":"));
+        return "read-"+calls.length;
+      },
       setPermissionMode() { calls.push(origin + ":mode"); },
       decidePermission(machine:string) { calls.push(origin + ":decide:" + machine); },
       answerQuestion(machine:string,id:string,req:string) {calls.push([origin,machine,id,req].join(":"));},
@@ -1768,6 +1772,50 @@ function connectedStore() {
   store.selectedSessionId.set("chat");
   return {store, calls, local, relay, summary, roster, branches, recipients};
 }
+
+test("background command ignores a spoofed relay source and late windows after closing", () => {
+  const {store,calls,relay,roster} = connectedStore();
+  store.draftMode.set(false);
+  relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",seq:1,
+    event:{kind:"tool_call",data:{toolCallId:"c",name:"Bash",input:{command:"build"}}}});
+  relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",seq:2,
+    event:{kind:"tool_result",data:{toolCallId:"c",backgroundTaskId:"job",output:"started"}}});
+  roster({vendor:"claude"});
+  store.openBackgroundShell("job");
+  const tab = store.activeReferenceTab();
+  if (tab?.kind!=="task") throw new Error("No task tab");
+  const results:string[] = [];
+  store.taskOutput.read(tab,0,window=>results.push(window?.text??"error"));
+  expect(calls).toEqual(["relay:a:chat:job:0"]);
+  const reply = {type:"session.taskOutput.result",machineId:"a",sessionId:"chat",
+    taskId:"job",requestId:"read-1",text:"Output",offset:6,size:6};
+  relay.emit({...reply,sourceMachineId:"b"});
+  expect(results.length).toBe(0);
+  relay.emit({...reply,sourceMachineId:"a"});
+  expect(results).toEqual(["Output"]);
+  store.taskOutput.read(tab,6,window=>results.push(window?.text??"error"));
+  store.closeTab(tab.id);
+  relay.emit({...reply,sourceMachineId:"a",requestId:"read-2"});
+  expect(results).toEqual(["Output"]);
+});
+
+test("background command opens a read-only log, matches the owner and fetches a final window", async () => {
+  const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1450,height:1100});
+  await app.press("id:connect");
+  await app.press("id:tasks");
+  await app.press("id:summary-toggle-btn");
+  await app.press("id:summary-shell-job-1");
+  await app.wait(80);
+  expect(app.texts()).toContain("Building…");
+  expect(app.layout("id:composer-input")).toBeNull();
+  await app.press("id:shell-done");
+  await app.wait(80);
+  expect(app.texts()).toContain("Building…\nReady!");
+  await app.wait(1250);
+  expect(app.texts()).toContain("Building…\nReady!");
+  await app.press("id:shell-parent");
+  expect(app.layout("id:composer-input")).not.toBeNull();
+});
 
 test("summary sections hide empty lists, remember folds and link sources to the MCP panel", async () => {
   const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1450,height:1100});

@@ -2365,6 +2365,11 @@ changed text file to see its edits in Review, or a server under **Sources**
 to open the MCP panel. Lists show five items at first. Folded sections stay
 folded when you reopen Summary.
 
+Select a command under **Summary → Background commands** to follow its
+output in a read-only panel. Scroll up to pause following the latest text,
+or scroll back to the bottom to resume. Use the chat link below the log to
+return to the conversation.
+
 On a completed shell step, **Open command in the right panel** shows the command,
 full recorded output and exit code when available. If a batch returned only
 combined output, look on the first operation for that output.
