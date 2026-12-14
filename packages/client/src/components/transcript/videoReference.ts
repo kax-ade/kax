@@ -4,7 +4,7 @@ export function isVideoReference(file: Pick<File, "name" | "type">): boolean {
 }
 
 /** Keep the user's original name as data, including quotes and line breaks, on one line. */
-export function videoReferencePrompt(file: File, path: string): string {
+export function videoReferencePrompt(file: Pick<File, "name" | "size">, path: string): string {
   return [
     `Video reference: ${JSON.stringify(file.name)} (${file.size} bytes; source: user-supplied file).`,
     path,

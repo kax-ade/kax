@@ -1,6 +1,6 @@
 import { batch, computed, effect, localeSettings, openUrl, signal } from "nsh";
 import { replyLanguageForMessage } from "../../packages/client/src/store/replyLanguage";
-import { foldAttachmentPaths, type PendingAttachment } from "./attachments";
+import { attachmentReference, foldAttachmentPaths, type PendingAttachment } from "./attachments";
 import { rewindState } from "./rewind";
 import { sessionFiling } from "./filing";
 import { promptAssistance } from "./assistance";
@@ -2368,11 +2368,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   async function attachFiles(origin: "local" | "relay", machine: string, cwd: string, files: PendingAttachment[],
     text: string, current: () => boolean) {
     const paths: {path: string}[] = [];
+    const style = origin === "relay" ? remoteMachines().find(m => m.machineId === machine)?.pathStyle : daemonInfo()?.pathStyle;
     for (const file of files) {
       if (!current()) throw new Error("The chat or attachment destination changed. Review the draft and try again.");
       const client = origin === "relay" ? relayClient : localClient;
       const path = await client.uploadAttachment(machine, cwd, file.name, file.payload);
-      paths.push({path});
+      paths.push({path:attachmentReference(file,path,cwd,style)});
     }
     if (!current()) throw new Error("The chat or attachment destination changed. Review the draft and try again.");
     return foldAttachmentPaths(text, paths);
@@ -2622,7 +2623,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       return row?.vendor===s.vendor?row:undefined;
     },
     stage:(s,input,text,current)=>attachFiles(s.origin!,s.machineId,s.cwd,input.attachments.map((a,i)=>({
-      id:String(i),payload:a.base64,bytes:0,name:a.name || "recovered-"+(i+1),
+      id:String(i),payload:a.base64,type:a.mediaType,name:a.name || "recovered-"+(i+1),
+      bytes:Math.floor(a.base64.replace(/=+$/, "").length * 3 / 4),
     })),text,current),
     input:(s,text,id,item)=>{
       const effort=item.effort ?? effortOptions(s,false)?.send ?? null;

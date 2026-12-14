@@ -1,10 +1,23 @@
 import { Picker } from "nsh";
+import { isVideoReference, videoReferencePrompt } from "../../packages/client/src/components/transcript/videoReference";
+import { usesWindowsPaths } from "../../packages/protocol/src/paths";
 
 export interface PendingAttachment {
   id: string;
   name: string;
   payload: string;
   bytes: number;
+  type?: string;
+}
+
+export function isVideo(file: PendingAttachment) {
+  return isVideoReference({name:file.name, type:file.type ?? ""});
+}
+
+export function attachmentReference(file: PendingAttachment, path: string, cwd: string, style?: string) {
+  const windows = usesWindowsPaths(style === "windows" || style === "posix" ? style : undefined, cwd);
+  const shellPath = windows ? path.replace(/\//g, "\\") : path;
+  return isVideo(file) ? videoReferencePrompt({name:file.name, size:file.bytes}, shellPath) : shellPath;
 }
 
 const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -55,6 +68,7 @@ export async function pickAttachmentsForSend(): Promise<{ files: PendingAttachme
     files.push({
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       name,
+      type: item.file.type,
       payload: bytesToBase64(buf),
       bytes: buf.byteLength,
     });
@@ -67,8 +81,7 @@ export async function pickAttachmentsForSend(): Promise<{ files: PendingAttachme
 }
 
 /**
- * Exact Tauri `withAttachments` contract (`packages/client/src/components/transcript/Transcript.tsx:143`):
- * Typed prompt text, a blank line, then one absolute staged file path per line.
+ * Typed prompt text, a blank line, then each staged path or video reference in order.
  */
 export function foldAttachmentPaths(text: string, attachments: readonly {path: string; id?: string; name?: string; bytes?: number}[]): string {
   const paths = attachments.map((a) => a.path).filter((p) => p.length > 0);

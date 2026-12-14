@@ -9,6 +9,7 @@ import { QueueStrip } from "./QueueStrip";
 import { McpStrip } from "../McpPanel";
 import { SuspensionNotice } from "./SuspensionNotice";
 import { pickAttachmentsForSend } from "../../attachments";
+import { AttachmentChips } from "./AttachmentChips";
 import { spawn } from "../../../../packages/client/src/i18n/catalogs/en/spawn";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import { FONT_MONO } from "../../fonts";
@@ -307,25 +308,7 @@ export function ComposerCard(props: { store: KaxStore }) {
         {/* Unified COMPOSER_CARD (`composer-chrome.ts`) */}
         <View class={COMPOSER_CARD}>
           {occupied() ? <OccupiedNotice store={store} /> : <>
-          {attachments().length > 0 ? (
-            <View class="px-3 pt-2.5 flex-row flex-wrap gap-1.5">
-              {attachments().map((att) => (
-                <View class="px-2 py-0.5 rounded-md bg-accent flex-row items-center gap-1.5">
-                  <Icon name="fileCode" size={12} tone="muted" />
-                  <Text class="text-foreground text-xs max-w-[180px] truncate">{att.name}</Text>
-                  <Button
-                    accessibilityLabel={`Remove ${att.name}`}
-                    class="w-4 h-4 rounded items-center justify-center hover:bg-row-selected"
-                    onPress={() =>
-                      attachments.update((prev) => prev.filter((item) => item.id !== att.id))
-                    }
-                  >
-                    <Icon name="x" size={10} tone="muted" />
-                  </Button>
-                </View>
-              ))}
-            </View>
-          ) : null}
+          <AttachmentChips files={attachments} disabled={store.sending}/>
           <AssistanceCard store={store} send={text=>void store.sendMessage(text)}/>
           {store.activeSession()?.suspension ? <SuspensionNotice store={store}/> : <View class="px-3 pt-3 pb-1">
             <Input

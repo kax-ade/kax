@@ -1,6 +1,7 @@
 import { signal, Text, View } from "nsh";
 import { Button, Input, Menu, MenuItem, Tooltip } from "nsh/base";
 import { pickAttachmentsForSend } from "../../attachments";
+import { AttachmentChips } from "./AttachmentChips";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import { FONT_MONO } from "../../fonts";
 import type { KaxStore } from "../../store";
@@ -155,27 +156,7 @@ export function DraftPanel(props: { store: KaxStore }) {
               </Button> : null}
             </View> : null}
           </View>
-          {/* Removable attachment chips (`AttachmentChips` parity) */}
-          {attachments().length > 0 ? (
-            <View class="px-3 pt-2.5 flex-row flex-wrap gap-1.5">
-              {attachments().map((att) => (
-                <View class="px-2 py-0.5 rounded-md bg-accent flex-row items-center gap-1.5">
-                  <Icon name="fileCode" size={12} tone="muted" />
-                  <Text class="text-foreground text-xs max-w-[180px] truncate">{att.name}</Text>
-                  <Button
-                    disabled={store.spawning()}
-                    accessibilityLabel={`Remove ${att.name}`}
-                    class="w-4 h-4 rounded items-center justify-center hover:bg-row-selected"
-                    onPress={() =>
-                      attachments.update((prev) => prev.filter((item) => item.id !== att.id))
-                    }
-                  >
-                    <Icon name="x" size={10} tone="muted" />
-                  </Button>
-                </View>
-              ))}
-            </View>
-          ) : null}
+          <AttachmentChips files={attachments} disabled={store.spawning}/>
 
           <View class="px-3 pt-3 pb-1">
             <Input

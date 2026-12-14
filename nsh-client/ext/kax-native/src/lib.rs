@@ -77,6 +77,8 @@ use tokio::sync::{mpsc, oneshot};
 
 pub use git::LocalGit;
 pub use plugins::NativePlugins;
+mod video;
+pub use video::VideoPreview;
 pub use relay::{RelayAccounts, RelayFleetClient};
 
 const DEFAULT_DAEMON_PORT: u16 = 7878;
@@ -97,6 +99,7 @@ fn native(registry: &mut Registry) {
         .module::<NativePlugins>()
         .module::<RelayAccounts>()
         .class::<KaxClient>()
+        .class::<VideoPreview>()
         .class::<RelayFleetClient>();
 }
 

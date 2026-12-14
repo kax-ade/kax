@@ -6517,6 +6517,41 @@ test("a draft uploads binary attachments only at send time, on the selected host
   expect(store.draftFiles().length).toBe(0);
 });
 
+test("video references keep the original filename as data and use the selected machine's staged path",async()=>{
+  const {store,calls,relay,roster}=connectedStore();
+  roster({cwd:"C:/work"});
+  const name='say "hello"\nagain.MOV';
+  store.composerDraft.set("review");
+  store.composerFiles.set([
+    {id:"x",name:"notes.txt",bytes:1,payload:"QQ=="},
+    {id:"v",name,bytes:3,payload:"AP+A"},
+  ]);
+  relay.uploadAttachment=async(_machine,cwd,file)=>cwd+"/"+(file===name?"original.mov":file);
+  expect(calls.length).toBe(0);
+  expect(await store.sendMessage()).toBe(true);
+  expect(calls.join()).toBe('relay:review\n\nC:\\work\\notes.txt\nVideo reference: "say \\"hello\\"\\nagain.MOV" (3 bytes; source: user-supplied file).\nC:\\work\\original.mov\nThis is a file reference only; no native video input or extracted frames were sent. Video analysis requires tools available to the agent.');
+});
+
+test("video reference shows the source and file-only notice and removes only the chosen attachment",async()=>{
+  const app=await open("./Video.fixture.tsx",{platform:"windows",width:690,height:480});
+  expect(app.texts()).toContain("Source: clip.mp4 · 3 bytes · user-supplied file");
+  expect(app.texts().join()).toContain("No native video input or frames are sent");
+  await app.press("id:remove-attachment-clip");
+  expect(app.texts()).toContain("1 selected");
+  expect(app.texts()).toContain("notes.txt");
+  expect(app.texts().join()).not.toContain("clip.mp4");
+});
+
+test("video reference in a new draft also recognizes a MIME-only clip",async()=>{
+  const {store,calls,relay,summary}=connectedStore();
+  store.openNewChatDraft("/repo","a");
+  store.draftFiles.set([{id:"v",name:"clip",type:"video/mp4",bytes:1,payload:"QQ=="}]);
+  expect(calls.length).toBe(0);
+  await store.spawnNewSession();
+  relay.emit({type:"session.lifecycle",change:"created",sourceMachineId:"a",requestId:"start",sessionId:"new",summary:{...summary,sessionId:"new"}});
+  expect(calls[3]).toContain('relay:Video reference: "clip" (1 bytes; source: user-supplied file).\n/repo/.kax/attachments/test-clip\n');
+});
+
 test("a refused attachment write retains the prompt and files and never spawns", async () => {
   const {store, relay, calls} = connectedStore();
   store.openNewChatDraft("/repo","a");

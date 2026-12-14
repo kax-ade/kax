@@ -150,6 +150,7 @@ export interface LockSummary {
 }
 
 export interface DaemonInfo {
+  pathStyle?: string;
   bindings?: {relayUrl:string; machineId:string; workspaceId?:string}[];
   plugins?: import("../../packages/client/src/components/terminalAvailability").MachineAdvertisement["plugins"];
   adapters?: import("../../packages/protocol/src/binding").MachineCapability[];

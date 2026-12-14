@@ -1720,6 +1720,10 @@ extracted frames, to every agent, including Claude and Codex. Ask the agent to u
 tools to inspect the clip or extract frames. A playable preview does not mean the agent can watch
 the video. Video URLs pasted as text remain links; download a clip to attach its bytes.
 
+In NSH, use the paperclip to choose a clip. The native player uses a temporary local copy
+while the preview is open. Removing the clip or sending the message releases that copy.
+If your system cannot play the format, you can still send the file.
+
 ### Images in the chat
 
 Images are drawn in the chat itself: a picture you attach, an image the agent puts in its answer,
