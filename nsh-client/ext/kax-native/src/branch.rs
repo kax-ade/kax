@@ -80,6 +80,56 @@ pub fn command(raw: &str, exporting: bool) -> Result<(String, ClientCommand), St
     Ok((id, cmd))
 }
 
+pub fn providers(machine_id: String) -> (String, ClientCommand) {
+    use kax_protocol::generated::MachineProvidersReadCmd;
+    let id = uuid::Uuid::new_v4().to_string();
+    let cmd = MachineProvidersReadCmd {
+        r#type: MachineProvidersReadCmd::TYPE.into(),
+        request_id: Some(id.clone()),
+        machine_id,
+    };
+    (id, ClientCommand::MachineProvidersReadCmd(cmd))
+}
+
+/// A live provider switch always follows the latest cut on its own machine.
+/// The caller persists the request ID before launch so a retry cannot fork twice.
+pub fn switch(raw: &str) -> Result<ClientCommand, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Switch {
+        request_id: String,
+        machine_id: String,
+        source_session_id: String,
+        vendor: String,
+        model: Option<String>,
+        cwd: String,
+    }
+    let args: Switch = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    if args.request_id.is_empty()
+        || args.machine_id.is_empty()
+        || args.source_session_id.is_empty()
+        || args.cwd.is_empty()
+    {
+        return Err("Missing provider switch destination".into());
+    }
+    Ok(ClientCommand::SessionBranch(SessionBranch {
+        r#type: SessionBranch::TYPE.into(),
+        request_id: args.request_id,
+        machine_id: args.machine_id,
+        source_session_id: args.source_session_id,
+        source_machine_id: None,
+        vendor: crate::parse_vendor(&args.vendor)?,
+        model: args.model,
+        cwd: Some(args.cwd),
+        provider_switch: Some(true),
+        defer_input: Some(true),
+        at: None,
+        seed: None,
+        follow_up: None,
+        rewind_request_id: None,
+    }))
+}
+
 pub fn rewind(raw: &str) -> Result<ClientCommand, String> {
     let cmd: SessionRewind = serde_json::from_str(raw).map_err(|e| e.to_string())?;
     let apply = cmd.action == SessionRewindAction::Apply;
@@ -142,6 +192,18 @@ pub fn recovered_input(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn switch_can_only_launch_an_empty_continuation() {
+        let mut args = serde_json::json!({"requestId":"r","machineId":"m","sourceSessionId":"s","cwd":"/repo","vendor":"claude"});
+        let cmd = super::switch(&args.to_string()).unwrap();
+        let wire = serde_json::to_value(cmd).unwrap();
+        assert_eq!(wire["requestId"], "r");
+        assert_eq!(wire["providerSwitch"], true);
+        assert_eq!(wire["deferInput"], true);
+        args["followUp"] = "do not send".into();
+        assert!(super::switch(&args.to_string()).is_err());
+    }
+
     #[test]
     fn rewind_binds_the_preview_and_defers_continuation_input() {
         let mut request = serde_json::json!({"type":"session.rewind","machineId":"m","sessionId":"s",

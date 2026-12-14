@@ -17,6 +17,7 @@ mount(() => {
   }
   const store = createKaxStore({
     recoveryId:()=>"fixture-rewind",
+    readProviders:()=>"fixture-providers",
     rewindSession(raw:string) {
       const request=JSON.parse(raw);
       const recovery={at:request.at,seed:{text:"Already discussed: review the release notes."},

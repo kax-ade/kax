@@ -172,6 +172,7 @@ export interface ProjectInfo {
 }
 
 export interface SessionSummary {
+  profileId?: string;
   mode?: import("../../packages/protocol/src/binding").SessionMode;
   suspension?: import("../../packages/protocol/src/events").SessionSummary["suspension"];
   cleanupThreat?: import("../../packages/protocol/src/events").SessionSummary["cleanupThreat"];

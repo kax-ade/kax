@@ -1736,6 +1736,9 @@ function connectedStore() {
     return {
       relayUserId: "me",
       recoveryId:()=>"operation-"+(rewinds.length+1),
+      readProviders:()=>"provider-config",
+      switchProfile(id:string,profile:string) {calls.push(origin+":profile:"+id+":"+profile);},
+      switchProvider(raw:string) {calls.push(origin+":switch");branches.push(JSON.parse(raw));},
       rewindSession(raw:string) { rewinds.push(JSON.parse(raw)); },
       sendRecovered(machine:string,id:string,text:string,mid:string) {
         calls.push([origin,machine,id,text,mid].join(":"));
@@ -1803,6 +1806,91 @@ function connectedStore() {
   store.selectedSessionId.set("chat");
   return {store, calls, local, relay, summary, roster, branches, recipients,efforts,rewinds};
 }
+
+test("provider switch opens an unsent composer and cancel returns to the original",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1000,height:850});
+  await app.press("id:models");
+  await app.press("id:composer-model-btn");
+  await app.press("id:provider-claude");
+  await app.press("id:composer-model-default");
+  await app.press("id:provider-confirm");
+  expect(app.enabled("id:provider-send")).toBe(false);
+  await app.paste("id:provider-text",{text:"Look at this change"});
+  expect(app.enabled("id:provider-send")).toBe(true);
+  await app.press("id:provider-close");
+  expect(app.layout("id:provider-text")).toBeNull();
+  expect(app.enabled("id:composer-input")).toBe(true);
+});
+
+test("provider switch preserves a late target but never sends or navigates in another view",async()=>{
+  const {store,roster,relay,branches,calls,summary}=connectedStore();
+  store.draftMode.set(false);
+  roster({tracked:true});
+  const f=store.providerFork;
+  f.prepare("claude","default");
+  f.confirm();
+  f.edit("Check the launch");
+  await f.send();
+  relay.emit({type:"session.branchExport.result",sessionId:"chat",machineId:"a",requestId:"branch-1",
+    sourceMachineId:"a",seed:{text:"earlier"},deferInputSupported:true,providerSwitchSupported:true});
+  await f.settled();
+  store.draftMode.set(true);
+  relay.emit({type:"session.lifecycle",change:"created",requestId:branches[1].requestId,sessionId:"late",
+    sourceMachineId:"a",summary:{...summary,sessionId:"late",vendor:"claude"}});
+  expect(calls.at(-1)).toBe("relay:switch");
+  store.draftMode.set(false);
+  expect(f.draft()?.target).toBe("late");
+  await f.send();
+  const clientMsgId=f.draft()?.pending;
+  store.draftMode.set(true);
+  relay.emit({type:"session.inputAccepted",sourceMachineId:"a",sessionId:"late",clientMsgId});
+  await f.settled();
+  expect(store.draftMode()).toBe(true);
+  store.draftMode.set(false);
+  expect(f.draft()).toBeNull();
+});
+
+test("provider switch waits for Send and requires a deferred switch on the source machine",async()=>{
+  const {store,roster,relay,branches,calls,summary}=connectedStore();
+  store.draftMode.set(false);
+  roster({tracked:true});
+  const f=store.providerFork;
+  f.read();
+  relay.emit({type:"machine.providers.result",requestId:"provider-config",sourceMachineId:"a",providers:[
+    {vendor:"codex",profiles:[{id:"cli",name:"CLI"},{id:"api",name:"API",hasToken:true}]},
+    {vendor:"gemini",profiles:[],probe:{state:"fail"}},
+  ]});
+  expect(f.profiles().map(p=>p.id)).toEqual(["api"]);
+  f.profile("cli");
+  f.profile("api");
+  expect(calls).toEqual(["relay:profile:chat:api"]);
+  expect(f.canChoose("gemini")).toBe(false);
+  f.prepare("claude","default");
+  f.confirm();
+  f.edit("Review the current branch");
+  expect(branches.length).toBe(0);
+  await f.send();
+  expect(calls.at(-1)).toBe("relay:export");
+  const exported={type:"session.branchExport.result",sessionId:"chat",machineId:"a",requestId:"branch-1",
+    sourceMachineId:"a",seed:{text:"previous turn"},deferInputSupported:true};
+  relay.emit({...exported,sourceMachineId:"b",providerSwitchSupported:true});
+  expect(branches.length).toBe(1);
+  relay.emit(exported);
+  expect(f.error()).toContain("needs an update");
+  await f.send();
+  relay.emit({...exported,requestId:"branch-2",providerSwitchSupported:true});
+  await f.settled();
+  expect(calls.at(-1)).toBe("relay:switch");
+  expect(branches[2].seed).toBeUndefined();
+  expect(branches[2].followUp).toBeUndefined();
+  relay.emit({type:"session.lifecycle",change:"created",requestId:branches[2].requestId,sessionId:"child",
+    sourceMachineId:"a",summary:{...summary,sessionId:"child",vendor:"claude"}});
+  await f.settled();
+  expect(calls.at(-1)).toContain("relay:a:child:Review the current branch");
+  relay.emit({type:"session.inputAccepted",sourceMachineId:"a",sessionId:"child",clientMsgId:f.draft()?.pending});
+  await f.settled();
+  expect(store.activeSession()?.sessionId).toBe("child");
+});
 
 test("rewind save failure prevents suspension and a reloaded pending input requires reconciliation",async()=>{
   const source={origin:"local",machineId:"m",sessionId:"s",vendor:"codex",cwd:"/repo",state:"alive",tracked:true,lastSeq:1} as const;

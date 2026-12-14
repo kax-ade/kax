@@ -1753,6 +1753,10 @@ The draft stays subscribed to the original chat, including new replies and histo
 Closing an unsent draft discards it without affecting the original. Mirrored sessions cannot change
 model or provider; take over the conversation first if you need to manage it in KAX.
 
+In NSH, the fork draft replaces the composer beneath the original conversation.
+Choose **Send** or press Ctrl+Enter (Cmd+Enter on macOS) to create the fork. To change
+credentials without forking, pick a configured profile under the current provider.
+
 On Send, KAX stops the original agent, reads its latest history, and creates the new provider
 session in the same folder with the chosen model. The original is marked **Suspended**, with the
 reason **provider switched**, and its composer is locked. Click the locked composer and confirm

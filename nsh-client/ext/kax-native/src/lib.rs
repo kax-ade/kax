@@ -1108,6 +1108,25 @@ impl KaxClient {
         Ok(id)
     }
 
+    /// Read available profiles without probing or launching a CLI.
+    pub fn read_providers(&self, machine_id: String) -> Result<String,String> {
+        let (id,cmd) = branch::providers(machine_id);
+        self.active_transport()?.send(&cmd);
+        Ok(id)
+    }
+
+    /// Rebind this chat to a different configured profile of the same provider.
+    pub fn switch_profile(&self, session_id: String, profile_id: String) -> Result<(),String> {
+        self.active_transport()?.send(&profile_rebind(session_id,profile_id));
+        Ok(())
+    }
+
+    /// Launch the confirmed provider switch with deferred input.
+    pub fn switch_provider(&self, options: String) -> Result<(),String> {
+        self.active_transport()?.send(&branch::switch(&options)?);
+        Ok(())
+    }
+
     /// Allocate a durable id before dispatching a rewind or recovered input.
     pub fn recovery_id(&self) -> String {
         uuid::Uuid::new_v4().to_string()
@@ -1602,6 +1621,15 @@ fn mcp_command(session_id: String, user_id: String, restart: bool) -> ClientComm
         user_id,
         r#type: SessionMcpRefresh::TYPE.to_owned(),
     })
+}
+
+fn profile_rebind(session_id: String, profile_id: String) -> ClientCommand {
+    let mut cmd = rebind(session_id,None);
+    if let ClientCommand::SessionRebind(change) = &mut cmd {
+        change.to.restart = None;
+        change.to.profile_id = Some(profile_id);
+    }
+    cmd
 }
 
 fn rebind(session_id: String, model: Option<String>) -> ClientCommand {

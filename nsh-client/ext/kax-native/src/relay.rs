@@ -1119,6 +1119,28 @@ impl RelayFleetClient {
         Ok(id)
     }
 
+    /// Read remote provider configuration without running a probe.
+    pub fn read_providers(&self, machine_id: String) -> Result<String,String> {
+        let (pool, _) = self.pool()?;
+        let (id,cmd) = crate::branch::providers(machine_id);
+        SessionTransport::send(pool.as_ref(), &cmd);
+        Ok(id)
+    }
+
+    /// Change the profile in place without creating a second chat.
+    pub fn switch_profile(&self, session_id: String, profile_id: String) -> Result<(),String> {
+        let (pool, _) = self.pool()?;
+        SessionTransport::send(pool.as_ref(), &crate::profile_rebind(session_id,profile_id));
+        Ok(())
+    }
+
+    /// Launch the confirmed switch on the source machine.
+    pub fn switch_provider(&self, options: String) -> Result<(),String> {
+        let (pool, _) = self.pool()?;
+        SessionTransport::send(pool.as_ref(), &crate::branch::switch(&options)?);
+        Ok(())
+    }
+
     /// Route a rewind to the machine that owns the prompt.
     pub fn rewind_session(&self, options: String) -> Result<(), String> {
         let (pool, _) = self.pool()?;

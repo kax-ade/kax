@@ -6,6 +6,7 @@ import { session } from "../../../../packages/client/src/i18n/catalogs/en/sessio
 import { spawn } from "../../../../packages/client/src/i18n/catalogs/en/spawn";
 import type { KaxStore } from "../../store";
 import type { MachineModel, VendorName } from "../../types";
+import { vendors } from "../../providerFork";
 import { Icon, MenuCheck } from "../../ui/icons";
 import { ProviderIcon, providerLabel } from "../../ui/ProviderIcon";
 import { COMPOSER_PILL, MENU_ITEM_CLASS, TOOLTIP_CLASS } from "../../ui/tokens";
@@ -20,6 +21,10 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   const prefix = draft?"draft-model":"composer-model";
   const local = signal(false);
   const browsing = signal(false);
+  const fork = store.providerFork;
+  const other = signal<VendorName|null>(null);
+  const canFork = ()=>!draft && fork.available();
+  const listDisabled = ()=>other() ? !fork.canChoose(other()!) : modelDisabled();
   const options = computed(()=>store.effortOptions(store.activeSession(),draft));
   const present = computed(()=>!!options()?.levels.length || (options()?.choice ?? "default")!=="default");
   const modelDisabled = ()=>draft?store.spawning():store.modelPickerDisabled();
@@ -34,7 +39,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   // doesn't take up a separate stop on the visible track.
   const keyStops = ()=>options()?.defaultLevel ? levels() : ["default",...levels()];
   const showSlider = computed(()=>levels().length>1);
-  const disabled = ()=>modelDisabled() && (!present() || locked());
+  const disabled = ()=>!canFork() && modelDisabled() && (!present() || locked());
   const detail = ()=>{
     if (atDefault()) return options()?.defaultLevel?t.modelDefault.replace("{{level}}",label(current())):t.defaultDetail;
     return Object.hasOwn(t.details,current())?t.details[current() as keyof typeof t.details]:t.unknownDetail;
@@ -48,6 +53,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   effect(()=>{
     if (!open()) {
       owner = undefined;
+      other.set(null);
       browsing.set(false);
       return;
     }
@@ -73,9 +79,11 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
     if (!locked() && level!==current()) store.chooseEffort(level,draft);
   }
   function select(row:MachineModel,id:string) {
-    if (!open() || modelDisabled()) return;
+    if (!open() || listDisabled()) return;
+    const target=other();
     close();
-    if (draft) {
+    if (target) fork.prepare(target,id);
+    else if (draft) {
       store.spawnVendor.set(row.vendor as VendorName);
       store.draftModel.set(id);
     } else store.setSessionModel(id);
@@ -83,6 +91,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   return <Popover placement="top" align="end" offset={6} margin={8} open={open()}
     onOpenChange={e=>{
       if (!e.open) return close();
+      if (canFork()) fork.read();
       browsing.set(false);
       if (draft || modelDisabled()) local.set(true);
       else store.openModelPicker();
@@ -107,7 +116,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
       </View>
       <Text class="text-center text-popover-foreground text-xl font-medium">{label(current())}</Text>
       <Button testID="effort-models" class="flex-row justify-center items-center rounded hover:bg-accent p-1 gap-1"
-        disabled={modelDisabled()} onPress={()=>browsing.set(true)}>
+        disabled={modelDisabled() && !canFork()} onPress={()=>browsing.set(true)}>
         <ProviderIcon vendor={vendor()}/><Text class="shrink truncate text-xs text-muted-foreground">{props.label}</Text>
         <Icon name="chevronRight" size={12} tone="muted"/>
       </Button>
@@ -128,8 +137,26 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
       {present()?<Button testID="models-back" class={MENU_ITEM_CLASS} onPress={()=>browsing.set(false)}>
         <Text class="text-xs text-muted-foreground">{"‹ "+t.aria}</Text>
       </Button>:null}
-      <ModelRows rows={props.rows} prefix={prefix} draft={draft} open={open()} disabled={modelDisabled()}
-        vendor={vendor()} modelId={modelId()} select={select}/>
+      <View class="flex-row items-start">
+        {canFork()?<View class="w-[124px] gap-1 pr-1 border-r border-border">
+          {vendors.map(v=><View>
+            <Button testID={"provider-"+v} disabled={v!==vendor() && !fork.canChoose(v)}
+              class={MENU_ITEM_CLASS+" disabled:opacity-40 selected:bg-accent"} selected={(other()||vendor())===v}
+              onPress={()=>other.set(v===vendor()?null:v)}>
+              <ProviderIcon vendor={v}/><Text class="text-xs text-foreground shrink truncate">{providerLabel(v)}</Text>
+            </Button>
+            {v===vendor()?fork.profiles().map(p=><Button testID={"provider-profile-"+p.id}
+              class="ml-4 px-1 py-1 hover:bg-accent rounded selected:bg-accent" selected={p.id===store.activeSession()?.profileId}
+              onPress={()=>{close();fork.profile(p.id);}}>
+              <Text class="text-xs text-muted-foreground truncate">{p.name}</Text>
+            </Button>):null}
+          </View>)}
+        </View>:null}
+        <View class="flex-1 min-w-0">
+          <ModelRows rows={other()?fork.models(other()!):props.rows} prefix={prefix} draft={draft} open={open()} disabled={listDisabled()}
+            vendor={vendor()} modelId={modelId()} select={select}/>
+        </View>
+      </View>
     </View>}
     </View>
   </Popover>;
