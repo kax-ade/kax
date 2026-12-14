@@ -5,7 +5,7 @@ import { Button, Dialog } from "nsh/base";
 import type { KaxStore } from "../store";
 import type { MachineSettingsSection } from "../types";
 import { Icon, type IconName } from "../ui/icons";
-import { ProviderIcon, providerLabel } from "../ui/ProviderIcon";
+import { ProviderModels } from "./ProviderModels";
 import { settingsFrame, SettingsSectionPicker } from "./SettingsSectionPicker";
 import {
   EYEBROW,
@@ -234,26 +234,7 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
               </View>
             </View>
           ) : req()?.section === "providers" ? (
-            <View class="gap-3">
-              <Text class={SECTION_LABEL}>DETECTED AGENT PROVIDERS & MODELS</Text>
-              <View class="p-3.5 rounded-md bg-card border border-border gap-2">
-                <Text class="text-muted-foreground text-xs">
-                  Models advertised by `machine.models.read` for the active vendor:
-                </Text>
-                {store.activeVendorModels().map((m) => (
-                  <View class="py-1.5 border-t border-divider flex-row items-center justify-between gap-2">
-                    <View class="flex-1">
-                      <Text class="text-foreground text-xs font-medium">{m.label}</Text>
-                      <Text class="text-muted-foreground text-[11px] font-mono">{m.id}</Text>
-                    </View>
-                    <View class="px-1.5 py-0.5 rounded bg-accent flex-row items-center gap-1.5">
-                      <ProviderIcon vendor={m.vendor} />
-                      <Text class="text-muted-foreground text-[11px]">{providerLabel(m.vendor)}</Text>
-                    </View>
-                  </View>
-                ))}
-              </View>
-            </View>
+            <ProviderModels store={store}/>
           ) : req()?.section === "promptEnhancement" ? (
             <PromptSettings store={store} request={req()!}/>
           ) : req()?.section === "permissions" ? (

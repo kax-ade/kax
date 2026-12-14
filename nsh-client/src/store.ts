@@ -330,9 +330,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   // Models & presence (Phase 3 & 4)
   const catalogs = signal(new Map<string,MachineModel[]>());
   const catalogKey = (origin:"local"|"relay", id:string) => origin === "local" ? "local" : "relay:"+id;
-  const machineModels = () => catalogs().get(catalogKey(spawnOrigin(),spawnMachineId())) ?? [];
+  const catalogFor = (origin:"local"|"relay",id:string) => catalogs().get(catalogKey(origin,id)) ?? [];
+  const machineModels = () => catalogFor(spawnOrigin(),spawnMachineId());
+  const modelSettingsKey = (origin:"local"|"relay", id:string) =>
+    origin==="local" ? daemonInfo()?.machineId || id : id;
   function modelsFor(origin:"local"|"relay", id:string, vendor:string) {
-    const rows = (catalogs().get(catalogKey(origin,id)) ?? []).filter(m=>m.vendor === vendor);
+    const rows = catalogFor(origin,id).filter(m=>m.vendor === vendor);
     return rows.some(m=>m.id === "default") ? rows : [{id:"default",label:"Default",vendor},...rows];
   }
   function clearCatalogs(origin:"local"|"relay") {
@@ -3204,6 +3207,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     machineModels,
     catalogs,
     activeVendorModels,
+    catalogFor,
+    modelSettingsKey,
     activeOrigin,
     activeMachineId,
     activeCwd,

@@ -65,6 +65,8 @@ export interface AppSettings {
   summaryCardDefaultOpen: boolean;
   summaryFolds: import("../../packages/client/src/components/summary/summaryModel").SummaryCardSections;
   effortByVendor: Partial<Record<VendorName,string>>;
+  hiddenModelSources: import("../../packages/client/src/components/modelSources").HiddenModelSources;
+  hiddenModels: import("../../packages/client/src/components/modelSources").HiddenModels;
   summaryAgents: import("../../packages/client/src/components/summary/summaryModel").SummarySubagentsPrefs;
   railAutoHide: boolean;
   pinnedSessions: string[];

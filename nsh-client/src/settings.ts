@@ -3,6 +3,7 @@ import { applyKaxTheme, isKaxThemeId } from "./theme";
 import type { AppSettings, DiffLayoutPreference, ThemePreference } from "./types";
 import { loadMachineSessionViews } from "../../packages/client/src/store/machineSessionView";
 import { loadEffortByVendor } from "../../packages/client/src/components/effort";
+import { loadHiddenModelSources, loadHiddenModels } from "../../packages/client/src/components/modelSources";
 import { loadSummaryCardSections, loadSummarySubagents } from "../../packages/client/src/components/summary/summaryModel";
 import { DEFAULT_STALL_MINUTES, isStallMinutes } from "../../packages/client/src/components/transcript/stallTiming";
 
@@ -23,6 +24,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   summaryCardDefaultOpen: false,
   summaryFolds: {},
   effortByVendor: {},
+  hiddenModelSources: {},
+  hiddenModels: {},
   summaryAgents: {},
   railAutoHide: false,
   pinnedSessions: [],
@@ -85,6 +88,8 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
         : DEFAULT_SETTINGS.summaryCardDefaultOpen,
     summaryFolds: loadSummaryCardSections(raw.summaryFolds),
     effortByVendor: loadEffortByVendor(raw.effortByVendor),
+    hiddenModelSources: loadHiddenModelSources(raw.hiddenModelSources),
+    hiddenModels: loadHiddenModels(raw.hiddenModels),
     summaryAgents: loadSummarySubagents(raw.summaryAgents),
     pinnedSessions: Array.isArray(raw.pinnedSessions)
       ? raw.pinnedSessions.filter(key => typeof key === "string")

@@ -1,0 +1,95 @@
+import { computed, signal, Text, View } from "nsh";
+import { Button, Tooltip } from "nsh/base";
+import { modelRows, modelEntries, canHideModel } from "../../../packages/client/src/components/machine/modelEntries";
+import { MODEL_SOURCE_TAGS, withHiddenModels, type ModelSourceTag } from "../../../packages/client/src/components/modelSources";
+import { modelFamily } from "../../../packages/client/src/components/modelFamily";
+import { machine } from "../../../packages/client/src/i18n/catalogs/en/machine";
+import { vendorCatalog } from "../models";
+import { vendors } from "../providerFork";
+import type { KaxStore } from "../store";
+import type { VendorName } from "../types";
+import { ProviderIcon, providerLabel } from "../ui/ProviderIcon";
+import { TOOLTIP_CLASS } from "../ui/tokens";
+
+const t=machine.providers.models;
+const labels={cli:t.tagCli,upstream:t.tagUpstream,custom:t.tagCustom};
+const tips={cli:t.tagCliTitle,upstream:t.tagUpstreamTitleBare,custom:t.tagCustomTitle};
+const badges={claude:t.familyBadgeClaude,codex:t.familyBadgeCodex,gemini:t.familyBadgeGemini,other:t.familyBadgeOther};
+const hint=(text:string)=><Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{text}</Text></Tooltip>;
+
+export function ProviderModels(props:{store:KaxStore}) {
+  const store=props.store;
+  const vendor=signal<VendorName>("claude");
+  const name=(text:string)=>text.replaceAll("{{vendor}}",providerLabel(vendor()));
+  const target=computed(()=>{
+    const r=store.machineSettingsTarget();
+    if (!r || r.section!=="providers") return;
+    if (r.relay ? r.relay.url!==store.relayUrl() || r.relay.accountId!==store.relayAccountId()
+      : !store.daemonInfo()?.machineId || (r.machineId!=="local" && r.machineId!==store.daemonInfo()?.machineId)) return;
+    const origin=r.relay?"relay":"local";
+    return {id:store.modelSettingsKey(origin,r.machineId),rows:store.catalogFor(origin,r.machineId)};
+  });
+  const entries=computed(()=>modelEntries(vendor(),modelRows(vendorCatalog(target()?.rows??[],vendor()),vendor()),{}));
+  const off=()=>store.settings().hiddenModelSources[vendor()]??[];
+  const hidden=()=>store.settings().hiddenModels[target()?.id??""]?.[vendor()]??[];
+  const shown=computed(()=>entries().filter(e=>!hidden().includes(e.key) &&
+    (!e.tags.length || e.tags.some(tag=>!off().includes(tag)))));
+  function toggle(tag:ModelSourceTag) {
+    if (!target()) return;
+    const next=MODEL_SOURCE_TAGS.filter(item=>off().includes(item)!==(item===tag));
+    store.updateSettings({hiddenModelSources:{...store.settings().hiddenModelSources,[vendor()]:next}});
+  }
+  function change(ids:readonly string[]) {
+    const host=target();
+    if (host) store.updateSettings({hiddenModels:withHiddenModels(store.settings().hiddenModels,host.id,vendor(),ids)});
+  }
+  return <View class="gap-3">
+    <View class="flex-row flex-wrap gap-1">
+      {vendors.map(v=><Button testID={"models-"+v} selected={vendor()===v} onPress={()=>vendor.set(v)}
+        class="flex-row gap-1.5 px-2 py-1.5 items-center hover:bg-accent selected:bg-accent rounded-md">
+        <ProviderIcon vendor={v}/><Text class="text-xs text-foreground font-medium">{providerLabel(v)}</Text>
+      </Button>)}
+    </View>
+    {!target()?<Text class="text-xs text-muted-foreground">Waiting for this machine to connect.</Text>:
+    <View class="bg-card rounded-md border border-border p-3 gap-2">
+      <Text class="text-sm text-foreground font-semibold">Models</Text>
+      {entries().length?<View class="flex-row flex-wrap gap-1.5 items-center">
+        <Text class="text-xs text-muted-foreground">{t.sourceFilterLabel}</Text>
+        {MODEL_SOURCE_TAGS.filter(tag=>entries().some(e=>e.tags.includes(tag))).map(tag=>
+          <Button testID={"source-"+tag} tooltip={hint(name(tips[tag]))} selected={!off().includes(tag)}
+            class="px-2 py-1 rounded-full border border-border selected:bg-accent hover:bg-muted" onPress={()=>toggle(tag)}>
+            <Text class={off().includes(tag)?"text-xs text-muted-foreground":"text-xs font-medium text-foreground"}>
+              {(off().includes(tag)?"":"✓ ")+labels[tag]}
+            </Text>
+          </Button>)}
+      </View>:null}
+      {shown().length?shown().map(entry=>{
+        const family=modelFamily(entry.key);
+        const badge=entry.key!=="default" && !entry.tags.includes("cli") && family!==vendor();
+        return <View class="py-2 border-t border-divider flex-row items-center gap-2">
+          <View class="flex-1 gap-1">
+            <Text class="text-xs font-medium text-foreground">{entry.label}</Text>
+            {entry.label!==entry.shownId?<Text class="text-xs font-mono text-muted-foreground">{entry.shownId}</Text>:null}
+            <View class="flex-row flex-wrap gap-1">
+              {[...entry.tags.map(tag=>labels[tag]),...(badge?[badges[family??"other"]]:[]),...(entry.longContext?["1M"]:[])]
+                .map(label=><Text class="text-[11px] text-muted-foreground bg-accent rounded px-1">{label}</Text>)}
+            </View>
+          </View>
+          {canHideModel(entry)?<Button testID={"hide-"+entry.key} tooltip={hint(name(t.hideTitle))}
+            class="rounded hover:bg-accent px-2 py-1" onPress={()=>change([...hidden(),entry.key])}>
+            <Text class="text-xs text-muted-foreground">{t.hide}</Text>
+          </Button>:null}
+        </View>;
+      }):<Text class="text-xs text-muted-foreground">{entries().length?t.filterEmpty:name(t.listEmpty)}</Text>}
+      {hidden().length?<View class="gap-2 pt-2 border-t border-divider">
+        <Text class="text-sm text-foreground font-semibold">{t.hiddenHeading.replace("{{count}}",String(hidden().length))}</Text>
+        <Text class="text-xs text-muted-foreground">{name(t.hiddenLead)}</Text>
+        {hidden().map(key=><View class="flex-row gap-2 items-center">
+          <Text class="flex-1 text-xs font-mono text-muted-foreground">{key}</Text>
+          <Button testID={"restore-"+key} class="rounded hover:bg-accent px-2 py-1"
+            onPress={()=>change(hidden().filter(id=>id!==key))}><Text class="text-xs text-foreground">{t.restore}</Text></Button>
+        </View>)}
+      </View>:null}
+    </View>}
+  </View>;
+}

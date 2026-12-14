@@ -10,19 +10,8 @@ import type { MachineProvidersSnapshot } from "../store/controller.js";
  * has asked*, which is a different fact from an endpoint that answered. A picker that read them the
  * same way would flag every row on every unconfigured machine as "not listed".
  */
-export interface EndpointModels {
-  /**
-   * The ids the endpoint named, or `undefined` when nothing here can be checked.
-   *
-   * Never the empty array. A profile's `models` starts empty and only fills when somebody presses
-   * "Ask the endpoint", so `[]` is indistinguishable from *never asked* — the field's own schema doc
-   * calls it "model ids this profile is **known** to serve" — and reading it as an answer would
-   * accuse a freshly added profile's whole menu of being unserved.
-   */
-  served?: readonly string[];
-  /** The endpoint that answered, already redacted by the daemon, for the sentence beside a row. */
-  endpoint?: string;
-}
+import type { EndpointModels } from "./machine/modelEntries.js";
+export type { EndpointModels } from "./machine/modelEntries.js";
 
 /** Nothing known, as a frozen singleton: this is a hook result that lands in dependency arrays. */
 const UNKNOWN: EndpointModels = Object.freeze({});

@@ -232,6 +232,8 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
     normalizeSettings({
       theme: "dark",
       themePreset: "quiet-editorial",
+      hiddenModels: {lab:{claude:["default","custom","custom"]}},
+      hiddenModelSources: {claude:["upstream"]},
       editorFontSize: 99,
       sidebarWidth: 100,
       editorSoftWrap: true,
@@ -256,6 +258,8 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
     summaryCardDefaultOpen: false,
     summaryFolds: {},
     effortByVendor: {},
+    hiddenModels: {lab:{claude:["custom"]}},
+    hiddenModelSources: {claude:["upstream"]},
     summaryAgents: {},
     railAutoHide: true,
     pinnedSessions: [],
@@ -792,6 +796,56 @@ test("response header folds the work while retaining the answer", async () => {
   await app.press("id:round-header-u-2");
   expect(app.texts()).toContain("git log");
   expect(app.texts()).toContain("One change");
+});
+
+test("provider settings fold aliases on the selected machine and hide upstream ids only there",async()=>{
+  const app=await open("./Providers.fixture.tsx",{platform:"windows",width:1050,height:780});
+  expect(app.texts()).toContain("Remote only");
+  expect(app.texts()).toContain("sonnet → claude-sonnet-4-5");
+  expect(app.layout("id:hide-claude-sonnet-4-5")).toBeNull();
+  expect(app.layout("id:hide-custom")).toBeNull();
+  await app.press("id:hide-gateway/gpt-5");
+  expect(app.texts()).toContain("Hidden (1)");
+  await app.press("id:models-codex");
+  expect(app.texts()).toContain("Codex local");
+  expect(app.texts().includes("Hidden (1)")).toBe(false);
+  await app.press("id:machine-settings-close-btn");
+  await app.press("id:local");
+  expect(app.texts().includes("Remote only")).toBe(false);
+  await app.press("id:hide-gateway/gpt-5");
+  await app.press("id:machine-settings-close-btn");
+  await app.press("id:draft-model-btn");
+  expect(app.layout("id:draft-model-claude-gateway/gpt-5")).toBeNull();
+  await app.keyboard.press("escape");
+  await app.press("id:local");
+  await app.press("id:restore-gateway/gpt-5");
+  await app.press("id:machine-settings-close-btn");
+  await app.press("id:draft-model-btn");
+  expect(app.layout("id:draft-model-claude-gateway/gpt-5")).not.toBeNull();
+  await app.keyboard.press("escape");
+  await app.press("id:composer-model-btn");
+  expect(app.layout("id:composer-model-gateway/gpt-5")).toBeNull();
+  expect(app.layout("id:composer-model-remote")).not.toBeNull();
+  await app.press("id:provider-codex");
+  expect(app.layout("id:composer-model-codex")).not.toBeNull();
+  await app.keyboard.press("escape");
+  await app.press("id:starting");
+  expect(app.layout("id:hide-gateway/gpt-5")).toBeNull();
+});
+
+test("provider source filters apply across hosts and retain the selected 1M row and default",async()=>{
+  const app=await open("./Providers.fixture.tsx",{platform:"windows",width:1050,height:780});
+  await app.press("id:source-cli");
+  expect(app.texts().includes("Remote only")).toBe(false);
+  expect(app.texts()).toContain("Claude Sonnet");
+  await app.press("id:source-upstream");
+  expect(app.texts().includes("Claude Sonnet")).toBe(false);
+  await app.press("id:machine-settings-close-btn");
+  await app.press("id:draft-model-btn");
+  expect(app.layout("id:draft-model-claude-gateway/gpt-5")).toBeNull();
+  expect(app.layout("id:draft-model-claude-sonnet")).not.toBeNull();
+  expect(app.layout("id:draft-model-claude-default")).not.toBeNull();
+  expect(app.layout("id:draft-model-claude-custom")).not.toBeNull();
 });
 
 test("draft model families group proxy IDs after native rows and reveal the sent alias on hover",async()=>{
@@ -1693,7 +1747,8 @@ test("1:1 Visual Parity Headless UI: Sidebar collapse, Workspace Pages, DraftPan
   await app.press("id:machine-nav-daemon");
   expect(app.texts()).toContain("DAEMON ENGINE");
   await app.press("id:machine-nav-providers");
-  expect(app.texts()).toContain("DETECTED AGENT PROVIDERS & MODELS");
+  await app.press("id:models-codex");
+  expect(app.texts()).toContain("Models");
   await app.press("id:machine-settings-close-btn");
 });
 

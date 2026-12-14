@@ -3,7 +3,7 @@ import { Button, Popover, Slider, Tooltip } from "nsh/base";
 import { effortLabel } from "../../../../packages/client/src/components/effort";
 import { contextRows, splitModifier } from "../../../../packages/client/src/components/modelIdentity";
 import { groupModelOptions } from "../../../../packages/client/src/components/modelFamily";
-import { modelOptionsFor } from "../../../../packages/client/src/components/modelOptions";
+import { visibleModelOptions } from "../../models";
 import { machine } from "../../../../packages/client/src/i18n/catalogs/en/machine";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import { spawn } from "../../../../packages/client/src/i18n/catalogs/en/spawn";
@@ -33,6 +33,8 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   const modelDisabled = ()=>draft?store.spawning():store.modelPickerDisabled();
   const locked = ()=>draft?store.spawning() || !!store.draftBlock():!!store.composerBlock();
   const vendor = ()=>draft?store.spawnVendor():store.activeSession()?.vendor || "claude";
+  const machineId = ()=>draft?store.modelSettingsKey(store.spawnOrigin(),store.spawnMachineId()):
+    store.modelSettingsKey(store.activeSession()?.origin ?? "local",store.activeSession()?.machineId ?? "local");
   const modelId = ()=>draft?store.draftModel():store.activeSession()?.pendingModel || store.activeSession()?.model || "default";
   const open = ()=>local() || (!draft && store.modelPickerOpen());
   const current = ()=>options()?.current ?? "default";
@@ -157,7 +159,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
         </View>:null}
         <View class="flex-1 min-w-0">
           <ModelRows rows={other()?fork.models(other()!):props.rows} prefix={prefix} draft={draft} open={open()} disabled={listDisabled()}
-            vendor={vendor()} modelId={modelId()} select={select}/>
+            store={store} machineId={machineId()} fork={!!other()} vendor={vendor()} modelId={modelId()} select={select}/>
         </View>
       </View>
     </View>}
@@ -171,13 +173,14 @@ type Row = Pick<MachineModel,"vendor"|"id"|"label"|"description"|"resolvedModel"
 const families=machine.providers.models;
 const headings={claude:families.familyClaude,codex:families.familyCodex,gemini:families.familyGemini,other:families.familyOther};
 
-function menuRows(models:MachineModel[]):Row[] {
+function menuRows(models:MachineModel[],props:ModelRowsProps):Row[] {
   return [...new Set(models.map(m=>m.vendor))].flatMap<Row>((v,providerIndex)=>{
     const rows=models.filter(m=>m.vendor===v);
     const vendor=vendors.find(item=>item===v);
     if (!vendor) return contextRows(rows);
-    const normalized=rows.map(row=>({...row,vendor,source:row.source==="custom"?"custom" as const:"vendor" as const}));
-    const groups=groupModelOptions(modelOptionsFor(normalized,vendor),vendor);
+    const visible=visibleModelOptions(rows,vendor,props.store.settings(),props.machineId,
+      vendor===props.vendor?props.modelId:undefined,props.fork);
+    const groups=groupModelOptions(visible,vendor);
     return groups.flatMap((group,groupIndex)=>group.options.map((option,index)=>({
       ...option,vendor,
       divider:index===0 && (providerIndex>0 || groupIndex>0),
@@ -195,9 +198,10 @@ function modelAside(row:Row,long:boolean) {
   return {alias,full:runs && runs!==sent && runs!==alias?sent+" → "+runs:sent};
 }
 
-function ModelRows(props:{rows:MachineModel[];prefix:string;draft:boolean;open:boolean;disabled:boolean;
-  vendor:string;modelId:string;select:(row:Row,id:string)=>void}) {
-  const rows = computed(()=>menuRows(props.rows));
+type ModelRowsProps={rows:MachineModel[];prefix:string;draft:boolean;open:boolean;disabled:boolean;
+  store:KaxStore;machineId:string;fork:boolean;vendor:string;modelId:string;select:(row:Row,id:string)=>void};
+function ModelRows(props:ModelRowsProps) {
+  const rows = computed(()=>menuRows(props.rows,props));
   const aside=(row:Row)=>modelAside(row,selected(row) && props.modelId===row.longContextId);
   const id = (row:Row)=>props.prefix+"-"+(props.draft?row.vendor+"-":"")+row.id;
   const selected = (row:Row)=>props.vendor===row.vendor && (props.modelId===row.id || props.modelId===row.longContextId);

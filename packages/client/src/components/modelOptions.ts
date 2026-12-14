@@ -1,5 +1,5 @@
 import type { MachineModel, Vendor } from "@kax/protocol";
-import { contextRows } from "./modelIdentity.js";
+import { contextRows, modelIdentityOf } from "./modelIdentity.js";
 import { modelSourceTagOf, stampsOrigins, type ModelSourceTag } from "./modelSources.js";
 
 /** One entry in a model dropdown. */
@@ -56,6 +56,67 @@ export function modelOptionFor<T extends { id: string; longContextId?: string }>
 }
 
 export const DEFAULT_MODEL_OPTION: ModelOption = { id: "default", label: "Default", source: "default" };
+
+/**
+ * The options a model **menu** offers, after the Models list's "Show" filter.
+ *
+ * An option is hidden only when it has a source and that source is switched off — and an id the
+ * endpoint is known to serve also counts as Upstream, as on the Models list, so a model both sides
+ * name stays while either is shown. Never hidden: the `default` row, and `keep` — the model already
+ * chosen, because a menu whose trigger names a model it does not list reads as broken.
+ */
+export function shownModelOptions(
+  options: readonly ModelOption[],
+  hidden: readonly ModelSourceTag[] | undefined,
+  keep: string | undefined,
+  served?: readonly string[],
+  vendor?: Vendor,
+): readonly ModelOption[] {
+  if (hidden === undefined || hidden.length === 0) return options;
+  const off = new Set(hidden);
+  // Compared by identity, as the Models page folds them: the endpoint serving `claude-sonnet-5`
+  // corroborates the CLI's `sonnet`, and the CLI's `opus[1m]` (resolved to `claude-opus-5-5`) is the
+  // endpoint's `claude-opus-5-5`.
+  const identity = (option: { id: string; resolvedModel?: string }) =>
+    vendor === undefined ? option.id : modelIdentityOf(vendor, option).identity;
+  const servedIdentities = new Set((served ?? []).map((id) => identity({ id })));
+  /*
+    The Models page's rule, per model rather than per row: a model shows when **any** source that
+    lists it is shown. So the endpoint's row for a model the CLI also offers stays when Upstream is
+    off — it is still a CLI model — and only a model nothing visible lists is hidden.
+  */
+  const visibleIdentities = new Set(
+    options
+      .filter((option) => option.sourceTag !== undefined && !off.has(option.sourceTag))
+      .map(identity),
+  );
+  if (!off.has("upstream")) for (const id of servedIdentities) visibleIdentities.add(id);
+  const shown = options.filter((option) => {
+    if (option.source === "default" || option.id === keep || option.sourceTag === undefined) return true;
+    return visibleIdentities.has(identity(option));
+  });
+  return shown.length === options.length ? options : shown;
+}
+
+/**
+ * The options a model menu offers after the **single models hidden** on this machine's Models list
+ * (`hiddenModels`, #1373), matched by identity as that list files them.
+ *
+ * Never hidden, as with {@link shownModelOptions}: the `default` row, and `keep` — the model already
+ * chosen, because a trigger naming a model its menu does not list reads as broken.
+ */
+export function withoutHiddenModels(
+  options: readonly ModelOption[],
+  hidden: readonly string[] | undefined,
+  keep: string | undefined,
+  vendor: Vendor | undefined,
+): readonly ModelOption[] {
+  if (hidden === undefined || hidden.length === 0 || vendor === undefined) return options;
+  const off = new Set(hidden);
+  const shown = options.filter((option) =>
+    option.source === "default" || option.id === keep || !off.has(modelIdentityOf(vendor, option).identity));
+  return shown.length === options.length ? options : shown;
+}
 
 /**
  * One machine's advertisement for one vendor, as options.
