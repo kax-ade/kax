@@ -138,7 +138,7 @@ function LocalProfile(props:{store:KaxStore}) {
 
 export function AccountSettings(props:{store:KaxStore}) {
   const store=props.store;
-  const joining=signal(false);
+  const joining=signal<string|null>(null);
   const approving=signal<RelayAccountSummary|null>(null);
   effect(()=>{
     const account=approving();
@@ -154,10 +154,10 @@ export function AccountSettings(props:{store:KaxStore}) {
             <Text class={muted}>{account.relayUrl}</Text>
           </View>
           <Button class={button} disabled={store.relayBusy()} onPress={()=>{
-            if (account.signedOut) joining.set(true);
+            if (account.signedOut || !account.hasSecretKey) joining.set(account.relayUrl);
             else void store.connectRelay(account.accountId);
           }}>
-            <Text class="text-foreground text-xs">{account.signedOut?"Sign in":"Connect"}</Text>
+            <Text class="text-foreground text-xs">{account.signedOut || !account.hasSecretKey?"Sign in":"Connect"}</Text>
           </Button>
         </View>
         <AccountPicture store={store} account={account}/>
@@ -172,11 +172,11 @@ export function AccountSettings(props:{store:KaxStore}) {
     )}
     {!store.relayAccounts().length?<Text class={muted}>No enrolled accounts</Text>:null}
     <View class="items-start">
-      <Button class={button} onPress={()=>joining.set(true)}>
+      <Button class={button} onPress={()=>joining.set("")}>
         <Text class="text-xs text-foreground">Join server</Text>
       </Button>
     </View>
-    {joining()?<JoinServer store={store} close={()=>joining.set(false)}/>:null}
+    {joining()!==null?<JoinServer store={store} initialRelayUrl={joining()!} close={()=>joining.set(null)}/>:null}
     {approving() ?
       <ApproveSignIn store={store} account={approving()!} close={()=>approving.set(null)}/>:null}
   </View>;

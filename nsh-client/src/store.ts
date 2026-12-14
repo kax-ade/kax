@@ -1679,20 +1679,36 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     relayAccounts.set(readInitialAccounts());
   }
 
+  const viewingRelay=()=>!!shared.selected() || (machineFilter()!=="local" &&
+    (machineFilter()!=="all" || (!activeWorkspacePage() && (draftMode()?spawnOrigin():activeSession()?.origin)==="relay")));
+  const reauthenticating=signal<string|null>(null);
+  function serverAddress(value:string|null){
+    if (!value) return "";
+    try { return new URL(value).href.replace(/\/$/,""); } catch {return value;}
+  }
+  const relayIdentity=()=>JSON.stringify([relayAccountId(),serverAddress(relayUrl())]);
+  effect(()=>{
+    if (reauthenticating() && (!viewingRelay() || reauthenticating()!==relayIdentity()))
+      reauthenticating.set(null);
+  });
+  const requiresRelayAuth=computed(()=>{
+    return viewingRelay() && (reauthenticating()===relayIdentity() || !relayAccounts().some(a=>
+      a.accountId===relayAccountId() && serverAddress(a.relayUrl)===serverAddress(relayUrl()) &&
+      !a.signedOut && a.hasSecretKey));
+  });
   const outage={
     lastRoster,
     cached:relayLost,
-    visible:()=>relayLost() && (!!shared.selected() || (machineFilter()!=="local" &&
-      (machineFilter()!=="all" || (!activeWorkspacePage() && (draftMode()?spawnOrigin():activeSession()?.origin)==="relay")))),
+    visible:()=>relayLost() && viewingRelay() && !requiresRelayAuth(),
     retry:async()=>{
       const id=relayAccountId();
       if (id && relayLost() && relayState()!=="connecting") await connectRelay(id);
     },
   };
 
-  async function connectRelay(accountId?: string, openServer = false) {
+  async function connectRelay(accountId?: string, openServer = false, reauthenticate = false) {
     if (relayBusy()) return;
-    if (accountId && relayState()==="connected" && accountId===relayAccountId()) return;
+    if (!reauthenticate && accountId && relayState()==="connected" && accountId===relayAccountId()) return;
     dialing.set(true);
     const revision=++relayRevision;
     avatarReads.clear();
@@ -3454,6 +3470,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     relayAccounts,
     relayBusy,
     outage,
+    requiresRelayAuth,
+    reauthenticating:()=>reauthenticating()===relayIdentity(),
+    beginReauthentication:()=>reauthenticating.set(relayIdentity()),
+    cancelReauthentication:()=>reauthenticating.set(null),
     relayState,
     relayReconnecting:()=>relayState()==="connecting" && relayLost(),
     relayError,
@@ -3693,9 +3713,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       cancel: () => relayClient.cancelLogin(),
       finish: async (accountId:string) => {
         reloadRelayAccounts();
-        if (!relayAccounts().some(a=>a.accountId===accountId && !a.signedOut))
+        if (!relayAccounts().some(a=>a.accountId===accountId && !a.signedOut && a.hasSecretKey))
           throw Error("The saved server could not be loaded.");
-        await connectRelay(accountId,true);
+        await connectRelay(accountId,true,true);
         if (relayState()!=="connected" || relayAccountId()!==accountId)
           throw Error("Could not connect to the saved server.");
       },

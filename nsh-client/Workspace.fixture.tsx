@@ -116,6 +116,8 @@ mount(() => {
   } as unknown as RelayFleetClient);
   store.relayUrl.set("https://workspace.invalid");
   store.relayAccountId.set("alice");
+  store.relayAccounts.set([{accountId:"alice",relayUrl:"https://workspace.invalid",userId:"me",
+    signedOut:false,hasSecretKey:true,displayName:"Alice"}]);
   store.relayState.set("connected");
   store.remoteMachines.set(["Desktop","other","offline"].map(machineId=>({machineId,name:machineId,online:true,capabilities:[],
     defaultName:machineId==="Desktop"?"Workstation":machineId,nameOverridden:machineId==="Desktop"})));

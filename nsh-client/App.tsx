@@ -17,6 +17,7 @@ import "./src/fonts";
 import { createKaxStore } from "./src/store";
 import { shouldStackReference } from "./src/workspace";
 import { RelayOfflineBar } from "./src/components/RelayOfflineBar";
+import { RelayAuthRequired } from "./src/components/RelayAuthRequired";
 
 const RAIL_WIDTH = 60;
 
@@ -49,7 +50,7 @@ export function KaxApp() {
   const workspaceArea = () => (
     <View class="flex-1 bg-background">
       <RelayOfflineBar store={store}/>
-      {store.activeWorkspacePage() !== null ? (
+      {store.requiresRelayAuth() ? <RelayAuthRequired store={store}/> : store.activeWorkspacePage() !== null ? (
         <WorkspacePageHost store={store} />
       ) : !store.hasReferenceColumn() ? (
         /* I3: With no reference tabs open, Session takes 100% width. */

@@ -2263,6 +2263,9 @@ daemon's access checks.
 In the **NSH client**, open **Servers** near the bottom of the rail to switch
 between saved accounts or open the current server’s web dashboard. When two
 accounts have the same name on the same server, the menu also shows their user IDs.
+If a shared workspace shows **Sign in to continue**, choose **Sign in** to check
+its saved server address. You can correct the address or switch back to Local.
+
 To add a server, choose **Join a server...**. Enter a relay address or paste a
 server invite if prompted. The sign-in options depend on the server. For password
 sign-in, check the server name, enter your email and password, and choose **Sign in**.

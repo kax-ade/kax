@@ -1631,6 +1631,43 @@ test("workspace archive settings require raw consent, preserve exact quota and b
   expect(app.texts()).toContain("Recovery posture");
 });
 
+test("relay membership gate stays through refreshed credentials and forgets a previous account",()=>{
+  const {store}=connectedStore();
+  const account={accountId:"one",userId:"me",relayUrl:"https://workspace.invalid",displayName:"Alex",hasSecretKey:true,signedOut:false};
+  store.shared.selected.set("studio");
+  store.relayAccountId.set(null);
+  expect(store.requiresRelayAuth()).toBe(true);
+  store.relayUrl.set("https://WORKSPACE.invalid/");
+  store.relayAccountId.set("one");
+  store.relayAccounts.set([{...account,signedOut:true}]);
+  expect(store.requiresRelayAuth()).toBe(true);
+  store.relayAccounts.set([{...account,hasSecretKey:false}]);
+  expect(store.requiresRelayAuth()).toBe(true);
+  store.beginReauthentication();
+  store.relayAccounts.set([account]);
+  expect(store.requiresRelayAuth()).toBe(true);
+  store.relayAccountId.set("two");
+  expect(store.reauthenticating()).toBe(false);
+  store.relayAccountId.set("one");
+  expect(store.requiresRelayAuth()).toBe(false);
+});
+
+test("relay membership gate covers a removed account, probes its server and releases Local",async()=>{
+  const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:980,height:700});
+  expect(app.layout("id:relay-sign-in")).toBeNull();
+  await app.press("id:no-servers");
+  expect(app.texts()).toContain("Sign in to continue");
+  await app.press("id:relay-sign-in");
+  await app.waitFor("id:join-phone");
+  expect(app.texts().some(line=>line.includes("workspace.invalid"))).toBe(true);
+  await app.press("id:join-reset");
+  await app.press("id:join-check");
+  await app.waitFor("id:join-phone");
+  await app.press("id:join-close");
+  await app.press("id:fixture-local");
+  expect(app.layout("id:relay-sign-in")).toBeNull();
+});
+
 test("join server opens from the corner without a saved account and rejects an invalid address",async()=>{
   const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:980,height:700});
   await app.press("id:no-servers");
@@ -3223,6 +3260,7 @@ test("relay outage keeps the selected workspace read-only, local mode hides it, 
   });
   store.relayAccountId.set("one");
   store.relayUrl.set("https://work.invalid");
+  store.relayAccounts.set([{accountId:"one",relayUrl:"https://work.invalid",userId:"me",displayName:"Alice",signedOut:false,hasSecretKey:true}]);
   store.shared.workspaces.set([workspace]);
   store.shared.selected.set("studio");
   relay.emit({type:"nsh.relay.state",state:"disconnected"});
@@ -3255,6 +3293,7 @@ test("relay outage keeps retry available after incomplete recovery and ignores i
   });
   store.relayAccountId.set("one");
   store.relayUrl.set("https://work.invalid");
+  store.relayAccounts.set([{accountId:"one",relayUrl:"https://work.invalid",userId:"me",displayName:"Alice",signedOut:false,hasSecretKey:true}]);
   store.shared.selected.set("studio");
   relay.emit({type:"nsh.relay.state",state:"disconnected"});
   await store.outage.retry();

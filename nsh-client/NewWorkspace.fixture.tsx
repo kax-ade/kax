@@ -3,6 +3,7 @@ import { Button } from "nsh/base";
 import type { KaxClient, RelayFleetClient } from "kax-native";
 import { createKaxStore } from "./src/store";
 import { Sidebar } from "./src/components/Sidebar";
+import { RelayAuthRequired } from "./src/components/RelayAuthRequired";
 import { WorkspaceRail } from "./src/components/WorkspaceRail";
 import { WorkspaceDialogHost, WorkspacePageHost } from "./src/components/pages/WorkspacePageHost";
 
@@ -11,7 +12,7 @@ mount(()=>{
   const north={workspaceId:"studio",name:"North",role:"owner" as const,projects:[]};
   let created="";
   const store=createKaxStore({onEvent:()=>{}} as unknown as KaxClient,{
-    onEvent:()=>{},relayUserId:"me",relayUrl:"https://workspace.invalid",
+    onEvent:()=>{},cancelLogin:()=>{},relayUserId:"me",relayUrl:"https://workspace.invalid",
     disconnect:async()=>{requests.update(rows=>[...rows,"closed"]);},
     signOut:async(id:string,url:string,user:string)=>{
       if (url!=="https://workspace.invalid" || user!=="user-"+id) throw Error("Wrong account");
@@ -64,12 +65,18 @@ mount(()=>{
     <View testID="fixture-sidebar" class="w-[280px]"><Sidebar store={store}/></View>
     <View class="flex-1">
       <Button testID="no-servers" onPress={()=>store.relayAccounts.set([])}><Text>Clear accounts</Text></Button>
+      <Button testID="fixture-local" onPress={()=>store.switchWorkspace("local")}><Text>Open Local</Text></Button>
       <Button testID="many-workspaces" onPress={()=>store.shared.workspaces.set([north,
         ...Array.from({length:24},(_,i)=>({...north,workspaceId:String(i),name:"Team "+i}))])}>
         <Text>Load more workspaces</Text>
       </Button>
       <Text>{requests().join("|")}</Text>
-      {store.activeWorkspacePage()?<WorkspacePageHost store={store}/>:null}
+      {store.requiresRelayAuth()?<RelayAuthRequired store={store} fetchImpl={async input=>{
+        if (!String(input).startsWith("https://workspace.invalid/")) throw Error("Unexpected server");
+        return new Response(JSON.stringify(String(input).endsWith("/auth/config")?
+          {emailVerificationRequired:true,localLoginEnabled:false,clerkEnabled:true}:
+          {product:"kax",apiVersion:"1.0.0"}));
+      }}/>:store.activeWorkspacePage()?<WorkspacePageHost store={store}/>:null}
       <WorkspaceDialogHost store={store}/>
     </View>
   </View>;

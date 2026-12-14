@@ -33,10 +33,11 @@ function explain(result: Exclude<RelayProbe,{kind:"ok"}>, host:string, version:s
   }
 }
 
-export function JoinServer(props:{store:KaxStore;close:()=>void;fetchImpl?:typeof fetch;launch?:(url:string)=>Promise<void>}) {
+export function JoinServer(props:{store:KaxStore;close:()=>void;initialRelayUrl?:string;fetchImpl?:typeof fetch;launch?:(url:string)=>Promise<void>}) {
   const official = props.store.officialRelay().trim();
-  const custom = signal(!official);
-  const address = signal("");
+  const initial=props.initialRelayUrl?.trim() || "";
+  const custom = signal(!official || (!!initial && initial!==official));
+  const address = signal(initial);
   const busy = signal(false);
   const warning = signal("");
   const error = signal("");
@@ -236,7 +237,7 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;fetchImpl?:typeo
     custom.set(useCustom);
     if (!useCustom) void check();
   }
-  if (official) void check();
+  if (initial || official) void check();
 
   return <Dialog open accessibilityLabel={d.aria} backdropClass="bg-black/50"
     onOpenChange={e=>{if (!e.open) props.close();}}
