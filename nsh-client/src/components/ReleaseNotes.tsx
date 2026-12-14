@@ -73,7 +73,7 @@ export function LaunchNotes(props:{
     void storage.setItem(key,version).catch(()=>{});
   }
   effect(()=>{
-    if (done || !store.settingsLoaded() || store.settingsOpen() || store.pluginsOpen() ||
+    if (done || !store.settingsLoaded() || store.setupOpen() || store.settingsOpen() || store.pluginsOpen() ||
         store.commandPaletteOpen() || store.machineSettingsTarget() || store.projectDialog() || store.workspaceDialog()) return;
     let cancelled=false;
     cleanup(()=>{cancelled=true;});

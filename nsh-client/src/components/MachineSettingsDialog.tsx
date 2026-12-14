@@ -3,6 +3,7 @@ import { MachineAccessNotice } from "./MachineAccess";
 import { DefaultMachineName, MachineName } from "./MachineName";
 import { PromptSettings } from "./PromptSettings";
 import { NodeRuntimeSettings } from "./NodeRuntimeSettings";
+import { QuickSetup, QuickSetupButton } from "./QuickSetup";
 import { Scroll, Text, View } from "nsh";
 import { Button, Dialog } from "nsh/base";
 import type { KaxStore } from "../store";
@@ -87,7 +88,7 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
   };
 
   return (
-    <Dialog
+    <><Dialog
       testID="machine-settings-dialog"
       open={req() !== null}
       animation="fade"
@@ -191,6 +192,7 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
           ) : req()?.section === "daemon" ? (
             <View class="gap-3">
               <Text class={SECTION_LABEL}>DAEMON ENGINE</Text>
+              {isLocal()?<QuickSetupButton store={store} source="daemon"/>:null}
               <View class="p-3.5 rounded-md bg-card border border-border gap-2.5">
                 <View class="flex-row items-center justify-between">
                   <Text class="text-muted-foreground text-xs">Connection State</Text>
@@ -325,5 +327,6 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
         </View>
       </View>
     </Dialog>
+    {store.setupOpen()?<QuickSetup store={store}/>:null}</>
   );
 }

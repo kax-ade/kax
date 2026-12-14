@@ -165,6 +165,13 @@ export function setupDesktopIntegration(store: KaxStore) {
     ];
 
     try {
+      if (store.setupOpen()) {
+        for (const item of menuItems) {
+          if ("submenu" in item) for (const entry of item.submenu ?? []) {
+            if (entry && "onSelect" in entry) entry.disabled=true;
+          }
+        }
+      }
       Menu.setApplicationMenu(menuItems);
     } catch {
       // Headless / non-desktop runtime

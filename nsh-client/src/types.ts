@@ -53,6 +53,7 @@ export interface SessionOutputItem {
 }
 
 export interface AppSettings {
+  quickSetup:import("../../packages/client/src/store/quickSetup").QuickSetupProgress;
   localDisplayName: string;
   theme: ThemePreference;
   themePreset: KaxThemeId;

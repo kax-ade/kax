@@ -246,6 +246,7 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
       railAutoHide: true,
     }),
   ).toEqual({
+    quickSetup:{version:1,state:"legacy"},
     localDisplayName:"Kax Native Shell",
     theme: "dark",
     themePreset: "quiet-editorial",
@@ -1398,6 +1399,55 @@ test("workspace machines keep refused writes out of the grid and prevent edits a
   client.relayUserId="other";
   await editor.write({shared:true});
   expect(writes).toBe(1);
+});
+
+test("quick setup stays open when a previous requirement fails at completion",async()=>{
+  const app=await open("./QuickSetup.fixture.tsx",{platform:"windows",width:1100,height:920,clock:{}});
+  await app.press("id:break-later");
+  await app.press("id:setup-launch-home");
+  await app.wait(100);
+  expect(app.layout("id:setup-step-appearance")!.x).toBeGreaterThan(100);
+  await app.press("id:setup-step-import");
+  await app.wait(800);
+  await app.press("id:setup-finish");
+  expect(app.enabled("id:import-selected")).toBe(false);
+  await app.wait(100);
+  expect(app.texts()).toContain("Invalid executable");
+  expect(app.enabled("id:setup-next")).toBe(false);
+});
+
+test("quick setup checks prerequisites before restoring progress from machine settings",async()=>{
+  const app=await open("./QuickSetup.fixture.tsx",{platform:"windows",width:1100,height:920,clock:{}});
+  await app.press("id:daemon");
+  await app.press("id:setup-launch-daemon");
+  await app.wait(100);
+  await app.press("id:setup-step-import");
+  await app.press("id:setup-later");
+  await app.press("id:setup-launch-home");
+  await app.press("id:setup-later");
+  await app.press("id:broken");
+  expect(app.texts()).toContain("Resume setup");
+  await app.press("id:setup-launch-home");
+  await app.wait(100);
+  expect(app.texts()).toContain("Invalid executable");
+  expect(app.enabled("id:setup-next")).toBe(false);
+  expect(app.enabled("id:setup-step-agent")).toBe(false);
+});
+
+test("quick setup suggests only ordinary folders and remembers manual choices between steps",async()=>{
+  const app=await open("./QuickSetup.fixture.tsx",{platform:"windows",width:1100,height:920,clock:{}});
+  await app.press("id:setup-launch-home");
+  await app.wait(100);
+  await app.press("id:setup-step-import");
+  expect(app.texts()).toContain("Import selected folders (1)");
+  await app.press("id:import-folder-0");
+  await app.press("id:setup-back");
+  await app.press("id:setup-next");
+  expect(app.enabled("id:import-selected")).toBe(false);
+  await app.press("id:setup-finish");
+  await app.wait(100);
+  expect(app.layout("id:setup-later")).toBeNull();
+  expect(app.texts()).toContain("Set up this machine");
 });
 
 test("node runtime retries probes, keeps a refused draft and only installs on request",async()=>{

@@ -3,6 +3,7 @@ import { Button, Switch } from "nsh/base";
 import type { KaxStore } from "../../store";
 import { Icon } from "../../ui/icons";
 import { IdleWorktrees } from "./IdleWorktrees";
+import { QuickSetupButton } from "../QuickSetup";
 import { EYEBROW, PAGE_TITLE, SECTION_LABEL } from "../../ui/tokens";
 
 /**
@@ -155,6 +156,7 @@ export function LocalHomePage(props: { store: KaxStore }) {
           </View>
 
           <View class="flex-row flex-wrap gap-2">
+            <QuickSetupButton store={store} source="home"/>
             <Button
               testID="home-open-projects-btn"
               class="px-3 py-1.5 rounded-md bg-card border border-border hover:bg-row-hover flex-row items-center gap-1.5"

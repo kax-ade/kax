@@ -32,7 +32,7 @@
  */
 
 import type { MachineProvider, Vendor } from "@kax/protocol";
-import { vendorAvailability, type MachineAdvertisement } from "../SpawnModeChoice.js";
+import { vendorAvailability, type MachineAdvertisement } from "../terminalAvailability.js";
 
 export interface VendorSelectable {
   selectable: boolean;

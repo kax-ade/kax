@@ -17,7 +17,8 @@ const labels={system:t.nodeSystemTitle, custom:t.nodeCustomTitle, bundled:t.node
 const hints={system:t.nodeSystemHint, custom:t.nodeCustomHint, bundled:t.nodeBundledHint};
 type Action="read"|"write"|"install";
 
-export function NodeRuntimeSettings(props:{store:KaxStore;request:MachineSettingsRequest}) {
+export function NodeRuntimeSettings(props:{store:KaxStore;request:MachineSettingsRequest;
+  onChange?:(value:MachineNodeResultMsg["resolution"]|undefined,busy:boolean)=>void}) {
   const store=props.store;
   const req=props.request;
   const origin=req.relay?"relay":"local";
@@ -41,6 +42,7 @@ export function NodeRuntimeSettings(props:{store:KaxStore;request:MachineSetting
   const draft=signal<string|null>(null);
   const editing=signal(false);
   const busy=signal<Action|null>(null);
+  effect(()=>props.onChange?.(snapshot()?.resolution,!!busy()));
   const pending=signal<NodeSource|null>(null);
   const error=signal("");
   const notice=signal("");

@@ -168,6 +168,12 @@ General is the first and default tab. **Basics** contains General and Permission
 Providers, Prompt enhancement and Computer use; **System** contains Daemon, Node runtime and Sandbox
 (the local process controls appear only for this machine). Permissions also appears in a local
 workspace, with your local user as the sole owner with full access.
+
+In NSH, choose **Set up this machine** on local Home or under **Machine settings → Daemon**.
+**Set up later** saves your step and agent choice. **Resume setup** checks the local machine
+again before returning to that step. On Import sessions, use **Import selected folders**
+to register the checked folders, or **Open workspace** to finish without importing them.
+
 The default machine name, Prompt enhancement, and Computer use controls unlock when their update
 finishes, even if the app refreshes the machine's settings during the update.
 

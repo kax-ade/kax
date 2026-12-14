@@ -309,13 +309,13 @@ export function ImportProjectsPage(props: {store: KaxStore}) {
   </View>;
 }
 
-function LocalImport(props: {store: KaxStore}) {
+export function LocalImport(props: {store: KaxStore;setup?:boolean;locked?:()=>boolean}) {
   const {store} = props;
   let mounted = true;
   effect(()=>()=>{mounted=false;});
   // Select all follows new discoveries on this machine. Individual choices
   // override it even when a refresh changes the spelling of a Windows path.
-  const selectAll = signal(false);
+  const selectAll = signal<boolean|undefined>(undefined);
   const overrides = signal(new Map<string,boolean>());
   const machineKey=()=>store.daemonInfo()?.machineId;
   let owner=machineKey();
@@ -323,7 +323,7 @@ function LocalImport(props: {store: KaxStore}) {
     const machine=machineKey();
     if (owner===machine) return;
     owner=machine;
-    selectAll.set(false);
+    selectAll.set(undefined);
     overrides.set(new Map());
   });
   const busy = store.importing;
@@ -341,7 +341,8 @@ function LocalImport(props: {store: KaxStore}) {
   });
   const paths = () => store.importableFolders().map(f => f.path);
   const key = (path:string) => JSON.stringify([store.daemonInfo()?.machineId,pathKey(path)]);
-  const ticked = (path:string) => overrides().get(key(path)) ?? selectAll();
+  const ticked = (path:string) => overrides().get(key(path)) ?? selectAll() ??
+    (!!props.setup && !store.importableFolders().find(f=>f.path===path)?.caution);
   const setTick=(id:string,value:boolean)=>overrides.update(prev=>new Map(prev).set(id,value));
   const chosen = () => paths().filter(ticked);
   const all = () => paths().length > 0 && chosen().length === paths().length;
@@ -355,10 +356,11 @@ function LocalImport(props: {store: KaxStore}) {
     return auto() ? labels.autoSkipped.replace("{{reason}}",reason) : reason;
   }
   async function submit() {
-    if (busy() || auto() || store.shared.selected() || !machineKey()) return;
+    if (props.locked?.() || busy() || auto() || store.shared.selected() || !machineKey()) return;
     const machine = store.daemonInfo()?.machineId;
     const started = revision;
-    const current = () => mounted && revision === started && !auto() && !store.shared.selected() && store.activeWorkspacePage() === "importProjects" &&
+    const current = () => mounted && revision === started && !auto() && !store.shared.selected() &&
+      (props.setup?store.setupOpen():store.activeWorkspacePage() === "importProjects") &&
       store.daemonInfo()?.machineId === machine;
     busy.set(true);
     error.set("");
@@ -393,20 +395,20 @@ function LocalImport(props: {store: KaxStore}) {
             <Text class="text-sm text-foreground font-medium">{labels.autoRegister}</Text>
             <Text class="text-xs text-muted-foreground">{auto() ? workspaceLabels.page.importAutoOnHint : workspaceLabels.home.autoRegisterOffHint}</Text>
           </View>
-          <Switch testID="import-auto" disabled={busy()} accessibilityLabel={labels.autoRegister} checked={auto()} trackClass="w-9 h-5 rounded-full bg-muted checked:bg-primary p-0.5 justify-center"
+          <Switch testID="import-auto" disabled={busy() || props.locked?.()} accessibilityLabel={labels.autoRegister} checked={auto()} trackClass="w-9 h-5 rounded-full bg-muted checked:bg-primary p-0.5 justify-center"
             thumbClass="w-4 h-4 rounded-full bg-background checked:translate-x-4" onChange={e => store.updateSettings({autoRegisterFolders: e.checked})} />
         </View>
         <Text class="text-xs text-muted-foreground pt-4 border-t border-divider">{labels.importNotice}</Text>
         {store.vetting() ? <Text class="text-xs text-muted-foreground">{labels.vetting}</Text> : null}
         {!paths().length && !store.vetting() ? <Text class="text-sm text-muted-foreground">{workspaceLabels.home.importNone}</Text> : null}
-        {!auto() && paths().length ? <Button class="flex-row items-center gap-3" disabled={busy() || !machineKey()}
+        {!auto() && paths().length ? <Button class="flex-row items-center gap-3" disabled={busy() || !machineKey() || props.locked?.()}
           role="checkbox" testID="import-all" accessibilityState={{checked:all() || (chosen().length ? "mixed" : false)}}
           onPress={() => {selectAll.set(!all());overrides.set(new Map());}}>
           <Tick checked={all()} mixed={chosen().length>0 && !all()} /><Text class="text-foreground text-sm">{labels.selectAll}</Text>
         </Button> : null}
         <View>{store.importableFolders().map((f,i) =>
           <Button testID={"import-folder-"+i} class="flex-row gap-3 items-start border-t border-divider py-3"
-            disabled={busy() || auto() || !machineKey()} accessibilityLabel={f.path}
+            disabled={busy() || auto() || !machineKey() || props.locked?.()} accessibilityLabel={f.path}
             role={auto()?"button":"checkbox"} accessibilityState={auto()?{}:{checked:ticked(f.path)}}
             onPress={() => setTick(key(f.path),!ticked(f.path))}>
             {!auto() ? <Tick checked={ticked(f.path)} /> : null}
@@ -430,7 +432,7 @@ function LocalImport(props: {store: KaxStore}) {
       </View>
     </Scroll>
     <View class="items-center p-4 border-t border-divider gap-2">
-      <Button testID="import-selected" class={smallButton+" border border-divider"} disabled={busy() || auto() || !chosen().length} onPress={() => void submit()}>
+      <Button testID="import-selected" class={smallButton+" border border-divider"} disabled={busy() || auto() || !chosen().length || props.locked?.()} onPress={() => void submit()}>
         <Text class="text-sm text-foreground">{busy() ? workspaceLabels.home.importing :
           labels.importSelected.replace("{{count}}",String(chosen().length))}</Text>
       </Button>

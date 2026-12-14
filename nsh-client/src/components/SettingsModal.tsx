@@ -40,6 +40,43 @@ const THEME_OPTIONS: { id: ThemePreference; label: string }[] = [
   { id: "dark", label: "Dark" },
 ];
 
+export function AppearanceOptions(props:{store:KaxStore}) {
+  const store=props.store;
+  return <>
+    <View class="gap-1">
+      <Text class="text-muted-foreground text-xs">Theme</Text>
+      <Menu placement="bottom" align="start" offset={4}
+        popupClass={`w-64 ${MENU_POPUP_CLASS}`}
+        trigger={
+          <Button testID="settings-palette" class="h-8 rounded-sm px-2 border border-input hover:bg-accent flex-row items-center justify-between">
+            <Text class="text-foreground text-sm">{KAX_THEME_LIST.find(p => p.id === store.settings().themePreset)?.name}</Text>
+            <Icon name="chevronDown" size={14} />
+          </Button>
+        }>
+        {KAX_THEME_LIST.map(preset => (
+          <MenuItem testID={`settings-preset-${preset.id}`} class={MENU_ITEM_CLASS}
+            onSelect={() => store.updateSettings({ themePreset: preset.id })}>
+            <MenuCheck selected={store.settings().themePreset === preset.id} />
+            <Text class="text-popover-foreground text-sm">{preset.name}</Text>
+          </MenuItem>
+        ))}
+      </Menu>
+    </View>
+    <View class="gap-1">
+      <Text class="text-muted-foreground text-xs">Mode</Text>
+      <View class="flex-row gap-1">
+        {THEME_OPTIONS.map(opt => (
+          <Button testID={`settings-theme-${opt.id}`}
+            class={store.settings().theme === opt.id ? "h-8 px-3 justify-center rounded-md bg-primary" : "h-8 px-3 justify-center rounded-md bg-accent hover:bg-row-selected"}
+            onPress={() => store.updateSettings({ theme: opt.id })}>
+            <Text class={store.settings().theme === opt.id ? "text-primary-foreground text-xs font-medium" : "text-foreground text-xs font-medium"}>{opt.label}</Text>
+          </Button>
+        ))}
+      </View>
+    </View>
+  </>;
+}
+
 const DIFF_LAYOUT_OPTIONS: { id: DiffLayoutPreference; label: string }[] = [
   { id: "split", label: "Split" },
   { id: "unified", label: "Unified" },
@@ -193,37 +230,7 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
         <Scroll class="flex-1" contentClass="p-4 gap-4">
           {activeSection() === "appearance" ? (
             <View class="gap-4">
-              <View class="gap-1">
-                <Text class="text-muted-foreground text-xs">Theme</Text>
-                <Menu placement="bottom" align="start" offset={4}
-                  popupClass={`w-64 ${MENU_POPUP_CLASS}`}
-                  trigger={
-                    <Button testID="settings-palette" class="h-8 rounded-sm px-2 border border-input hover:bg-accent flex-row items-center justify-between">
-                      <Text class="text-foreground text-sm">{KAX_THEME_LIST.find(p => p.id === store.settings().themePreset)?.name}</Text>
-                      <Icon name="chevronDown" size={14} />
-                    </Button>
-                  }>
-                  {KAX_THEME_LIST.map(preset => (
-                    <MenuItem testID={`settings-preset-${preset.id}`} class={MENU_ITEM_CLASS}
-                      onSelect={() => store.updateSettings({ themePreset: preset.id })}>
-                      <MenuCheck selected={store.settings().themePreset === preset.id} />
-                      <Text class="text-popover-foreground text-sm">{preset.name}</Text>
-                    </MenuItem>
-                  ))}
-                </Menu>
-              </View>
-              <View class="gap-1">
-                <Text class="text-muted-foreground text-xs">Mode</Text>
-                <View class="flex-row gap-1">
-                  {THEME_OPTIONS.map(opt => (
-                    <Button testID={`settings-theme-${opt.id}`}
-                      class={store.settings().theme === opt.id ? "h-8 px-3 justify-center rounded-md bg-primary" : "h-8 px-3 justify-center rounded-md bg-accent hover:bg-row-selected"}
-                      onPress={() => store.updateSettings({ theme: opt.id })}>
-                      <Text class={store.settings().theme === opt.id ? "text-primary-foreground text-xs font-medium" : "text-foreground text-xs font-medium"}>{opt.label}</Text>
-                    </Button>
-                  ))}
-                </View>
-              </View>
+              <AppearanceOptions store={store}/>
               <View class="gap-2">
                 <Text class={SECTION_LABEL}>EDITOR & DIFF</Text>
                 <View class="p-3.5 rounded-md bg-card border border-border gap-3">

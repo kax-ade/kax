@@ -152,6 +152,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   type MachineListener=(origin:"local"|"relay",msg:Record<string,unknown>)=>void;
   const searchListeners=new Set<MachineListener>();
   const nameListeners=new Set<MachineListener>();
+  const setupListeners=new Set<MachineListener>();
+  const setupOpen=signal(false);
   const nodeListeners=new Set<MachineListener>();
   const projectDialog = signal<{ entry: ProjectEntry; section: "General" | "Folders" | "Permissions" | "add" } | null>(null);
   const draftLocationMenu = signal<"folder" | "project" | null>(null);
@@ -490,7 +492,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   // Auto registration was previously an inert switch, defaulting to true.
   // Only an explicit choice in this version authorizes automatic registration.
   const failedAuto = new Set<string>();
-  const allowRegistration = () => settingsStore.settings().autoRegisterFolders &&
+  const allowRegistration = () => !setupOpen() && settingsStore.settings().autoRegisterFolders &&
     settingsStore.settings().autoRegisterChosen && connectionState() === "connected" &&
     !projectDialog() && !["importProjects","newProject"].includes(activeWorkspacePage() ?? "");
   effect(() => {
@@ -1128,6 +1130,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
     const type = typeof msg.type === "string" ? msg.type : "";
     const machineError=type==="session.event" && msg.sessionId==="vcs" && msg.requestId;
+    if (origin==="local" && (type==="machine.providers.result" || type==="machine.node.result" || machineError))
+      for (const receive of setupListeners) receive(origin,msg);
     if (type==="machine.node.result" || machineError) {
       for (const receive of nodeListeners) receive(origin,msg);
       if (type==="machine.node.result") return;
@@ -3588,6 +3592,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       return ()=>{searchListeners.delete(listener);};
     },
     machineSettingsTarget,
+    setupOpen,
+    readSetupProviders:(machine:string)=>localClient.readProviders(machine),
+    watchSetup:(listener:MachineListener)=>{
+      setupListeners.add(listener);
+      return ()=>{setupListeners.delete(listener);};
+    },
     sidebarHidden,
     summaryOpen,
     recentSearches,

@@ -2,6 +2,7 @@ import { Notifications, setColorScheme, signal, Storage, type NotificationPermis
 import { applyKaxTheme, isKaxThemeId } from "./theme";
 import type { AppSettings, DiffLayoutPreference, ThemePreference } from "./types";
 import { loadMachineSessionViews } from "../../packages/client/src/store/machineSessionView";
+import { parseQuickSetup } from "../../packages/client/src/store/quickSetup";
 import { loadEffortByVendor } from "../../packages/client/src/components/effort";
 import { loadHiddenModelSources, loadHiddenModels } from "../../packages/client/src/components/modelSources";
 import { loadSummaryCardSections, loadSummarySubagents } from "../../packages/client/src/components/summary/summaryModel";
@@ -10,6 +11,7 @@ import { DEFAULT_STALL_MINUTES, isStallMinutes } from "../../packages/client/src
 export const SETTINGS_STORAGE_KEY = "kax.settings.v1";
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  quickSetup:parseQuickSetup(null),
   localDisplayName:"Kax Native Shell",
   theme: "system",
   themePreset: "alaya-lab",
@@ -56,6 +58,7 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
     return { ...DEFAULT_SETTINGS };
   }
   return {
+    quickSetup:parseQuickSetup(raw.quickSetup),
     localDisplayName:typeof raw.localDisplayName==="string" && raw.localDisplayName.trim() ?
       raw.localDisplayName.trim():DEFAULT_SETTINGS.localDisplayName,
     theme: isTheme(raw.theme) ? raw.theme : DEFAULT_SETTINGS.theme,
