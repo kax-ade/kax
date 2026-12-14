@@ -1,5 +1,6 @@
 import { computed, effect, keymap, Scroll, signal, Text, View } from "nsh";
-import { Button, Input, Menu, MenuItem, Tooltip } from "nsh/base";
+import { Button, Dialog, Input, Menu, MenuItem, Tooltip } from "nsh/base";
+import { parseSlashInput } from "../../../../packages/client/src/components/transcript/slashCommands";
 import { OccupiedNotice } from "./OccupiedNotice";
 import { ContextMeter, LongConversationHint } from "./ContextMeter";
 import { ContextControls } from "./ContextControls";
@@ -12,7 +13,7 @@ import { FONT_MONO } from "../../fonts";
 import type { KaxStore } from "../../store";
 import type { PermissionModeName } from "../../types";
 import { Icon, MenuCheck } from "../../ui/icons";
-import { ProviderIcon } from "../../ui/ProviderIcon";
+import { ProviderIcon, providerLabel } from "../../ui/ProviderIcon";
 import {
   COMPOSER_CARD,
   COMPOSER_ICON_BTN,
@@ -86,7 +87,11 @@ export function ComposerCard(props: { store: KaxStore }) {
     const val = store.composerDraft().trim();
     if (!val.startsWith("/")) return [];
     const q = val.toLowerCase();
-    return SLASH_COMMANDS.filter((c) => c.command.startsWith(q));
+    const model = store.queue.commands().find(c=>c.source==="kax" && c.name==="model");
+    const commands = model && !model.refusal ? [...SLASH_COMMANDS,{
+      command:"/model",description:session.commands.label.model,run:(s:KaxStore)=>s.openModelPicker(),
+    }] : SLASH_COMMANDS;
+    return commands.filter((c) => c.command.startsWith(q));
   });
 
   const mentionMatches = computed(() => {
@@ -111,6 +116,17 @@ export function ComposerCard(props: { store: KaxStore }) {
     const files = attachments();
     if (!base && files.length === 0) return;
     if (base.startsWith("/") && files.length === 0) {
+      const intent = parseSlashInput(base,store.queue.commands());
+      if (intent?.kind === "refused") {
+        store.workspaceNotice.set(session.commands.refusedOnSend.replace("{{name}}",()=>intent.name));
+        return;
+      }
+      if (intent?.kind === "model" || intent?.kind === "openModelPicker") {
+        if (intent.kind === "model" && !store.setSessionModel(intent.id)) return;
+        if (intent.kind === "openModelPicker" && !store.openModelPicker()) return;
+        store.composerDraft.set("");
+        return;
+      }
       const exact = SLASH_COMMANDS.find((c) => c.command === base.toLowerCase());
       if (exact) {
         applyCommand(exact);
@@ -144,8 +160,9 @@ export function ComposerCard(props: { store: KaxStore }) {
     !store.sending();
 
   const vendorLabel = () => store.activeSession()?.vendor || "claude";
+  const selectedModel = () => store.activeSession()?.pendingModel || store.activeSession()?.model || "default";
   const modelLabel = () => {
-    const model = store.activeSession()?.model || "default";
+    const model = selectedModel();
     return store.activeVendorModels().find(m => m.id === model)?.label || (model === "default" ? "Default" : model);
   };
 
@@ -326,12 +343,14 @@ export function ComposerCard(props: { store: KaxStore }) {
                   <View class="flex-1" />
                   {/* Model picker pill (`ComposerModelPicker`) */}
                   <Menu
+                    open={store.modelPickerOpen()}
+                    onOpenChange={e=>{if (e.open) store.openModelPicker(); else store.modelPickerOpen.set(false);}}
                     placement="top"
                     align="end"
                     offset={4}
                     popupClass={`w-56 ${MENU_POPUP_CLASS}`}
                     trigger={
-                      <Button testID="composer-model-btn" disabled={!!store.composerBlock()} class={`${COMPOSER_PILL} shrink min-w-0`}>
+                      <Button testID="composer-model-btn" disabled={store.modelPickerDisabled()} class={`${COMPOSER_PILL} shrink min-w-0`}>
                         <ProviderIcon vendor={vendorLabel()} working={isRunning()} />
                         <Text class="text-foreground text-xs shrink truncate max-w-[140px]">
                           {modelLabel()}
@@ -344,9 +363,10 @@ export function ComposerCard(props: { store: KaxStore }) {
                       ? store.activeVendorModels()
                       : [{ id: "default", vendor: vendorLabel(), label: "Default" }]
                     ).map((m) => {
-                      const active = (store.activeSession()?.model || "default") === m.id;
+                      const active = selectedModel() === m.id;
                       return (
                         <MenuItem
+                          testID={"composer-model-"+m.id}
                           class={MENU_ITEM_CLASS}
                           onSelect={() => store.setSessionModel(m.id)}
                         >
@@ -392,6 +412,25 @@ export function ComposerCard(props: { store: KaxStore }) {
         {store.composerBlock() && !occupied() && !store.resumeKey() ? (
           <Text testID="composer-read-only" class="text-muted-foreground text-xs pt-1">{store.composerBlock()}</Text>
         ) : null}
+        {store.activeSession()?.pendingModel && store.activeSession()?.pendingModel !== store.activeSession()?.model ?
+          <View focusable tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">
+            {session.transcript.modelNextTurnWhy.replace("{{model}}",modelLabel)}
+          </Text></Tooltip>}>
+            <Text class="text-muted-foreground text-xs">{session.transcript.modelNextTurn}</Text>
+          </View> : null}
+        {store.modelRebind() ? <Dialog open accessibilityLabel={session.modelRebind.title}
+          onOpenChange={e=>{if(!e.open) store.modelRebind.set(null);}} backdropClass="bg-black/50"
+          class="m-auto w-[448px] max-w-[94%] bg-background rounded-xl border border-border p-6 gap-4">
+          <Text class="text-lg font-semibold text-foreground">{session.modelRebind.title}</Text>
+          <Text class="text-sm text-muted-foreground">{session.modelRebind.description
+            .replace("{{vendor}}",()=>providerLabel(vendorLabel())).replace("{{model}}",()=>store.modelRebind()?.label ?? "")}</Text>
+          <View class="flex-row flex-wrap justify-end gap-2">
+            <Button testID="model-rebind-cancel" class="rounded-md bg-muted px-3 h-8 justify-center hover:bg-accent"
+              onPress={()=>store.modelRebind.set(null)}><Text class="text-xs text-foreground">{session.modelRebind.cancel}</Text></Button>
+            <Button testID="model-rebind-confirm" class="rounded-md bg-primary px-3 h-8 justify-center"
+              onPress={()=>store.confirmModelRebind()}><Text class="text-xs text-primary-foreground">{session.modelRebind.confirm}</Text></Button>
+          </View>
+        </Dialog> : null}
         {attachError() ? (
           <Text testID="composer-attach-error" class="text-destructive text-xs pt-1 px-1">
             {attachError()}

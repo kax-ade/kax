@@ -10,6 +10,7 @@ mount(() => {
   let refreshes = 0;
   const store = createKaxStore({
     onEvent(fn:typeof emit) {emit = fn;},
+    rebindModel(_id:string,model:string) {store.workspaceNotice.set("Confirmed: "+model);},
     contextControl(sessionId:string,action:string) {
       const requestId = "fixture-"+action;
       const failed = action === "quota" && ++refreshes > 1;
@@ -37,6 +38,12 @@ mount(() => {
     <View class="flex-1">
       <View class="flex-row flex-wrap gap-2">
       <Button testID="connect" onPress={()=>store.connectionState.set("connected")}><Text>Connect</Text></Button>
+      <Button testID="models" onPress={()=>{
+        store.connectionState.set("connected");
+        emit(roster.replace('"state":"alive"','"state":"alive","tracked":true'));
+        emit(JSON.stringify({type:"machine.models.result",models:[{id:"next",label:"Next model",vendor:"codex"}]}));
+        emit(JSON.stringify({type:"session.commands",sessionId:"fixture",commands:[{name:"model",source:"kax"}]}));
+      }}><Text>Models</Text></Button>
       <Button testID="queue" onPress={()=>{
         store.connectionState.set("connected");
         const at = new Date().toISOString();

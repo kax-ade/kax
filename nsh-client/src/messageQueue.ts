@@ -1,9 +1,9 @@
 import { computed, effect, signal } from "nsh";
-import { QueueState, SessionCommands, type QueueEntry } from "../../packages/protocol/src/events";
+import { QueueState, SessionCommands, type QueueEntry, type SlashCommand } from "../../packages/protocol/src/events";
 import type { SessionSummary } from "./types";
 
 type Operation = "clear" | "flush" | "remove" | "steer" | "defer";
-type Snapshot = { entries: QueueEntry[]; steer: boolean; owner:string; scope:string; chat:SessionSummary };
+type Snapshot = { entries: QueueEntry[]; commands:SlashCommand[]; steer: boolean; owner:string; scope:string; chat:SessionSummary };
 
 export function messageQueue(options: {
   active: () => SessionSummary | null;
@@ -47,6 +47,7 @@ export function messageQueue(options: {
     return s ? snapshots().get(options.key(s)) : undefined;
   });
   const entries = computed(() => current()?.entries ?? []);
+  const commands = computed(() => current()?.commands ?? []);
   const canSteer = (s:SessionSummary) => snapshots().get(options.key(s))?.steer === true;
 
   // Queues and advertised commands belong to a live connection, never transcript replay.
@@ -111,6 +112,7 @@ export function messageQueue(options: {
       return new Map(prev).set(key,{
         chat:s,owner:options.mine(s) ?? "",scope:account,
         entries:event.type === "queue.state" ? event.entries : was?.entries ?? [],
+        commands:event.type === "session.commands" ? event.commands : was?.commands ?? [],
         steer:event.type === "session.commands" ? event.canSteer === true : was?.steer ?? false,
       });
     });
@@ -133,5 +135,5 @@ export function messageQueue(options: {
     const s = options.active();
     if (s && before === current() && allowed(action,entry)) options.send(s,action,entry?.id ?? null);
   }
-  return { entries, allowed, act, canSteer, receive, recovery, clearRecovery, busy:options.busy };
+  return { entries, commands, allowed, act, canSteer, receive, recovery, clearRecovery, busy:options.busy };
 }

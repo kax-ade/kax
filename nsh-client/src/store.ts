@@ -14,6 +14,7 @@ import { takeoverState } from "./takeover";
 import { branchState } from "./branch";
 import { contextControlState } from "./contextControls";
 import { messageQueue } from "./messageQueue";
+import { vendorCanSetModel } from "../../packages/protocol/src/binding";
 import { permissionBarState } from "../../packages/client/src/components/permissionBar";
 import { agentQuestionState } from "../../packages/client/src/components/agentQuestions";
 import { localWorktrees } from "./worktrees";
@@ -312,6 +313,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
   const presenceBySession = signal<Record<string, PresenceViewer[]>>({});
   const modelPickerOpen = signal<boolean>(false);
+  let lastSwitch: {binding:string;id:string;at:number;sessionId:string;machine:string;origin?:string;state?:string}|undefined;
 
   // Transcripts & composer
   const transcriptCache = signal<Record<string, SessionTranscriptState>>({});
@@ -1072,6 +1074,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
       case "session.event": {
         const ev = msg as unknown as RawSessionEvent;
+        if (ev.event.kind === "error" && lastSwitch && lastSwitch.sessionId === ev.sessionId &&
+            lastSwitch.origin === origin && (origin==="local" || lastSwitch.machine === msg.sourceMachineId)) {
+          lastSwitch = undefined;
+        }
         if (ev.event.kind === "error" && msg.requestId) {
           const target = sessions().find(s => s.sessionId === ev.sessionId && s.origin === origin &&
             (origin === "local" || s.machineId === msg.sourceMachineId));
@@ -1860,10 +1866,64 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     writeSession(current,(id,remote) => (remote ? relayClient : localClient).stopSubagent(id,latest.subagentId));
   }
 
-  function setSessionModel(modelId: string) {
+  const modelBinding = computed(() => {
+    const s = activeSession();
+    return !s || !s.vendor || draftMode() || activeWorkspacePage() || settingsOpen() || pluginsOpen() || writeBlock(s)
+      ? null : JSON.stringify([transcriptKey(s),s.vendor,s.mode,s.model,s.pendingModel]);
+  });
+  const modelRebind = signal<{binding:string;id:string;label:string}|null>(null);
+  const modelBusy = () => {
+    const s = activeSession();
+    return !!s && s.state !== "dead" && (!s.modelSwitchDefers || !vendorCanSetModel(s.vendor as VendorName)) &&
+      activeTranscriptDisplay().activity.kind === "running";
+  };
+  const modelPickerDisabled = computed(()=>!modelBinding() || activeSession()?.tracked !== true || modelBusy());
+  function openModelPicker() {
+    publishEvents();
+    if (modelPickerDisabled()) return false;
+    modelPickerOpen.set(true);
+    return true;
+  }
+  effect(()=>{
+    const key = modelBinding();
+    const state = activeSession()?.state;
+    if (lastSwitch?.binding !== key || lastSwitch?.state !== state) lastSwitch = undefined;
+    if (modelRebind() && modelRebind()?.binding !== key) modelRebind.set(null);
+    if (modelPickerOpen() && modelPickerDisabled()) modelPickerOpen.set(false);
+  });
+  function chooseModel(modelId:string, confirmed?:NonNullable<ReturnType<typeof modelRebind>>) {
+    publishEvents();
     modelPickerOpen.set(false);
-    writeSession(activeSession(), (id, remote) =>
-      remote ? relayClient.setModel(id, modelId) : localClient.setModel(id, modelId));
+    const s = activeSession();
+    const binding = modelBinding();
+    if (!binding || !s || !modelId || (confirmed && confirmed.binding !== binding)) return false;
+    if (modelId === (s.pendingModel || s.model || "default") ||
+        (lastSwitch?.binding === binding && lastSwitch.id === modelId && Date.now()-lastSwitch.at < 5000)) return true;
+    const restart = s.state !== "dead" && !vendorCanSetModel(s.vendor as VendorName);
+    if (modelBusy()) {
+      workspaceNotice.set(session.transcript.modelBusyWhy);
+      return false;
+    }
+    if (restart && !confirmed) {
+      const label = activeVendorModels().find(row=>row.id===modelId)?.label ?? modelId;
+      modelRebind.set({binding,id:modelId,label});
+      return true;
+    }
+    const sent = writeSession(s,(id,remote)=>{
+      const client = remote ? relayClient : localClient;
+      if (restart) client.rebindModel(id,modelId);
+      else client.setModel(id,modelId);
+    });
+    if (sent) lastSwitch = {binding,id:modelId,at:Date.now(),state:s.state,sessionId:s.sessionId,machine:s.machineId,origin:s.origin};
+    return sent;
+  }
+  function setSessionModel(modelId:string) {
+    return chooseModel(modelId);
+  }
+  function confirmModelRebind() {
+    const target = modelRebind();
+    modelRebind.set(null);
+    if (target) chooseModel(target.id,target);
   }
 
   function setSessionPermissionMode(mode: PermissionModeName) {
@@ -2494,6 +2554,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     activeMachineId,
     activeCwd,
     modelPickerOpen,
+    modelPickerDisabled,
+    openModelPicker,
     commandPaletteOpen,
     settingsOpen,
     settingsSection,
@@ -2594,6 +2656,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     contextControls,
     queue,
     setSessionModel,
+    modelRebind,
+    confirmModelRebind,
     setSessionPermissionMode,
     decidePermission,
     permission, permissionTarget, decisionBlock, sentPrompts,

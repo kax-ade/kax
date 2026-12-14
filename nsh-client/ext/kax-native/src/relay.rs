@@ -1088,6 +1088,13 @@ impl RelayFleetClient {
         Ok(())
     }
 
+    /// Request a confirmed model restart without interrupting a remote turn.
+    pub fn rebind_model(&self, session_id: String, model: String) -> Result<(), String> {
+        let (pool, _) = self.pool()?;
+        SessionTransport::send(pool.as_ref(), &crate::model_rebind(session_id, model));
+        Ok(())
+    }
+
     /// Updates the permission mode (`ask` | `auto` | `bypass` | `plan`) for a remote session.
     pub fn set_permission_mode(&self, session_id: String, mode: String) -> Result<(), String> {
         let (pool, user_id) = self.pool()?;

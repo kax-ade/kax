@@ -1709,6 +1709,7 @@ function connectedStore() {
         return "input-" + calls.length;
       },
       setModel() { calls.push(origin + ":model"); },
+      rebindModel(id:string,model:string) { calls.push(origin+":rebind:"+id+":"+model); },
       resumeSession(id:string) {calls.push(origin+":resume:"+id); return "resume-1";},
       setPermissionMode() { calls.push(origin + ":mode"); },
       decidePermission(machine:string) { calls.push(origin + ":decide:" + machine); },
@@ -1754,6 +1755,79 @@ function connectedStore() {
   store.selectedSessionId.set("chat");
   return {store, calls, local, relay, summary, roster, branches};
 }
+
+test("model changes share a cancellable restart prompt for the picker and slash command", async () => {
+  const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:900,height:720});
+  await app.press("id:models");
+  await app.press("id:composer-model-btn");
+  await app.press("id:composer-model-next");
+  expect(app.texts()).toContain("Switch model and restart agent?");
+  await app.keyboard.press("escape");
+  expect(app.layout("id:model-rebind-confirm")).toBeNull();
+  await app.paste("id:composer-input",{text:"/model"});
+  await app.press("id:send-btn");
+  await app.press("id:composer-model-next");
+  await app.press("id:model-rebind-cancel");
+  await app.paste("id:composer-input",{text:"/model next"});
+  await app.press("id:send-btn");
+  expect(app.texts().includes("Confirmed: next")).toBe(false);
+  await app.press("id:model-rebind-confirm");
+  expect(app.texts()).toContain("Confirmed: next");
+});
+
+test("model changes confirm live restarts, preserve resting choices and never interrupt a buffered turn", () => {
+  const {store,calls,relay,roster} = connectedStore();
+  store.draftMode.set(false);
+  roster({model:"current"});
+  store.setSessionModel("current");
+  store.setSessionModel("new");
+  expect(calls.length).toBe(0);
+  expect(store.modelRebind()?.id).toBe("new");
+  store.confirmModelRebind();
+  expect(calls).toEqual(["relay:rebind:chat:new"]);
+  roster({vendor:"gemini",model:"other"});
+  store.setSessionModel("new");
+  roster({vendor:"gemini",model:"other",state:"dead"});
+  store.confirmModelRebind();
+  roster({vendor:"claude"});
+  store.setSessionModel("instant");
+  roster({vendor:"codex"});
+  store.setSessionModel("different");
+  relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",seq:1,
+    event:{kind:"state_update",data:{state:"running"}}});
+  store.confirmModelRebind();
+  expect(calls).toEqual(["relay:rebind:chat:new","relay:model","relay:model"]);
+  expect(store.workspaceNotice()).toBe("Wait for the current turn to finish before changing the model.");
+});
+
+test("model changes abandon confirmations on session or role changes", () => {
+  const {store,calls} = connectedStore();
+  store.draftMode.set(false);
+  store.setSessionModel("next");
+  store.shared.permissions.set({a:"read"});
+  store.shared.permissions.set({a:"write"});
+  store.confirmModelRebind();
+  store.setSessionModel("other");
+  store.selectedSessionId.set(null);
+  store.selectedSessionId.set("chat");
+  store.confirmModelRebind();
+  expect(calls).toEqual([]);
+});
+
+test("model changes allow retry after refusal and protect unavailable pickers", () => {
+  const {store,relay,calls,roster} = connectedStore();
+  store.draftMode.set(false);
+  store.composerDraft.set("/model");
+  expect(store.openModelPicker()).toBe(false);
+  expect(store.composerDraft()).toBe("/model");
+  roster({vendor:"claude",tracked:true});
+  store.setSessionModel("next");
+  store.setSessionModel("next");
+  relay.emit({type:"session.event",sessionId:"chat",sourceMachineId:"a",seq:1,
+    event:{kind:"error",data:{message:"switch failed"}}});
+  store.setSessionModel("next");
+  expect(calls).toEqual(["relay:model","relay:model"]);
+});
 
 test("waiting messages attribute everyone's text and only offer removal on your own", async () => {
   const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 900, height: 720 });

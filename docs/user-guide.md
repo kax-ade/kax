@@ -2308,7 +2308,10 @@ while the panel is open.
 The badge beside the chat title shows **Chat** or **Terminal + chat**.
 Select it to see what that interface supports and, when applicable, why
 Terminal is unavailable on this machine. Choose the model and approval
-mode in the composer.
+mode in the composer. For a running Codex or Gemini session, switching models
+requires **Restart and switch**. Wait for the current turn to finish first.
+Where the agent offers `/model`, type it to open the picker or add a model ID
+to request the same change. A resting session uses the selection on resume.
 
 After a turn finishes, **View changes** opens its applied edits. Use the menu
 in **Changes** to switch turns or see the **Whole session**. Hover a filename

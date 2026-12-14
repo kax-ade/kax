@@ -1084,6 +1084,12 @@ impl KaxClient {
         Ok(())
     }
 
+    /// Request a confirmed model restart without interrupting a turn.
+    pub fn rebind_model(&self, session_id: String, model: String) -> Result<(), String> {
+        self.active_transport()?.send(&model_rebind(session_id, model));
+        Ok(())
+    }
+
     /// Updates the permission mode (`ask` | `auto` | `bypass` | `plan`) for `session_id`.
     pub fn set_permission_mode(
         &self,
@@ -1440,6 +1446,28 @@ fn resume_command(session_id: String) -> (String, ClientCommand) {
     (id, command)
 }
 
+fn model_rebind(session_id: String, model: String) -> ClientCommand {
+    use kax_protocol::generated::{RebindTarget, RebindTier, SessionRebind};
+    ClientCommand::SessionRebind(SessionRebind {
+        session_id,
+        accept_tier: RebindTier::T1,
+        interrupt: false,
+        to: RebindTarget {
+            model: Some(model),
+            cols: None,
+            rows: None,
+            endpoint: None,
+            mcp_servers: None,
+            mode: None,
+            permission_mode: None,
+            profile_id: None,
+            restart: None,
+            vendor: None,
+        },
+        r#type: SessionRebind::TYPE.to_owned(),
+    })
+}
+
 fn queue_command(
     session_id: String,
     user_id: String,
@@ -1591,6 +1619,16 @@ pub(crate) fn assemble_read_response(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn confirmed_model_switch_never_interrupts_or_changes_other_settings() {
+        let cmd = super::model_rebind("chat".into(), "next".into());
+        assert_eq!(
+            serde_json::to_value(cmd).unwrap(),
+            serde_json::json!({"type":"session.rebind","sessionId":"chat",
+                "to":{"model":"next"},"acceptTier":"T1","interrupt":false})
+        );
+    }
+
     #[test]
     fn queue_commands_require_an_entry_only_for_targeted_operations() {
         for action in ["clear", "flush", "steer", "remove", "defer"] {
