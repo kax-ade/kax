@@ -242,6 +242,7 @@ mod round_history;
 pub mod search;
 pub mod session_commits;
 pub mod shell;
+pub mod sign_out;
 pub mod task_output;
 mod timestamps;
 pub mod transcripts;

@@ -2264,6 +2264,9 @@ In the **NSH client**, open **Servers** near the bottom of the rail to switch
 between saved accounts or open the current server’s web dashboard. When two
 accounts have the same name on the same server, the menu also shows their user IDs.
 NSH keeps each account’s cached chats and unsent drafts separate in memory until you close the app.
+**Sign out** clears the selected account’s cached chats and drafts on this device.
+It keeps your archive keys, machine connections and running sessions. If the server
+cannot confirm revocation, the menu reports that local sign-out succeeded.
 After connecting, select a workspace by its
 initials on the left rail. Hover to see its full name. Each workspace appears once,
 even if it spans several machines. Use the sidebar to choose a machine.

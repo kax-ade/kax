@@ -992,6 +992,29 @@ impl RelayFleetClient {
         Ok(summary)
     }
 
+    /// Sign out only the named membership after disconnect. The saved record
+    /// supplies the destination and credentials; a stale UI selection is refused.
+    pub async fn sign_out(
+        this: Instance<Self>,
+        account_id: String,
+        relay_url: String,
+        user_id: String,
+    ) -> Result<bool, String> {
+        if this.with(|c| c.active.is_some()) {
+            return Err("Disconnect before signing out.".to_owned());
+        }
+        let dir = resolve_state_dir(None);
+        let account = kaxd::paths::resolve_named_account(&dir, Some(&account_id), None)
+            .map_err(|err| err.to_string())?;
+        if account.relay_url != relay_url || account.user_id != user_id {
+            return Err("The saved server identity changed.".to_owned());
+        }
+        let outcome = kaxd::sign_out::sign_out(&dir, &account, &DaemonHttpTransport::new())
+            .await
+            .map_err(|err| err.to_string())?;
+        Ok(!matches!(outcome, kaxd::sign_out::Revocation::Failed(_)))
+    }
+
     /// Disconnects cleanly from the relay multi-machine pool.
     pub async fn disconnect(this: Instance<Self>) -> Result<(), String> {
         let prev = this.with_mut(|c| c.active.take());

@@ -126,7 +126,10 @@ export function draftField<T>(key: () => string, empty: T) {
       return next;
     });
   };
-  return Object.assign(read, { key, update, set: (value: T) => update(() => value) });
+  function forget(matches:(key:string)=>boolean) {
+    fields.update(previous => new Map([...previous].filter(([id]) => !matches(id))));
+  }
+  return Object.assign(read, { key, update, forget, set: (value: T) => update(() => value) });
 }
 
 export function createKaxStore(localClient = new KaxClient(), relayClient = new RelayFleetClient()) {
@@ -177,7 +180,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   let navigationRevision=0;
   const dialing=signal(false);
   const disconnecting=signal(false);
-  const relayBusy=()=>dialing() || disconnecting() || relayState()==="connecting";
+  const signingOut=signal(false);
+  const relayBusy=()=>dialing() || disconnecting() || signingOut() || relayState()==="connecting";
   const relayUrl = signal<string | null>(null);
   const relayAccountLabel = signal<string | null>(null);
   const relayAccountId = signal<string | null>(null);
@@ -1710,6 +1714,49 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
           machineFilter.set("all");
         }
       });
+    }
+  }
+
+  async function signOut(account: RelayAccountSummary) {
+    const {accountId, relayUrl:url, userId} = account;
+    const current = () => relayAccountId() === accountId && relayUrl() === url &&
+      relayAccounts().some(a => a.accountId === accountId && a.userId === userId &&
+        a.relayUrl === url && !a.signedOut);
+    if (relayBusy() || !current()) throw Error("The selected server changed.");
+    signingOut.set(true);
+    try {
+      const remote = !!shared.selected() || activeSession()?.origin === "relay" ||
+        (draftMode() && spawnOrigin() === "relay") ||
+        (machineFilter() !== "local" && machineFilter() !== "all");
+      if (remote) switchWorkspace("local");
+      await disconnectRelay();
+      if (!current()) throw Error("The selected server changed.");
+      let revoked = false;
+      try {
+        revoked = await relayClient.signOut(accountId, url, userId);
+      } catch (error) {
+        // Another client may already have signed out or removed the account.
+        // Preserve drafts on a failed write if the account is still signed in.
+        const accounts = JSON.parse(RelayAccounts.listAccounts(null)) as RelayAccountSummary[];
+        relayAccounts.set(accounts);
+        if (accounts.some(row => row.accountId === accountId && !row.signedOut)) throw error;
+      }
+      batch(() => {
+        const scope = JSON.stringify([url,accountId]);
+        const matches = (key:string) => JSON.parse(key)[0] === scope;
+        transcriptCache.update(cache => Object.fromEntries(Object.entries(cache).filter(([key]) => !matches(key))));
+        for (const field of [composerDraft, composerFiles, composerAttachError, picked, sending,
+          draftText, draftFiles, draftAttachError, selectedView]) field.forget(matches);
+        relayAccounts.update(rows => rows.map(a => a.accountId === accountId ? {...a, signedOut:true} : a));
+        if (relayAccountId() !== accountId) return;
+        relayAccountId.set(null);
+        relayAccountLabel.set(null);
+        relayUrl.set(null);
+        relayError.set(null);
+      });
+      return revoked;
+    } finally {
+      signingOut.set(false);
     }
   }
 
@@ -3523,6 +3570,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     reloadRelayAccounts,
     connectRelay,
     disconnectRelay,
+    signOut,
     refreshRelayMachines,
     selectSession,
     async browseRemote(machineId: string, path?: string) {

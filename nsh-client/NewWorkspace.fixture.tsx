@@ -12,6 +12,12 @@ mount(()=>{
   let created="";
   const store=createKaxStore({onEvent:()=>{}} as unknown as KaxClient,{
     onEvent:()=>{},relayUserId:"me",relayUrl:"https://workspace.invalid",
+    disconnect:async()=>{requests.update(rows=>[...rows,"closed"]);},
+    signOut:async(id:string,url:string,user:string)=>{
+      if (url!=="https://workspace.invalid" || user!=="user-"+id) throw Error("Wrong account");
+      requests.update(rows=>[...rows,"logout:"+id]);
+      return false;
+    },
     connectAccount:async(accountId:string)=>{
       requests.update(rows=>[...rows,"dial:"+accountId]);
       if (accountId==="three") await new Promise(resolve=>setTimeout(resolve,500));

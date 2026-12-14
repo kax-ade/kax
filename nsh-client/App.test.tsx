@@ -1688,6 +1688,37 @@ test("server menu keeps attachments separate across live switches and pending ro
   expect(store.composerFiles()).toEqual([file]);
 });
 
+test("server menu signs out only the checked identity and reports an offline revocation",async()=>{
+  const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1000,height:700});
+  await app.press("id:rail-servers");
+  await app.press("id:server-sign-out");
+  await app.waitUntil(()=>app.texts().includes("closed|logout:one"));
+  expect(app.layout("id:server-one")).toBeNull();
+  expect(app.texts()).toContain("as Alex");
+  expect(app.layout("id:rail-workspace-studio")).toBeNull();
+  expect(app.texts()).toContain("Signed out on this device. The server could not confirm revocation.");
+});
+
+test("server menu sign-out drops cached history and queued text before signing in again",async()=>{
+  const {store,relay,roster}=connectedStore();
+  const account={accountId:"one",relayUrl:"https://one.invalid",userId:"me",displayName:"Alex",
+    signedOut:false,hasSecretKey:true};
+  store.relayAccounts.set([account]);
+  store.relayAccountId.set(account.accountId);
+  store.relayUrl.set(account.relayUrl);
+  Object.assign(relay,{disconnect:async()=>{},signOut:async()=>true});
+  relay.emit({type:"session.event",sessionId:"chat",sourceMachineId:"a",seq:1,event:{kind:"user_message",data:{text:"Private"}}});
+  store.selectSession("chat");
+  store.composerDraft.set("Unsent");
+  await store.signOut(account);
+  store.relayAccountId.set(account.accountId);
+  store.relayUrl.set(account.relayUrl);
+  roster();
+  store.selectSession("chat");
+  expect(store.activeTranscript().entries.length).toBe(0);
+  expect(store.composerDraft()).toBe("");
+});
+
 test("server menu slow reply respects a later switch to Local",async()=>{
   const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1000,height:670});
   await app.press("id:rail-servers");

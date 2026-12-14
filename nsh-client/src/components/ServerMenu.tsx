@@ -20,9 +20,11 @@ export function ServerMenu(props: { store: KaxStore; hold: (open: boolean) => vo
   const dashboardError = () => current() && current()!.accountId === failedDashboard()
     ? labels.openFailed.replace("{{url}}", host(current()!)) : "";
   const open = signal(false);
+  const signOutNotice = signal("");
   const tooltip = () => current() ? host(current()!) + " · " + current()!.displayName : labels.triggerTitleNone;
 
   async function visit(account: RelayAccountSummary) {
+    signOutNotice.set("");
     failedDashboard.set("");
     try {
       const url = new URL(account.relayUrl);
@@ -36,11 +38,13 @@ export function ServerMenu(props: { store: KaxStore; hold: (open: boolean) => vo
   }
 
   function setOpen(value: boolean) {
+    if (!value) signOutNotice.set("");
     open.set(value);
     props.hold(value);
   }
 
   function select(account: RelayAccountSummary) {
+    signOutNotice.set("");
     failedDashboard.set("");
     if (store.relayBusy()) return;
     const id = account.accountId;
@@ -50,6 +54,16 @@ export function ServerMenu(props: { store: KaxStore; hold: (open: boolean) => vo
       }
     } else {
       void store.connectRelay(id, true);
+    }
+  }
+
+  async function signOut(account: RelayAccountSummary) {
+    signOutNotice.set("");
+    try {
+      if (await store.signOut(account)) setOpen(false);
+      else signOutNotice.set("Signed out on this device. The server could not confirm revocation.");
+    } catch (error) {
+      signOutNotice.set(error instanceof Error ? error.message : String(error));
     }
   }
 
@@ -89,7 +103,12 @@ export function ServerMenu(props: { store: KaxStore; hold: (open: boolean) => vo
       <Icon name="globe" size={14} tone="muted"/>
       <Text class="text-xs text-popover-foreground">{labels.dashboard}</Text>
     </MenuItem> : null}
-    {dashboardError() || store.relayError() ?
-      <Text class="px-2 text-xs text-destructive">{dashboardError() || store.relayError()}</Text> : null}
+    {current() ? <MenuItem class={MENU_ITEM_CLASS} closeOnSelect={false} testID="server-sign-out"
+      accessibilityLabel={labels.signOutAria.replace("{{host}}", host(current()!))}
+      disabled={store.relayBusy()} onSelect={() => void signOut(current()!)}>
+      <Text class="text-xs text-popover-foreground">{labels.signOut}</Text>
+    </MenuItem> : null}
+    {signOutNotice() || dashboardError() || store.relayError() ?
+      <Text class="px-2 text-xs text-destructive">{signOutNotice() || dashboardError() || store.relayError()}</Text> : null}
   </Menu>;
 }
