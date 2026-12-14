@@ -1,6 +1,7 @@
 import { openUrl, Scroll, signal, Text, View } from "nsh";
 import { CopyDiagnostics } from "./CopyDiagnostics";
 import { Feedback } from "./Feedback";
+import { AccountSettings } from "./AccountSettings";
 import { AboutLinks, Notices } from "./About";
 import { Button, Dialog, Menu, MenuItem, Switch } from "nsh/base";
 import {
@@ -397,39 +398,7 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
               </View>
             </View>
           ) : activeSection() === "account" ? (
-            <View class="gap-3">
-              <Text class={SECTION_LABEL}>E2E RELAY ACCOUNTS</Text>
-              {store.relayAccounts().length === 0 ? (
-                <View class="p-4 rounded-md bg-card border border-border gap-1">
-                  <Text class="text-foreground text-xs font-medium">No enrolled accounts</Text>
-                  <Text class="text-muted-foreground text-xs">
-                    Run `kax login &lt;relay-url&gt;` in your terminal to enroll an Ed25519 identity in ~/.kax/accounts. Private keys stay in Rust and the OS vault.
-                  </Text>
-                </View>
-              ) : (
-                store.relayAccounts().map((acc) => (
-                  <View class="p-3.5 rounded-md bg-card border border-border flex-row items-center justify-between gap-3">
-                    <View class="flex-1 gap-0.5">
-                      <Text class="text-foreground text-xs font-semibold">
-                        {acc.displayName || acc.accountId}
-                      </Text>
-                      <Text class="text-muted-foreground text-[11px] font-mono">
-                        {acc.relayUrl}
-                      </Text>
-                    </View>
-                    <Button
-                      class="px-3 py-1 rounded-md bg-primary hover:bg-primary/90"
-                      disabled={acc.signedOut || store.relayBusy()}
-                      onPress={() => void store.connectRelay(acc.accountId)}
-                    >
-                      <Text class="text-primary-foreground text-xs font-medium">
-                        {acc.signedOut ? "Signed out" : "Connect"}
-                      </Text>
-                    </Button>
-                  </View>
-                ))
-              )}
-            </View>
+            store.settingsOpen() ? <AccountSettings store={store}/> : null
           ) : activeSection() === "experiments" ? (
             <View class="gap-3">
               <Text class={SECTION_LABEL}>WORKSPACE BEHAVIOR</Text>

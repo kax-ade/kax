@@ -1937,6 +1937,21 @@ test("server menu signs out only the checked identity and reports an offline rev
   expect(app.texts()).toContain("Signed out on this device. The server could not confirm revocation.");
 });
 
+test("account approvals retry failures without losing the reviewed machine",async()=>{
+  const app=await open("./Account.fixture.tsx",{platform:"windows",width:1050,height:720});
+  await app.waitFor("id:recovery-retry-one");
+  await app.press("id:recovery-retry-one");
+  await app.waitFor("id:approve-one-new");
+  expect(app.texts()).toContain("Secure mode");
+  expect(app.texts()).toContain("123-456");
+  await app.press("id:approve-one-new");
+  await app.waitUntil(()=>app.texts().some(text=>text.includes("Could not approve")));
+  expect(app.texts()).toContain("123-456");
+  await app.press("id:approve-one-new");
+  await app.waitUntil(()=>app.texts().some(text=>text.startsWith("Nothing else is waiting.")));
+  expect(app.layout("id:approve-one-new")).toBeNull();
+});
+
 test("server menu sign-out drops cached history and queued text before signing in again",async()=>{
   const {store,relay,roster}=connectedStore();
   const account={accountId:"one",relayUrl:"https://one.invalid",userId:"me",displayName:"Alex",

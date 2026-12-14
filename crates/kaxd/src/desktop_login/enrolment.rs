@@ -11,6 +11,9 @@ use kax_protocol::generated::{
 use serde_json::{json, Value};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
+mod approvals;
+pub use approvals::account_recovery;
+
 struct Session<'a> {
     origin: &'a str,
     token: &'a str,
@@ -111,10 +114,22 @@ impl Session<'_> {
         public: &str,
         root: &str,
     ) -> Result<(), String> {
+        self.certify_key(account, id, &account.public_key, public, root)
+            .await
+    }
+
+    async fn certify_key(
+        &self,
+        account: &Account,
+        id: &str,
+        device_key: &str,
+        public: &str,
+        root: &str,
+    ) -> Result<(), String> {
         let cert = DeviceCertBody {
             user_id: account.user_id.clone(),
             device_id: id.into(),
-            device_public_key: account.public_key.clone(),
+            device_public_key: device_key.into(),
             upk: public.into(),
             issued_at: OffsetDateTime::now_utc()
                 .format(&Rfc3339)

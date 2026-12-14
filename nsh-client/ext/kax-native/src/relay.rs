@@ -267,6 +267,17 @@ impl RelayFleetClient {
         kaxd::desktop_login::acknowledge(&resolve_state_dir(None), &id, &code)
     }
 
+    /// Probe the selected membership or approve one reviewed device.
+    pub async fn account_recovery(
+        this: Instance<Self>, id: String, url: String, user: String, review: Option<String>,
+    ) -> Result<String, String> {
+        drop(this);
+        kaxd::desktop_login::account_recovery(
+            &resolve_state_dir(None), Arc::new(DaemonHttpTransport::new()),
+            &id, &url, &user, review.as_deref(),
+        ).await
+    }
+
     /// Verify an approval, code or key against this membership's root.
     pub async fn recover_device(this: Instance<Self>, id: String, method: String, value: String) -> Result<bool, String> {
         let cancel = this.with_mut(|c| {

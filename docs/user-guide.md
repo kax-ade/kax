@@ -2282,7 +2282,10 @@ If you close the dialog first, sign in again on this device to see the code.
 NSH keeps an encrypted copy on this device until you acknowledge it.
 When you sign in on another machine, NSH tries to unlock the account key with
 your password. If it needs approval, compare the six digits with the ones on
-an already signed-in machine before approving. You can also enter your recovery
+an already signed-in machine. On that machine, open **Settings → Account** and
+find **Machines waiting to be added** under the same server account. Choose
+**Approve** only if the digits match. If the machine appeared after you opened
+Settings, reopen Account to refresh the list. You can also enter your recovery
 code or paste an exported recovery key. **Continue without recovery** leaves
 the device without the account key and may prevent access to session data.
 NSH keeps each account’s cached chats and unsent drafts separate in memory until you close the app.

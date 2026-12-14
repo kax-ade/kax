@@ -1,0 +1,122 @@
+import { cleanup, signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
+import { settings } from "../../../packages/client/src/i18n/catalogs/en/settings";
+import type { KaxStore } from "../store";
+import type { RelayAccountSummary } from "../types";
+import { JoinServer } from "./JoinServer";
+
+const t=settings.deviceApprovals;
+const muted="text-xs text-muted-foreground";
+const button="px-3 h-8 justify-center rounded-md border border-input hover:bg-accent disabled:opacity-40";
+type Device={id:string;name:string|null;digits:string;review:string};
+type Listing={state:"configured"|"different"|"unset"|"missing";secure:boolean;devices:Device[]};
+const status={
+  configured:"configured",different:"configured, with a different key",
+  unset:"never set up",missing:"configured, but not on this device",
+};
+
+function Recovery(props:{store:KaxStore;account:RelayAccountSummary}) {
+  const {store,account}=props;
+  const listing=signal<Listing|null>(null);
+  const busy=signal("");
+  const problem=signal("");
+  const approved=signal(false);
+  let live=true, loading=false;
+  cleanup(()=>{live=false;});
+  const current=()=>live && store.settingsOpen() && store.settingsSection()==="account" &&
+    store.relayAccounts().includes(account) && !account.signedOut;
+
+  async function load(){
+    if (!current() || busy() || loading) return;
+    loading=true;
+    problem.set("");
+    listing.set(null);
+    approved.set(false);
+    try {
+      const data=await store.accountRecovery(account,null);
+      if (current()) listing.set(JSON.parse(data));
+    } catch(e) {
+      if (current()) problem.set(e instanceof Error?e.message:String(e));
+    } finally {
+      loading=false;
+    }
+  }
+  async function approve(device:Device){
+    const view=listing();
+    if (!view?.devices.includes(device) || !current() || busy()) return;
+    busy.set(device.id);
+    problem.set("");
+    try {
+      await store.accountRecovery(account,device.review);
+      if (!current()) return;
+      approved.set(true);
+      listing.set({...view,devices:view.devices.filter(d=>d!==device)});
+    } catch(e) {
+      if (current()) problem.set(e instanceof Error?e.message:String(e));
+    } finally {
+      if (current()) busy.set("");
+    }
+  }
+  void load();
+  return <View class="gap-2">
+    {listing() ? <View class="gap-2">
+      <Text class={muted}>Recovery code: {status[listing()!.state]}</Text>
+      {listing()!.secure ? <View class="gap-1">
+        <Text class="text-xs font-medium text-foreground">{settings.secureMode.heading}</Text>
+        <Text class={muted}>{settings.secureMode.body} {settings.secureMode.recovery}</Text>
+      </View> : null}
+      {listing()!.state==="configured" ? <View class="gap-2">
+        <Text class="text-foreground text-xs font-medium">{t.heading}</Text>
+        {!listing()!.devices.length ? <Text class={muted}>{approved()?t.noneLeft:t.none}</Text> :
+          <Text class="text-xs text-foreground">{t.compare}</Text>}
+        {listing()!.devices.map(d=><View class="p-2 gap-3 flex-row items-center border border-border rounded-md">
+          <View class="flex-1 min-w-0">
+            <Text class="text-foreground text-xs truncate">{d.name||t.unnamed}</Text>
+            <Text class="text-foreground font-mono text-sm">{d.digits}</Text>
+          </View>
+          <Button testID={"approve-"+account.accountId+"-"+d.id} accessibilityLabel={t.approveAria} class={button}
+            disabled={!!busy()} onPress={()=>void approve(d)}>
+            <Text class="text-xs text-foreground">{busy()===d.id?t.approvingCta:t.approveCta}</Text>
+          </Button>
+        </View>)}
+      </View>:null}
+    </View> : !problem()?<Text class={muted}>{t.loading}</Text>:null}
+    {problem()?<View class="items-start gap-2">
+      <Text class="text-xs text-destructive">{listing()?problem():t.unreachable.replace("{{detail}}",()=>problem())}</Text>
+      <Button testID={"recovery-retry-"+account.accountId} class={button} onPress={()=>void load()}>
+        <Text class="text-xs text-foreground">{listing()?"Refresh":t.retry}</Text>
+      </Button>
+    </View>:null}
+  </View>;
+}
+
+export function AccountSettings(props:{store:KaxStore}) {
+  const store=props.store;
+  const joining=signal(false);
+  return <View class="gap-3">
+    {store.relayAccounts().map(account=>
+      <View class="p-3.5 rounded-md bg-card border border-border gap-3">
+        <View class="flex-row items-center gap-3">
+          <View class="flex-1 gap-0.5">
+            <Text class="text-foreground text-xs font-semibold">{account.displayName||account.accountId}</Text>
+            <Text class={muted}>{account.relayUrl}</Text>
+          </View>
+          <Button class={button} disabled={store.relayBusy()} onPress={()=>{
+            if (account.signedOut) joining.set(true);
+            else void store.connectRelay(account.accountId);
+          }}>
+            <Text class="text-foreground text-xs">{account.signedOut?"Sign in":"Connect"}</Text>
+          </Button>
+        </View>
+        {account.signedOut?<Text class={muted}>{t.signedOut}</Text>:<Recovery store={store} account={account}/>}
+      </View>
+    )}
+    {!store.relayAccounts().length?<Text class={muted}>No enrolled accounts</Text>:null}
+    <View class="items-start">
+      <Button class={button} onPress={()=>joining.set(true)}>
+        <Text class="text-xs text-foreground">Join server</Text>
+      </Button>
+    </View>
+    {joining()?<JoinServer store={store} close={()=>joining.set(false)}/>:null}
+  </View>;
+}
