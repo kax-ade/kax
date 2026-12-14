@@ -14,6 +14,8 @@ import { formatTurnTimestamp } from "./ui/tokens";
 import { eventsToMessages } from "../../packages/client/src/components/transcript/convert";
 import { lifecycleKnown, sessionActivity } from "../../packages/client/src/components/transcript/activity";
 import { runningPlan } from "../../packages/client/src/components/transcript/board";
+import { screenInUse } from "../../packages/client/src/components/transcript/screen-in-use";
+import { automationOf, type LoopRow } from "../../packages/client/src/components/transcript/automation";
 import { isSubagentEvent } from "../../packages/client/src/store/subagents";
 import { sessionEdits, type TurnEdits } from "../../packages/client/src/diff/fileEdits";
 import { contextUsageOf } from "../../packages/client/src/components/transcript/longConversation";
@@ -39,6 +41,7 @@ export interface ToolResultDetail {
 }
 
 export interface SessionTranscriptState {
+  loop?: LoopRow;
   mcp?: McpStatus;
   reports?: Map<string,WireEvent>;
   agents?: BackgroundAgents;
@@ -71,6 +74,7 @@ export type TranscriptDisplayItem =
   | { kind: "time_divider"; id: string; label: string }
   | { kind: "waiting"; id: string; agents: BackgroundAgents }
   | { kind: "tasks"; id: string; tasks: BackgroundTask[] }
+  | { kind: "screen"; id: string; tool: string }
   | { kind: "turn_edits"; id: string; turn: TurnEdits; anchor: TranscriptEntry }
   | { kind: "response"; id: string; anchor: TranscriptEntry; end?: string; latest: boolean; collapsible: boolean; expanded: boolean }
   | { kind: "entry"; id: string; entry: TranscriptEntry; roundIndex?: number }
@@ -574,6 +578,10 @@ export function reduceSessionEvent(
 
   return {
     history: { event: wire, previous: prev.history },
+    // Zero is both a valid first sequence and our empty watermark. A replay
+    // of it must not revive controls on a loop that has since been cleared.
+    loop: kind === "loop" && (seq > prev.lastSeq || (seq === 0 && !prev.loop))
+      ? automationOf([wire]).loop ?? prev.loop : prev.loop,
     taskCache: kind==="tool_result" || kind==="user_message" || kind==="status" ? {} : prev.taskCache,
     mcp: kind === "mcp_status" && (prev.mcp?.seq ?? -1) < wire.seq ? mcpStatusOf([wire]) ?? prev.mcp : prev.mcp,
     reports: kind === "status" && data.phase === "exited" ? undefined : prev.reports,
@@ -824,6 +832,8 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
   }
   const tasks = state.taskCache?.rows;
   if (tasks?.length) visible.push({kind:"tasks",id:"background-tasks",tasks});
+  const tool = screenInUse(events);
+  if (tool !== undefined) visible.push({kind:"screen",id:"screen-control",tool});
   if (plan || activity.kind !== "idle") visible.push({kind:"activity",id:"activity"});
   return { items: visible, rounds, roundDisplayIndices: indices, activity, plan, roundOpen, edits, usage };
 }

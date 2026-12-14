@@ -8,7 +8,19 @@ import type { KaxClient } from "kax-native";
 mount(() => {
   let emit!: (raw:string) => void;
   let refreshes = 0;
+  let schedule = {mode:"interval",everySeconds:300};
+  let prompt = "Check the build";
+  function reportLoop(status:string) {
+    push("loop",{source:"kax",status,prompt,schedule,fires:2,maxFires:5,setBy:"Alex"});
+  }
   const store = createKaxStore({
+    setLoop(id:string,text:string,seconds:number) {
+      if (id !== "fixture") return;
+      prompt = text;
+      schedule = {mode:"interval",everySeconds:seconds};
+      reportLoop("active");
+    },
+    setLoopStatus(id:string,status:string) {if (id==="fixture") reportLoop(status);},
     onEvent(fn:typeof emit) {emit = fn;},
     rebindModel(_id:string,model:string) {store.workspaceNotice.set("Confirmed: "+model);},
     grantRole(_id:string,user:string,role:string) {store.workspaceNotice.set("Requested "+role+" for "+user);},
@@ -39,6 +51,22 @@ mount(() => {
     <View class="flex-1">
       <View class="flex-row flex-wrap gap-2">
       <Button testID="connect" onPress={()=>store.connectionState.set("connected")}><Text>Connect</Text></Button>
+      <Button testID="loops" onPress={()=>{
+        store.connectionState.set("connected");
+        emit(JSON.stringify({type:"session.commands",sessionId:"fixture",commands:[{name:"loop",source:"kax"}]}));
+        store.summaryOpen.set(true);
+      }}><Text>Loops</Text></Button>
+      <Button testID="vendor-loop" onPress={()=>{
+        store.summaryOpen.set(true);
+        push("loop",{source:"vendor",status:"active",prompt:"Review results",schedule:{mode:"dynamic",delaySeconds:65},fires:1});
+      }}><Text>Vendor</Text></Button>
+      <Button testID="screen" onPress={()=>{
+        push("tool_call",{toolCallId:"a",name:"mcp__cua__click",input:{}});
+        push("tool_call",{toolCallId:"b",name:"mcp__cua__scroll",input:{}});
+        push("tool_call",{toolCallId:"c",name:"mcp__cua__type",input:{},subagentId:"worker"});
+      }}><Text>Screen</Text></Button>
+      <Button testID="screen-result" onPress={()=>push("tool_result",{toolCallId:"b",output:"ok"})}><Text>Result</Text></Button>
+      <Button testID="screen-idle" onPress={()=>push("state_update",{state:"idle"})}><Text>Idle</Text></Button>
       <Button testID="quiet" onPress={()=>{
         const ts = new Date(Date.now()-11*60_000).toISOString();
         push("tool_call",{id:"quiet",name:"mcp__kax__asset_studio__generate_image",input:{}},ts);

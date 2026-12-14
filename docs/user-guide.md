@@ -2351,6 +2351,15 @@ The list starts open. Completed jobs disappear at the next message. A plugin
 job with no updates for ten minutes is marked **stuck**. Change this interval
 or select **Never** in **Settings → Notifications**.
 
+While the agent controls the screen, **Using this machine's screen** shows
+the current action. The indicator clears when the call finishes or the turn
+returns to idle.
+
+In a chat that offers `/loop`, send `/loop 10m check the build` to repeat
+that prompt every ten minutes. **Summary → Loop** shows the schedule, fire
+count and prompt. Pause, resume or stop a Kax loop from the section header,
+even when folded. Loops managed by another provider are read-only.
+
 On a completed shell step, **Open command in the right panel** shows the command,
 full recorded output and exit code when available. If a batch returned only
 combined output, look on the first operation for that output.

@@ -1033,6 +1033,22 @@ impl RelayFleetClient {
         Ok(())
     }
 
+    /// Schedule a repeated prompt on this session.
+    pub fn set_loop(&self, session_id: String, prompt: String, seconds: f64) -> Result<(), String> {
+        let command = crate::loop_command(session_id, prompt, seconds)?;
+        let (pool, _) = self.pool()?;
+        SessionTransport::send(pool.as_ref(), &command);
+        Ok(())
+    }
+
+    /// Set the target state explicitly so retries never toggle a loop.
+    pub fn set_loop_status(&self, session_id: String, status: String) -> Result<(), String> {
+        let command = crate::loop_status_command(session_id, &status)?;
+        let (pool, _) = self.pool()?;
+        SessionTransport::send(pool.as_ref(), &command);
+        Ok(())
+    }
+
     /// Manage a held input as the authenticated relay user.
     pub fn queue_action(
         &self,

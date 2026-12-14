@@ -3,6 +3,7 @@ import { foldAttachmentPaths, type PendingAttachment } from "./attachments";
 import { spawn } from "../../packages/client/src/i18n/catalogs/en/spawn";
 import { session } from "../../packages/client/src/i18n/catalogs/en/session";
 import { recentChips } from "../../packages/client/src/components/draft/recentChips";
+import { isControllable, isTerminal, type LoopRow } from "../../packages/client/src/components/transcript/automation";
 import { projectEntries, registeredProject, projectKey, pathKey, sharedFolders, type ProjectEntry } from "./projects";
 import { sharedProjectStore } from "./sharedProjects";
 import { memberRoster } from "./workspaceMembers";
@@ -611,11 +612,15 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
   const waitingExpanded = signal(false);
   const tasksExpanded = signal(true);
+  const loopExpanded = signal(true);
   let tasksKey: string | undefined;
   effect(()=>{
     const current = activeSession();
     const key = current ? transcriptKey(current) : undefined;
-    if (tasksKey !== key) tasksExpanded.set(true);
+    if (tasksKey !== key) {
+      tasksExpanded.set(true);
+      loopExpanded.set(true);
+    }
     tasksKey = key;
   });
   let waitingKey: string | undefined;
@@ -1991,6 +1996,21 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
 
   type Worker = import("../../packages/client/src/components/transcript/waiting-agents").BackgroundAgent;
+  function canControlLoop(row:LoopRow) {
+    return !draftMode() && !writeBlock(activeSession()) && activeTranscript().loop === row &&
+      isControllable(row) && !isTerminal(row);
+  }
+  function changeLoop(status:"paused"|"active"|"cleared", row?:LoopRow) {
+    publishEvents();
+    // A later loop may have replaced the one whose Summary button was pressed.
+    if (draftMode() || (row && !canControlLoop(row))) return false;
+    return writeSession(activeSession(),(id,remote)=>(remote?relayClient:localClient).setLoopStatus(id,status));
+  }
+  function scheduleLoop(prompt:string,seconds:number) {
+    return !draftMode() && writeSession(activeSession(),(id,remote)=>
+      (remote?relayClient:localClient).setLoop(id,prompt,seconds));
+  }
+
   function canStopSubagent(agent:Worker) {
     const parent = activeSession();
     return !draftMode() && parent?.status === "running" && parent.state === "alive" &&
@@ -2699,6 +2719,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     activeSessionSubagents,
     waitingExpanded,
     tasksExpanded,
+    loopExpanded,
     activeTranscript,
     activeTranscriptDisplay,
     toggleRound,
@@ -2820,6 +2841,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     interruptActiveSession,
     canStopSubagent,
     stopSubagent,
+    canControlLoop,
+    scheduleLoop,
+    changeLoop,
     contextControls,
     queue,
     setSessionModel,

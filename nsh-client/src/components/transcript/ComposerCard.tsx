@@ -93,7 +93,15 @@ export function ComposerCard(props: { store: KaxStore }) {
     const commands = model && !model.refusal ? [...SLASH_COMMANDS,{
       command:"/model",description:session.commands.label.model,run:(s:KaxStore)=>s.openModelPicker(),
     }] : SLASH_COMMANDS;
-    return commands.filter((c) => c.command.startsWith(q));
+    const matches = commands.filter((c) => c.command.startsWith(q));
+    const loop = store.queue.commands().find(c=>c.name==="loop");
+    if (loop?.source==="kax" && !loop.refusal && "/loop".startsWith(q) && !/\s/u.test(store.composerDraft())) {
+      matches.push({command:"/loop",description:session.commands.label.loop,run:s=>{
+        s.composerDraft.set("/loop ");
+        return false;
+      }});
+    }
+    return matches;
   });
 
   const mentionMatches = computed(() => {
@@ -132,6 +140,16 @@ export function ComposerCard(props: { store: KaxStore }) {
     if (!base && files.length === 0) return;
     if (base.startsWith("/") && files.length === 0) {
       const intent = parseSlashInput(base,store.queue.commands());
+      if ((intent?.kind === "needsInterval" || intent?.kind === "needsArgument") && intent.name==="loop") {
+        store.workspaceNotice.set(session.commands[intent.kind].replaceAll("{{name}}","loop"));
+        return;
+      }
+      if (intent?.kind === "loop" || intent?.kind === "loopStatus") {
+        const sent = intent.kind==="loopStatus" ? store.changeLoop(intent.status)
+          : intent.schedule.mode==="interval" && store.scheduleLoop(intent.prompt,intent.schedule.everySeconds);
+        if (sent) store.composerDraft.set("");
+        return;
+      }
       if (intent?.kind === "refused") {
         store.workspaceNotice.set(session.commands.refusedOnSend.replace("{{name}}",()=>intent.name));
         return;

@@ -1767,6 +1767,58 @@ function connectedStore() {
   return {store, calls, local, relay, summary, roster, branches, recipients};
 }
 
+test("session loop cannot be revived by replaying the first event after it is cleared", () => {
+  const loop = (seq:number,status:string) => ({type:"session.event" as const,seq,sessionId:"chat",ts:"",event:{kind:"loop",
+    data:{status,source:"kax",prompt:"Check",schedule:{mode:"interval",everySeconds:60}}}});
+  const started = reduceSessionEvent(emptyTranscriptState(),loop(0,"active"));
+  expect(started.loop?.status).toBe("active");
+  const finished = reduceSessionEvent(started,loop(1,"cleared"));
+  expect(reduceSessionEvent(finished,loop(0,"active")).loop?.status).toBe("cleared");
+});
+
+test("session loop command and Summary controls reflect daemon status and preserve the schedule", async () => {
+  const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1500,height:900});
+  await app.press("id:loops");
+  expect(app.layout("id:summary-loop")).toBeNull();
+  await app.paste("id:composer-input",{text:"/loop 2h Check packages"});
+  await app.press("id:send-btn");
+  expect(app.texts()).toContain("every 2h · fired 2/5× · set by Alex");
+  expect(app.texts()).toContain("— Check packages");
+  await app.press("id:loop-pause");
+  await app.press("id:loop-resume");
+  await app.press("id:loop-fold");
+  expect(app.layout("id:summary-loop")).toBeNull();
+  await app.press("id:loop-stop");
+  expect(app.layout("id:summary-loop")).toBeNull();
+  await app.press("id:loop-fold");
+  expect(app.texts()).toContain("— Check packages");
+  expect(app.layout("id:loop-pause")).toBeNull();
+  expect(app.layout("id:loop-stop")).toBeNull();
+});
+
+test("session loop from a vendor shows cadence without controls", async () => {
+  const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1000,height:900});
+  await app.press("id:connect");
+  await app.press("id:vendor-loop");
+  const card = app.layout("id:summary-card")!;
+  const body = app.layout("id:summary-loop")!;
+  expect(card.y+card.height).toBeGreaterThan(body.y+body.height);
+  expect(app.texts()).toContain("self-paced, next in 1m 5s · fired 1×");
+  expect(app.layout("id:loop-pause")).toBeNull();
+  expect(app.layout("id:loop-stop")).toBeNull();
+});
+
+test("screen control follows the newest open parent call, then clears on idle", async () => {
+  const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1000,height:900});
+  expect(app.layout("id:screen-control")).toBeNull();
+  await app.press("id:screen");
+  expect(app.texts()).toContain("Using this machine's screen — scroll");
+  await app.press("id:screen-result");
+  expect(app.texts()).toContain("Using this machine's screen — click");
+  await app.press("id:screen-idle");
+  expect(app.layout("id:screen-control")).toBeNull();
+});
+
 test("background tasks honor a changed stall threshold without waiting for another event", async () => {
   const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1000,height:900});
   await app.press("id:quiet");

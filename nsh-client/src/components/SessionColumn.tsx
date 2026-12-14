@@ -1,6 +1,6 @@
 import { PermissionPrompt } from "./transcript/PermissionPrompt";
 import { AgentQuestionCard } from "./transcript/AgentQuestionCard";
-import { Clipboard, computed, effect, List, Scroll, signal, Text, View, type ListRef, type ViewRef } from "nsh";
+import { Clipboard, computed, effect, List, reduceMotion, Scroll, signal, Text, View, type ListRef, type ViewRef } from "nsh";
 import { terminalAvailability } from "../../../packages/client/src/components/terminalAvailability";
 import { spawn } from "../../../packages/client/src/i18n/catalogs/en/spawn";
 import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
@@ -217,6 +217,14 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
           if (cur.kind === "activity") return <RunningPlan store={store}/>;
           if (cur.kind === "waiting") return <WaitingAgents store={store} agents={cur.agents}/>;
           if (cur.kind === "tasks") return <BackgroundTasks store={store} tasks={cur.tasks}/>;
+          if (cur.kind === "screen") {
+            const label = session.screenControl.active.replace("{{tool}}",()=>cur.tool);
+            return <View testID="screen-control" accessible accessibilityLabel={label} accessibilityLiveRegion="polite"
+              class="mt-4 flex-row items-center gap-2 px-1">
+              <View class={"h-1.5 w-1.5 rounded-full bg-warn"+(reduceMotion()?"":" animate-pulse")}/>
+              <Text class="text-muted-foreground text-xs flex-1 truncate">{label}</Text>
+            </View>;
+          }
           if (cur.kind === "turn_edits") return <TurnEditsCard store={store} turn={cur.turn} anchor={cur.anchor}/>;
           if (cur.kind === "response") return <ResponseHeader store={store} row={cur} />;
           if (cur.kind === "time_divider") {
@@ -776,7 +784,7 @@ export function SessionColumn(props: { store: KaxStore }) {
 
           {/* True floating SummaryCard overlay on narrow panes (< 1144px, never shifts transcript) */}
           {showOverlaySummary() ? (
-            <View class="absolute top-2 right-3 z-20">
+            <View class="absolute top-2 right-3 bottom-2 max-h-[420px] z-20">
               <SummaryCard store={store} overlay />
             </View>
           ) : null}

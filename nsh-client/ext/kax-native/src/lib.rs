@@ -1027,6 +1027,20 @@ impl KaxClient {
         Ok(())
     }
 
+    /// Schedule a repeated prompt on this session.
+    pub fn set_loop(&self, session_id: String, prompt: String, seconds: f64) -> Result<(), String> {
+        let command = crate::loop_command(session_id, prompt, seconds)?;
+        self.active_transport()?.send(&command);
+        Ok(())
+    }
+
+    /// Set the target state explicitly so retries never toggle a loop.
+    pub fn set_loop_status(&self, session_id: String, status: String) -> Result<(), String> {
+        let command = crate::loop_status_command(session_id, &status)?;
+        self.active_transport()?.send(&command);
+        Ok(())
+    }
+
     /// Manage a held input without resubmitting its text.
     pub fn queue_action(
         &self,
@@ -1585,6 +1599,44 @@ fn context_command(
     Ok((id, cmd))
 }
 
+fn loop_command(session_id: String, prompt: String, seconds: f64) -> Result<ClientCommand, String> {
+    use kax_protocol::generated::{LoopSchedule, LoopScheduleInterval, SessionLoopSet};
+    if prompt.trim().is_empty() || prompt.encode_utf16().count() > 4000 {
+        return Err("A loop needs a prompt of up to 4000 characters".into());
+    }
+    // Reject invalid JS numbers; the daemon owns interval clamping.
+    if seconds.fract() != 0.0 || !(1.0..=9_007_199_254_740_991.0).contains(&seconds) {
+        return Err("Invalid loop interval".into());
+    }
+    Ok(ClientCommand::SessionLoopSet(SessionLoopSet {
+        session_id,
+        prompt,
+        schedule: LoopSchedule::LoopScheduleInterval(LoopScheduleInterval {
+            every_seconds: seconds as i64,
+            mode: LoopScheduleInterval::MODE.to_owned(),
+        }),
+        request_id: None,
+        max_fires: None,
+        r#type: SessionLoopSet::TYPE.to_owned(),
+    }))
+}
+
+fn loop_status_command(session_id: String, status: &str) -> Result<ClientCommand, String> {
+    use kax_protocol::generated::{LoopStatusRequest, SessionLoopSetStatus};
+    let status = match status {
+        "active" => LoopStatusRequest::Active,
+        "paused" => LoopStatusRequest::Paused,
+        "cleared" => LoopStatusRequest::Cleared,
+        _ => return Err("Unknown loop status".into()),
+    };
+    Ok(ClientCommand::SessionLoopSetStatus(SessionLoopSetStatus {
+        session_id,
+        status,
+        request_id: None,
+        r#type: SessionLoopSetStatus::TYPE.to_owned(),
+    }))
+}
+
 fn stop_subagent_command(
     session_id: String,
     user_id: String,
@@ -1686,6 +1738,27 @@ mod tests {
         let mentions = super::parse_mentions(raw).unwrap();
         assert_eq!(mentions[0].relay_url.as_deref(), Some("https://example.org"));
         assert!(super::parse_mentions("[{}]").is_err());
+    }
+
+    #[test]
+    fn loop_commands_preserve_interval_and_target_status() {
+        let set = |seconds| super::loop_command("chat".into(), "check".into(), seconds);
+        assert!(set(f64::NAN).is_err());
+        assert!(set(0.0).is_err());
+        assert!(set(1.5).is_err());
+        assert_eq!(
+            serde_json::to_value(set(30.0).unwrap()).unwrap(),
+            serde_json::json!({"type":"session.loop.set","sessionId":"chat","prompt":"check",
+                "schedule":{"mode":"interval","everySeconds":30}})
+        );
+        let change = |status| super::loop_status_command("chat".into(), status);
+        assert!(change("toggle").is_err());
+        for status in ["active", "paused", "cleared"] {
+            assert_eq!(
+                serde_json::to_value(change(status).unwrap()).unwrap(),
+                serde_json::json!({"type":"session.loop.setStatus","sessionId":"chat","status":status})
+            );
+        }
     }
 
     #[test]

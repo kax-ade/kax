@@ -1,9 +1,10 @@
-import { Scroll, Text, View } from "nsh";
+import { computed, Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { KaxStore } from "../../store";
 import { Icon } from "../../ui/icons";
 import { EYEBROW, ICON_BTN_24 } from "../../ui/tokens";
 import { basenameOf } from "../../workspace";
+import { LoopSection } from "./LoopSection";
 
 /**
  * 288px (`w-[288px]` / `18rem`) quiet Session Summary Card mirroring
@@ -17,6 +18,7 @@ export function SummaryCard(props: { store: KaxStore; overlay?: boolean }) {
   const { store, overlay = false } = props;
 
   const plan = () => store.activeTranscript().plan;
+  const loop = computed(()=>store.activeTranscript().loop);
   const outputs = () => store.activeTranscript().outputs;
   const subagents = () => store.activeSessionSubagents();
   const gitFiles = () => store.gitStatus().files;
@@ -27,7 +29,7 @@ export function SummaryCard(props: { store: KaxStore; overlay?: boolean }) {
       testID="summary-card"
       class={
         overlay
-          ? "w-[288px] max-h-[420px] rounded-lg bg-card border border-border shadow-lg flex-col overflow-hidden"
+          ? "w-[288px] flex-1 rounded-lg bg-card border border-border shadow-lg flex-col overflow-hidden"
           : "w-[288px] border-l border-divider bg-card/40 flex-col overflow-hidden"
       }
     >
@@ -95,6 +97,8 @@ export function SummaryCard(props: { store: KaxStore; overlay?: boolean }) {
             </View>
           )}
         </View>
+
+        {loop() ? <LoopSection store={store} row={loop()!}/> : null}
 
         {/* Subagents */}
         <View class="gap-1.5 pt-2 border-t border-divider">
