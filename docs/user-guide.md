@@ -1493,6 +1493,12 @@ if you selected Plan only, the approved message still runs in that native mode.
 
 ### Reading what the agent did
 
+In NSH, hover over a GitHub issue, pull request or commit link in a reply to
+preview it when the chat machine has the GitHub preview service enabled.
+The preview uses the item URL without query parameters or fragments. Clicking
+opens the original link. If a link label names a different site, NSH shows the
+destination beside the label.
+
 Code blocks in chat replies and Markdown documents have a **Copy** button. It copies the
 block's plain code, including indentation and blank lines. **Copied** appears only after the
 clipboard accepts it; if copying fails, select the code and copy it yourself.

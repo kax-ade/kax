@@ -3352,6 +3352,20 @@ test("workspace rail prevents duplicate names and sends the selected trust mode"
   await app.waitUntil(()=>app.texts().includes("create:private"));
 });
 
+test("chat link preview waits for hover and sends only the canonical target to its own machine",async()=>{
+  const app=await open("./LinkPreview.fixture.tsx",{platform:"windows",width:720,height:600});
+  const url="https://github.com/team/project/pull/42";
+  expect(app.texts().some(t=>t.includes("(github.com)"))).toBe(true);
+  expect(app.texts()).not.toContain(url);
+  await app.press("id:load");
+  await app.hover("id:preview-link-team/project#42");
+  await app.waitUntil(()=>app.texts().includes("Restore sidebar previews"));
+  expect(app.texts()).toContain(url);
+  expect(app.texts()).toContain("Merged");
+  await app.press("id:preview-link-team/project#42");
+  expect(app.texts()).toContain("open:"+url+"?tab=x#details");
+});
+
 test("workspace rail never retries an unknown code as a machine key during a server outage",async()=>{
   const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1100,height:930});
   await app.press("id:rail-fleet-btn");

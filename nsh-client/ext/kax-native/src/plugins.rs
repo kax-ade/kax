@@ -13,8 +13,101 @@ use serde::{Deserialize, Serialize};
 
 use crate::resolve_state_dir;
 use kax_protocol::generated::{
-    ClientCommand, MachinePluginsInstallCmd, MachinePluginsSetEnabledCmd, PluginInstallRequest,
+    ClientCommand, MachinePluginsInstallCmd, MachinePluginsSetEnabledCmd, PluginCall,
+    PluginContextRef, PluginInstallRequest,
 };
+
+/// The renderer can request only the read-only linkPreview service. Match the raw
+/// path before URL normalization so dot segments cannot change the repository.
+fn github_target(href: &str) -> Option<String> {
+    let path = href.split(['?', '#']).next()?;
+    let prefix = "https://github.com/";
+    if !path.get(..prefix.len())?.eq_ignore_ascii_case(prefix) {
+        return None;
+    }
+    let tail = &path[prefix.len()..];
+    let tail = tail.strip_suffix('/').unwrap_or(tail);
+    let mut segments = tail.split('/');
+    let (owner, repo, route, id) = (
+        segments.next()?,
+        segments.next()?,
+        segments.next()?,
+        segments.next()?,
+    );
+    let valid = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-');
+    if segments.next().is_some()
+        || !(1..=39).contains(&owner.len())
+        || !owner.bytes().all(valid)
+        || !(1..=100).contains(&repo.len())
+        || matches!(repo, "." | "..")
+        || !repo.bytes().all(|c| valid(c) || c == b'.')
+    {
+        return None;
+    }
+    match route {
+        "issues" | "pull"
+            if (1..=12).contains(&id.len())
+                && !id.starts_with('0')
+                && id.bytes().all(|c| c.is_ascii_digit()) => {}
+        "commit" if (7..=40).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_hexdigit()) => {}
+        _ => return None,
+    }
+    Some(format!("{prefix}{tail}"))
+}
+
+pub(crate) fn preview(
+    machine_id: String,
+    session_id: String,
+    href: &str,
+) -> Result<(String, ClientCommand), String> {
+    let url = github_target(href).ok_or("Invalid preview URL.")?;
+    if machine_id.is_empty() || session_id.is_empty() {
+        return Err("Missing preview context.".into());
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    Ok((
+        id.clone(),
+        ClientCommand::PluginCall(PluginCall {
+            r#type: PluginCall::TYPE.into(),
+            context: PluginContextRef {
+                machine_id,
+                session_id: Some(session_id),
+                workspace_path: None,
+            },
+            contribution_id: "kax.github.service".into(),
+            plugin_id: "kax.github".into(),
+            method: "linkPreview".into(),
+            request_id: Some(id),
+            params: Some(serde_json::json!({"url":url})),
+            instance_id: None,
+        }),
+    ))
+}
+
+#[test]
+fn chat_link_preview_strips_secrets_and_refuses_noncanonical_targets() {
+    for path in [
+        "team/../issues/4",
+        "team/repo/commit/fff",
+        "a/b/pull/02",
+        "a/b/issues/1/files",
+    ] {
+        assert!(github_target(&format!("https://github.com/{path}")).is_none());
+    }
+    assert!(github_target("https://me@github.com/a/b/pull/1").is_none());
+    let (_, command) = preview(
+        "m".into(),
+        "s".into(),
+        "https://GitHub.com/a/b/commit/abc1234/?secret#hash",
+    )
+    .unwrap();
+    let frame = serde_json::to_value(command).unwrap();
+    assert_eq!(
+        frame["params"]["url"],
+        "https://github.com/a/b/commit/abc1234"
+    );
+    assert_eq!(frame["context"]["sessionId"], "s");
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -340,6 +433,11 @@ pub struct NativePlugins;
 
 #[module]
 impl NativePlugins {
+    /// Canonical GitHub item URL without query or fragment, or null for ordinary links.
+    pub fn github_target(href: String) -> Option<String> {
+        github_target(&href)
+    }
+
     /// Read the chosen registry's public catalog without credentials or redirects.
     pub async fn catalog(base: String) -> Result<String, String> {
         download_document(catalog_url(&base)?).await

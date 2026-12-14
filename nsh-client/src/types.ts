@@ -93,6 +93,7 @@ export interface AppSettings {
 }
 
 export interface MachinePluginContribution {
+  methods?: {name:string;access:string}[];
   id?: string;
   kind?: string;
   title?: string;

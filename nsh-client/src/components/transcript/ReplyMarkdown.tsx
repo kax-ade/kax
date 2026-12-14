@@ -5,6 +5,7 @@ import { session } from "../../../../packages/client/src/i18n/catalogs/en/sessio
 import type { KaxStore } from "../../store";
 import { planVideos, VIDEO_BLOCK } from "../../videoMentions";
 import { ChatVideo, embeddedMedia } from "./ChatMedia";
+import { ChatLinkPreview, LINK, linkPreviews } from "./ChatLinkPreview";
 
 // A long answer can fill several screens inside one virtualized list row.
 // Hold the same space until a confirmed player comes within one screen.
@@ -45,10 +46,13 @@ export function ReplyMarkdown(props:{store:KaxStore;text:string}) {
   const options = {streaming:true};
   const actions = [{id:"copy"}];
   const link = (event:{url:string}) => store.openLinkInReference(event.url);
-  if (!origin || !chat || !/\.(mp4|webm|ogv|mov|m4v)\b/i.test(props.text)) {
+  const links=/https?:/i.test(props.text);
+  if (!links && (!origin || !chat || !/\.(mp4|webm|ogv|mov|m4v)\b/i.test(props.text))) {
     return <TextView markdown={props.text} options={options} selectable renderImage={renderImage}
       codeBlockActions={actions} onLinkPress={link}/>;
   }
+  if (!origin || !chat) return <TextView document={linkPreviews(TextView.parse(props.text,options),false)}
+    selectable renderImage={renderImage} codeBlockActions={actions} onLinkPress={link}/>;
   const machine = chat.machineId;
   const context = store.pluginContext(origin);
   const roots = store.projects().filter(p=>p.machineId===machine && (!p.origin || p.origin===origin)).flatMap(p=>p.path ?? []);
@@ -108,6 +112,9 @@ export function ReplyMarkdown(props:{store:KaxStore;text:string}) {
       {overflow}
     </View>;
   }
-  return <TextView document={document} selectable codeBlockActions={actions} onLinkPress={link}
-    renderImage={renderImage} renderCustom={node=>node.name===VIDEO_BLOCK ? players(Number(node.attributes?.block)) : null}/>;
+  const prepared=links?linkPreviews(document,true):document;
+  return <TextView document={prepared} selectable codeBlockActions={actions} onLinkPress={link}
+    renderImage={renderImage} renderCustom={node=>node.name===VIDEO_BLOCK ? players(Number(node.attributes?.block)) :
+      node.name===LINK?<ChatLinkPreview store={store} url={node.attributes!.url!} href={node.attributes!.href!} label={node.text!}
+        machine={machine} sessionId={chat.sessionId} origin={origin} context={context}/>:null}/>;
 }

@@ -2028,6 +2028,14 @@ impl RelayFleetClient {
         Ok(())
     }
 
+    /// Request a read-only preview from the remote machine's GitHub plugin.
+    pub fn github_preview(&self, machine_id: String, session_id: String, href: String) -> Result<String, String> {
+        let (pool, _) = self.pool()?;
+        let (id, cmd) = crate::plugins::preview(machine_id, session_id, &href)?;
+        SessionTransport::send(pool.as_ref(), &cmd);
+        Ok(id)
+    }
+
     /// Add a remote package or answer its permission question.
     pub fn plugin_action(&self, machine_id: String, raw: String) -> Result<String, String> {
         let (pool, _) = self.pool()?;

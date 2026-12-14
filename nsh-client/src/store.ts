@@ -1200,7 +1200,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       for (const receive of providerControlListeners) receive(origin,msg);
       if (!machineError && type!=="machine.providers.result") return;
     }
-    if (machineError || type==="machine.plugins.result")
+    if (machineError || type==="machine.plugins.result" || type==="plugin.result" || type==="plugin.error")
       for(const receive of pluginListeners) receive(origin,msg);
     if (origin==="local" && (type==="machine.providers.result" || type==="machine.node.result" || machineError))
       for (const receive of setupListeners) receive(origin,msg);
@@ -3855,6 +3855,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     cycleTheme: settingsStore.cycleTheme,
     requestNotificationPermission: settingsStore.requestNotificationPermission,
     machinePlugins,
+    githubPreview:(origin:"local"|"relay",machine:string,id:string,href:string)=>
+      (origin==="local"?localClient:relayClient).githubPreview(machine,id,href),
     pickPluginFile:()=>NativePlugins.pickArchive(),
     pluginContext:(origin:"local"|"relay")=>origin==="local"?
       JSON.stringify([daemonInfo()?.machineId,daemonInfo()?.pid,daemonUrl()]):JSON.stringify([relayIdentity(),shared.selected()]),

@@ -1096,6 +1096,13 @@ impl KaxClient {
         Ok(())
     }
 
+    /// Request a read-only preview from this machine's GitHub plugin.
+    pub fn github_preview(&self, machine_id: String, session_id: String, href: String) -> Result<String, String> {
+        let (id, cmd) = plugins::preview(machine_id, session_id, &href)?;
+        self.active_transport()?.send(&cmd);
+        Ok(id)
+    }
+
     /// Add a local package or answer its permission question.
     pub fn plugin_action(&self, machine_id: String, raw: String) -> Result<String, String> {
         let (id, cmd) = plugins::command(machine_id, &raw, true)?;
