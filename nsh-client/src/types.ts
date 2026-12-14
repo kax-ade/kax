@@ -62,6 +62,7 @@ export interface AppSettings {
   quickSetup:import("../../packages/client/src/store/quickSetup").QuickSetupProgress;
   localDisplayName: string;
   locale: import("../../packages/client/src/i18n/locale").LocaleSetting;
+  replyLanguage: import("../../packages/client/src/store/replyLanguage").ReplyLanguageSetting;
   theme: ThemePreference;
   themePreset: KaxThemeId;
   notificationsEnabled: boolean;

@@ -1,4 +1,5 @@
-import { batch, computed, effect, openUrl, signal } from "nsh";
+import { batch, computed, effect, localeSettings, openUrl, signal } from "nsh";
+import { replyLanguageForMessage } from "../../packages/client/src/store/replyLanguage";
 import { foldAttachmentPaths, type PendingAttachment } from "./attachments";
 import { rewindState } from "./rewind";
 import { sessionFiling } from "./filing";
@@ -144,6 +145,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     catch (e) { localNameProblem.set(e instanceof Error?e.message:String(e)); }
   }
   const settingsStore = createSettingsStore(publishName);
+  function replyLanguage() {
+    const prefs=settingsStore.settings();
+    return replyLanguageForMessage(prefs.replyLanguage,prefs.locale,localeSettings().languages)??null;
+  }
   const catalog=createCatalog(settingsStore.settings,settingsStore.update);
 
   // UI overlays, workspace pages & layout toggles (1:1 Tauri parity)
@@ -2592,8 +2597,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     launch:(s,args)=>(s.origin==="relay"?relayClient:localClient).switchProvider(JSON.stringify(args)),
     input:(s,text,id)=>{
       const effort=effortOptions(s,false)?.send ?? null;
-      if (s.origin==="relay") relayClient.sendRecovered(s.machineId,s.sessionId,text,id,effort,null);
-      else localClient.sendRecovered(s.sessionId,text,id,effort,null);
+      if (s.origin==="relay") relayClient.sendRecovered(s.machineId,s.sessionId,text,id,effort,replyLanguage());
+      else localClient.sendRecovered(s.sessionId,text,id,effort,replyLanguage());
     },
     inspect:(s,id)=>{
       if (sessions().some(row=>row.sessionId===id && row.machineId===s.machineId && row.origin===s.origin)) selectSession(id);
@@ -2616,8 +2621,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     })),text,current),
     input:(s,text,id,item)=>{
       const effort=item.effort ?? effortOptions(s,false)?.send ?? null;
-      if (s.origin==="relay") relayClient.sendRecovered(s.machineId,s.sessionId,text,id,effort,item.replyLanguage ?? null);
-      else localClient.sendRecovered(s.sessionId,text,id,effort,item.replyLanguage ?? null);
+      const language=item.replyLanguage?.trim() || replyLanguage();
+      if (s.origin==="relay") relayClient.sendRecovered(s.machineId,s.sessionId,text,id,effort,language);
+      else localClient.sendRecovered(s.sessionId,text,id,effort,language);
     },
   });
   const composerBlock = computed(() => writeBlock(activeSession()) ??
@@ -2746,8 +2752,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const preference = effortOptions(sess,false);
     const effort = preference?.send ?? null;
     const id = origin === "relay"
-      ? relayClient.sendInput(sessionId, text, steer, payload,effort)
-      : localClient.sendInput(sessionId, text, null, steer, payload,effort);
+      ? relayClient.sendInput(sessionId, text, steer, payload,effort,replyLanguage())
+      : localClient.sendInput(sessionId, text, null, steer, payload,effort,replyLanguage());
     if (preference?.choice && !chatEfforts().has(transcriptKey(sess))) pinEffort(sess,preference.choice);
     sentMessages.set(`${origin}:${id}`, { sessionId, machineId, origin, text,recipients });
     if (sentMessages.size > 64) sentMessages.delete(sentMessages.keys().next().value!);

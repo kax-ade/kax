@@ -1324,6 +1324,7 @@ impl RelayFleetClient {
         steer: bool,
         mentions_json: String,
         effort: Option<String>,
+        reply_language: Option<String>,
     ) -> Result<String, String> {
         let (pool, user_id) = self.pool()?;
         let client_msg_id = format!("nsh-{}", uuid::Uuid::new_v4());
@@ -1335,7 +1336,7 @@ impl RelayFleetClient {
                 mentions: crate::parse_mentions(&mentions_json)?,
                 plugin_origin: None,
                 queue_when_busy: true,
-                reply_language: None,
+                reply_language: crate::parse_reply_language(reply_language)?,
                 session_id,
                 steer,
                 text,

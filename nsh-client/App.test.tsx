@@ -230,6 +230,7 @@ test("LocalGit, RelayAccounts, and NativePlugins native modules return valid str
 test("Phase 5 settings normalization, theme cycling, and approval notification routing", () => {
   expect(normalizeSettings(null)).toEqual(DEFAULT_SETTINGS);
   expect(normalizeSettings({locale:"ja"}).locale).toBe("ja");
+  expect(normalizeSettings(JSON.parse('{"replyLanguage":"unsupported"}')).replyLanguage).toBe("off");
   expect(normalizeSettings(JSON.parse('{"locale":"unsupported"}')).locale).toBe("system");
   const queries=Array.from({length:12},(_,i)=>"from:me "+i);
   expect(normalizeSettings({recentSearches:["  "," from:me 0 ",...queries]}).recentSearches).toEqual(queries.slice(0,10));
@@ -253,6 +254,7 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
   ).toEqual({
     quickSetup:{version:1,state:"legacy"},
     locale:"system",
+    replyLanguage:"off",
     localDisplayName:"Kax Native Shell",
     theme: "dark",
     themePreset: "quiet-editorial",
@@ -4056,6 +4058,7 @@ function connectedStore() {
   const assistance:Record<string,unknown>[]=[];
   const calls: string[] = [];
   const efforts:(string|null|undefined)[] = [];
+  const languages:(string|null|undefined)[] = [];
   const recipients:unknown[] = [];
   const branches: Record<string,unknown>[] = [];
   const rewinds: Record<string,unknown>[] = [];
@@ -4079,13 +4082,15 @@ function connectedStore() {
       switchProfile(id:string,profile:string) {calls.push(origin+":profile:"+id+":"+profile);},
       switchProvider(raw:string) {calls.push(origin+":switch");branches.push(JSON.parse(raw));},
       rewindSession(raw:string) { rewinds.push(JSON.parse(raw)); },
-      sendRecovered(machine:string,id:string,text:string,mid:string) {
+      sendRecovered(machine:string,id:string,text:string,mid:string,effort?:string,language?:string) {
+        languages.push(origin==="relay"?language:effort);
         calls.push([origin,machine,id,text,mid].join(":"));
       },
       onEvent(handler: typeof receive) { receive = handler; },
       emit(msg: object) { receive(JSON.stringify(msg)); },
       queueAction(id:string, action:string, entry:string|null) { calls.push([origin,id,action,entry].join(":")); },
-      sendInput(_sid: string, text: string, third:boolean|null, fourth?:boolean|string, fifth?:string,sixth?:string) {
+      sendInput(_sid: string, text: string, third:boolean|null, fourth?:boolean|string, fifth?:string,sixth?:string,seventh?:string) {
+        languages.push(origin==="relay"?sixth:seventh);
         efforts.push(origin==="relay"?fifth:sixth);
         recipients.push(JSON.parse((origin==="relay" ? String(fourth??"[]") : fifth??"[]")));
         calls.push(origin + ((origin==="relay"?third:fourth) ? ":steer:" : ":") + text);
@@ -4143,7 +4148,7 @@ function connectedStore() {
   store.draftMode.set(true);
   roster();
   store.selectedSessionId.set("chat");
-  return {store, calls, local, relay, summary, roster, branches, recipients,efforts,rewinds,assistance};
+  return {store, calls, local, relay, summary, roster, branches, recipients,efforts,languages,rewinds,assistance};
 }
 
 test("workspace switcher creates a named workspace, keeps errors editable and opens invite settings",async()=>{
@@ -4982,14 +4987,15 @@ test("rewind dialog leaves conflicted files untouched and recovers an editable d
 });
 
 test("rewind freezes selected paths, sends nothing until requested and waits for each acceptance", async()=>{
-  const {store,relay,summary,roster,calls,rewinds,branches} = connectedStore();
+  const {store,relay,summary,roster,calls,rewinds,branches,languages} = connectedStore();
+  store.updateSettings({replyLanguage:"de"});
   store.draftMode.set(false);
   roster({tracked:true});
   const r = store.rewind;
   const at = {space:"live",side:"user",seq:4} as const;
   await r.open(at);
   expect(rewinds[0].action).toBe("preview");
-  const recovery = {at,prompt:{text:"Review",attachments:[{name:"a.png",mediaType:"image/png",base64:"AA=="}]},
+  const recovery = {at,prompt:{text:"Review",replyLanguage:" ",attachments:[{name:"a.png",mediaType:"image/png",base64:"AA=="}]},
     seed:{text:"Earlier context"},followUps:[{text:"Then report",attachments:[]}],retainedQueueCount:0,
     filePreview:{state:"available",files:[{path:"safe",change:"remove"},{path:"edit",conflict:"Changed"}],omitted:2}};
   const reply = {type:"session.rewind.result",sourceMachineId:"a",machineId:"a",sessionId:"chat",
@@ -5023,6 +5029,7 @@ test("rewind freezes selected paths, sends nothing until requested and waits for
   await r.settled();
   expect(calls.some(c=>c.includes("a:/repo:a.png:AA=="))).toBe(true);
   expect(calls.some(c=>c.includes("a:next:Changed"))).toBe(true);
+  expect(languages).toEqual(["German (Deutsch)"]);
   const accepted = {type:"session.inputAccepted",sessionId:"next",sourceMachineId:"a",clientMsgId:r.draft()?.pending};
   relay.emit({...accepted,sourceMachineId:"b"});
   expect(r.draft()?.text).toBe("Changed");
@@ -5062,6 +5069,39 @@ test("reasoning effort picker resets stale levels and reports the model default"
   expect(app.texts()).toContain("This model does not take this level, so the agent's own applies");
   await app.press("id:effort-reset");
   expect(app.texts().includes("High")).toBe(false);
+});
+
+test("agent reply language can follow the host and switch independently of the app",async()=>{
+  const app=await open("./Account.fixture.tsx",{platform:"windows",width:1100,height:900,locale:"en-US"});
+  await app.press("id:settings-nav-appearance");
+  await app.press("id:settings-reply");
+  await app.press("id:reply-app");
+  expect(app.texts()).toContain("Same as the app (English)");
+  await app.setLocaleSettings({languages:["ja-JP"]});
+  expect(app.texts()).toContain("アプリと同じ（日本語）");
+  await app.press("id:settings-reply");
+  await app.press("id:reply-de");
+  expect(app.texts()).toContain("Deutsch");
+  expect(app.texts()).toContain("言語");
+});
+
+test("agent reply language follows per-message choices without changing visible prompts", async () => {
+  const {store,roster,languages,calls,local,summary}=connectedStore();
+  store.draftMode.set(false);
+  roster({tracked:true});
+  store.updateSettings({locale:"ja",replyLanguage:"app"});
+  await store.sendMessage("First");
+  store.updateSettings({replyLanguage:"zh-TW"});
+  await store.sendMessage("Second");
+  store.updateSettings({replyLanguage:"off"});
+  await store.sendMessage("Third");
+  local.emit({type:"session.list.result",sessions:[{...summary,sessionId:"desk",machineId:"desk"}]});
+  store.selectedSessionId.set("desk");
+  store.updateSettings({replyLanguage:"fr"});
+  await store.sendMessage("Local");
+  expect(languages).toEqual(["Japanese (日本語)","Traditional Chinese (繁體中文)",null,"French (Français)"]);
+  expect(calls).toContain("relay:First");
+  expect(calls).toContain("local:Local");
 });
 
 test("reasoning effort follows chat ownership, model support and explicit resets", async () => {

@@ -166,13 +166,7 @@ pub fn recovered_input(
     effort: Option<String>,
     reply_language: Option<String>,
 ) -> Result<SessionInput, String> {
-    if session_id.is_empty()
-        || client_msg_id.is_empty()
-        || text.trim().is_empty()
-        || reply_language
-            .as_ref()
-            .is_some_and(|s| s.chars().count() > 80)
-    {
+    if session_id.is_empty() || client_msg_id.is_empty() || text.trim().is_empty() {
         return Err("Invalid recovered input".into());
     }
     Ok(SessionInput {
@@ -182,7 +176,7 @@ pub fn recovered_input(
         user_id,
         text,
         effort: crate::parse_effort(effort)?,
-        reply_language,
+        reply_language: crate::parse_reply_language(reply_language)?,
         mentions: vec![],
         plugin_origin: None,
         queue_when_busy: true,

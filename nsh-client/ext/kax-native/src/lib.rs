@@ -1148,6 +1148,7 @@ impl KaxClient {
         steer: bool,
         mentions_json: String,
         effort: Option<String>,
+        reply_language: Option<String>,
     ) -> Result<String, String> {
         let client = self.active_transport()?;
         let client_msg_id = format!("nsh-{}", uuid::Uuid::new_v4());
@@ -1157,7 +1158,7 @@ impl KaxClient {
             mentions: parse_mentions(&mentions_json)?,
             plugin_origin: None,
             queue_when_busy: true,
-            reply_language: None,
+            reply_language: parse_reply_language(reply_language)?,
             session_id,
             steer,
             text,
@@ -1766,6 +1767,15 @@ impl KaxClient {
     }
 }
 
+fn parse_reply_language(language: Option<String>) -> Result<Option<String>, String> {
+    let Some(value) = language else { return Ok(None) };
+    let name = value.trim();
+    if name.is_empty() || name.encode_utf16().count() > 80 {
+        return Err("Invalid reply language".to_owned());
+    }
+    Ok(Some(name.to_owned()))
+}
+
 fn parse_effort(effort: Option<String>) -> Result<Option<String>, String> {
     if let Some(level) = effort.as_deref() {
         if level.len() > 32
@@ -2231,6 +2241,15 @@ mod tests {
         let mentions = super::parse_mentions(raw).unwrap();
         assert_eq!(mentions[0].relay_url.as_deref(), Some("https://example.org"));
         assert!(super::parse_mentions("[{}]").is_err());
+    }
+
+    #[test]
+    fn reply_language_matches_wire_length_in_utf16_units() {
+        assert_eq!(super::parse_reply_language(None).unwrap(), None);
+        assert_eq!(super::parse_reply_language(Some(" 日本語 ".into())).unwrap().as_deref(), Some("日本語"));
+        assert!(super::parse_reply_language(Some(" ".into())).is_err());
+        assert!(super::parse_reply_language(Some("🌎".repeat(40))).is_ok());
+        assert!(super::parse_reply_language(Some("🌎".repeat(41))).is_err());
     }
 
     #[test]

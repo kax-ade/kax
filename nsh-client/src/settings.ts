@@ -4,6 +4,7 @@ import type { AppSettings, DiffLayoutPreference, ThemePreference } from "./types
 import { loadMachineSessionViews } from "../../packages/client/src/store/machineSessionView";
 import { parseQuickSetup } from "../../packages/client/src/store/quickSetup";
 import { isLocaleSetting } from "../../packages/client/src/i18n/locale";
+import { DEFAULT_REPLY_LANGUAGE, isReplyLanguageSetting } from "../../packages/client/src/store/replyLanguage";
 import { parseRegistryUrl } from "../../packages/client/src/plugins/registryUrl";
 import { loadEffortByVendor } from "../../packages/client/src/components/effort";
 import { loadHiddenModelSources, loadHiddenModels } from "../../packages/client/src/components/modelSources";
@@ -15,6 +16,7 @@ export const SETTINGS_STORAGE_KEY = "kax.settings.v1";
 export const DEFAULT_SETTINGS: AppSettings = {
   quickSetup:parseQuickSetup(null),
   locale:"system",
+  replyLanguage:DEFAULT_REPLY_LANGUAGE,
   localDisplayName:"Kax Native Shell",
   theme: "system",
   themePreset: "alaya-lab",
@@ -67,6 +69,7 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
     ...(typeof raw.catalogCheckedAt==="string"?{catalogCheckedAt:raw.catalogCheckedAt}:{}),
     quickSetup:parseQuickSetup(raw.quickSetup),
     locale:isLocaleSetting(raw.locale)?raw.locale:"system",
+    replyLanguage:isReplyLanguageSetting(raw.replyLanguage)?raw.replyLanguage:DEFAULT_REPLY_LANGUAGE,
     ...(typeof raw.daemonAddress==="string" && raw.daemonAddress.trim()?{daemonAddress:raw.daemonAddress}:{}),
     localDisplayName:typeof raw.localDisplayName==="string" && raw.localDisplayName.trim() ?
       raw.localDisplayName.trim():DEFAULT_SETTINGS.localDisplayName,

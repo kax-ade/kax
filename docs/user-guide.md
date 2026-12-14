@@ -175,6 +175,9 @@ or under **Machine settings → Daemon**.
 In **Appearance**, choose **System** to follow the computer’s preferred language,
 or select English, 简体中文 or 日本語. This changes the appearance controls and
 Quick setup navigation. Some embedded panels and other NSH screens still use English.
+In **Settings → Appearance**, use **Agent reply language** to request a language
+with every message, follow the app language, or choose **Not set**. The request
+travels separately from the text you see in the chat.
 The **Daemon URL** field is also available under **Connection settings** in Quick setup.
 Edits apply on the next connection. Use the local daemon's `ws://127.0.0.1:<port>`
 address or clear the field to discover its port automatically.

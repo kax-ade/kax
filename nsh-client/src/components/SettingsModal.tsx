@@ -1,4 +1,4 @@
-import { openUrl, Scroll, signal, Text, View } from "nsh";
+import { localeSettings, openUrl, Scroll, signal, Text, View } from "nsh";
 import { CopyDiagnostics } from "./CopyDiagnostics";
 import { Feedback } from "./Feedback";
 import { AccountSettings } from "./AccountSettings";
@@ -18,7 +18,8 @@ import { Icon, MenuCheck } from "../ui/icons";
 import { settingsFrame, SettingsSectionPicker } from "./SettingsSectionPicker";
 import { STALL_MINUTES_OPTIONS } from "../../../packages/client/src/components/transcript/stallTiming";
 import { settings as labels } from "../../../packages/client/src/i18n/catalogs/en/settings";
-import { LOCALES } from "../../../packages/client/src/i18n/locale";
+import { LOCALES, LOCALE_LABELS, resolveLocale } from "../../../packages/client/src/i18n/locale";
+import { REPLY_LANGUAGES, REPLY_LANGUAGE_LABELS, type ReplyLanguageSetting } from "../../../packages/client/src/store/replyLanguage";
 import { languageLabel, settingsLabels } from "../locale";
 import {
   ICON_BTN_24,
@@ -94,6 +95,32 @@ export function AppearanceOptions(props:{store:KaxStore}) {
       </Menu>
     </View>
   </>;
+}
+
+function ReplyLanguage(props:{store:KaxStore}) {
+  const prefs=props.store.settings;
+  const t=()=>settingsLabels(prefs().locale).appearance;
+  function label(value:ReplyLanguageSetting) {
+    if (value==="off") return t().replyLanguageOff;
+    if (value==="app") return t().replyLanguageApp.replace("{{language}}",LOCALE_LABELS[resolveLocale(prefs().locale,localeSettings().languages)]);
+    return REPLY_LANGUAGE_LABELS[value];
+  }
+  return <View class="gap-1">
+    <Text class="text-muted-foreground text-xs">{t().replyLanguage}</Text>
+    <Menu placement="bottom" align="start" offset={4} popupClass={"w-64 "+MENU_POPUP_CLASS}
+      trigger={<Button testID="settings-reply" accessibilityLabel={t().replyLanguageAria}
+        class="h-8 rounded-sm px-2 border border-input hover:bg-accent flex-row items-center justify-between">
+        <Text class="text-foreground text-sm">{label(prefs().replyLanguage)}</Text>
+        <Icon name="chevronDown" size={14}/>
+      </Button>}>
+      {(["off","app",...REPLY_LANGUAGES] as const).map(choice=>
+        <MenuItem testID={"reply-"+choice} class={MENU_ITEM_CLASS} onSelect={()=>props.store.updateSettings({replyLanguage:choice})}>
+          <MenuCheck selected={prefs().replyLanguage===choice}/>
+          <Text class="text-popover-foreground text-sm">{label(choice)}</Text>
+        </MenuItem>)}
+    </Menu>
+    <Text class="text-muted-foreground text-xs">{t().replyLanguageHint}</Text>
+  </View>;
 }
 
 const DIFF_LAYOUT_OPTIONS: { id: DiffLayoutPreference; label: string }[] = [
@@ -250,6 +277,7 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
           {activeSection() === "appearance" ? (
             <View class="gap-4">
               <AppearanceOptions store={store}/>
+              <ReplyLanguage store={store}/>
               <View class="gap-2">
                 <Text class={SECTION_LABEL}>EDITOR & DIFF</Text>
                 <View class="p-3.5 rounded-md bg-card border border-border gap-3">
