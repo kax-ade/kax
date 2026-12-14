@@ -1,5 +1,6 @@
 import { batch, computed, effect, localeSettings, openUrl, signal, untracked } from "nsh";
 import { replyLanguageForMessage } from "../../packages/client/src/store/replyLanguage";
+import { askParentBlock, askParentDraft, subagentControls } from "../../packages/client/src/components/subagentActions";
 import { attachmentReference, foldAttachmentPaths, type PendingAttachment } from "./attachments";
 import { rewindState } from "./rewind";
 import { replyCommands } from "./replyCommands";
@@ -3460,12 +3461,65 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     openDiffInReference(tab.path, tab.cwd, tab.origin ?? "local", tab.sessionId ?? null);
   }
 
+  const inspectedChild=computed(()=>{
+    const tab=activeReferenceTab();
+    const parent=activeSession();
+    if (tab?.kind!=="subagent" || !parent || draftMode()) return;
+    const child=activeSessionSubagents().find(s=>s.sessionId===tab.sessionId);
+    if (!child || tab.owner!==transcriptKey(parent)) return;
+    const runs=delegationTargets();
+    const linked=child.parentToolCallId && runs.get(child.parentToolCallId);
+    const run=linked && linked.sessionId===child.sessionId?linked:
+      Array.from(runs.values()).find(row=>row.sessionId===child.sessionId);
+    const observer=keyboard.observer();
+    const controls=subagentControls(run,!viewerId() || observer || parent.state!=="alive" || !!writeBlock(parent));
+    const blocked=askParentBlock(parent.state,observer);
+    const t=session.subagents;
+    const reason=blocked?t[blocked.slice("session.subagents.".length) as keyof typeof t]:
+      writeBlock(parent) ?? (!viewerId()?session.sessionPanel.composerNotLoaded:null);
+    return {parent,child,run,controls,reason,key:JSON.stringify([tab.owner,child.sessionId,run?.toolCallId,run?.subagentId])};
+  });
+  function childAction(key:string,action:"input"|"stop"|"background"|"ask"|"parent"|"refresh",text="") {
+    publishEvents();
+    const current=inspectedChild();
+    if (!current || current.key!==key) return false;
+    const {parent,child,run,controls,reason}=current;
+    if (action==="refresh") {
+      openSubagentInReference(child.sessionId,run?.name,child.vendor);
+      return true;
+    }
+    if (action==="ask" || action==="parent") {
+      if (action==="ask") {
+        if (reason) return false;
+        const draft=askParentDraft((id,values)=>{
+          const template=id==="session.subagents.askParentDraft"?session.subagents.askParentDraft:session.subagents.askParentDraftNoTool;
+          return template.replace(/{{(name|id|tool)}}/g,(_,k:keyof typeof values)=>values[k]??"");
+        },{vendor:child.vendor,sessionId:child.sessionId,title:child.name,run});
+        composerDraft.set(draft+composerDraft());
+      }
+      closeTab(subagentTabId(child.sessionId));
+      focusChat.update(n=>n+1);
+      return true;
+    }
+    if (!run || !controls[action] || (action==="input" && !text.trim())) return false;
+    const target=action==="background"?run.toolCallId:run.subagentId;
+    if (!target) return false;
+    return writeSession(parent,(id,remote)=>{
+      const client=remote?relayClient:localClient;
+      if (action==="stop") client.stopSubagent(id,target);
+      else client.subagentAction(id,action,target,action==="input"?text.trim():"");
+    });
+  }
+
   /** Phase 3: Inspect a child subagent session beside the parent chat. */
   function openSubagentInReference(sessionId: string, title?: string, vendor?: string) {
     publishEvents();
-    const child = sessions().find((s) => s.sessionId === sessionId);
+    const child = activeSessionSubagents().find((s) => s.sessionId === sessionId);
+    const parent=activeSession();
+    if (!parent || !child) return;
     const tab: SubagentReferenceTab = {
       kind: "subagent",
+      owner:transcriptKey(parent),
       id: subagentTabId(sessionId),
       title: title || child?.title || child?.name || `Subagent ${sessionId.slice(0, 8)}`,
       sessionId,
@@ -4116,6 +4170,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     toggleDiffLayout,
     refreshDiffTab,
     openSubagentInReference,
+    inspectedChild,
+    childAction,
     openTerminalInReference,
     sendTerminalInput,
     resizeTerminal,

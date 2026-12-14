@@ -5887,6 +5887,35 @@ test("delegation row opens a late child beside the chat without folding the inpu
   expect(app.texts().join(" ")).toContain("Check the return value");
 });
 
+test("child tab addresses the parent, uses the correct ids and revokes controls on observer change",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1250,height:970});
+  for (const id of ["delegate","child-active","delegate-child","tool-subagent-open-tc-3"]) await app.press("id:"+id);
+  await app.press("id:subagent-refresh");
+  expect(app.texts()).toContain("attach:reviewer");
+  await app.type("id:subagent-input","  check output  ");
+  await app.press("id:subagent-input-send");
+  expect(app.texts()).toContain("input:fixture:reader:check output");
+  await app.press("id:subagent-background");
+  expect(app.texts()).toContain("background:fixture:review:");
+  await app.press("id:subagent-stop");
+  expect(app.texts()).toContain("stop:fixture:reader");
+  await app.press("id:child-observe");
+  for (const id of ["subagent-input","subagent-stop","subagent-background"]) expect(app.layout("id:"+id)).toBeNull();
+  expect(app.layout("id:subagent-read-only")!==null).toBe(true);
+});
+
+test("child tab asks the parent with the provider's child ID and retains unsent text",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1250,height:970});
+  await app.press("id:delegate");
+  await app.press("id:child-active");
+  await app.type("id:composer-input","Keep this note");
+  await app.press("id:delegate-child");
+  await app.press("id:tool-subagent-open-tc-3");
+  await app.press("id:subagent-ask");
+  expect(app.value("id:composer-input")).toContain("Please use send_input");
+  expect(app.value("id:composer-input")).toContain("(id: reader) this message:\n\nKeep this note");
+});
+
 test("summary agents include live delegations before child sessions arrive and separate running from completed", async () => {
   const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1450,height:1050});
   await app.press("id:delegations");

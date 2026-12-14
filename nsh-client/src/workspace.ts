@@ -99,6 +99,7 @@ export interface TerminalReferenceTab {
 
 export interface SubagentReferenceTab {
   kind: "subagent";
+  owner?: string;
   id: string;
   title: string;
   sessionId: string;

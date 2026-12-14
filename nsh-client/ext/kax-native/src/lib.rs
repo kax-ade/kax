@@ -1313,6 +1313,24 @@ impl KaxClient {
         Ok(())
     }
 
+    /// Message a child by subagent ID or background it by spawning tool call ID.
+    pub fn subagent_action(
+        &self,
+        session_id: String,
+        action: String,
+        target: String,
+        text: String,
+    ) -> Result<(), String> {
+        self.active_transport()?.send(&subagent_command(
+            session_id,
+            "local-nsh".to_owned(),
+            &action,
+            target,
+            text,
+        )?);
+        Ok(())
+    }
+
     /// Manage the agent PTY independently of the workspace shell.
     pub fn agent_terminal(&self, session_id: String, action: String, data: String) -> Result<(), String> {
         let cmd = terminal_command(session_id, &action, data)?;
@@ -2225,6 +2243,39 @@ fn loop_status_command(session_id: String, status: &str) -> Result<ClientCommand
     }))
 }
 
+fn subagent_command(
+    session_id: String,
+    user_id: String,
+    action: &str,
+    target: String,
+    text: String,
+) -> Result<ClientCommand, String> {
+    use kax_protocol::generated::{SessionSubagentBackground, SessionSubagentInput};
+    if target.trim().is_empty() {
+        return Err("Missing subagent target".into());
+    }
+    match action {
+        "input" if !text.trim().is_empty() => Ok(ClientCommand::SessionSubagentInput(
+            SessionSubagentInput {
+                session_id,
+                user_id,
+                subagent_id: target,
+                text,
+                r#type: SessionSubagentInput::TYPE.to_owned(),
+            },
+        )),
+        "background" if text.is_empty() => Ok(ClientCommand::SessionSubagentBackground(
+            SessionSubagentBackground {
+                session_id,
+                user_id,
+                tool_call_id: target,
+                r#type: SessionSubagentBackground::TYPE.to_owned(),
+            },
+        )),
+        _ => Err("Invalid subagent action".into()),
+    }
+}
+
 fn stop_subagent_command(
     session_id: String,
     user_id: String,
@@ -2393,6 +2444,22 @@ pub(crate) fn assemble_read_response(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn subagent_commands_use_different_target_ids() {
+        let cmd = |kind, text: &str| {
+            super::subagent_command("parent".into(), "me".into(), kind, "id".into(), text.into())
+        };
+        let input = serde_json::to_value(cmd("input", "hello").unwrap()).unwrap();
+        assert_eq!(input["subagentId"], "id");
+        assert_eq!(input["sessionId"], "parent");
+        assert_eq!(input["userId"], "me");
+        assert_eq!(input["text"], "hello");
+        let background = serde_json::to_value(cmd("background", "").unwrap()).unwrap();
+        assert_eq!(background["toolCallId"], "id");
+        assert!(cmd("input", "   ").is_err());
+        assert!(cmd("background", "hello").is_err());
+    }
+
     #[test]
     fn reply_command_frames_preserve_partial_utf8() {
         for (bytes, snapshot) in [(&[0xe2][..], true), (&[0x9c, 0x93][..], false)] {

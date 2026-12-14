@@ -1,4 +1,4 @@
-import { cleanup, effect, List, Scroll, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, List, Scroll, signal, Text, View } from "nsh";
 import {
   Button,
   DiffView,
@@ -12,6 +12,7 @@ import {
 } from "nsh/base";
 import { FONT_MONO } from "../fonts";
 import type { KaxStore } from "../store";
+import { SubagentHeader, SubagentComposer } from "./SubagentHeader";
 import { emptyTranscriptState } from "../transcript";
 import type { TranscriptEntry } from "../types";
 import { Icon } from "../ui/icons";
@@ -381,22 +382,13 @@ function SubagentEntryRow(props: { store: KaxStore; entry: () => TranscriptEntry
 
 function SubagentTabView(props: { store: KaxStore; tab: () => SubagentReferenceTab }) {
   const { store, tab } = props;
-  const entries = () =>
-    (store.transcripts()[tab().sessionId] ?? emptyTranscriptState()).entries;
+  const valid=computed(()=>store.inspectedChild()?.child.sessionId===tab().sessionId);
+  const entries = () => valid()?
+    (store.transcripts()[tab().sessionId] ?? emptyTranscriptState()).entries:[];
 
   return (
     <View testID="reference-subagent-view" class="flex-1 flex-col bg-background">
-      <View class="px-3 py-1.5 border-b border-border bg-card/60 flex-row items-center justify-between gap-2">
-        <View class="flex-row items-center gap-2 flex-1">
-          <View class="px-1.5 py-0.5 rounded bg-primary/15">
-            <Text class="text-primary text-[10px] font-semibold">SUBAGENT</Text>
-          </View>
-          <Text class="text-foreground text-xs font-medium truncate flex-1">{tab().title}</Text>
-        </View>
-        <View class="px-1.5 py-0.5 rounded bg-muted">
-          <Text class="text-muted-foreground text-[10px]">{tab().vendor}</Text>
-        </View>
-      </View>
+      {valid()?<SubagentHeader store={store}/>:null}
 
       <List
         class="flex-1"
@@ -407,13 +399,14 @@ function SubagentTabView(props: { store: KaxStore; tab: () => SubagentReferenceT
         empty={
           <View class="flex-1 items-center justify-center p-6">
             <Text class="text-muted-foreground text-xs">
-              Attached to subagent — waiting for output...
+              {valid()?"Attached to subagent — waiting for output...":session.subagents.notFound}
             </Text>
           </View>
         }
       >
         {(item) => <SubagentEntryRow store={store} entry={item} />}
       </List>
+      {valid()?<SubagentComposer store={store}/>:null}
     </View>
   );
 }

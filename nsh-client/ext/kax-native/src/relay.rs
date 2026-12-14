@@ -1481,6 +1481,20 @@ impl RelayFleetClient {
         Ok(())
     }
 
+    /// Message or background one child through its parent on the selected relay.
+    pub fn subagent_action(
+        &self,
+        session_id: String,
+        action: String,
+        target: String,
+        text: String,
+    ) -> Result<(), String> {
+        let (pool, user_id) = self.pool()?;
+        let command = crate::subagent_command(session_id, user_id, &action, target, text)?;
+        SessionTransport::send(pool.as_ref(), &command);
+        Ok(())
+    }
+
     /// Manage the agent PTY on the selected host.
     pub fn agent_terminal(&self, machine_id: String, session_id: String, action: String, data: String) -> Result<(), String> {
         let (pool, _) = self.pool()?;

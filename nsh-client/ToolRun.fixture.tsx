@@ -1,4 +1,4 @@
-import { mount, Text, View } from "nsh";
+import { mount, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { createKaxStore } from "./src/store";
 import { SessionColumn } from "./src/components/SessionColumn";
@@ -17,7 +17,12 @@ mount(() => {
   function reportLoop(status:string) {
     push("loop",{source:"kax",status,prompt,schedule,fires:2,maxFires:5,setBy:"Alex"});
   }
+  const childLog=signal("");
+  const delegated=signal(false);
   const store = createKaxStore({
+    attachSession(id:string){childLog.set("attach:"+id);},
+    stopSubagent(id:string,child:string){childLog.set("stop:"+id+":"+child);},
+    subagentAction(id:string,kind:string,child:string,text:string){childLog.set([kind,id,child,text].join(":"));},
     statFile(machineId:string,path:string) {
       const requestId="stat-"+(++probes);
       const reply={type:"fs.stat.result",machineId,path,requestId,stat:{size:3,isDir:false}};
@@ -236,6 +241,7 @@ mount(() => {
         }
       }}><Text>Team</Text></Button>
       <Button testID="delegate" onPress={()=>{
+        delegated.set(true);
         push("user_message",{text:"Review the update"});
         push("tool_call",{toolCallId:"review",name:"Agent",input:{description:"Review patch",prompt:"Check the return value"}});
       }}><Text>Delegate</Text></Button>
@@ -244,6 +250,16 @@ mount(() => {
         list.sessions.push({...list.sessions[0],sessionId:"reviewer",parentSessionId:"fixture",parentToolCallId:"review"});
         emit(JSON.stringify(list));
       }}><Text>Child</Text></Button>
+      {delegated()?<>
+      <Button testID="child-active" onPress={()=>{
+        store.connectionState.set("connected");
+        push("subagent",{toolCallId:"review",subagentId:"reader",status:"running",background:false,
+          canStop:true,canBackground:true,canInput:true});
+      }}><Text>Active child</Text></Button>
+      <Button testID="child-observe" onPress={()=>emit(JSON.stringify({type:"presence",sessionId:"fixture",
+        viewers:[{userId:"local-nsh",role:"observer"}]}))}><Text>Observe</Text></Button>
+      {childLog()?<Text>{childLog()}</Text>:null}
+      </>:null}
       <Button testID="workers" onPress={()=>{
         push("subagent",{subagentId:"reader",background:true,status:"running",name:"Read files"});
         push("subagent",{subagentId:"reader",background:true,status:"completed",name:"Read files",totalTokens:203});

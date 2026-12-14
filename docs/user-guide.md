@@ -1673,9 +1673,9 @@ it, **Send to background** (so the parent's turn carries on without waiting). Ob
 do not get either.
 
 In NSH, the open icon appears when the machine lists the child session. Opening the tab
-keeps the tool's details expanded or collapsed as you left them. The NSH tab currently
-supports reading the child transcript; the header actions and direct input described here
-are available in the Tauri client.
+keeps the tool's details expanded or collapsed as you left them. **Refresh** reattaches
+to the child. **Ask the parent** adds the addressed request before any text already
+in your draft, ready for you to edit.
 
 When an open subagent's provider accepts direct child input (advertised via `canInput: true`, such
 as Codex multi-agent v1 — including between turns while the child thread remains open),
