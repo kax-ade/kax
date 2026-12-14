@@ -1115,8 +1115,10 @@ update with KAX; sideloaded packages stay under your control.
 In NSH, choose a machine in **Plugins** to browse its packages alongside the registry.
 Searching and switching machines reuse the current catalog. Choose **Refresh** to retry a
 failed read. To change the source, edit **Registry URL** in the local machine’s **Daemon**
-settings. NSH currently supports browsing the catalog; use the Tauri client to install or
-update packages.
+settings. Choose **Get** or **Update** to review a registry release, **Add from URL** for a
+package link, or **Add from file** for an archive on this computer. Check the machine and
+source before choosing **Add**. If an update changes permissions, the new version is already
+installed but switched off. Choose **Turn it on** or **Leave it off** for that machine.
 
 Bundled plugins offer **Disable** while enabled and **Enable** while disabled; they cannot be
 uninstalled. Other installed plugins offer **Disable** and **Uninstall** separately. Disabling a

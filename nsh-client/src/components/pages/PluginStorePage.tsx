@@ -3,6 +3,10 @@ import { workspace } from "../../../../packages/client/src/i18n/catalogs/en/work
 import { DEFAULT_INSTALLED_PLUGINS } from "../../../../packages/client/src/plugins/corePlugins";
 import { Button, Input, Menu, MenuItem, Tooltip } from "nsh/base";
 import type { KaxStore } from "../../store";
+import { packageActions } from "../../pluginInstall";
+import { PluginInstallDialog, PackageSources } from "./PluginInstallDialog";
+import { updatesFor } from "../../../../packages/client/src/plugins/pluginUpdates";
+import { MachinePluginState as PluginRow } from "../../../../packages/protocol/src/plugins";
 import type { MachinePluginState } from "../../types";
 import { Icon } from "../../ui/icons";
 import { MENU_ITEM_CLASS, MENU_POPUP_CLASS, TOOLTIP_CLASS, EYEBROW, PAGE_TITLE, SECTION_LABEL } from "../../ui/tokens";
@@ -52,6 +56,7 @@ export function PluginStorePage(props: { store: KaxStore }) {
     return [chosen(), store.machineFilter(), store.activeSession()?.machineId].find(id => id && ids.includes(id)) || local();
   });
   const machineName = () => store.machineDisplayName(machine());
+  const actions = packageActions(store,machine,local);
   const kind = signal("all");
   const installedOnly = signal(false);
   const officialOnly = signal(false);
@@ -71,6 +76,13 @@ export function PluginStorePage(props: { store: KaxStore }) {
     return new Map((snapshot?.ok ? snapshot.entries : []).map(entry => [entry.id,entry]));
   });
   const installed = computed(() => new Set(store.settings().installedPlugins));
+  const updates = computed(() => {
+    const rows=roster().flatMap(row=>{
+      const result=PluginRow.safeParse(row);
+      return result.success?[result.data]:[];
+    });
+    return new Map(updatesFor(rows,[...entries().values()],actions.daemonVersion()).map(u=>[u.pluginId,u]));
+  });
   const official = (id:string) => (roster().some(p=>p.manifest.id===id) && DEFAULT_INSTALLED_PLUGINS.includes(id)) ||
     (id.startsWith("kax.") && entries().get(id)?.publisher === "kax");
   const allIds = computed(() => [...new Set([...roster().map(row => row.manifest.id), ...entries().keys()])]);
@@ -135,6 +147,8 @@ export function PluginStorePage(props: { store: KaxStore }) {
           {store.searchOffline(machine()===local()?"local":"relay",machine())?
             <Text class="text-xs text-muted-foreground">{t.offline.replace("{{machine}}",machineName)}</Text>:null}
         </View>
+        <PackageSources actions={actions} local={machine()===local()}/>
+        {actions.prompt()?<PluginInstallDialog actions={actions} name={machineName()}/>:null}
         <View class="flex-row flex-wrap gap-1.5">
           {["all",...available()].map(k=>pill("kind-"+k,()=>k==="all"?t.filterAll:kinds[k]!,()=>activeKind()===k,()=>kind.set(k)))}
           {pill("installed",()=>t.installed+" · "+allIds().filter(id=>installed().has(id)).length,installedOnly,()=>installedOnly.set(!installedOnly()))}
@@ -225,6 +239,11 @@ export function PluginStorePage(props: { store: KaxStore }) {
                       {`Blocked: ${plugin.blocked.join(", ")}`}
                     </Text>
                   ) : null}
+                  {updates().has(plugin.manifest.id)?<Button testID={"update-"+plugin.manifest.id}
+                    class="self-start rounded-full px-3 py-1 bg-primary" disabled={actions.disabled()}
+                    onPress={()=>{const u=updates().get(plugin.manifest.id);if (u) void actions.prepare(u.entry);}}>
+                    <Text class="text-xs text-primary-foreground">{t.catalogUpdate.replace("{{version}}",updates().get(plugin.manifest.id)?.to??"")}</Text>
+                  </Button>:null}
                 </View>
               );
             })}
@@ -239,7 +258,12 @@ export function PluginStorePage(props: { store: KaxStore }) {
               </View>
               <Text class="text-xs text-muted-foreground">{entry.id+" · "+t.catalogPublisher.replace("{{publisher}}",()=>entry.publisher)}</Text>
               {entry.description?<Text class="text-xs text-muted-foreground">{entry.description}</Text>:null}
+              {!actions.compatible(entry)?<Text class="text-xs text-muted-foreground">{t.catalogIncompatible}</Text>:null}
             </View>
+            <Button testID={"get-"+entry.id} disabled={actions.disabled() || !actions.compatible(entry)}
+              class="rounded-full px-3 py-1 bg-primary disabled:opacity-50" onPress={()=>void actions.prepare(entry)}>
+              <Text class="text-xs text-primary-foreground">{t.catalogGet}</Text>
+            </Button>
           </View>)}
         </View>
         {/* Native UI Packages (.nshpkg) */}

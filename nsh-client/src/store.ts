@@ -159,6 +159,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const setupListeners=new Set<MachineListener>();
   const setupOpen=signal(false);
   const nodeListeners=new Set<MachineListener>();
+  const pluginListeners=new Set<MachineListener>();
   const computerListeners=new Set<MachineListener>();
   const projectDialog = signal<{ entry: ProjectEntry; section: "General" | "Folders" | "Permissions" | "add" } | null>(null);
   const draftLocationMenu = signal<"folder" | "project" | null>(null);
@@ -1139,6 +1140,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
     const type = typeof msg.type === "string" ? msg.type : "";
     const machineError=type==="session.event" && msg.sessionId==="vcs" && msg.requestId;
+    if (machineError || type==="machine.plugins.result")
+      for(const receive of pluginListeners) receive(origin,msg);
     if (origin==="local" && (type==="machine.providers.result" || type==="machine.node.result" || machineError))
       for (const receive of setupListeners) receive(origin,msg);
     if (type==="machine.computerUse.result" || machineError) {
@@ -3696,6 +3699,19 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     cycleTheme: settingsStore.cycleTheme,
     requestNotificationPermission: settingsStore.requestNotificationPermission,
     machinePlugins,
+    pickPluginFile:()=>NativePlugins.pickArchive(),
+    pluginContext:(origin:"local"|"relay")=>origin==="local"?
+      JSON.stringify([daemonInfo()?.machineId,daemonInfo()?.pid,daemonUrl()]):JSON.stringify([relayIdentity(),shared.selected()]),
+    machineWriteBlock,
+    pluginAction:(origin:"local"|"relay",id:string,raw:string)=>{
+      const block=machineWriteBlock(origin,id);
+      if (block) throw Error(block);
+      return (origin==="local"?localClient:relayClient).pluginAction(id,raw);
+    },
+    onPluginResult:(listener:MachineListener)=>{
+      pluginListeners.add(listener);
+      return ()=>{pluginListeners.delete(listener);};
+    },
     localPluginInventory,
     catalog,
     loadedPluginCount,

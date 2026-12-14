@@ -1039,6 +1039,13 @@ impl KaxClient {
         Ok(())
     }
 
+    /// Add a local package or answer its permission question.
+    pub fn plugin_action(&self, machine_id: String, raw: String) -> Result<String, String> {
+        let (id, cmd) = plugins::command(machine_id, &raw, true)?;
+        self.active_transport()?.send(&cmd);
+        Ok(id)
+    }
+
     /// Requests daemon-side VCS status for `root` on `machine_id` (`vcs.status`).
     pub async fn vcs_status(
         this: Instance<Self>,

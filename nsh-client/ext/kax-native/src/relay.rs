@@ -1968,6 +1968,14 @@ impl RelayFleetClient {
         Ok(())
     }
 
+    /// Add a remote package or answer its permission question.
+    pub fn plugin_action(&self, machine_id: String, raw: String) -> Result<String, String> {
+        let (pool, _) = self.pool()?;
+        let (id, cmd) = crate::plugins::command(machine_id, &raw, false)?;
+        SessionTransport::send(pool.as_ref(), &cmd);
+        Ok(id)
+    }
+
     /// Requests remote VCS status over E2E-encrypted relay frames (`vcs.status`).
     pub async fn vcs_status(
         this: Instance<Self>,

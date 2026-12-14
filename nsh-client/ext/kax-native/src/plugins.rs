@@ -12,6 +12,83 @@ use nsh_core::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::resolve_state_dir;
+use kax_protocol::generated::{
+    ClientCommand, MachinePluginsInstallCmd, MachinePluginsSetEnabledCmd, PluginInstallRequest,
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct PermissionAnswer {
+    plugin_id: String,
+    answering: String,
+    enabled: bool,
+}
+
+pub(crate) fn command(
+    machine_id: String,
+    raw: &str,
+    local: bool,
+) -> Result<(String, ClientCommand), String> {
+    if machine_id.trim().is_empty() {
+        return Err("A machine is required.".into());
+    }
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let cmd = if let Ok(answer) = serde_json::from_str::<PermissionAnswer>(raw) {
+        if answer.answering.is_empty() {
+            return Err("Missing permission question.".into());
+        }
+        ClientCommand::MachinePluginsSetEnabledCmd(MachinePluginsSetEnabledCmd {
+            r#type: MachinePluginsSetEnabledCmd::TYPE.into(),
+            machine_id,
+            plugin_id: answer.plugin_id,
+            enabled: answer.enabled,
+            answering: Some(answer.answering),
+            request_id: Some(request_id.clone()),
+            skill: None,
+        })
+    } else {
+        let source: PluginInstallRequest =
+            serde_json::from_str(raw).map_err(|_| "Invalid plugin source.")?;
+        match &source {
+            PluginInstallRequest::PluginInstallSourcePath(path)
+                if !local || path.path.is_empty() =>
+            {
+                return Err("Select a file on this machine.".into());
+            }
+            PluginInstallRequest::PluginInstallSourceUrl(source) => {
+                let url = url::Url::parse(&source.url).map_err(|_| "Invalid package URL.")?;
+                if !matches!(url.scheme(), "http" | "https") || source.url.len() > 2048 {
+                    return Err("Invalid package URL.".into());
+                }
+            }
+            PluginInstallRequest::PluginInstallSourceRegistry(source) => {
+                catalog_url(&source.registry)?;
+            }
+            _ => {}
+        }
+        ClientCommand::MachinePluginsInstallCmd(MachinePluginsInstallCmd {
+            r#type: MachinePluginsInstallCmd::TYPE.into(),
+            machine_id,
+            request_id: request_id.clone(),
+            source,
+        })
+    };
+    Ok((request_id, cmd))
+}
+
+#[test]
+fn packages_cannot_read_remote_files_and_answers_bind_the_question() {
+    let send = |raw| command("m".into(), raw, false);
+    assert!(send(r#"{"kind":"path","path":"a.tgz"}"#).is_err());
+    assert!(send(r#"{"kind":"url","url":"file:///a.tgz"}"#).is_err());
+    let (id, cmd) =
+        send(r#"{"pluginId":"demo.paint","answering":"question","enabled":false}"#).unwrap();
+    let frame = serde_json::to_value(cmd).unwrap();
+    assert_eq!(frame["machineId"], "m");
+    assert_eq!(frame["requestId"], id);
+    assert_eq!(frame["answering"], "question");
+    assert_eq!(frame["enabled"], false);
+}
 
 fn catalog_url(base: &str) -> Result<String, String> {
     let url = url::Url::parse(base).map_err(|_| "Invalid registry URL")?;
@@ -203,7 +280,8 @@ fn find_nshpkg_in_dir(dir: &Path) -> Option<std::path::PathBuf> {
 
 pub(crate) fn inspect_nshpkg_file(path: &Path) -> PackageInspection {
     let path_str = path.to_string_lossy().into_owned();
-    let note = "Header-only inspection; run `nsh verify` for Ed25519 signature verification.".to_owned();
+    let note =
+        "Header-only inspection; run `nsh verify` for Ed25519 signature verification.".to_owned();
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(err) => {
@@ -264,18 +342,38 @@ pub struct NativePlugins;
 impl NativePlugins {
     /// Read the chosen registry's public catalog without credentials or redirects.
     pub async fn catalog(base: String) -> Result<String, String> {
-        use kaxd::http::{DaemonHttpTransport, DownloadLimits};
-        let url = catalog_url(&base)?;
-        let limits = DownloadLimits {
-            max_bytes: 4 * 1024 * 1024,
-            timeout: std::time::Duration::from_secs(10),
-        };
-        let bytes = DaemonHttpTransport::new()
-            .download(&url, limits)
-            .await
-            .map_err(|e| e.to_string())?;
-        // Empty input, like any other invalid JSON, is a malformed catalog, not a network error.
-        Ok(String::from_utf8(bytes).unwrap_or_default())
+        download_document(catalog_url(&base)?).await
+    }
+
+    /// Read a specific release from the selected registry before confirmation.
+    pub async fn catalog_version(
+        base: String,
+        plugin_id: String,
+        version: String,
+    ) -> Result<String, String> {
+        let mut url = url::Url::parse(&catalog_url(&base)?).map_err(|_| "Invalid registry URL")?;
+        for part in [&plugin_id, &version] {
+            if matches!(part.as_str(), "" | "." | "..")
+                || !part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
+            {
+                return Err("Invalid package or version.".into());
+            }
+        }
+        url.path_segments_mut()
+            .map_err(|_| "Invalid registry URL")?
+            .extend([plugin_id.as_str(), "versions", version.as_str()]);
+        download_document(url.into()).await
+    }
+
+    /// Choose a package for the local machine without reading its contents.
+    pub async fn pick_archive() -> Option<String> {
+        let file = rfd::AsyncFileDialog::new()
+            .add_filter("Plugin archive", &["tgz", "gz"])
+            .pick_file()
+            .await?;
+        file.path().to_str().map(str::to_owned)
     }
 
     /// Scans `<stateDir>/plugins` for daemon manifests and `.nshpkg` UI extension bundles.
@@ -284,10 +382,23 @@ impl NativePlugins {
         let inventory = scan_plugins_dir(&dir);
         serde_json::to_string(&inventory).unwrap_or_else(|_| "{}".to_owned())
     }
-
     /// Inspects a `.nshpkg` archive header and size without executing it.
     pub fn inspect_package(path: String) -> String {
         let inspection = inspect_nshpkg_file(Path::new(&path));
         serde_json::to_string(&inspection).unwrap_or_else(|_| "{}".to_owned())
     }
+}
+
+async fn download_document(url: String) -> Result<String, String> {
+    use kaxd::http::{DaemonHttpTransport, DownloadLimits};
+    let limits = DownloadLimits {
+        max_bytes: 4 * 1024 * 1024,
+        timeout: std::time::Duration::from_secs(10),
+    };
+    let bytes = DaemonHttpTransport::new()
+        .download(&url, limits)
+        .await
+        .map_err(|e| e.to_string())?;
+    // Empty input, like any other invalid JSON, is a malformed catalog, not a network error.
+    Ok(String::from_utf8(bytes).unwrap_or_default())
 }

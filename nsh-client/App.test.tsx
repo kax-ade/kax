@@ -2270,6 +2270,103 @@ test("account picture handles a failed upload and uses the server preview after 
   expect(app.layout("id:remove-picture-one")).toBeNull();
 });
 
+test("plugin package rejects a substituted, withdrawn or assetless release before confirmation",async()=>{
+  const app=await open("./PluginInstall.fixture.tsx",{platform:"windows",width:1080,height:900,clock:{}});
+  await app.wait(50);
+  for(const [mode,reason] of [["mismatch","different package"],["missing","no archive"],["yanked","withdrawn"]]){
+    await app.press("id:"+mode);
+    await app.press("id:get-demo.paint");
+    await app.wait(50);
+    expect(app.texts().join(" ")).toContain(reason);
+    expect(app.layout("id:package-accept")).toBeNull();
+  }
+  await app.press("id:slow");
+  await app.press("id:get-demo.paint");
+  await app.press("id:plugin-machine");
+  await app.press("id:plugin-machine-worker");
+  await app.wait(950);
+  expect(app.layout("id:package-accept")).toBeNull();
+  expect(app.layout("id:add-file")).toBeNull();
+  expect(app.texts()).toContain("None");
+});
+
+test("plugin package registry confirmation discloses digest and permissions and sends a question-bound decline",async()=>{
+  const app=await open("./PluginInstall.fixture.tsx",{platform:"windows",width:1080,height:900,clock:{}});
+  await app.wait(50);
+  await app.press("id:get-demo.paint");
+  await app.wait(50);
+  expect(app.texts()).toContain("a".repeat(64));
+  expect(app.texts()).toContain("Network");
+  expect(app.texts().join(" ")).toContain("same access as the daemon");
+  expect(app.texts()).toContain("None");
+  await app.press("id:package-accept");
+  await app.wait(120);
+  expect(app.texts()).toContain("local:desk:registry:");
+  expect(app.texts()).toContain("Leave it off");
+  expect(app.texts()).toContain("Network");
+  await app.press("id:package-decline");
+  await app.wait(120);
+  expect(app.texts()).toContain("local:desk:q1:false");
+  expect(app.layout("id:package-accept")).toBeNull();
+});
+
+test("plugin package permission refusal allows closing the pending question without resubmitting",async()=>{
+  const app=await open("./PluginInstall.fixture.tsx",{platform:"windows",width:1080,height:900,clock:{}});
+  await app.press("id:fail");
+  await app.press("id:add-file");
+  await app.wait(50);
+  await app.press("id:package-accept");
+  await app.wait(120);
+  expect(app.texts()).toContain("demo.paint");
+  await app.press("id:package-decline");
+  expect(app.texts()).toContain("Permission reply refused");
+  await app.press("id:package-close");
+  expect(app.layout("id:package-accept")).toBeNull();
+  expect(app.texts()).toContain("local:desk:path:");
+});
+
+test("plugin package file confirmation reports unknown permission changes without implying withdrawal",async()=>{
+  const app=await open("./PluginInstall.fixture.tsx",{platform:"windows",width:1080,height:900,clock:{}});
+  await app.press("id:unknown");
+  await app.press("id:add-file");
+  await app.wait(50);
+  expect(app.texts()).toContain("KAX will read and unpack it on Local.");
+  await app.press("id:package-accept");
+  await app.wait(120);
+  expect(app.texts()).toContain("local:desk:path:");
+  expect(app.texts().join(" ")).toContain("cannot show you what it declares");
+  expect(app.texts().join(" ").includes("no longer asks")).toBe(false);
+});
+
+test("plugin package local file cancellation, URL refusal and remote permission confirmation",async()=>{
+  const app=await open("./PluginInstall.fixture.tsx",{platform:"windows",width:1080,height:900,clock:{}});
+  await app.press("id:add-file");
+  await app.wait(50);
+  expect(app.texts()).toContain("paint.tgz");
+  await app.press("id:package-decline");
+  expect(app.texts()).toContain("None");
+  await app.press("id:removed");
+  await app.press("id:plugin-machine");
+  await app.press("id:plugin-machine-worker");
+  await app.press("id:add-url");
+  await app.type("id:package-url","file:///C:/paint.tgz");
+  expect(app.value("id:package-url")).toBe("file:///C:/paint.tgz");
+  await app.press("id:package-submit");
+  expect(app.texts()).toContain("Only http and https URLs can be added.");
+  await app.press("id:package-cancel");
+  await app.press("id:add-url");
+  await app.type("id:package-url","https://example.org/paint.tgz");
+  await app.press("id:package-submit");
+  expect(app.texts()).toContain("KAX will download and unpack it on Worker.");
+  await app.press("id:package-accept");
+  await app.wait(120);
+  expect(app.texts()).toContain("relay:worker:url:");
+  expect(app.texts().join(" ")).toContain("no longer asks");
+  await app.press("id:package-accept");
+  await app.wait(120);
+  expect(app.texts()).toContain("relay:worker:q1:true");
+});
+
 test("registry catalog seeds installs only once and clears relay rosters on disconnect",async()=>{
   const {store,local,relay}=connectedStore();
   Object.assign(relay,{disconnect:async()=>{}});
