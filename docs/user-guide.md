@@ -2796,6 +2796,11 @@ to expand a folder. Arrow keys move through the tree; Enter confirms the selecti
 You can also type a path in the bar and press Enter to reveal it, including a hidden folder.
 The picker browses the selected machine, so it works for remote machines too.
 
+In NSH, open a folder or click a file in the machine browser, check the path
+beside **Select**, then choose **Select** to confirm. To jump to a path, type it
+and press Enter or choose **Go**. Switching accounts or losing the connection
+closes the picker.
+
 Open **Edit project** from **Projects**, the project's **⋯** menu, or its hover card. The settings
 dialog leaves your current page open. **General** holds the project's name and delete action. For
 shared projects it also shows the owner. The owner can transfer ownership to a workspace member;

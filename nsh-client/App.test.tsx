@@ -23,6 +23,7 @@ import {
 import { extractToolFileTarget, parseFileTarget } from "./src/links";
 import { DEFAULT_SETTINGS, nextThemePreference, normalizeSettings } from "./src/settings";
 import { engineControl } from "./src/engine";
+import { fileTarget } from "./src/components/pages/RemoteFolderPicker";
 import { machineEnrollment } from "./src/enrol";
 import {
   buildTranscriptDisplay,
@@ -1513,6 +1514,38 @@ test("project folder Browse ignores stale local results and Enter only stages th
   expect(app.layout("id:projects-submit")).not.toBeNull();
 });
 
+test("path picker preserves edits during a slow listing and requires explicit file confirmation", async()=>{
+  const app=await open("./Picker.fixture.tsx",{platform:"windows",width:980,height:740});
+  await app.waitFor("id:picker-path");
+  await app.type("id:picker-path","/repo/hello.ts");
+  expect(app.enabled("id:picker-go")).toBe(false);
+  await app.waitFor("id:select-file-hello.ts");
+  expect(app.value("id:picker-path")).toBe("/repo/hello.ts");
+  expect(app.texts()).toContain("Some entries in /home were not listed.");
+  expect(app.enabled("id:select-file")).toBe(false);
+  await app.press("id:picker-go");
+  await app.waitUntil(()=>app.texts().includes("Selecting /repo/hello.ts"));
+  await app.press("id:select-file");
+  expect(app.texts()).toContain("/repo/hello.ts");
+});
+
+test("path picker preserves Windows drive roots and never lists a bare server",()=>{
+  expect(fileTarget("C:\\node.exe")?.parent).toBe("C:\\");
+  expect(fileTarget("\\\\?\\C:\\node.exe")?.parent).toBe("\\\\?\\C:\\");
+  expect(fileTarget("\\\\server\\share")).toBe(undefined);
+  expect(fileTarget("\\\\?\\UNC\\server\\share")).toBe(undefined);
+  expect(fileTarget("\\\\server\\share\\bin.exe")?.parent).toBe("\\\\server\\share");
+  expect(fileTarget("/bin\\file","posix")?.name).toBe("bin\\file");
+});
+
+test("path picker cancels a lookup when a different account takes over",async()=>{
+  const app=await open("./Picker.fixture.tsx",{platform:"windows",width:980,height:740});
+  await app.type("id:picker-path","/other");
+  await app.waitFor("id:select-file-hello.ts");
+  await app.press("id:picker-go");
+  await app.waitUntil(()=>app.texts().includes("Cancelled"));
+});
+
 test("remote Browse stages the selected folder on its machine without registering it until Create", async () => {
   const app = await open("./Projects.fixture.tsx", {platform:"windows",width:1100,height:900});
   await app.press("id:shared");
@@ -1947,12 +1980,13 @@ test("node runtime binds remote browsing and versioned saves to the managed mach
   await app.press("id:node-custom");
   await app.press("id:node-browse");
   await app.waitFor("id:select-file-node24");
-  await app.type("label:Path","/local");
+  await app.type("id:picker-path","/local");
   await app.wait(500);
-  expect(app.value("label:Path")).toBe("/bin/local");
+  expect(app.value("id:picker-path")).toBe("/bin/local");
   await app.press("text:bin");
   await app.waitFor("id:select-file-node24");
   await app.press("id:select-file-node24");
+  await app.press("id:select-file");
   expect(app.value("id:node-path")).toBe("/bin/node24");
   expect(app.texts()).toContain("owner:read:-:-");
   await app.press("id:node-save");
@@ -3558,6 +3592,7 @@ test("split preview offers all-chat search without a chat and opens files on the
     await app.press("id:placeholder-browse-files-btn");
     await app.waitFor("id:select-file-code.ts");
     await app.press("id:select-file-code.ts");
+    await app.press("id:select-file");
     await app.waitUntil(()=>app.texts().includes((source==="local"?"local:local":"remote:west")+":/repo/code.ts"));
     expect(app.layout("id:reference-placeholder-pane")).toBeNull();
   }
@@ -5467,17 +5502,15 @@ test("mentioned videos omit embeds and try project roots after the cwd",()=>{
 test("mentioned videos confirm files, fold duplicate paths and expand after three real recordings",async()=>{
   const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1080,height:2100});
   await app.press("id:mentions");
-  await app.wait(260);
-  expect(app.texts()).toContain("1 more video");
+  await app.waitUntil(()=>app.texts().includes("1 more video"));
   for (const name of ["a.mp4","b.mov","c.webm"])
-    expect(app.layout("id:video-/repo/clips/"+name)).not.toBeNull();
+    await app.waitFor("id:video-/repo/clips/"+name);
   for (const name of ["d.mp4","absent.mp4","skip.mp4"])
     expect(app.layout("id:video-/repo/clips/"+name)).toBeNull();
   await app.press("id:loop-video-/repo/clips/a.mp4");
   expect(app.layout("id:looping-/repo/clips/a.mp4")).not.toBeNull();
   await app.press("id:more-videos");
-  await app.wait(120);
-  expect(app.layout("id:video-/repo/clips/d.mp4")).not.toBeNull();
+  await app.waitFor("id:video-/repo/clips/d.mp4");
   expect(app.layout("id:looping-/repo/clips/a.mp4")).not.toBeNull();
 });
 
