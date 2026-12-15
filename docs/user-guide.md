@@ -2367,6 +2367,9 @@ Effort sets how much the agent thinks before answering, for Claude and Codex:
 the selected level appears above a dial with one stop per reported level. Click or drag the dial,
 or use the arrow keys, Home and End, to choose a level. The dial's light and animation grow with
 effort; reduced-motion settings turn the animation off. The reset arrow returns to **Default**.
+Clicking the dial at the model's default level explicitly selects that level.
+If you switch to another model from the same provider, that choice carries
+over when supported.
 The level travels with your next message:
 a message you type while the agent is busy waits, and so does its level. It then stays until you
 change it.

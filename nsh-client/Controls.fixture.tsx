@@ -42,6 +42,10 @@ mount(() => {
             {vendor:"claude",id:"default",label:"Default",efforts:["low","medium","high"]},
             {vendor:"claude",id:"single",label:"Single",efforts:["max"]},
           ]]]))}><Text>Implicit</Text></Button>
+          <Button testID="defaults" onPress={()=>store.catalogs.set(new Map([["local",[
+            {vendor:"claude",id:"default",label:"Default",efforts:["low","medium","high"],defaultEffort:"medium"},
+            {vendor:"claude",id:"alternate",label:"Alternate",efforts:["low","medium","high"],defaultEffort:"high"},
+          ]]]))}><Text>Defaults</Text></Button>
           <Button testID="no-cli" onPress={()=>{
             store.spawnVendor.set("claude");
             store.daemonInfo.set({machineId:"local",unavailable:[{vendor:"claude",reason:"No usable claude.exe at this path"}]});

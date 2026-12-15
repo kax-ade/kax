@@ -91,8 +91,10 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
     },{when:"always",forFocus:true});
   });
   function choose(level:string) {
-    if (!locked() && level!==current()) {
-      if (!reduceMotion()) LayoutAnimation.configureNext({duration:450,update:{type:"bezier",bezier:[0.3,1.4,0.5,1]}});
+    // Tapping the model's default pins that level across model changes.
+    // Compare the saved choice, not the resolved position of the thumb.
+    if (!locked() && level!==(options()?.choice ?? "default")) {
+      if (level!==current() && !reduceMotion()) LayoutAnimation.configureNext({duration:450,update:{type:"bezier",bezier:[0.3,1.4,0.5,1]}});
       store.chooseEffort(level,draft);
     }
   }

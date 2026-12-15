@@ -1601,6 +1601,25 @@ test("draft provider rail expands over models, browses without changing the draf
   expect(app.enabled("id:effort-reset")).toBe(false);
 });
 
+test("draft effort dial keeps an explicitly tapped model default when switching models",async()=>{
+  for(const pin of [false,true]) {
+    const app=await open("./Controls.fixture.tsx",{platform:"windows",width:650,height:800});
+    await app.press("id:defaults");
+    await app.press("id:draft-model-btn");
+    expect(app.texts()).toContain("The model's default: Medium");
+    if (pin) {
+      const center=app.layout("id:effort-slider")!.width/2;
+      await app.touch([{id:1,actions:[{type:"down",target:"id:effort-slider",position:{x:center,y:14}},{type:"up"}]}]);
+      expect(app.enabled("id:effort-reset")).toBe(false);
+    }
+    await app.press("id:effort-models");
+    await app.press("id:draft-model-claude-alternate");
+    await app.press("id:draft-model-btn");
+    expect(app.texts()).toContain(pin?"Medium":"High");
+    expect(app.enabled("id:effort-reset")).toBe(pin);
+  }
+});
+
 test("draft effort dial distinguishes implicit default from clicking its first or only stop",async()=>{
   const app=await open("./Controls.fixture.tsx",{platform:"windows",width:650,height:800});
   await app.press("id:implicit");
