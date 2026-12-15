@@ -1,4 +1,4 @@
-import { computed, effect, mount, Storage, View, windowSize } from "nsh";
+import { computed, effect, mount, Storage, untracked, View, windowSize } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { currentWindow, Window } from "nsh/desktop";
 import { CommandPalette } from "./src/components/CommandPalette";
@@ -21,6 +21,7 @@ import { RelayAuthRequired } from "./src/components/RelayAuthRequired";
 import { EnginePanel } from "./src/components/EnginePanel";
 import { PaneBoundary } from "./src/components/PaneBoundary";
 import { WorkbenchProblems } from "./src/components/WorkbenchProblems";
+import { UPDATE_INTERVAL } from "./src/updates";
 import { DAEMON_POLL_INTERVAL_MS } from "../packages/client/src/daemon/status";
 
 const RAIL_WIDTH = 60;
@@ -40,6 +41,12 @@ export function KaxApp() {
   });
 
   let bootConnected=false;
+  effect(()=>{
+    if(!store.settingsLoaded()) return;
+    const timer=setInterval(()=>void store.updates.check("timer"),UPDATE_INTERVAL);
+    untracked(()=>void store.updates.check("launch"));
+    return ()=>clearInterval(timer);
+  });
   let setupOwned=false;
   let routedToSettings=false;
   effect(()=>{

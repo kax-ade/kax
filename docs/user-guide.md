@@ -396,6 +396,12 @@ monospace choice. Selecting a theme alone preserves your font preferences; all f
 
 ### Installing an app update
 
+In NSH builds configured with an update feed, the app checks at launch and
+hourly. **Always install at launch** installs the offered version now and opts
+you in for future launches. An hourly check can show an offer but won’t restart
+the app. Change the preference or check manually in **Settings → About**.
+**Download manually** opens the download address supplied by the NSH feed.
+
 When a new version is out, a banner in the side column offers **Install and restart**. While the
 installer downloads, the banner shows a progress bar, how much has arrived out of the total size,
 the download speed and an estimate of the time left. The speed and time are averaged over the last

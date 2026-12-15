@@ -429,6 +429,8 @@ test("engine notices prioritize versions, renew on boot and reject a stale confi
 });
 
 test("Phase 5 settings normalization, theme cycling, and approval notification routing", () => {
+  expect(normalizeSettings({autoInstallUpdates:true}).autoInstallUpdates).toBe(true);
+  expect(normalizeSettings(JSON.parse('{"autoInstallUpdates":"true"}')).autoInstallUpdates).toBe(false);
   expect(normalizeSettings(null)).toEqual(DEFAULT_SETTINGS);
   expect(normalizeSettings({locale:"ja"}).locale).toBe("ja");
   expect(normalizeSettings(JSON.parse('{"replyLanguage":"unsupported"}')).replyLanguage).toBe("off");
@@ -482,6 +484,7 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
     hideProjectsWithoutLocalFolder: false,
     turnLockExperiment: false,
     remoteFeaturesExperiment: false,
+    autoInstallUpdates: false,
     projectNames: {},
     lastChatLocations: {},
     showAutomatedSessions: false,

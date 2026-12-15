@@ -3,6 +3,7 @@ import { effect, platform, Scroll, signal, Text, View } from "nsh";
 import { project } from "../../../packages/client/src/i18n/catalogs/en/project";
 import { NewWorkspaceDialog } from "./NewWorkspaceDialog";
 import { EngineNotice } from "./EngineNotice";
+import { AppUpdateNotice } from "./AppUpdateNotice";
 import { Button, Menu, MenuItem, MenuSeparator, Tooltip } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import type { KaxStore } from "../store";
@@ -309,6 +310,7 @@ export function Sidebar(props: { store: KaxStore }) {
         </Button>
       </View>
 
+      <AppUpdateNotice updates={store.updates}/>
       {store.engineBlocked()?null:!store.settings().daemonAddress && store.engine.visible()?<EngineNotice store={store}/>:
       store.connectionState() !== "connected" && store.connectionState() !== "connecting" &&
         (!store.engine.notice() || store.engine.status()?.state==="running" || store.settings().daemonAddress) ? (

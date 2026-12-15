@@ -59,6 +59,7 @@ import {
 import { markdownTarget, parseFileTarget } from "./links";
 import { fileChecks, machineHomes } from "./fileChecks";
 import { createSettingsStore } from "./settings";
+import { createUpdates } from "./updates";
 import { createCatalog } from "./catalog";
 import { MachinePluginState as PluginRow } from "../../packages/protocol/src/plugins";
 import { DEFAULT_INSTALLED_PLUGINS } from "../../packages/client/src/plugins/corePlugins";
@@ -4179,6 +4180,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     settings: settingsStore.settings,
     settingsLoaded: settingsStore.loaded,
     problems:settingsStore.problems,
+    updates:createUpdates(()=>settingsStore.settings().autoInstallUpdates,()=>settingsStore.update({autoInstallUpdates:true})),
     notificationPermission: settingsStore.notificationPermission,
     loadSettings: async (read?:Parameters<typeof settingsStore.load>[0]) => {
       await recovery.ready;

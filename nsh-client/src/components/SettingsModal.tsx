@@ -1,17 +1,12 @@
-import { localeSettings, openUrl, Scroll, signal, Text, View } from "nsh";
+import { localeSettings, Scroll, Text, View } from "nsh";
 import { CopyDiagnostics } from "./CopyDiagnostics";
 import { Keybindings } from "./Keybindings";
 import { Feedback } from "./Feedback";
 import { AccountSettings } from "./AccountSettings";
 import { AboutLinks, Notices } from "./About";
 import { Button, Dialog, Menu, MenuItem, Switch } from "nsh/base";
-import {
-  checkForUpdate,
-  downloadUpdate,
-  installAndRestart,
-  shellInfo,
-  type AppUpdate,
-} from "nsh/updater";
+import { shellInfo } from "nsh/updater";
+import { AppUpdateNotice } from "./AppUpdateNotice";
 import type { KaxStore } from "../store";
 import { KAX_THEME_LIST } from "../theme";
 import type { DiffLayoutPreference, SettingsSection, ThemePreference } from "../types";
@@ -151,10 +146,7 @@ const stallLabel = (minutes:number)=>minutes===0 ? labels.notifications.stallOff
 
 export function SettingsModal(props: { store: KaxStore; openExternal?:(url:string)=>Promise<boolean> }) {
   const { store } = props;
-  const updateStatus = signal<string | null>(null);
-  const checkingUpdate = signal<boolean>(false);
-  const availableUpdate = signal<AppUpdate | null>(null);
-
+  const updates=store.updates;
   const runtimeShell = (() => {
     try {
       return shellInfo();
@@ -169,53 +161,9 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
   const activeLabel = () =>
     SECTIONS.find((s) => s.id === activeSection())?.label ?? "Appearance";
 
-  async function runUpdateCheck() {
-    checkingUpdate.set(true);
-    updateStatus.set("Checking for updates...");
-    availableUpdate.set(null);
-    try {
-      const found = await checkForUpdate();
-      if (!found) {
-        updateStatus.set(
-          runtimeShell.version
-            ? `Up to date (v${runtimeShell.version})`
-            : "Development run — automatic updates activate in packaged builds.",
-        );
-      } else {
-        availableUpdate.set(found);
-        updateStatus.set(`Update available: v${found.version}`);
-      }
-    } catch (err) {
-      updateStatus.set(err instanceof Error ? err.message : String(err));
-    } finally {
-      checkingUpdate.set(false);
-    }
-  }
-
-  async function installAvailableUpdate() {
-    const upd = availableUpdate();
-    if (!upd) return;
-    if (!upd.canInstall) {
-      void openUrl(upd.url);
-      return;
-    }
-    checkingUpdate.set(true);
-    updateStatus.set("Downloading update...");
-    try {
-      await downloadUpdate((p) => {
-        if (p.total && p.total > 0) {
-          const pct = Math.min(100, Math.round((p.received / p.total) * 100));
-          updateStatus.set(`Downloading update (${pct}%)...`);
-        }
-      });
-      updateStatus.set("Installing and restarting...");
-      await installAndRestart();
-    } catch (err) {
-      updateStatus.set(err instanceof Error ? err.message : String(err));
-    } finally {
-      checkingUpdate.set(false);
-    }
-  }
+  const updateStatus=()=>updates.checking()?"Checking for updates...":updates.failure() ||
+    (updates.checked() && !updates.release()?(runtimeShell.version?"Up to date (v"+runtimeShell.version+")":
+      "Development run — automatic updates activate in packaged builds."):"");
 
   return (
     <Dialog
@@ -552,8 +500,8 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
                   <Button
                     testID="settings-check-updates-btn"
                     class="px-3 py-1.5 rounded-md bg-accent hover:bg-row-selected disabled:opacity-40"
-                    disabled={checkingUpdate()}
-                    onPress={() => void runUpdateCheck()}
+                    disabled={!store.settingsLoaded() || updates.busy()}
+                    onPress={() => void updates.check("manual")}
                   >
                     <Text class="text-foreground text-xs font-medium">Check for Updates</Text>
                   </Button>
@@ -563,18 +511,14 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
                   <Text class="text-muted-foreground text-xs">{updateStatus()}</Text>
                 ) : null}
 
-                {availableUpdate() ? (
-                  <Button
-                    class="px-3 py-1.5 rounded-md bg-primary hover:bg-primary/90 items-center"
-                    onPress={() => void installAvailableUpdate()}
-                  >
-                    <Text class="text-primary-foreground text-xs font-medium">
-                      {availableUpdate()!.canInstall
-                        ? `Install v${availableUpdate()!.version} & Restart`
-                        : `Download v${availableUpdate()!.version}`}
-                    </Text>
-                  </Button>
-                ) : null}
+                <AppUpdateNotice updates={updates} settings/>
+                <View class="flex-row items-center justify-between gap-2">
+                  <Text class="text-sm text-foreground">Always install at launch</Text>
+                  <Switch checked={store.settings().autoInstallUpdates} accessibilityLabel="Always install at launch"
+                    trackClass="w-10 h-5 rounded-full bg-muted checked:bg-primary p-0.5 justify-center"
+                    thumbClass="w-4 h-4 rounded-full bg-background checked:translate-x-5"
+                    onChange={e=>store.updateSettings({autoInstallUpdates:e.checked})}/>
+                </View>
                 <AboutLinks store={store} openExternal={props.openExternal}/>
                 <CopyDiagnostics store={store} version={runtimeShell.version||"dev"}/>
                 <Feedback store={store} version={runtimeShell.version||"dev"}/>
