@@ -974,6 +974,29 @@ test("a successful stored helper only disappears when every command and result s
 });
 }
 
+test("parallel stored helper keeps each native result when the second command finishes first",()=>{
+  let state=emptyTranscriptState();
+  function push(kind:string,data:Record<string,unknown>) {
+    state=reduceSessionEvent(state,{type:"session.event",sessionId:"s",seq:state.lastSeq+1,event:{kind,data}});
+  }
+  push("tool_call",{toolCallId:"cell",name:"functions.exec",input:{input:'await eval(load("batch"))("git status","git diff")'}});
+  push("tool_call",{toolCallId:"exec-a",name:"commandExecution",input:{command:"git status"}});
+  push("tool_call",{toolCallId:"exec-b",name:"commandExecution",input:{command:"git diff"}});
+  push("tool_result",{toolCallId:"exec-b",output:"patch",exitCode:0,isError:false});
+  push("tool_result",{toolCallId:"exec-a",output:"modified",exitCode:0,isError:false});
+  const partial=state;
+  const run=()=>buildTranscriptDisplay(state).items.find(r=>r.kind==="tool_run")!;
+  const complete=()=>push("tool_result",{toolCallId:"cell",output:"Script completed\nWall time: 0.2 seconds\nOutput:\nmodified\npatch",isError:false});
+  expect(run().calls.length).toBe(2);
+  push("assistant_text",{text:"additional context"});
+  complete();
+  expect(run().calls.length).toBe(3);
+  state=partial;
+  complete();
+  const done=run();
+  expect(done.calls.map(c=>done.results[c.toolCallId!].text)).toEqual(["modified","patch"]);
+});
+
 test("tool steps replace pending Codex wrappers and keep reused ids separate", () => {
   let state = emptyTranscriptState();
   function push(kind: string, data: Record<string, unknown>) {
@@ -7936,6 +7959,19 @@ test("provider switch preserves a late target but never sends or navigates in an
   expect(store.draftMode()).toBe(true);
   store.draftMode.set(false);
   expect(f.draft()).toBeNull();
+});
+
+test("provider switch opens configured profiles from a cold /model request",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1100,height:950});
+  await app.press("id:profiles");
+  await app.press("id:models");
+  await app.paste("id:composer-input",{text:"/model"});
+  await app.press("id:send-btn");
+  await app.press("id:effort-models");
+  await app.waitFor("id:provider-profile-proxy");
+  expect(app.layout("id:provider-profile-cli")).toBeNull();
+  await app.press("id:provider-profile-proxy");
+  expect(app.texts()).toContain("profile:fixture:proxy");
 });
 
 test("provider switch keeps current credentials accessible while browsing a different vendor",async()=>{

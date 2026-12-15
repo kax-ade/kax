@@ -1,4 +1,4 @@
-import { batch, cleanup, colorScheme, computed, createMotion, effect, inputModality, keymap, LayoutAnimation, reduceMotion, Scroll, signal, Text, token, View, windowSize, type ViewRef } from "nsh";
+import { batch, cleanup, colorScheme, computed, createMotion, effect, inputModality, keymap, LayoutAnimation, reduceMotion, Scroll, signal, Text, token, untracked, View, windowSize, type ViewRef } from "nsh";
 import { Button, Popover, Tooltip } from "nsh/base";
 import { effortLabel } from "../../../../packages/client/src/components/effort";
 import { contextRows, nameModel, splitModifier } from "../../../../packages/client/src/components/modelIdentity";
@@ -55,6 +55,18 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
     store.modelSettingsKey(store.activeSession()?.origin ?? "local",store.activeSession()?.machineId ?? "local");
   const modelId = ()=>draft?store.draftModel():store.activeSession()?.pendingModel || store.activeSession()?.model || "default";
   const open = ()=>local() || (!draft && store.modelPickerOpen());
+  // /model opens through the store, bypassing the trigger. Refresh once per
+  // opening from either path, without subscribing to the response itself.
+  effect(()=>{
+    if (!open()) return;
+    untracked(()=>{
+      if (canFork()) fork.read();
+      else {
+        try { store.readModelProfiles(origin(),machineId(),draft); }
+        catch { /* Without a profile read the menu still has the CLI advertisement. */ }
+      }
+    });
+  });
   // Desktop overlay surfaces may extend outside the root view. Constrain
   // the list to the larger side of the trigger inside the window as well.
   effect(()=>{
@@ -172,11 +184,6 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   return <Popover placement={side()} align="end" offset={8} margin={8} open={open()}
     onOpenChange={e=>{
       if (!e.open) return close();
-      if (canFork()) fork.read();
-      else {
-        try { store.readModelProfiles(origin(),machineId(),draft); }
-        catch { /* Without a profile read the menu still has the CLI advertisement. */ }
-      }
       browsing.set(unchosen());
       if (draft || modelDisabled()) local.set(true);
       else store.openModelPicker();

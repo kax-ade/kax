@@ -183,7 +183,7 @@ pub fn repeated_helper(raw: &str) -> Option<()> {
     }
     let rows: Vec<Value> = serde_json::from_str(raw).ok()?;
     let (call, rest) = rows.split_first()?;
-    let (result, pairs) = rest.split_last()?;
+    let (result, frames) = rest.split_last()?;
     let commands = helper_commands(call["input"]["input"].as_str()?)?;
     let output = result["output"].as_str()?;
     let attachments = |row: &Value| match row.get("attachments") {
@@ -191,7 +191,7 @@ pub fn repeated_helper(raw: &str) -> Option<()> {
         Some(Value::Array(files)) => !files.is_empty(),
         _ => true,
     };
-    if pairs.len() != commands.len() * 2
+    if frames.len() != commands.len() * 2
         || output.lines().next() != Some("Script completed")
         || result["isError"] != false
         || result.get("exitCode").is_some_and(|code| code != 0)
@@ -202,22 +202,28 @@ pub fn repeated_helper(raw: &str) -> Option<()> {
     }
     let mut expected = std::collections::HashMap::new();
     let mut ids = std::collections::HashSet::from([call["toolCallId"].as_str()?]);
-    for pair in pairs.chunks_exact(2) {
-        let (cmd, res) = (&pair[0], &pair[1]);
-        let id = cmd["toolCallId"].as_str()?;
-        if cmd["name"] != "commandExecution"
-            || !id.starts_with("exec-")
-            || !ids.insert(id)
-            || res["toolCallId"] != id
-            || res["exitCode"] != 0
-            || res["isError"] != false
-            || attachments(res)
+    let mut pending = std::collections::HashMap::new();
+    for frame in frames {
+        let id = frame["toolCallId"].as_str()?;
+        if !id.starts_with("exec-") || attachments(frame) {
+            return None;
+        }
+        if let Some(name) = frame.get("name") {
+            if name != "commandExecution" || frame.get("output").is_some() || !ids.insert(id) {
+                return None;
+            }
+            pending.insert(id, frame["input"]["command"].as_str()?);
+        } else if frame["exitCode"] != 0
+            || frame["isError"] != false
             || expected
-                .insert(cmd["input"]["command"].as_str()?, res["output"].as_str()?)
+                .insert(pending.remove(id)?, frame["output"].as_str()?)
                 .is_some()
         {
             return None;
         }
+    }
+    if !pending.is_empty() {
+        return None;
     }
     // Promise.all emits in argument order, not the order in the rollout.
     let mut body = emitted(output)?;
@@ -288,6 +294,35 @@ mod tests {
             let source = format!("await eval(load('batch'))({args})");
             assert_eq!(helper_commands(&source).is_some(), count == 64);
         }
+    }
+
+    #[test]
+    fn parallel_helper_requires_one_later_result_per_command() {
+        let mut rows = json!([
+            {"toolCallId":"cell","input":{"input":r#"await eval(load("batch"))("git status","git diff")"#}},
+            {"toolCallId":"exec-a","name":"commandExecution","input":{"command":"git status"}},
+            {"toolCallId":"exec-b","name":"commandExecution","input":{"command":"git diff"}},
+            {"toolCallId":"exec-a","exitCode":0,"isError":false,"output":"modified"},
+            {"toolCallId":"exec-b","exitCode":0,"isError":false,"output":"patch"},
+            {"toolCallId":"cell","isError":false,"output":"Script completed\nWall time: 1 seconds\nOutput:\nmodified\npatch"}
+        ]);
+        assert!(repeated_helper(&rows.to_string()).is_some());
+        rows.as_array_mut().unwrap().swap(3, 4);
+        assert!(repeated_helper(&rows.to_string()).is_some());
+        for (i, key, value) in [
+            (2, "toolCallId", json!("exec-a")),
+            (3, "toolCallId", json!("exec-a")),
+            (3, "toolCallId", json!("exec-unknown")),
+            (3, "attachments", json!([{}])),
+            (3, "isError", json!(true)),
+            (4, "output", json!("different")),
+        ] {
+            let mut changed = rows.clone();
+            changed[i][key] = value;
+            assert!(repeated_helper(&changed.to_string()).is_none(), "{key}");
+        }
+        rows.as_array_mut().unwrap().swap(2, 3);
+        assert!(repeated_helper(&rows.to_string()).is_none());
     }
 
     #[test]

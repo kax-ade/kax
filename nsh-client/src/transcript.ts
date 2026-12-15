@@ -662,38 +662,51 @@ export function reduceSessionEvent(
   };
 }
 
-// Only offer Rust uninterrupted pairs that actually made it through the
+// Only offer Rust uninterrupted batches that actually made it through the
 // shared projection. Cache completed cells across streaming display updates.
 const helperCache=new WeakMap<WireEvent,{frames:WireEvent[];repeated:boolean}>();
 function repeatedHelpers(events:WireEvent[],entries:TranscriptEntry[],results:Record<string,ToolResultDetail>) {
   const visible=new Map(entries.filter(e=>e.kind==="tool_call").map(e=>[e.seq,e.toolCallId]));
   const hidden=new Set<number>();
   let start=-1;
+  let cell:string|undefined;
+  const projected=new Map<string,string>();
   for (let i=0;i<events.length;i++) {
     const frame=events[i];
     const {kind,data}=frame.event;
-    const name=(data as {name?:string}|undefined)?.name;
-    if (kind==="tool_call" && (name==="exec" || name==="functions.exec") && visible.has(frame.seq)) {
+    const {name,toolCallId:id,output}=(data ?? {}) as {name?:string;toolCallId?:string;output?:unknown};
+    const key=kind==="tool_call"?visible.get(frame.seq):undefined;
+    if (key && id && (name==="exec" || name==="functions.exec")) {
       start=i;
+      cell=id;
+      projected.clear();
+      projected.set(id,key);
       continue;
     }
     if (start<0) continue;
     const at=i-start;
-    if (at<=128 && (at%2===1 ? kind==="tool_call" && name==="commandExecution" && visible.has(frame.seq)
-      : kind==="tool_result")) continue;
-    if (at>=3 && at<=129 && at%2===1 && kind==="tool_result") {
+    if (at<=128 && key && id && name==="commandExecution" && !projected.has(id)) {
+      projected.set(id,key);
+      continue;
+    }
+    // The shared projection can rename reused wire IDs. Verify the exact
+    // displayed result even on cache hits, independently of completion order.
+    const resultKey=id && projected.get(id);
+    const displayed=resultKey?results[resultKey]:undefined;
+    if (at>129 || kind!=="tool_result" || name!==undefined || !displayed ||
+        displayed.isError || displayed.raw!==output) {
+      start=-1;
+      continue;
+    }
+    if (id!==cell) continue;
+    if (at>=3 && at%2===1) {
       let cached=helperCache.get(frame);
       if (!cached || cached.frames.length!==at+1 || !cached.frames.every((f,n)=>f===events[start+n])) {
         const frames=events.slice(start,i+1);
         cached={frames,repeated:LocalDaemon.repeatedHelper(JSON.stringify(frames.map(f=>f.event.data)))};
         helperCache.set(frame,cached);
       }
-      if (cached.repeated && cached.frames.every((f,n)=>{
-        if (f.event.kind!=="tool_result") return true;
-        const id=visible.get(events[n===at?start:start+n-1].seq);
-        const displayed=id?results[id]:undefined;
-        return displayed && !displayed.isError && displayed.raw===(f.event.data as {output:unknown}).output;
-      })) hidden.add(events[start].seq);
+      if (cached.repeated) hidden.add(events[start].seq);
     }
     start=-1;
   }
