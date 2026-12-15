@@ -2676,6 +2676,10 @@ provider switch or rewind, click the suspension notice and confirm **Resume chat
 to continue there. Resuming does not send a message or change the other chat.
 
 Unsent messages and staged files stay with their chat while the app is open.
+Choose a workspace in the rail, then use the machine switcher to select where
+**New chat** opens. You can draft for an offline machine. If the workspace has
+no machines, **New chat** is unavailable until a machine appears.
+
 New-chat drafts are separate for each workspace and machine. A project's **New chat**
 shortcut brings an existing draft on that machine to the front. It keeps your
 current folder and attachments. To move the draft, use its folder picker.

@@ -93,6 +93,7 @@ export interface AppSettings {
   autoInstallUpdates:boolean;
   projectNames: Record<string, string>;
   lastChatLocations: import("../../packages/client/src/store/draftLocations").DraftLocations;
+  selectionMemory: import("../../packages/client/src/store/selectionMemory").SelectionMemory;
   showAutomatedSessions: boolean;
   machineSessionViews: Record<string,import("../../packages/client/src/store/machineSessionView").MachineSessionView>;
 }

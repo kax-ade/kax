@@ -487,6 +487,7 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
     autoInstallUpdates: false,
     projectNames: {},
     lastChatLocations: {},
+    selectionMemory: {machines:{},projects:{},sessions:{}},
     showAutomatedSessions: false,
     machineSessionViews: {},
   });
@@ -5469,6 +5470,57 @@ function connectedStore(draftStorage?:Parameters<typeof createKaxStore>[2]) {
   return {store, calls, local, relay, summary, roster, branches, recipients,efforts,languages,rewinds,assistance};
 }
 
+test("workspace New chat targets a real machine before any folders exist and keeps the workspace after switching",async()=>{
+  const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:980,height:700});
+  await app.press("id:new-chat-btn");
+  expect(app.texts()).toContain("draft:studio:relay:east");
+  await app.press("id:machine-switcher-btn");
+  await app.press("id:switcher-machine-west");
+  await app.press("id:new-chat-btn");
+  expect(app.texts()).toContain("draft:studio:relay:west");
+  await app.press("id:fixture-local");
+  await app.press("id:rail-workspace-studio");
+  await app.press("id:new-chat-btn");
+  expect(app.texts()).toContain("draft:studio:relay:west");
+});
+
+test("workspace New chat recalls its machine when the roster arrives late, isolated by account",()=>{
+  const {store}=connectedStore();
+  store.relayAccountId.set("one");
+  const hosts=[...store.remoteMachines(),{machineId:"b",name:"Beta",online:true,capabilities:[]}];
+  store.remoteMachines.set(hosts);
+  store.switchWorkspace("all","studio");
+  store.selectSidebarMachine("b");
+  store.switchWorkspace("local");
+  store.remoteMachines.set([]);
+  store.switchWorkspace("all","studio");
+  expect(store.sidebarMachine()).toBe(undefined);
+  expect(store.draftMode()).toBe(false);
+  store.remoteMachines.set(hosts);
+  expect(store.sidebarMachine()?.machineId).toBe("b");
+  store.relayAccountId.set("two");
+  store.switchWorkspace("all","studio");
+  expect(store.sidebarMachine()?.machineId).toBe("a");
+});
+
+test("workspace New chat refuses an empty roster",async()=>{
+  const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:980,height:700});
+  await app.press("id:fixture-empty");
+  expect(app.enabled("id:new-chat-btn")).toBe(false);
+  expect(app.texts()).toContain("No machines yet");
+  expect(app.texts().join(" ")).not.toContain("draft:studio:");
+});
+
+test("workspace New chat can draft offline but never on another workspace's machine",async()=>{
+  const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:980,height:700});
+  await app.press("id:fixture-scope");
+  await app.press("id:machine-switcher-btn");
+  expect(app.layout("id:switcher-machine-east")).toBeNull();
+  await app.press("id:switcher-machine-west");
+  await app.press("id:new-chat-btn");
+  expect(app.texts()).toContain("draft:studio:relay:west");
+});
+
 test("workspace switcher creates a named workspace, keeps errors editable and opens invite settings",async()=>{
   const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1060,height:880});
   await app.press("id:machine-switcher-btn");
@@ -5483,6 +5535,7 @@ test("workspace switcher creates a named workspace, keeps errors editable and op
   await app.press("id:new-workspace-create");
   await app.waitUntil(()=>!app.layout("id:new-workspace-name"));
   expect(app.texts()).toContain("Taken|New Studio");
+  await app.press("id:rail-workspace-two");
   await app.press("id:machine-switcher-btn");
   expect(app.texts()).toContain("New Studio");
   await app.press("id:switcher-invite");

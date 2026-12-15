@@ -76,6 +76,12 @@ mount(()=>{
     <View class="flex-1">
       <Button testID="no-servers" onPress={()=>store.relayAccounts.set([])}><Text>Clear accounts</Text></Button>
       <Button testID="fixture-local" onPress={()=>store.switchWorkspace("local")}><Text>Open Local</Text></Button>
+      <Button testID="fixture-scope" onPress={()=>store.remoteMachines.update(ms=>ms.map(m=>({...m,
+        workspaceId:m.machineId==="west"?"studio":"elsewhere",online:false})))}>
+        <Text>Scope machines</Text>
+      </Button>
+      <Button testID="fixture-empty" onPress={()=>store.remoteMachines.set([])}><Text>Empty roster</Text></Button>
+      {store.draftMode() && !store.activeWorkspacePage()?<Text>{"draft:"+store.shared.selected()+":"+store.spawnOrigin()+":"+store.draftMachine()}</Text>:null}
       <Button testID="many-workspaces" onPress={()=>store.shared.workspaces.set([north,
         ...Array.from({length:24},(_,i)=>({...north,workspaceId:String(i),name:"Team "+i}))])}>
         <Text>Load more workspaces</Text>

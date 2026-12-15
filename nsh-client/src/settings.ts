@@ -3,6 +3,7 @@ import { applyKaxTheme, isKaxThemeId } from "./theme";
 import type { AppSettings, DiffLayoutPreference, ThemePreference } from "./types";
 import { loadMachineSessionViews } from "../../packages/client/src/store/machineSessionView";
 import { loadDraftLocations } from "../../packages/client/src/store/draftLocations";
+import { emptySelectionMemory, loadSelectionMemory } from "../../packages/client/src/store/selectionMemory";
 import { parseQuickSetup } from "../../packages/client/src/store/quickSetup";
 import { isLocaleSetting } from "../../packages/client/src/i18n/locale";
 import { DEFAULT_REPLY_LANGUAGE, isReplyLanguageSetting } from "../../packages/client/src/store/replyLanguage";
@@ -52,6 +53,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoInstallUpdates:false,
   projectNames: {},
   lastChatLocations: {},
+  selectionMemory: emptySelectionMemory(),
   showAutomatedSessions: false,
   machineSessionViews: {},
 };
@@ -139,6 +141,7 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
     autoInstallUpdates:raw.autoInstallUpdates===true,
     machineSessionViews: loadMachineSessionViews(raw.machineSessionViews),
     lastChatLocations: loadDraftLocations(raw.lastChatLocations),
+    selectionMemory: loadSelectionMemory(raw.selectionMemory),
     railAutoHide:
       typeof raw.railAutoHide === "boolean"
         ? raw.railAutoHide

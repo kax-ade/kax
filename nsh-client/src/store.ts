@@ -24,6 +24,7 @@ import { recentChips } from "../../packages/client/src/components/draft/recentCh
 import { isControllable, isTerminal, type LoopRow } from "../../packages/client/src/components/transcript/automation";
 import { checkoutRegistration, projectEntries, registeredProject, projectKey, pathKey, sharedFolders, type ProjectEntry } from "./projects";
 import { rememberDraftLocation, type DraftLocationReceipt } from "../../packages/client/src/store/draftLocations";
+import { recallMachine, rememberMachine } from "../../packages/client/src/store/selectionMemory";
 import { sharedProjectStore } from "./sharedProjects";
 import { memberRoster } from "./workspaceMembers";
 import { workspaceInvites } from "./workspaceInvites";
@@ -703,22 +704,36 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     });
   });
 
-  // The open editor can belong to a different machine from the sidebar.
-  const archiveMachine=computed(()=>{
+  // The open editor and the first checkout can both belong to a different
+  // machine from the sidebar. A checkout is not evidence of a roster entry.
+  const sidebarHosts=computed(()=>remoteMachines()
+    .filter(m=>!m.workspaceId || !shared.selected() || m.workspaceId===shared.selected())
+    .sort((a,b)=>Number(b.online)-Number(a.online) ||
+      (a.name||a.machineId).localeCompare(b.name||b.machineId,undefined,{sensitivity:"base"}) ||
+      a.machineId.localeCompare(b.machineId)));
+  const machineScope=(workspaceId:string)=>({contextId:namespace("relay"),workspaceId});
+  function selectSidebarMachine(id:string) {
+    if (!sidebarHosts().some(m=>m.machineId===id)) return;
+    const workspaceId=shared.selected();
+    if (!workspaceId) return switchWorkspace(id);
+    machineFilter.set(id);
+    settingsStore.update({selectionMemory:rememberMachine(settingsStore.settings().selectionMemory,machineScope(workspaceId),id)});
+  }
+  const sidebarMachine=computed(()=>{
     const filter=machineFilter();
     if (!shared.selected() && (filter==="local" || filter==="all")) {
-      const machineId=daemonInfo()?.machineId;
-      return {origin:"local" as const,machineId,name:machineDisplayName(machineId??"local","local")};
+      const machineId=daemonInfo()?.machineId || "local";
+      return {origin:"local" as const,machineId,name:machineDisplayName(machineId,"local")};
     }
-    // Like machineForWorkspace, accept older unscoped roster entries.
-    const machines=remoteMachines().filter(m=>!m.workspaceId || !shared.selected() || m.workspaceId===shared.selected());
-    const target=machines.find(m=>m.machineId===filter)??machines.sort((a,b)=>
-      Number(b.online)-Number(a.online) || (a.name||a.machineId).localeCompare(b.name||b.machineId,undefined,{sensitivity:"base"}) ||
-      a.machineId.localeCompare(b.machineId))[0];
+    const machines=sidebarHosts();
+    // Settings and the machine roster can arrive after workspace activation.
+    const preferred=filter==="all" && shared.selected()
+      ? recallMachine(settingsStore.settings().selectionMemory,machineScope(shared.selected())) : filter;
+    const target=machines.find(m=>m.machineId===preferred)??machines[0];
     return target?{origin:"relay" as const,machineId:target.machineId,name:machineDisplayName(target.machineId,"relay")}:undefined;
   });
   const archivedSessions = computed<SessionSummary[]>(():SessionSummary[] => {
-    const host=archiveMachine();
+    const host=sidebarMachine();
     if (!host) return [];
     return listed().filter(s=>isSessionArchived(s) && s.origin===host.origin &&
       (host.origin==="local" || s.machineId===host.machineId))
@@ -2510,7 +2525,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const keepArchive=activeWorkspacePage()==="archived" && !workspace;
     batch(() => {
       shared.selected.set(workspace);
-      machineFilter.set(filter);
+      const remembered=workspace && filter==="all" && recallMachine(settingsStore.settings().selectionMemory,machineScope(workspace));
+      machineFilter.set(remembered && sidebarHosts().some(m=>m.machineId===remembered)?remembered:filter);
       projectDialog.set(null);
       selectedSessionId.set(null);
       openNewChatDraft();
@@ -2522,6 +2538,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
 
   function openNewChatDraft(explicitCwd?: string, explicitMachineId?: string, entry?: ProjectEntry, origin?: "local" | "relay") {
+    if (shared.selected() && !explicitMachineId && !sidebarMachine()) return;
     navigationRevision++;
     batch(() => {
       activeWorkspacePage.set(null);
@@ -2530,10 +2547,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       projectFromDraft.set(null);
       draftWorkspace = shared.selected();
       const filter = machineFilter();
-      const checkout = draftWorkspace && projects().find(p => p.path && p.machineId &&
-        remoteMachines().some(m => m.online && m.machineId === p.machineId));
       const remoteFilter = filter !== "all" && filter !== "local";
-      const target = explicitMachineId || (draftWorkspace ? (checkout && checkout.machineId) :
+      const target = explicitMachineId || (draftWorkspace ? sidebarMachine()?.machineId :
         remoteFilter ? filter : filter === "local" ? daemonInfo()?.machineId : activeMachineId());
       const local = target === "local" || target === daemonInfo()?.machineId ||
         localProjects().some(p => p.machineId === target);
@@ -4223,7 +4238,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     listed,
     filteredSessions,
     archivedSessions,
-    archiveMachine,
+    sidebarHosts,sidebarMachine,selectSidebarMachine,archiveMachine:sidebarMachine,
     recentFolders,
     selectedSessionId,
     activeSession,

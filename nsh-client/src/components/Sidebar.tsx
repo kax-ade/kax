@@ -40,16 +40,16 @@ export function Sidebar(props: { store: KaxStore }) {
     showCreate.set(false);
   });
 
-  const isConnected = () =>
-    store.connectionState() === "connected" || store.relayState() === "connected";
-
-  const activeMachineName = () =>
-    store.machineDisplayName(store.activeMachineId(), store.activeOrigin());
-
   const isThisMachineSelected = () =>
     store.machineFilter() === "all" || store.machineFilter() === "local";
 
   const localMachineId = () => store.daemonInfo()?.machineId || "local";
+  const chatHost=store.sidebarMachine;
+  const noHost=()=>store.relayState()==="connected"?project.machineSwitcher.noMachines:project.machineSwitcher.notConnected;
+  const isConnected=()=>chatHost()?.origin==="local" ? store.connectionState()==="connected" :
+    store.relayState()==="connected" && store.sidebarHosts().some(m=>m.machineId===chatHost()?.machineId && m.online);
+  const chatLabel=()=>chatHost()?project.projectActions.newChatTitle.replace("{{machine}}",()=>chatHost()!.name):
+    workspace.nav.newChatNoMachine;
 
   const macTrafficInset = () =>
     platform.os === "macos" ? (currentWindow()?.titleBar()?.left ?? 72) : 0;
@@ -108,7 +108,7 @@ export function Sidebar(props: { store: KaxStore }) {
                 }
               />
               <Text class="text-foreground text-sm font-medium truncate flex-1">
-                {store.shared.workspaces().find(w => w.workspaceId === store.shared.selected())?.name ?? activeMachineName()}
+                {chatHost()?.name ?? noHost()}
               </Text>
               {!store.shared.selected() && isThisMachineSelected() ? (
                 <View class="px-1.5 py-0.5 rounded bg-accent">
@@ -122,7 +122,10 @@ export function Sidebar(props: { store: KaxStore }) {
           }
         >
           {/* Machine radio entries */}
-          <MenuItem
+          {store.shared.selected()?<Text class="px-2 py-1 text-xs text-muted-foreground truncate">
+            {store.shared.workspaces().find(w=>w.workspaceId===store.shared.selected())?.name}
+          </Text>:null}
+          {!store.shared.selected()?<MenuItem
             testID="switcher-machine-local"
             role="menuitemradio"
             checked={!store.shared.selected() && isThisMachineSelected()}
@@ -142,22 +145,16 @@ export function Sidebar(props: { store: KaxStore }) {
                 </Text>
               </View>
             </View>
-          </MenuItem>
-
-          {store.shared.workspaces().map(w => <MenuItem role="menuitemradio" checked={w.workspaceId === store.shared.selected()} class={MENU_ITEM_CLASS}
-            onSelect={() => { store.switchWorkspace("all", w.workspaceId); }}>
-            <MenuCheck selected={w.workspaceId === store.shared.selected()} tone="foreground"/>
-            <Text class="text-popover-foreground text-sm">{w.name}</Text>
-          </MenuItem>)}
-          {store.remoteMachines().map((m) => {
-            const active = store.machineFilter() === m.machineId;
+          </MenuItem>:null}
+          {store.sidebarHosts().map((m) => {
+            const active = chatHost()?.origin==="relay" && chatHost()?.machineId===m.machineId;
             return (
               <MenuItem
                 testID={`switcher-machine-${m.machineId}`}
                 role="menuitemradio"
                 checked={active}
                 class={MENU_ITEM_CLASS}
-                onSelect={() => { store.switchWorkspace(m.machineId); }}
+                onSelect={() => store.selectSidebarMachine(m.machineId)}
               >
                 <MenuCheck selected={active} tone="foreground" />
                 <MachineAccessMark store={store} machineId={m.machineId}/>
@@ -279,8 +276,15 @@ export function Sidebar(props: { store: KaxStore }) {
       <View class="px-2 pb-2 gap-0.5">
         <Button
           testID="new-chat-btn"
-          class={navRowClass(store.draftMode() && store.activeWorkspacePage() === null)}
-          onPress={() => store.openNewChatDraft()}
+          class={navRowClass(store.draftMode() && store.activeWorkspacePage() === null)+(chatHost()?"":" opacity-50")}
+          accessibilityLabel={chatHost()?chatLabel():workspace.nav.newChat}
+          accessibilityState={{disabled:!chatHost()}}
+          accessibilityDescription={chatHost()?undefined:chatLabel()}
+          tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{chatLabel()}</Text></Tooltip>}
+          onPress={() => {
+            const host=chatHost();
+            if (host) store.openNewChatDraft(undefined,host.machineId,undefined,host.origin);
+          }}
         >
           <Icon name="squarePen" size={14} tone="muted" />
           <Text class="text-foreground text-sm">New chat</Text>
