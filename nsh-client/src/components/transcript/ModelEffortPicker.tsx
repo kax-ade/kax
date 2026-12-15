@@ -1,4 +1,4 @@
-import { batch, cleanup, colorScheme, computed, createMotion, effect, inputModality, keymap, LayoutAnimation, reduceMotion, Scroll, signal, Text, token, untracked, View, windowSize, type ViewRef } from "nsh";
+import { Animated, batch, cleanup, colorScheme, computed, createMotion, effect, inputModality, keymap, LayoutAnimation, reduceMotion, Scroll, signal, Text, token, untracked, View, windowSize, type ViewRef } from "nsh";
 import { Button, Popover, Tooltip } from "nsh/base";
 import { effortLabel } from "../../../../packages/client/src/components/effort";
 import { contextRows, nameModel, splitModifier } from "../../../../packages/client/src/components/modelIdentity";
@@ -238,7 +238,8 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
       </Button>
       {listDisabled() && why()?<Text class="px-2 py-1 text-xs text-muted-foreground">{why()}</Text>:null}
       <View class="flex-row items-start gap-1.5">
-        <View class="w-9 pr-1 border-r border-border z-10" accessibilityLabel={session.transcript.providerAria}>
+        <View class="w-9 pr-1 z-10" accessibilityLabel={session.transcript.providerAria}>
+          <View class="absolute right-0 inset-y-0 w-px bg-border pointer-events-none"/>
           {vendors.map(v=><View>
             <ProviderChoice vendor={v} selected={listVendor()===v}
               reason={draft?store.draftVendorProblem(v):null}
@@ -294,6 +295,20 @@ function UltraEdge(){
 
 function EffortLabel(props:{level:string}) {
   const pop=createMotion();
+  const sweep=createMotion();
+  const width=signal(0);
+  const glow=()=>colorScheme()==="dark"?glowOf(props.level):0;
+  const highlight=()=>glow()>0 && !reduceMotion();
+  // Move the mask while keeping its text registered with the original.
+  // Both transforms share a single native clock, including during a resize.
+  const offset=computed(()=>Animated.multiply(sweep.translateX,width()));
+  const counter=computed(()=>Animated.multiply(offset(),-1));
+  effect(()=>{
+    if(!highlight())return;
+    void sweep.play({keyframes:{translateX:[-1,1]},duration:5000-2500*glow(),
+      easing:"easeInOut",iterations:"infinite"});
+    return ()=>sweep.reset();
+  });
   effect(()=>{
     const level=props.level;
     if (!reduceMotion() && level) void pop.play({keyframes:{scale:[0.7,1],opacity:[0,1]},
@@ -303,8 +318,15 @@ function EffortLabel(props:{level:string}) {
   const ink=()=>props.level==="default"?token("foreground"):
     colorScheme()==="dark" && props.level==="ultra"?"#f5c5ea":
     colorScheme()==="dark" && props.level==="max"?"#d8ccff":token("primary-ink");
-  return <View style={pop.style}>
+  return <View style={pop.style} onLayout={e=>width.set(e.bounds.size.width)}>
     <Text class="text-center text-xl font-medium" style={{color:ink()}}>{label(props.level)}</Text>
+    {highlight() && width()>0?<View testID="effort-highlight" class="absolute inset-0 overflow-hidden pointer-events-none"
+      accessibilityElementsHidden style={{opacity:0.85*glow(),transform:[{translateX:offset()}],
+        maskImage:"linear-gradient(100deg, transparent 14%, white 50%, transparent 86%)"}}>
+      <View style={{transform:[{translateX:counter()}]}}>
+        <Text class="text-center text-xl font-medium text-white">{label(props.level)}</Text>
+      </View>
+    </View>:null}
   </View>;
 }
 

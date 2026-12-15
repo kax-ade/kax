@@ -1762,6 +1762,10 @@ test("draft effort dial reserves Ultra light for the effort view and respects re
     await app.keyboard.press("end");
     expect(app.layout("id:effort-edge")).not.toBeNull();
     expect(!!app.layout("id:effort-orbit")).toBe(!reducedMotion);
+    await app.setColorScheme("dark");
+    expect(!!app.layout("id:effort-highlight")).toBe(!reducedMotion);
+    await app.setColorScheme("light");
+    expect(app.layout("id:effort-highlight")).toBeNull();
     expect(app.layout("id:effort-slider")!.width).toBe(width);
     await app.press("id:effort-models");
     expect(app.layout("id:effort-edge")).toBeNull();
@@ -1816,6 +1820,8 @@ test("draft effort dial distinguishes implicit default from clicking its first o
   const app=await open("./Controls.fixture.tsx",{platform:"windows",width:650,height:800});
   await app.press("id:implicit");
   await app.press("id:draft-model-btn");
+  await app.setColorScheme("dark");
+  expect(app.layout("id:effort-highlight")).toBeNull();
   expect(app.enabled("id:effort-reset")).toBe(false);
   await app.touch([{id:1,actions:[{type:"down",target:"id:effort-slider",position:{x:14,y:14}},{type:"up"}]}]);
   expect(app.texts()).toContain("Low");
