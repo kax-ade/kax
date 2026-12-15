@@ -521,6 +521,9 @@ machine, with a transcript everyone allowed to see it can read.
 
 When you switch chats in NSH, Git changes and `@` file suggestions follow the
 selected machine, even when another machine uses the same folder path.
+In the chat summary, expand **Git** to check for local changes. Use the
+refresh button to read the checkout again, **Diff** to see the full diff,
+or select a file to open its changes. The summary lists up to 256 files.
 
 In NSH, if the target machine reports that it cannot run the chosen provider,
 the draft shows the reason and disables Send. Pick another provider or machine

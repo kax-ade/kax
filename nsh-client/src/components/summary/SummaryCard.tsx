@@ -1,9 +1,11 @@
-import { computed, Scroll, signal, Text, View } from "nsh";
+import { computed, localeSettings, openUrl, Scroll, signal, Text, View } from "nsh";
+import type { PluginPanelDocumentMsg, PluginPanelRow, PluginPanelSection } from "../../../../packages/protocol/src/plugin-panel";
+import { resolveLocale } from "../../../../packages/client/src/i18n/locale";
+import { gitDocument, panelText, panelUrl } from "./panel";
 import { Button, Tooltip } from "nsh/base";
 import type { KaxStore } from "../../store";
 import { Icon } from "../../ui/icons";
 import { ICON_BTN_24, TOOLTIP_CLASS } from "../../ui/tokens";
-import { basenameOf } from "../../workspace";
 import { AgentRows } from "./AgentRows";
 import { LoopSection } from "./LoopSection";
 import { statusLabel } from "../McpPanel";
@@ -15,15 +17,18 @@ const row = "px-1 py-1 flex-row items-center gap-1.5 rounded";
 const rowClass = row+" hover:bg-row-hover";
 const tooltip = (label:string)=><Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{label}</Text></Tooltip>;
 
-function Section(props:{store:KaxStore;id:string;label:string;aside?:string;children?:ReturnType<typeof View>}) {
+function Section(props:{store:KaxStore;id:string;label:string;aside?:string;controls?:ReturnType<typeof View>;children?:ReturnType<typeof View>}) {
   const open = ()=>!props.store.settings().summaryFolds[props.id];
   return <View class={props.id==="core"?"gap-1 py-1":"gap-1 py-1 border-t border-divider"}>
+    <View class="flex-row items-center">
     <Button testID={"summary-"+props.id} accessibilityLabel={props.aside?props.label+" "+props.aside:props.label} accessibilityState={{expanded:open()}}
-      class={rowClass} onPress={()=>props.store.toggleSummarySection(props.id)}>
+      class={rowClass+" flex-1"} onPress={()=>props.store.toggleSummarySection(props.id)}>
       <Text class="text-muted-foreground text-xs font-medium flex-1">{props.label}</Text>
       {props.aside?<Text class="text-muted-foreground text-xs">{props.aside}</Text>:null}
       <Icon name={open()?"chevronDown":"chevronRight"} size={12} tone="muted"/>
     </Button>
+    {props.controls}
+    </View>
     {open()?<View testID={"summary-"+props.id+"-body"} class="gap-1">{props.children}</View>:null}
   </View>;
 }
@@ -41,6 +46,76 @@ function Rows<T>(props:{id:string;chat:string;items:readonly T[];render:(item:T)
   </View>;
 }
 
+function PluginPanelContent(props:{store:KaxStore;document:PluginPanelDocumentMsg;namespace:string;
+  onAction:(id:string)=>void}) {
+  const text=(value:PluginPanelRow["text"])=>panelText(value,resolveLocale(props.store.settings().locale,localeSettings().languages));
+  const icons={"git-branch":"gitBranch","git-commit":"gitBranch","file-diff":"fileEdit","external-link":"globe",
+    "circle-dot":"circleDot","circle-check":"circleCheck","circle-x":"circleX",circle:"circle",hash:"fileCode"} as const;
+  function rowView(item:PluginPanelRow){
+    const action=item.action;
+    const url=action && "url" in action?panelUrl(action.url):undefined;
+    const clickable=action && ("id" in action || !!url);
+    const title=()=>text(item.text);
+    const muted=item.emphasis==="struck" || item.emphasis==="muted";
+    return <Button disabled={!clickable} accessibilityLabel={title()+(item.status?" "+text(item.status):"")}
+      tooltip={tooltip(url??text(item.tooltip??item.text))}
+      class={rowClass+(item.emphasis==="highlight"?" bg-accent":"")}
+      onPress={()=>{
+        if(action && "id" in action) props.onAction(action.id);
+        else if(url) void openUrl(url).catch(()=>{});
+      }}>
+      {item.icon?<Icon name={icons[item.icon]} size={14} tone={item.iconTone==="positive"?"ok":item.iconTone==="negative"?"destructive":item.emphasis==="highlight"?"primaryInk":"muted"}/>:null}
+      <View class="flex-1">
+        <Text class={"truncate text-xs "+(muted?"text-muted-foreground":"text-foreground")+
+          (item.mono?" font-mono":"")+(item.emphasis==="struck"?" line-through":"")}>{title()}</Text>
+        {item.detail?<Text class="text-muted-foreground text-xs truncate">{text(item.detail)}</Text>:null}
+      </View>
+      {item.suffix?.map(s=><Text class={"text-xs "+(s.mono?"font-mono ":"")+
+        (s.tone==="positive"?"text-ok":s.tone==="negative"?"text-destructive":"text-muted-foreground")}>{text(s.text)}</Text>)}
+    </Button>;
+  }
+  function controls(id:string,refresh:PluginPanelSection["refresh"],help?:PluginPanelSection["help"]){
+    return <View class="flex-row gap-1">
+      {help?<Button accessibilityLabel={text(help)} tooltip={tooltip(text(help))} class={ICON_BTN_24}><Icon name="info" size={13}/></Button>:null}
+      {refresh?<Button testID={"panel-refresh-"+props.namespace+"-"+id} class={ICON_BTN_24} accessibilityLabel={text(refresh.label)}
+        tooltip={tooltip(text(refresh.label))} onPress={()=>props.onAction(refresh.id)}><Icon name="refresh" size={13} tone="muted"/></Button>:null}
+    </View>;
+  }
+  function section(block:PluginPanelSection,group?:string){
+    const id=props.namespace+".sections."+(group?group+".":"")+block.id;
+    const body=()=><View class="gap-1">
+      {block.lines?.map(line=><View class="px-1">
+        <View class="flex-row items-center gap-1.5">
+          {line.icon?<Icon name={icons[line.icon]} size={14} tone="muted"/>:null}
+          <Text class={"text-foreground text-xs truncate flex-1"+(line.mono?" font-mono":"")} tooltip={tooltip(text(line.text))}>{text(line.text)}</Text>
+        </View>
+        {line.meta?<Text class="text-xs text-muted-foreground truncate">{line.meta.map(text).join(" · ")}</Text>:null}
+      </View>)}
+      {block.empty?<Text class={block.tone==="negative"?"text-xs text-destructive":"text-xs text-muted-foreground"}>{text(block.empty)}</Text>:null}
+      {block.rows?<Rows id={id} chat={props.store.composerDraft.key()} items={block.rows} render={rowView}/>:null}
+      {block.notes?.map(note=><Text class="text-muted-foreground text-xs">{text(note)}</Text>)}
+      {block.disclosure?<PanelDisclosure label={text(block.disclosure.title)} rows={block.disclosure.rows} render={rowView}/>:null}
+    </View>;
+    if(block.heading==="hidden") return <View>{block.refresh?controls(block.id,block.refresh):null}{body()}</View>;
+    return <Section store={props.store} id={id} label={text(block.title)} aside={block.badge?text(block.badge):undefined}
+      controls={controls(block.id,block.refresh,block.help)}>{body()}</Section>;
+  }
+  return <View>{props.document.blocks.map(block=>block.kind==="section"?section(block):
+    <Section store={props.store} id={props.namespace==="kax.git-panel:kax.git-panel.summary" && block.id==="git"?
+      "kax.git-panel:git":props.namespace+".groups."+block.id} label={text(block.title)}
+      controls={controls(block.id,block.refresh)}>
+      <View class={block.layout==="flat"?"gap-1":"pl-2 gap-1"}>{block.sections.map(s=>section(s,block.id))}</View>
+    </Section>)}</View>;
+}
+
+function PanelDisclosure(props:{label:string;rows:PluginPanelRow[];render:(row:PluginPanelRow)=>ReturnType<typeof View>}) {
+  const open=signal(false);
+  return <View><Button accessibilityState={{expanded:open()}} onPress={()=>open.set(!open())} class={rowClass}>
+    <Icon name={open()?"chevronDown":"chevronRight"} size={12}/>
+    <Text class="text-muted-foreground text-xs">{props.label}</Text>
+  </Button>{open()?props.rows.map(props.render):null}</View>;
+}
+
 export function SummaryCard(props: { store: KaxStore; overlay?: boolean }) {
   const { store, overlay = false } = props;
   const chat = ()=>store.composerDraft.key();
@@ -50,7 +125,18 @@ export function SummaryCard(props: { store: KaxStore; overlay?: boolean }) {
   const loop = computed(()=>store.activeTranscript().loop);
   const servers = computed(()=>sortForDisplay(store.activeTranscript().mcp?.servers ?? []));
   const subagents = computed(()=>store.activeTranscriptDisplay().delegations(store.activeSessionSubagents()));
-  const gitFiles = () => store.gitStatus().files;
+  const git = computed(()=>gitDocument(store.gitStatus(),resolveLocale(store.settings().locale,localeSettings().languages)));
+  function renderGit(snapshot:ReturnType<typeof gitDocument>){
+    if(!snapshot.document) return null;
+    return <PluginPanelContent store={store} document={snapshot.document}
+      namespace="kax.git-panel:kax.git-panel.summary" onAction={action=>{
+        if(snapshot!==git()) return;
+        if(action==="refresh") return store.refreshGitStatus();
+        if(action==="diff") return store.openDiffInReference(null);
+        const path=snapshot.paths.get(action);
+        if(path) store.openDiffInReference(path);
+      }}/>;
+  }
   const doneSteps = () => plan().filter((s) => s.status === "completed").length;
 
   return <View testID="summary-card" accessibilityLabel={t.card.aria} class={overlay
@@ -115,17 +201,7 @@ export function SummaryCard(props: { store: KaxStore; overlay?: boolean }) {
           </Button>;
         }}/>
       </Section>:null}
-      {gitFiles().length?<Section store={store} id="kax.git-panel:git" label={"Git · "+(store.gitStatus().branch || "HEAD")}>
-        <View>
-          <Button class={rowClass} onPress={()=>store.openDiffInReference(null)}>
-            <Text class="text-primary-ink text-xs">Diff</Text>
-          </Button>
-          <Rows id="git" chat={chat()} items={gitFiles()} render={f=><Button class={rowClass} onPress={()=>store.openDiffInReference(f.path)}>
-            <Text class="text-foreground text-xs truncate flex-1">{basenameOf(f.path)}</Text>
-            <Text class="text-warn text-xs">{f.code}</Text>
-          </Button>}/>
-        </View>
-      </Section>:null}
+      {store.gitStatus().isRepo || store.gitStatus().error?renderGit(git()):null}
     </Scroll>
   </View>;
 }
