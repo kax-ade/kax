@@ -6740,6 +6740,9 @@ test("sidebar cards open on keyboard focus and return Escape to the focused row"
   // Skip the fixture's catalog controls and focus the session row.
   for (let i=0;i<4;i++) await app.keyboard.press("tab");
   expect(app.layout("id:session-card-fixture")).toBeTruthy();
+  await app.hover("id:session-menu-fixture");
+  await app.wait(260);
+  expect(app.layout("id:session-card-fixture")).toBeTruthy();
   await app.keyboard.press("right");
   expect(app.layout("id:session-card-fixture")).toBeTruthy();
   await app.keyboard.press("escape");
@@ -6748,6 +6751,25 @@ test("sidebar cards open on keyboard focus and return Escape to the focused row"
   await app.keyboard.press("enter");
   await app.press("id:session-menu-fixture");
   expect(app.texts()).toContain("Unpin session");
+});
+
+test("sidebar cards yield to row actions without blocking travel to the preview",async()=>{
+  const app=await open("./Filing.fixture.tsx",{platform:"windows",width:970,height:820});
+  const card="id:session-card-test-0";
+  await app.hover("id:session-menu-test-0");
+  expect(app.layout(card)).toBeNull();
+  await app.wait(260);
+  expect(app.layout(card)).toBeNull();
+  await app.hover("id:session-row-test-0");
+  expect(app.layout(card)).toBeTruthy();
+  await app.hover("id:session-pin-test-0");
+  await app.hover(card);
+  await app.wait(260);
+  expect(app.layout(card)).toBeTruthy();
+  await app.hover("id:session-row-test-0");
+  await app.hover("id:session-archive-test-0");
+  await app.wait(260);
+  expect(app.layout(card)).toBeNull();
 });
 
 test("sidebar cards stay open for pointer travel and close when another row takes over",async()=>{
@@ -6872,11 +6894,14 @@ test("sidebar actions rename in place, cancel without saving, and keep named cha
   const app=await open("./Filing.fixture.tsx",{platform:"windows",width:970,height:820});
   const edit=async()=>{
     await app.hover("id:session-row-test-0");
+    const status=app.layout("id:session-status-test-0")!;
     await app.press("id:session-menu-test-0");
     await app.press("id:rename-session-test-0");
     expect(app.value("id:rename-input-test-0")).toBe("Review the build");
+    expect(app.layout("id:session-status-test-0")?.x).toBe(status.x);
   };
   await edit();
+  const unpinned=app.layout("id:rename-input-test-0")!.x;
   await app.type("id:rename-input-test-0","Cancelled");
   await app.keyboard.press("escape");
   await app.wait(50);
@@ -6884,7 +6909,10 @@ test("sidebar actions rename in place, cancel without saving, and keep named cha
   await app.keyboard.press("enter");
   await app.wait(50);
   expect(app.texts()).toContain("Selected test-0");
+  await app.hover("id:session-row-test-0");
+  await app.press("id:session-pin-test-0");
   await edit();
+  expect(app.layout("id:rename-input-test-0")!.x).toBeGreaterThan(unpinned);
   await app.keyboard.press("mod+a");
   await app.type("id:rename-input-test-0","Release candidate");
   await app.keyboard.press("enter");

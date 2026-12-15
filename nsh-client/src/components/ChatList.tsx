@@ -1,4 +1,4 @@
-import { computed, effect, keymap, signal, Text, View, windowSize, type InputRef, type ViewRef } from "nsh";
+import { cleanup, computed, effect, keymap, signal, Text, View, windowSize, type InputRef, type ViewRef } from "nsh";
 import { Button, HoverCard, Menu, MenuItem, MenuSeparator, Tooltip } from "nsh/base";
 import { Input } from "../ui/Input";
 import type { KaxStore } from "../store";
@@ -130,6 +130,25 @@ export function SessionRow(props: {
     return ()=>{clearTimeout(timer);release();};
   });
   const card = previewCard(()=>menuOpen() || editing());
+  // Let the pointer cross a row action on its way to the preview. Staying
+  // over an action should leave its own tooltip unobstructed.
+  let grace:ReturnType<typeof setTimeout>|undefined;
+  function actionLeave() {
+    clearTimeout(grace);
+    grace=undefined;
+  }
+  cleanup(actionLeave);
+  function actionEnter() {
+    if (card.open() && grace===undefined) grace=setTimeout(()=>{
+      grace=undefined;
+      card.change({open:false,reason:"hover"});
+    },200);
+  }
+  function titleEnter() {
+    actionLeave();
+    card.change({open:true,reason:"hover"});
+  }
+  const actionHover={onMouseEnter:actionEnter,onMouseLeave:actionLeave};
   let details:ViewRef|undefined;
   const key = pinKey(session);
   const pinned = () => store.settings().pinnedSessions.includes(key);
@@ -145,7 +164,10 @@ export function SessionRow(props: {
   const cardBelow = () => windowSize().width < store.settings().sidebarWidth + 332;
 
   return (
-    <HoverCard openDelay={0} closeDelay={200} open={card.open()} onOpenChange={card.change}
+    <HoverCard openDelay={0} closeDelay={200} open={card.open()} onOpenChange={event=>{
+      // The trigger spans the row for positioning. Only titleEnter opens on hover.
+      if (!event.open || event.reason!=="hover") card.change(event);
+    }}
       placement={cardBelow()?"bottom":"right"} align="start" offset={8}
       popupClass="w-64 rounded-md border border-border bg-popover shadow-md p-3 gap-1.5"
       trigger={<View onFocusIn={card.focus} onFocusOut={card.blur}
@@ -155,13 +177,20 @@ export function SessionRow(props: {
           : "group relative rounded-md hover:bg-row-hover flex-row items-center pr-1"
       }
     >
-      {editing() ? <Input testID={"rename-input-"+session.sessionId} ref={node=>{editor=node;}}
+      {editing() ? <View class="flex-1 flex-row gap-2 items-center px-2">
+        <View class="w-3.5 h-3.5 items-center justify-center">
+          <View testID={"session-status-"+session.sessionId} class={"w-1.5 h-1.5 rounded-full "+dot}/>
+        </View>
+        {pinned()?<Icon name="pin" size={12} tone="muted"/>:null}
+        <Input testID={"rename-input-"+session.sessionId} ref={node=>{editor=node;}}
         class="flex-1 h-7 rounded-md px-2 text-xs bg-accent text-foreground border border-primary"
         value={draft() ?? ""} accessibilityLabel={catalog.chatList.renameSessionAria.replace("{{title}}",sessionDisplayTitle(session))}
         onChange={e=>draft.set(e.value)} onSubmit={()=>finish(true,true)} onBlur={()=>finish(true,false)}/>
+      </View>
         : <>
       <View role="button" focusable ref={node=>{opener=node; if(node) props.onReady?.(node);}}
         testID={`session-row-${session.sessionId}`}
+        onMouseEnter={titleEnter}
         onKeyDown={e=>{if (e.key==="ArrowRight" && card.open()) details?.focus();}}
         accessibilityLabel={rowLabel()}
         class="flex-1 flex-row items-center gap-2 py-1.5 pl-2 pr-1"
@@ -190,13 +219,13 @@ export function SessionRow(props: {
         <Text testID={`session-time-${session.sessionId}`} class={`text-muted-foreground text-[11px] min-w-12 text-right group-hover:opacity-0 group-focus-within:opacity-0 ${menuOpen() ? "opacity-0" : ""}`}>{relTime()}</Text>
       </View>
 
-      {!archived ? <Button testID={`session-pin-${session.sessionId}`} class={`${actionClass} right-14`}
+      {!archived ? <Button {...actionHover} testID={`session-pin-${session.sessionId}`} class={`${actionClass} right-14`}
         accessibilityLabel={pinned() ? "Unpin session" : "Pin session"}
         tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{pinned() ? "Unpin session" : "Pin session"}</Text></Tooltip>}
         onPress={togglePin}>
         <Icon name={pinned() ? "pinOff" : "pin"} size={12} />
       </Button> : null}
-      <Button testID={`session-archive-${session.sessionId}`} class={`${actionClass} right-[30px]`}
+      <Button {...actionHover} testID={`session-archive-${session.sessionId}`} class={`${actionClass} right-[30px]`}
         accessibilityLabel={(archived?catalog.chatList.unarchiveSessionAria:catalog.chatList.archiveSessionAria).replace("{{title}}",()=>sessionDisplayTitle(session))}
         disabled={!!blocked()}
         tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{blocked() || archiveLabel}</Text></Tooltip>}
@@ -212,6 +241,7 @@ export function SessionRow(props: {
         trigger={
           <Button
             testID={`session-menu-${session.sessionId}`}
+            {...actionHover}
             accessibilityLabel="Session actions"
             class={`w-6 h-6 rounded-md items-center justify-center group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:bg-accent ${menuOpen() ? "bg-accent" : "opacity-0"}`}
           >

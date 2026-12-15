@@ -2608,6 +2608,9 @@ In narrow windows, use the menu at the top of project, machine or app settings t
 Workspace viewers can inspect projects but cannot add one. **Import projects** on
 the local Home page lists folders on this machine; shared workspaces do not show that list.
 
+Hover a chat title to preview its details. You can cross the row buttons
+to reach the card. Pause on a button to see its own tooltip instead.
+
 In NSH, open the **…** menu beside **Projects** and choose **Mark old chats done…**.
 Choose **7 days** or **30 days** and review the list before confirming. Running,
 renamed and open chats are excluded. **Undo** restores chats confirmed by their
