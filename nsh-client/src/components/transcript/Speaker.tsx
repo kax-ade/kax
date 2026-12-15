@@ -5,6 +5,7 @@ import { session } from "../../../../packages/client/src/i18n/catalogs/en/sessio
 import { misc } from "../../../../packages/client/src/i18n/catalogs/en/misc";
 import type { KaxStore } from "../../store";
 import type { TranscriptEntry } from "../../types";
+import { MessageProfile } from "../ViewerCard";
 
 const t=session.transcript;
 
@@ -39,8 +40,6 @@ function composedBy(entry:TranscriptEntry) {
 
 export function Speaker(props:{store:KaxStore;entry:TranscriptEntry;turn:ReturnType<typeof speakerFor>}) {
   const id=()=>props.turn.userId;
-  const viewer=()=>props.store.people().directory.get(id());
-  const online=()=>props.store.people().online.has(id());
   const label=()=>session.profile.openCardAria.replace("{{name}}",()=>props.turn.label);
   const heading=()=> <Text class="text-primary-ink text-[11px] font-medium pr-1 truncate">{props.turn.label}</Text>;
   return <>
@@ -48,13 +47,7 @@ export function Speaker(props:{store:KaxStore;entry:TranscriptEntry;turn:ReturnT
       popupClass="w-64 rounded-lg bg-popover shadow-md border border-border p-3 gap-2"
       trigger={<Button class="max-w-full rounded hover:bg-row-hover" testID={"speaker-"+props.entry.id}
         accessibilityLabel={label()}>{heading()}</Button>}>
-      <View selectable class="gap-1">
-        <Text class="text-sm font-medium text-foreground">{viewer()?.name || props.turn.name || props.turn.label}</Text>
-        <Text class="text-xs text-muted-foreground">{id()}</Text>
-        <Text class="text-xs text-foreground">{online()?session.profile.online:session.profile.offline}</Text>
-        {viewer()?.verified && online()?<Text class="text-xs text-ok">{session.sessionPanel.verifiedTitle}</Text>:null}
-        {props.turn.mine?<Text class="text-xs text-muted-foreground">{session.profile.isYou}</Text>:null}
-      </View>
+      <MessageProfile store={props.store} userId={id()} fallback={props.turn.name || props.turn.label} label={label()}/>
     </Popover>:heading()}
     {composedBy(props.entry)?<View class="flex-row items-center gap-1 flex-wrap justify-end">
       <Text class="text-xs text-muted-foreground truncate">{composedBy(props.entry)}</Text>

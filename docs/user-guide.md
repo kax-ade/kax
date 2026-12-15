@@ -2837,7 +2837,9 @@ sent to agent** to read the original output, including any code fences, as plain
 In NSH, type `@` and choose a person to address a message to them. The composer
 shows who will receive it before you send. The transcript marks messages held
 for a human reply. Click a mention to see the person’s profile or why the name
-cannot be resolved on this relay. Each chat in the sidebar shows your unanswered
+cannot be resolved on this relay. In NSH, author and mention profiles show live
+access, verification and unanswered chats when available. To change a viewer’s
+role, open their profile from the chat header. Each chat in the sidebar shows your unanswered
 mentions. Counts above nine appear as **9+**; hover over the badge for the exact count.
 
 Select the plug beside Attach to see the agent’s MCP servers. The badge counts

@@ -30,23 +30,28 @@ export function PresenceAvatars(props:{store:KaxStore}) {
   </View>;
 }
 
-function ViewerCard(props:{store:KaxStore;viewer:PresenceViewer;row?:boolean}) {
-  const name = ()=>props.viewer.name || props.viewer.userId;
+function viewerAvatar(store:KaxStore,viewer:()=>PresenceViewer|undefined) {
   const picture=signal("");
   effect(()=>{
-    const version=props.viewer.avatar;
-    const replacement=props.store.viewerOverride(props.viewer.userId,version);
+    const person=viewer();
+    if(!person){picture.set("");return;}
+    const version=person.avatar;
+    const replacement=store.viewerOverride(person.userId,version);
     picture.set(replacement??"");
     if (replacement!==undefined) return;
     if (!version) return;
     let live=true;
     cleanup(()=>{live=false;});
-    void props.store.viewerPicture(props.viewer.userId,version).then(data=>{if (live) picture.set(data);});
+    void store.viewerPicture(person.userId,version).then(data=>{if (live) picture.set(data);});
   });
+  return picture;
+}
+
+function ViewerCard(props:{store:KaxStore;viewer:PresenceViewer;row?:boolean}) {
+  const name = ()=>props.viewer.name || props.viewer.userId;
+  const picture=viewerAvatar(props.store,()=>props.viewer);
   const unverified = ()=>props.store.activeSession()?.origin==="relay" && props.viewer.verified!==true;
   const label = ()=>(unverified() ? t.openCardUnverifiedAria : t.openCardAria).replace("{{name}}",name);
-  const role = ()=>roles.find(r=>r===props.viewer.role);
-  const owed = ()=>props.store.viewerOwed(props.viewer.userId);
   return <Popover placement="bottom" align="end" margin={8} offset={5}
     popupClass="w-64 rounded-lg border border-border bg-popover p-3 gap-3 shadow-md"
     trigger={<Button testID={"viewer-"+props.viewer.userId} accessibilityLabel={label()}
@@ -57,22 +62,43 @@ function ViewerCard(props:{store:KaxStore;viewer:PresenceViewer;row?:boolean}) {
       </View>
       {props.row ? <Text class="text-xs text-foreground flex-1 truncate">{name()}</Text>:null}
     </Button>}>
-    <View testID="viewer-profile" class="gap-3" accessibilityLabel={label()}>
+    <ProfileDetails store={props.store} viewer={props.viewer} picture={picture()} label={label()} online grant/>
+  </Popover>;
+}
+
+// Only the attached viewer strip can change roles. A foreign mention may
+// use the same ID as a viewer on this relay; never resolve that ID here.
+export function MessageProfile(props:{store:KaxStore;userId:string;fallback:string;label:string;foreign?:boolean}) {
+  const known=()=>props.foreign?undefined:props.store.people().directory.get(props.userId);
+  const online=()=>!!known() && props.store.people().online.has(props.userId);
+  const picture=viewerAvatar(props.store,()=>online()?known():undefined);
+  return <ProfileDetails store={props.store} viewer={known()??{userId:props.userId,name:props.fallback}}
+    fallback={props.fallback} foreign={props.foreign}
+    picture={picture()} label={props.label} online={online()} unknown={!known()}/>;
+}
+
+function ProfileDetails(props:{store:KaxStore;viewer:PresenceViewer;picture:string;label:string;
+  online:boolean;unknown?:boolean;grant?:boolean;foreign?:boolean;fallback?:string}) {
+  const name=()=>props.viewer.name.trim() || props.fallback || props.viewer.userId;
+  const role=()=>props.online?roles.find(r=>r===props.viewer.role):undefined;
+  const canGrant=()=>props.grant && props.store.canGrantViewerRole(props.viewer);
+  const owed=()=>props.unknown?0:props.store.viewerOwed(props.viewer.userId);
+  return <View testID="viewer-profile" class="gap-3" accessibilityLabel={props.label}>
       <View class="flex-row items-center gap-2.5">
-        <Face id={props.viewer.userId} name={name()} picture={picture()} size={36}/>
+        <Face id={props.viewer.userId} name={name()} picture={props.picture} size={36}/>
         <View selectable class="flex-1">
           <Text class="text-sm text-foreground font-medium truncate">{name()}</Text>
           <Text class="text-xs text-muted-foreground truncate">{props.viewer.userId}</Text>
         </View>
       </View>
-      <View class="gap-1.5">
+      {props.unknown?<Text class="text-xs text-foreground bg-muted rounded-md p-2">{t.unknown}</Text>:<View class="gap-1.5">
         <View class="flex-row justify-between">
           <Text class="text-xs text-muted-foreground">{t.status}</Text>
-          <Text class="text-xs font-medium text-ok">{t.online}</Text>
+          <Text class={"text-xs font-medium "+(props.online?"text-ok":"text-muted-foreground")}>{props.online?t.online:t.offline}</Text>
         </View>
-        {role() || props.store.canGrantViewerRole(props.viewer) ? <View class="flex-row items-center justify-between">
+        {role() || canGrant() ? <View class="flex-row items-center justify-between">
           <Text class="text-xs text-muted-foreground">{t.access}</Text>
-          {props.store.canGrantViewerRole(props.viewer) ? <Menu placement="bottom" align="end"
+          {canGrant() ? <Menu placement="bottom" align="end"
             popupClass={"w-40 "+MENU_POPUP_CLASS} trigger={<Button testID="viewer-access"
               accessibilityLabel={labels.roleSelectAria.replace("{{name}}",name)}
               class="flex-row items-center gap-1 px-2 py-1 bg-accent rounded-md">
@@ -86,7 +112,7 @@ function ViewerCard(props:{store:KaxStore;viewer:PresenceViewer;row?:boolean}) {
             </MenuItem>)}
           </Menu> : <Text class="text-xs text-foreground">{t.role[role()!]}</Text>}
         </View> : null}
-        {props.viewer.verified===true ? <View class="flex-row justify-between">
+        {props.online && props.viewer.verified===true ? <View class="flex-row justify-between">
           <Text class="text-xs text-muted-foreground">{labels.verifiedAria}</Text>
           <Text class="text-xs font-medium text-ok">{labels.verifiedTitle}</Text>
         </View> : null}
@@ -94,8 +120,7 @@ function ViewerCard(props:{store:KaxStore;viewer:PresenceViewer;row?:boolean}) {
           <Text class="text-xs text-muted-foreground">{t.owed}</Text>
           <Text class="text-xs font-medium text-foreground">{(owed()===1?t.owedCount_one:t.owedCount_other).replace("{{count}}",String(owed()))}</Text>
         </View> : null}
-      </View>
-      {props.viewer.userId===props.store.viewerId() ? <Text class="text-[11px] italic text-muted-foreground">{t.isYou}</Text> : null}
-    </View>
-  </Popover>;
+      </View>}
+      {!props.foreign && props.viewer.userId===props.store.viewerId() ? <Text class="text-[11px] italic text-muted-foreground">{t.isYou}</Text> : null}
+    </View>;
 }

@@ -83,6 +83,11 @@ test("a remote mirror never claims the reader by default and follows a late owne
   expect(app.texts()).toContain("Dana");
   await app.press("id:speaker-u-3");
   expect(app.texts()).toContain("peer");
+  expect(app.layout("id:viewer-access")).toBeNull();
+  await app.keyboard.press("escape");
+  await app.press("id:speaker-u-2");
+  expect(app.texts()).toContain("This is you.");
+  expect(app.texts()).toContain("Taylor");
 });
 
 test("automation discloses the origin and plugin ID even for unrecognized future automation",async()=>{

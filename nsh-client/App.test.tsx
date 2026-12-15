@@ -8620,7 +8620,16 @@ test("held mentions resolve current names only in the sending namespace and keep
   expect(app.texts()).toContain("@Sam Taylor");
   expect(app.texts()).toContain("@Lee");
   expect(app.texts()).toContain("Waiting for a reply - the agent has not been sent this.");
+  await app.press("id:mention-linked-sam");
+  expect(app.texts()).toContain("Collaborator");
+  expect(app.texts()).toContain("2 chats");
+  expect(app.texts()).toContain("relay-verified");
+  expect(app.layout("id:viewer-access")).toBeNull();
+  await app.keyboard.press("escape");
   await app.press("id:mention-foreign-sam");
+  expect(app.texts().includes("Collaborator")).toBe(false);
+  expect(app.texts().includes("2 chats")).toBe(false);
+  expect(app.texts().includes("relay-verified")).toBe(false);
   expect(app.texts()).toContain("This person is not in this relay, so only the name they were mentioned under is known.");
   expect(app.layout("id:viewer-access")).toBeNull();
 });
