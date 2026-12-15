@@ -1,3 +1,4 @@
+import { keyLabel } from "../keybindings";
 import { PermissionPrompt } from "./transcript/PermissionPrompt";
 import { resolveLocale } from "../../../packages/client/src/i18n/locale";
 import { AgentTerminal, DiffSummary, SessionViewSwitch } from "./SessionViews";
@@ -559,7 +560,7 @@ export function SessionColumn(props: { store: KaxStore }) {
           <Button
             testID="header-restore-sidebar-btn"
             accessibilityLabel="Show sidebar"
-            tooltip={<HeaderTooltip label="Show sidebar (Ctrl+B)" />}
+            tooltip={<HeaderTooltip label={"Show sidebar ("+keyLabel(store.settings(),"toggleSidebar")+")"} />}
             class={ICON_BTN_24}
             onPress={() => store.toggleSidebar()}
           >

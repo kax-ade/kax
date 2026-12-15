@@ -1,3 +1,4 @@
+import { keyLabel } from "../keybindings";
 import { effect, platform, Scroll, signal, Text, View } from "nsh";
 import { project } from "../../../packages/client/src/i18n/catalogs/en/project";
 import { NewWorkspaceDialog } from "./NewWorkspaceDialog";
@@ -68,7 +69,7 @@ export function Sidebar(props: { store: KaxStore }) {
           accessibilityLabel="Hide sidebar"
           tooltip={
             <Tooltip placement="bottom" offset={6} class={TOOLTIP_CLASS}>
-              <Text class="text-popover-foreground text-xs">Hide sidebar (Ctrl+B)</Text>
+              <Text class="text-popover-foreground text-xs">{"Hide sidebar ("+keyLabel(store.settings(),"toggleSidebar")+")"}</Text>
             </Tooltip>
           }
           class={ICON_BTN_24}
@@ -246,7 +247,7 @@ export function Sidebar(props: { store: KaxStore }) {
           accessibilityLabel="Search"
           tooltip={
             <Tooltip placement="bottom" offset={6} class={TOOLTIP_CLASS}>
-              <Text class="text-popover-foreground text-xs">Search (Ctrl+Shift+F)</Text>
+              <Text class="text-popover-foreground text-xs">{"Search ("+keyLabel(store.settings(),"openSearch")+")"}</Text>
             </Tooltip>
           }
           class={

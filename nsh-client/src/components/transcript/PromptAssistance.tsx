@@ -1,4 +1,5 @@
-import { effect, keymap, platform, Scroll, signal, Text, View } from "nsh";
+import { effect, keymap, Scroll, signal, Text, View } from "nsh";
+import { keyLabel, shortcut } from "../../keybindings";
 import { Button, Input, Tooltip } from "nsh/base";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import type { KaxStore } from "../../store";
@@ -16,14 +17,14 @@ export function AssistanceActions(props:{store:KaxStore}) {
   a.watch();
   const running=()=>!!a.job() && !a.job()?.attempt;
   const empty=()=>!(store.draftMode()?store.draftText():store.composerDraft()).trim();
-  const title=()=>running()?e.cancel:e.action.replace("{{shortcut}}",platform.os==="macos"?"⌘⇧E":"Ctrl+Shift+E");
+  const title=()=>running()?e.cancel:e.action.replace("{{shortcut}}",keyLabel(store.settings(),"enhancePrompt"));
   function enhance() {
     if (running()) a.cancel();
     else if (!a.armed() && !empty() && a.offered()) a.enhance();
   }
   effect(()=>{
     if ((!a.offered() && !running()) || store.machineSettingsTarget() || store.settingsOpen()) return;
-    return keymap.bind("mod+shift+e",enhance,{when:"always",overFocused:true});
+    return keymap.bind(shortcut(store.settings(),"enhancePrompt"),enhance,{when:"always",overFocused:true});
   });
   return <>
     {a.original()?<Button class={COMPOSER_ICON_BTN} testID="enhance-undo" accessibilityLabel={e.undoAria}

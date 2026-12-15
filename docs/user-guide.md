@@ -2811,6 +2811,12 @@ closes the view: the agent keeps running, the chat stays in the sidebar, and cli
 again. If another chat is open in a tab, that one is shown instead of the start page. Cmd+W never
 closes the window: on macOS, **Window › Close Window** is **Cmd+Shift+W**.
 
+In NSH, choose **Settings › Keybindings**, select a shortcut and press its
+replacement. Use Ctrl, Alt or Command with a key, or a function key on its own.
+Escape cancels capture. **Reset to defaults** under the seven editable actions
+restores just the shortcuts. Back and Forward visit previously opened chats
+in the current workspace.
+
 File and folder pickers use a compact tree. Click a row to select it, and use its chevron
 to expand a folder. Arrow keys move through the tree; Enter confirms the selection.
 You can also type a path in the bar and press Enter to reveal it, including a hidden folder.

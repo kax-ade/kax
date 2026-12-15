@@ -1,3 +1,4 @@
+import { shortcut } from "../keybindings";
 import { computed, Text, View } from "nsh";
 import { Command, Dialog, type CommandEntry, type CommandGroup, type CommandItem } from "nsh/base";
 import type { KaxStore } from "../store";
@@ -99,7 +100,7 @@ export function CommandPalette(props: { store: KaxStore }) {
         label: "Toggle Sidebar",
         keywords: ["collapse", "hide", "show", "chats"],
         group: "Actions",
-        shortcut: "mod+b",
+        shortcut: shortcut(store.settings(),"toggleSidebar"),
       },
       {
         id: "page:home",
@@ -112,7 +113,7 @@ export function CommandPalette(props: { store: KaxStore }) {
         label: "Search Conversations",
         keywords: ["find", "global", "filter", "history"],
         group: "Pages",
-        shortcut: "mod+shift+f",
+        shortcut: shortcut(store.settings(),"openSearch"),
       },
       {
         id: "page:projects",

@@ -1,4 +1,5 @@
-import { effect, keymap, platform, Scroll, signal, Text, View } from "nsh";
+import { effect, keymap, Scroll, signal, Text, View } from "nsh";
+import { keyLabel, shortcut } from "../keybindings";
 import { currentWindow } from "nsh/desktop";
 import { Button, Dialog, Tooltip } from "nsh/base";
 import { notifications as t } from "../../../packages/client/src/i18n/catalogs/en/notifications";
@@ -44,9 +45,9 @@ export function WorkspaceRail(props: { store: KaxStore }) {
   };
   const leave = () => hovered.set(false);
   const pinTitle = () => autoHide() ? project.workspaceRail.keepRailOpenTitle : project.workspaceRail.autoHideRailTitle;
-  const shortcut = platform.os === "macos" ? "Cmd+Alt+B" : "Ctrl+Alt+B";
-
-  effect(() => keymap.bind("mod+alt+b", toggle, { when: "always", overFocused: true }));
+  effect(() => {
+    if (!store.settingsOpen()) return keymap.bind(shortcut(store.settings(),"toggleRailAutoHide"),toggle,{when:"always",overFocused:true});
+  });
   effect(() => {
     if (!autoHide() || !revealed() || held() || focused() || hovered()) return;
     const timer = setTimeout(hide, 300);
@@ -223,7 +224,7 @@ export function WorkspaceRail(props: { store: KaxStore }) {
         <Button
           testID="rail-pin"
           accessibilityLabel={autoHide() ? project.workspaceRail.keepRailOpenAria : project.workspaceRail.autoHideRailAria}
-          tooltip={<RailTooltip label={pinTitle() + " (" + shortcut + ")"} />}
+          tooltip={<RailTooltip label={pinTitle() + " (" + keyLabel(store.settings(),"toggleRailAutoHide") + ")"} />}
           class="w-9 h-9 rounded-lg hover:bg-accent items-center justify-center"
           onPress={toggle}
         >

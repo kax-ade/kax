@@ -12,9 +12,11 @@ import { loadHiddenModelSources, loadHiddenModels } from "../../packages/client/
 import { loadSummaryCardSections, loadSummarySubagents } from "../../packages/client/src/components/summary/summaryModel";
 import { DEFAULT_STALL_MINUTES, isStallMinutes } from "../../packages/client/src/components/transcript/stallTiming";
 
-export const SETTINGS_STORAGE_KEY = "kax.settings.v1";
+import { bindings, defaults } from "./keybindings";
 
+export const SETTINGS_STORAGE_KEY = "kax.settings.v1";
 export const DEFAULT_SETTINGS: AppSettings = {
+  keybindings:defaults,
   quickSetup:parseQuickSetup(null),
   locale:"system",
   replyLanguage:DEFAULT_REPLY_LANGUAGE,
@@ -72,6 +74,7 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
     ...(Array.isArray(raw.disabledAppPlugins)?{disabledAppPlugins:raw.disabledAppPlugins.filter(id=>typeof id==="string" && id)}:{}),
     ...(typeof raw.catalogCheckedAt==="string"?{catalogCheckedAt:raw.catalogCheckedAt}:{}),
     quickSetup:parseQuickSetup(raw.quickSetup),
+    keybindings:bindings(raw.keybindings),
     locale:isLocaleSetting(raw.locale)?raw.locale:"system",
     replyLanguage:isReplyLanguageSetting(raw.replyLanguage)?raw.replyLanguage:DEFAULT_REPLY_LANGUAGE,
     ...(typeof raw.daemonAddress==="string" && raw.daemonAddress.trim()?{daemonAddress:raw.daemonAddress}:{}),

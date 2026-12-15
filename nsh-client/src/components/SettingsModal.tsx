@@ -1,5 +1,6 @@
 import { localeSettings, openUrl, Scroll, signal, Text, View } from "nsh";
 import { CopyDiagnostics } from "./CopyDiagnostics";
+import { Keybindings } from "./Keybindings";
 import { Feedback } from "./Feedback";
 import { AccountSettings } from "./AccountSettings";
 import { AboutLinks, Notices } from "./About";
@@ -132,8 +133,6 @@ const DIFF_LAYOUT_OPTIONS: { id: DiffLayoutPreference; label: string }[] = [
 const KEYBINDINGS_LIST: { action: string; chord: string }[] = [
   { action: "Command Palette", chord: "Mod+K" },
   { action: "New Chat", chord: "Mod+N" },
-  { action: "Global Search", chord: "Mod+Shift+F" },
-  { action: "Toggle Sidebar", chord: "Mod+B" },
   { action: "Open Live Terminal", chord: "Mod+J" },
   { action: "Open Git Diff", chord: "Mod+G" },
   { action: "Split Reference Pane", chord: "Mod+\\" },
@@ -434,6 +433,7 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
           ) : activeSection() === "keybindings" ? (
             <View class="gap-3">
               <Text class={SECTION_LABEL}>KEYBOARD SHORTCUTS</Text>
+              <Keybindings store={store}/>
               <View class="rounded-md bg-card border border-border overflow-hidden">
                 {KEYBINDINGS_LIST.map((item, idx) => (
                   <View

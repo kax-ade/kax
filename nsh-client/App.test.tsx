@@ -454,6 +454,7 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
     }),
   ).toEqual({
     quickSetup:{version:1,state:"legacy"},
+    keybindings:DEFAULT_SETTINGS.keybindings,
     locale:"system",
     replyLanguage:"off",
     localDisplayName:"Kax Native Shell",
@@ -4531,6 +4532,55 @@ test("compact settings switch sections without squeezing the project name or los
   await app.press("id:project-section-picker");
   await app.press("id:project-nav-General");
   expect(app.value("id:project-name")).toBe("New Wave");
+});
+
+test("keybinding editor restores saved shortcuts without hijacking plain text",()=>{
+  const swapped=normalizeSettings(JSON.parse('{"keybindings":{"navBack":"alt+right","navForward":"alt+left"}}'));
+  expect(swapped.keybindings?.navBack).toBe("alt+right");
+  expect(swapped.keybindings?.navForward).toBe("alt+left");
+  const saved=normalizeSettings(JSON.parse('{"keybindings":{"toggleSidebar":"ctrl+shift+y","openSearch":"a","navForward":"shift+a"}}'));
+  expect(saved.keybindings?.toggleSidebar).toBe("ctrl+shift+y");
+  expect(saved.keybindings?.openSearch).toBe("ctrl+shift+f");
+  expect(saved.keybindings?.navForward).toBe("alt+right");
+});
+
+test("keybinding editor navigation follows registered chats and close returns home",async()=>{
+  const app=await open("./Bindings.fixture.tsx",{platform:"windows",width:1050,height:750});
+  await app.press("id:alpha");
+  await app.press("id:beta");
+  await app.keyboard.press("alt+left");
+  expect(app.texts()).toContain("Active: alpha");
+  await app.keyboard.press("alt+right");
+  expect(app.texts()).toContain("Active: beta");
+  await app.keyboard.press("ctrl+w");
+  expect(app.texts()).toContain("Active: home");
+  await app.keyboard.press("alt+left");
+  expect(app.texts()).toContain("Active: beta");
+});
+
+test("keybinding editor rejects bare keys and rebinds a live rail action until reset",async()=>{
+  const app=await open("./App.tsx",{platform:"windows",width:1200,height:820});
+  await app.waitFor("id:setup-later");
+  await app.press("id:setup-later");
+  await app.press("id:rail-settings-btn");
+  await app.press("id:settings-nav-keybindings");
+  await app.press("id:bind-toggleRailAutoHide");
+  await app.keyboard.press("a");
+  expect(app.texts().some(text=>text.startsWith("That key types text."))).toBe(true);
+  await app.keyboard.press("ctrl+shift+y");
+  expect(app.texts()).toContain("Ctrl+Shift+Y");
+  await app.press("id:settings-close-btn");
+  await app.keyboard.press("ctrl+alt+b");
+  expect(app.layout("id:rail-edge")).toBeNull();
+  await app.keyboard.press("ctrl+shift+y");
+  await app.waitFor("id:rail-edge");
+  await app.keyboard.press("ctrl+shift+y");
+  await app.press("id:rail-settings-btn");
+  await app.press("id:settings-nav-keybindings");
+  await app.press("id:bindings-reset");
+  await app.press("id:settings-close-btn");
+  await app.keyboard.press("ctrl+alt+b");
+  await app.waitFor("id:rail-edge");
 });
 
 test("app and machine settings use compact navigation in a 576px or narrower frame", async () => {

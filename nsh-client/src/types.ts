@@ -56,6 +56,7 @@ export interface SessionOutputItem {
 }
 
 export interface AppSettings {
+  keybindings?: typeof import("./keybindings").defaults;
   installedPlugins?:string[];
   disabledAppPlugins?:string[];
   registryUrl?:string;

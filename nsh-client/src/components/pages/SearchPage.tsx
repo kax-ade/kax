@@ -1,3 +1,4 @@
+import { shortcut } from "../../keybindings";
 import { cleanup, computed, effect, keymap, Scroll, signal, Text, View, type InputRef, type ViewRef } from "nsh";
 import { Button, Input, Tooltip } from "nsh/base";
 import type { KaxStore } from "../../store";
@@ -131,7 +132,7 @@ export function SearchPage(props: { store: KaxStore }) {
   });
   effect(()=>{
     if (blocked()) return;
-    return keymap.bind("mod+shift+f",()=>{
+    return keymap.bind(shortcut(store.settings(),"openSearch"),()=>{
       clearTimeout(placement);
       input?.focus();
       pendingSelection.set(query());

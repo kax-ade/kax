@@ -1,4 +1,5 @@
-import { cleanup, effect, Notifications } from "nsh";
+import { cleanup, effect, keymap, Notifications } from "nsh";
+import { shortcut } from "./keybindings";
 import { Menu, Window, type MenuItem } from "nsh/desktop";
 import type { KaxStore } from "./store";
 
@@ -24,6 +25,45 @@ export function parseApprovalNotificationSessionId(notificationId: string): stri
  */
 export function setupDesktopIntegration(store: KaxStore) {
   const seenApprovals = new Set<string>();
+  const history:string[]=[];
+  let at=-1;
+  let scope="";
+  effect(()=>{
+    const owner=JSON.stringify([store.shared.selected(),store.relayAccountId(),store.relayUrl(),store.daemonUrl()]);
+    if (owner!==scope) {scope=owner;history.length=0;at=-1;}
+    const s=store.activeSession();
+    if (!s || store.draftMode() || store.activeWorkspacePage()) return;
+    const key=JSON.stringify([s.origin,s.machineId,s.sessionId]);
+    if (history[at]===key) return;
+    history.splice(at+1,history.length,key);
+    if (history.length>100) history.shift();
+    at=history.length-1;
+  });
+  function navigate(delta:number) {
+    const start=delta<0 && store.activeWorkspacePage()?at:at+delta;
+    for(let i=start;i>=0 && i<history.length;i+=delta) {
+      const s=store.listed().find(row=>JSON.stringify([row.origin,row.machineId,row.sessionId])===history[i]);
+      if (!s) continue;
+      at=i;
+      store.selectSession(s.sessionId);
+      return;
+    }
+  }
+  effect(()=>{
+    if (store.setupOpen() || store.settingsOpen() || store.machineSettingsTarget() || store.commandPaletteOpen() ||
+        store.projectDialog() || store.workspaceDialog() || store.pluginsOpen()) return;
+    const settings=store.settings();
+    return keymap.bind({
+      [shortcut(settings,"navBack")]:()=>navigate(-1),
+      [shortcut(settings,"navForward")]:()=>navigate(1),
+      [shortcut(settings,"openSearch")]:()=>store.openWorkspacePage("search"),
+      [shortcut(settings,"toggleSidebar")]:()=>store.toggleSidebar(),
+      [shortcut(settings,"closeSession")]:()=>{
+        if (!store.activeSession() || store.draftMode() || store.activeWorkspacePage()) return;
+        store.openWorkspacePage("home");
+      },
+    },{when:"notEditing"});
+  });
 
   // 1. Native application menu & global window shortcuts
   effect(() => {
@@ -77,12 +117,10 @@ export function setupDesktopIntegration(store: KaxStore) {
           },
           {
             label: "Search Conversations",
-            shortcut: "mod+shift+f",
             onSelect: () => store.openWorkspacePage("search"),
           },
           {
             label: "Toggle Sidebar",
-            shortcut: "mod+b",
             onSelect: () => store.toggleSidebar(),
           },
           {
