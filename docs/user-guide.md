@@ -2690,6 +2690,9 @@ In NSH, type `/` at the start of the composer to see the chat’s commands.
 Use the arrow keys and Enter or Tab, or click a suggestion, to fill the draft.
 For `/model`, type part of the model name to narrow the list. Press Escape to
 dismiss suggestions. Commands unavailable in this chat show the reason.
+In an existing chat, `/new` opens a draft with the same folder and provider.
+`/init` asks the provider to write its project instructions, and `/1m on` or
+`/1m off` switches between context sizes when the model offers both.
 
 In a chat that offers `/loop`, send `/loop 10m check the build` to repeat
 that prompt every ten minutes. **Summary → Loop** shows the schedule, fire

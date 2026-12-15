@@ -74,6 +74,7 @@ mount(() => {
       reportLoop("active");
     },
     setLoopStatus(id:string,status:string) {if (id==="fixture") reportLoop(status);},
+    sendInput(_id:string,text:string) {store.workspaceNotice.set(text);return "sent";},
     onEvent(fn:typeof emit) {emit = fn;},
     rebindModel(_id:string,model:string) {store.workspaceNotice.set("Confirmed: "+model);},
     grantRole(_id:string,user:string,role:string) {store.workspaceNotice.set("Requested "+role+" for "+user);},
@@ -224,13 +225,22 @@ mount(() => {
         '"state":"alive","tracked":true,"model":"next"'))}><Text>None</Text></Button>
       <Button testID="models" onPress={()=>{
         store.connectionState.set("connected");
+        emit(JSON.stringify({type:"project.list.result",projects:[{projectId:"repo",machineId:"local",name:"Repo",path:"/repo"}]}));
         emit(roster.replace('"state":"alive"','"state":"alive","tracked":true'));
         emit(JSON.stringify({type:"machine.models.result",models:[{id:"next",label:"Next model",vendor:"codex"}]}));
         emit(JSON.stringify({type:"session.commands",sessionId:"fixture",commands:[
           {name:"model",source:"kax"},{name:"goal",source:"kax",refusal:"vendorLacksCapability"},
+          {name:"init",source:"kax"},{name:"1m",source:"kax"},{name:"new",source:"kax"},
           {name:"explain",source:"vendor",description:"Explain selected code"},
         ]}));
       }}><Text>Models</Text></Button>
+      {store.draftMode()?<Text>{"Draft provider: "+store.spawnVendor()}</Text>:null}
+      <Button testID="long-model" onPress={()=>{
+        store.connectionState.set("connected");
+        emit(roster.replace('"state":"alive"','"state":"alive","tracked":true,"model":"base"'));
+        emit(JSON.stringify({type:"machine.models.result",models:["base","base[1m]"].map(id=>({id,label:id,vendor:"codex"}))}));
+        emit(JSON.stringify({type:"session.commands",sessionId:"fixture",commands:[{name:"1m",source:"kax"}]}));
+      }}><Text>1M</Text></Button>
       <Button testID="queue" onPress={()=>{
         store.connectionState.set("connected");
         const at = new Date().toISOString();

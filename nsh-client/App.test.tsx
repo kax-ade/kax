@@ -952,6 +952,46 @@ test("slash menu completes advertised models without running commands and keeps 
   expect(app.layout("id:model-rebind-confirm")).toBeNull();
 });
 
+test("slash actions send vendor instructions, retain unavailable 1M requests and avoid raw command delivery",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1050,height:900});
+  await app.press("id:models");
+  await app.paste("id:composer-input",{text:"/init testing"});
+  await app.press("id:send-btn");
+  expect(app.texts().some(t=>t.includes("AGENTS.md") && t.includes("Additional focus: testing"))).toBe(true);
+  await app.paste("id:composer-input",{text:"/1m on"});
+  await app.press("id:send-btn");
+  expect(app.texts()).toContain("The current model does not offer a 1M context variant.");
+  expect(app.value("id:composer-input")).toBe("/1m on");
+});
+
+test("slash actions open a fresh draft in the current folder",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1080,height:940});
+  await app.press("id:models");
+  await app.paste("id:composer-input",{text:"/new"});
+  await app.press("id:send-btn");
+  await app.waitFor("id:draft-prompt-input");
+  expect(app.value("id:draft-prompt-input")).toBe("");
+  expect(app.texts()).toContain("Draft provider: codex");
+  expect(app.texts()).toContain("/repo");
+});
+
+test("slash actions route advertised 1M through the live model restart confirmation",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1080,height:940});
+  await app.press("id:long-model");
+  await app.paste("id:composer-input",{text:"/1m off"});
+  await app.press("id:send-btn");
+  expect(app.value("id:composer-input")).toBe("");
+  expect(app.layout("id:model-rebind-confirm")).toBeNull();
+  await app.paste("id:composer-input",{text:"/1m on"});
+  await app.press("id:send-btn");
+  await app.press("id:model-rebind-confirm");
+  expect(app.texts()).toContain("Confirmed: base[1m]");
+  await app.paste("id:composer-input",{text:"/1m maybe"});
+  await app.press("id:send-btn");
+  expect(app.texts()).toContain("/1m needs something after it.");
+  expect(app.value("id:composer-input")).toBe("/1m maybe");
+});
+
 test("slash menu keeps a refused command editable on Send",async()=>{
   const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1050,height:900});
   await app.press("id:models");

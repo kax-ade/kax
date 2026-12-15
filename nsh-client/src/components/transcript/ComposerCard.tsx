@@ -1,7 +1,8 @@
-import { computed, effect, keymap, Scroll, signal, Text, View, type InputRef, type ScrollRef } from "nsh";
+import { batch, computed, effect, keymap, Scroll, signal, Text, View, type InputRef, type ScrollRef } from "nsh";
 import { findSlashQuery, matchSlashRows, replaceSlashRow, type SlashRow } from "../../../../packages/client/src/components/transcript/slashQuery";
 import { Button, Dialog, Input, Tooltip } from "nsh/base";
-import { parseSlashInput } from "../../../../packages/client/src/components/transcript/slashCommands";
+import { buildInitPrompt, initTargetFile, parseSlashInput } from "../../../../packages/client/src/components/transcript/slashCommands";
+import { visibleModelOptions } from "../../models";
 import { OccupiedNotice } from "./OccupiedNotice";
 import { CleanupThreatHint } from "./CleanupThreatHint";
 import { ContextMeter, LongConversationHint } from "./ContextMeter";
@@ -169,6 +170,48 @@ export function ComposerCard(props: { store: KaxStore }) {
         return;
       }
       const intent = parseSlashInput(base,store.queue.commands());
+      if (intent?.kind==="init" || intent?.kind==="newChat" || intent?.kind==="longContext") {
+        const chat=store.activeSession();
+        const vendor=chat?.vendor;
+        if (!chat?.origin || (vendor!=="claude" && vendor!=="codex" && vendor!=="gemini")) {
+          store.workspaceNotice.set(session.commands.unavailable);
+          return;
+        }
+        if (intent.kind==="init") {
+          void store.sendMessage(buildInitPrompt(vendor,intent.guidance,{
+            base:session.commands.initPrompt.replaceAll("{{file}}",initTargetFile(vendor)),
+            focusLabel:session.commands.initPromptFocus,
+          }));
+          return;
+        }
+        if (intent.kind==="newChat") {
+          if (!chat.cwd) {
+            store.workspaceNotice.set(session.commands.unavailable);
+            return;
+          }
+          const key=store.composerDraft.key();
+          batch(()=>{
+            store.openNewChatDraft(chat.cwd,chat.machineId,undefined,chat.origin);
+            if (store.spawnVendor()!==vendor) {
+              store.spawnVendor.set(vendor);
+              store.draftModel.set("default");
+            }
+            store.composerDraft.update(()=>"",key);
+          });
+          return;
+        }
+        const current=chat.pendingModel??chat.model;
+        const rows=visibleModelOptions(store.activeVendorModels(),vendor,store.settings(),chat.machineId,current,false,
+          store.endpointFor(chat.origin,chat.machineId,vendor).served);
+        const row=current===undefined?rows[0]:rows.find(r=>r.id===current || r.longContextId===current);
+        if (!row?.longContextId) {
+          store.workspaceNotice.set(session.commands.longContextUnavailable);
+          return;
+        }
+        const target=intent.enabled?row.longContextId:row.id;
+        if (target===current || store.setSessionModel(target)) store.composerDraft.set("");
+        return;
+      }
       if ((intent?.kind === "needsInterval" || intent?.kind === "needsArgument") && intent.name==="loop") {
         store.workspaceNotice.set(session.commands[intent.kind].replaceAll("{{name}}","loop"));
         return;
