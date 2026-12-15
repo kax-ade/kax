@@ -15,7 +15,7 @@ mount(()=>{
       return "Licence text";
     },
     changelog:async()=>"## [1.0.0] — 2026-01-01\nRelease",
-    redactionHome:()=>"/home/person",
+    redactionHome:()=>"/home/dev",
     feedbackScreenshot:async()=>null,
     saveFeedback:async(report:string)=>{
       const data=JSON.parse(report);
@@ -26,7 +26,7 @@ mount(()=>{
     diagnosticsSnapshot:async()=>{
     if (++reads>1) throw Error("test failure");
     return new Promise<string>(resolve=>setTimeout(()=>resolve(JSON.stringify({
-      home:"/home/person",lines:["ready /home/person/repo token=secret"],
+      home:"/home/dev",lines:["ready /home/dev/repo token=secret"],
     })),60));
   }};
   return <Window id="diagnostics" defaultSize={{width:1060,height:820}}>

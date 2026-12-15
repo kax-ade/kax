@@ -17,7 +17,7 @@ mount(()=>{
     if(host!=="west")throw Error("Wrong machine");
     if(!path){
       if(first){first=false;throw Error("Temporary disconnection");}
-      return {home:"/home",roots:[{name:"Home",path:"/home"},{name:"Code",path:"/code"}]};
+      return {home:"/home/test",roots:[{name:"Home",path:"/home/test"},{name:"Code",path:"/code"}]};
     }
     if(path==="/other")store.relayAccountId.set("changed");
     if(path==="/missing")throw Error("Folder unavailable");

@@ -121,11 +121,11 @@ test("Files manager restores selection after reverting or abandoning an address 
   expect(app.enabled("id:select-file")).toBe(true);
   await app.type("id:picker-path","x");
   await app.press("id:entry-src");
-  expect(app.value("id:picker-path")).toBe("/home");
+  expect(app.value("id:picker-path")).toBe("/home/test");
   expect(app.enabled("id:select-file")).toBe(false);
   await app.press("id:entry-main.rs");
   await app.press("id:select-file");
-  expect(app.texts()).toContain("/home/main.rs");
+  expect(app.texts()).toContain("/home/test/main.rs");
 });
 
 test("Files manager retries a failed address but refreshes the last working directory",async()=>{
@@ -138,7 +138,7 @@ test("Files manager retries a failed address but refreshes the last working dire
   await app.type("id:picker-path","/missing");
   await app.keyboard.press("enter");
   await app.waitFor("text:Folder unavailable");
-  expect(app.value("id:picker-path")).toBe("/home/src");
+  expect(app.value("id:picker-path")).toBe("/home/test/src");
   expect(app.enabled("id:files-parent")).toBe(true);
   await app.press("text:Retry");
   await app.waitFor("text:Folder unavailable");
@@ -146,7 +146,7 @@ test("Files manager retries a failed address but refreshes the last working dire
   await app.waitFor("id:entry-main.rs");
   await app.press("id:entry-main.rs");
   await app.press("id:select-file");
-  expect(app.texts()).toContain("/home/src/main.rs");
+  expect(app.texts()).toContain("/home/test/src/main.rs");
 });
 
 test("Files manager cancels a typed folder lookup across a relay account change",async()=>{

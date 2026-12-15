@@ -5,12 +5,13 @@ import {createKaxStore} from "./src/store";
 import type { RelayFleetClient } from "kax-native";
 
 mount(()=>{
+  const home="/home/ada";
   const calls=signal<string[]>([]);
   let emit:(v:string)=>void;
   let registered=false;
   const relay={onEvent:(cb:(raw:string)=>void)=>{emit=cb;},relayUserId:"me",
     async browseRoots(machineId:string) {
-      return JSON.stringify({machineId,type:"fs.roots.result",requestId:"r",home:"/home/west",roots:[],separator:"/"});
+      return JSON.stringify({machineId,type:"fs.roots.result",requestId:"r",home,roots:[],separator:"/"});
     },
     async readFile(machine:string,path:string) {
       if(!registered) throw Error("path is not inside any root granted to this caller");
@@ -36,7 +37,7 @@ mount(()=>{
     contributions:[{kind:"service",id:"kax.github.service",methods:[{name:"linkPreview",access:"read"}]}]}}]});
   store.openLinkInReference=url=>{calls.update(prev=>[...prev,"open:"+url]);};
   store.checkFile=async(origin,_context,machine,path)=>origin==="relay" && machine==="m" &&
-    ["/repo/src/confirmed.ts","/home/west/other/demo.ts"].includes(path);
+    ["/repo/src/confirmed.ts",home+"/other/demo.ts"].includes(path);
   store.shared.register=async(machineId,path)=>{
     registered=true;
     calls.update(prev=>[...prev,"registered:"+machineId+":"+path]);
@@ -46,7 +47,7 @@ mount(()=>{
   store.openFileInReference=async(...args)=>{
     const [path,line,origin,machine]=args;
     calls.update(prev=>[...prev,[origin,machine,path,line].join(":")]);
-    if(path.startsWith("/home/")) await open(...args);
+    if(path.startsWith(home+"/")) await open(...args);
   };
   return <View class="flex-1 p-8 bg-background">
     <ReplyMarkdown store={store} text="See [the pull request](https://github.com/team/project/pull/42?tab=x#details) for the changes."/>

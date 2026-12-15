@@ -1375,7 +1375,7 @@ test("feedback requires review again after editing and exports the selected reda
   const app=await open("./Diagnostics.fixture.tsx",{platform:"windows",width:1060,height:820});
   await app.press("id:feedback-open");
   await app.type("id:feedback-subject","Example");
-  await app.type("id:feedback-description","/home/person/docs token=secret");
+  await app.type("id:feedback-description","/home/dev/docs token=secret");
   await app.press("id:feedback-review");
   expect(app.texts().some(s=>s.includes("KAX feedback") && s.includes("~/docs") && !s.includes("secret") && !s.includes("Diagnostics"))).toBe(true);
   await app.type("id:feedback-description"," edited");
@@ -1400,7 +1400,7 @@ test("diagnostics freezes logs until refresh and copies only the edited preview"
   const loaded=app.value("id:diagnostics-preview")!;
   expect(loaded.includes("ready")).toBe(true);
   expect(loaded.includes("secret")).toBe(false);
-  expect(loaded.includes("/home/person")).toBe(false);
+  expect(loaded.includes("/home/dev")).toBe(false);
   await app.type("id:diagnostics-preview","Reviewed");
   const edited=app.value("id:diagnostics-preview");
   expect(edited).not.toBe(loaded);
@@ -2512,14 +2512,14 @@ test("path picker expands directories in file mode and confirms only a focused f
   await app.waitFor("id:select-file-node");
   expect(app.layout("id:select-file-hello.ts")).not.toBeNull();
   await app.keyboard.press("down");
-  expect(app.value("id:picker-path")).toBe("/home/tools/node");
+  expect(app.value("id:picker-path")).toBe("/home/test/tools/node");
   await app.press("id:toggle-dir-tools");
   expect(app.enabled("id:select-file")).toBe(false);
   await app.press("id:toggle-dir-tools");
   await app.waitFor("id:select-file-node");
   await app.press("id:select-file-node");
   await app.keyboard.press("enter");
-  await app.waitUntil(()=>app.texts().includes("/home/tools/node"));
+  await app.waitUntil(()=>app.texts().includes("/home/test/tools/node"));
 });
 
 test("path picker ignores a late listing after collapse and Space does not confirm a file",async()=>{
@@ -2541,7 +2541,7 @@ test("path picker preserves edits during a slow listing and requires explicit fi
   expect(app.enabled("id:picker-go")).toBe(false);
   await app.waitFor("id:select-file-hello.ts");
   expect(app.value("id:picker-path")).toBe("/repo/hello.ts");
-  expect(app.texts()).toContain("Some entries in /home were not listed.");
+  expect(app.texts()).toContain("Some entries in /home/test were not listed.");
   expect(app.enabled("id:select-file")).toBe(false);
   await app.press("id:picker-go");
   await app.waitUntil(()=>app.texts().includes("Selecting /repo/hello.ts"));
@@ -5044,11 +5044,11 @@ test("reply file link resolves on its own host and waits for the owner to regist
   await app.wait(150);
   await app.press("id:reply-file-demo.ts");
   await app.waitFor("id:register-file-demo.ts");
-  expect(app.texts()).not.toContain("registered:m:/home/west/other");
+  expect(app.texts()).not.toContain("registered:m:/home/ada/other");
   await app.press("id:register-file-demo.ts");
-  await app.waitUntil(()=>app.texts().includes("retried:m:/home/west/other/demo.ts"));
-  expect(app.texts()).toContain("registered:m:/home/west/other");
-  expect(app.texts().filter(t=>t==="relay:m:/home/west/other/demo.ts:17").length).toBe(2);
+  await app.waitUntil(()=>app.texts().includes("retried:m:/home/ada/other/demo.ts"));
+  expect(app.texts()).toContain("registered:m:/home/ada/other");
+  expect(app.texts().filter(t=>t==="relay:m:/home/ada/other/demo.ts:17").length).toBe(2);
 });
 
 test("reply file link does not offer a guest registration after a denied read",async()=>{
@@ -9617,17 +9617,17 @@ test("local import keeps unanswered paths available only for manual selection",(
 
 test("vetting keeps refusal reasons out of the importable list, ignores stale answers and orders cautions last", () => {
   const {store,local,calls} = connectedStore();
-  const importableFolders = ["/tmp","/home","/repo"].map(path=>({name:path,path,sessionCount:1,lastActiveAt:""}));
+  const importableFolders = ["/tmp","/home/test","/repo"].map(path=>({name:path,path,sessionCount:1,lastActiveAt:""}));
   const list = {type:"project.list.result",projects:[],importableFolders};
   local.emit(list);
   local.emit(list);
   const answer = {type:"project.vetFolders.result",machineId:"local",
-    folders:[{path:"/tmp",caution:"temp"},{path:"/home",refusal:"home"},{path:"/repo"}]};
+    folders:[{path:"/tmp",caution:"temp"},{path:"/home/test",refusal:"home"},{path:"/repo"}]};
   local.emit({...answer,requestId:calls[0]});
   expect(store.importableFolders()).toEqual([]);
   local.emit({...answer,requestId:calls[1]});
   expect(store.importableFolders().map(f=>f.path)).toEqual(["/repo","/tmp"]);
-  expect(store.refusedFolders()).toEqual([{path:"/home",refusal:"home"}]);
+  expect(store.refusedFolders()).toEqual([{path:"/home/test",refusal:"home"}]);
   expect(store.vetting()).toBe(false);
 });
 
