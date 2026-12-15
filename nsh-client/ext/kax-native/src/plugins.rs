@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::resolve_state_dir;
 pub(crate) mod icons;
+pub(crate) mod studio;
 use kax_protocol::generated::{
     ClientCommand, MachinePluginsInstallCmd, MachinePluginsSetEnabledCmd, PluginCall,
     PluginContextRef, PluginInstallRequest,

@@ -182,7 +182,7 @@ pub(crate) async fn pet_sheet(
         .ok()?
 }
 
-async fn read_asset(
+pub(super) async fn read_asset(
     client: &dyn SessionTransport,
     remote: bool,
     machine_id: String,

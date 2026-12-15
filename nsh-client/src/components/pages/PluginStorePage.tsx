@@ -65,6 +65,7 @@ export function PluginStorePage(props: { store: KaxStore }) {
   });
   const machineName = () => store.machineDisplayName(machine());
   const actions = packageActions(store,machine,local);
+  const studios=computed(()=>store.studioTargets(machine()));
   const {targets,open:openFiles,Picker}=filesChooser(store,"store",machine,actions.switchingBlocked);
   const pinLabel=()=>store.filesPinned(machine())?session.chatList.unpinPlugin:session.chatList.pinPlugin;
   const kind = signal("all");
@@ -271,6 +272,12 @@ export function PluginStorePage(props: { store: KaxStore }) {
                       <Icon name={petShown(store)?"check":"circle"} size={14}/>
                       <Text class="text-xs text-foreground">Desktop Pet</Text>
                     </Button>:null}
+                    {id==="kax.ui-studio" && added() && enabled()?studios().map(tab=>
+                      <Button testID={"open-studio-"+tab.root} disabled={actions.switchingBlocked()}
+                        class="rounded-full px-3 h-7 justify-center bg-primary disabled:opacity-50"
+                        onPress={()=>store.openStudio(tab)}>
+                        <Text class="text-xs text-primary-foreground truncate">{studios().length>1?t.open+" · "+tab.root:t.open}</Text>
+                      </Button>):null}
                     {id===REMOTE_FILES_ID && store.filesEditor(machine())?<Button testID="plugin-open-files"
                       accessibilityLabel={t.openAria.replace("{{plugin}}",()=>store.filesEditor(machine())?.title || plugin.manifest.name)}
                       class="rounded-full px-3 h-7 justify-center bg-primary disabled:opacity-50"

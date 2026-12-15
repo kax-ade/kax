@@ -1188,6 +1188,11 @@ package link, or **Add from file** for an archive on this computer. Check the ma
 source before choosing **Add**. If an update changes permissions, the new version is already
 installed but switched off. Choose **Turn it on** or **Leave it off** for that machine.
 
+In NSH, **UI Studio** opens a read-only tab for a registered folder of the
+current project. Choose the folder beside **Open** if the project has several.
+Changing projects or disabling the plugin ends that tab's access. Saving,
+runtime capture and sending tasks to an agent still require the Tauri client.
+
 Bundled plugins offer **Disable** while enabled and **Enable** while disabled; they cannot be
 uninstalled. Other installed plugins offer **Disable** and **Uninstall** separately. Disabling a
 plugin keeps it installed so you can enable it again, including plugins that open an editor tab.

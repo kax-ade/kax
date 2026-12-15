@@ -1352,6 +1352,35 @@ test("provider endpoint replies require the requested machine and latest read",(
   expect(store.endpointFor("relay","a","claude").served).toBeUndefined();
 });
 
+test("Studio binds only a registered checkout and revokes it on disable or project change",()=>{
+  const {store,relay,calls}=connectedStore();
+  const id="kax.ui-studio";
+  store.settings.set({...store.settings(),installedPlugins:[id]});
+  store.machinePlugins.set({a:[{enabled:true,manifest:{id,name:"UI Studio",version:"1",contributions:[
+    {kind:"editor",id:id+".editor",title:"UI Studio",scope:{min:"project",max:"session"}},
+    {kind:"service",id:id+".service",methods:[{name:"status",access:"read"},{name:"scene.list",access:"write"}]},
+  ]}}]});
+  store.openNewChatDraft("/repo","a");
+  const [tab]=store.studioTargets("a");
+  expect(tab.root).toBe("/repo");
+  expect(store.studioCurrent(tab)).toBe(true);
+  expect(store.studioRead(tab,"status","{}")).toBe("studio-request");
+  expect(calls.at(-1)).toBe("relay:studio:a:/repo:status:{}");
+  for (const method of ["scene.list","project.discover"]) {
+    let denied=false;
+    try {store.studioRead(tab,method,"{}");} catch {denied=true;}
+    expect(denied).toBe(true);
+  }
+  expect(store.studioCurrent({...tab,root:"/other"})).toBe(false);
+  expect(store.studioCurrent({...tab,origin:"local"})).toBe(false);
+  store.settings.set({...store.settings(),disabledAppPlugins:[id]});
+  expect(store.studioCurrent(tab)).toBe(false);
+  store.settings.set({...store.settings(),disabledAppPlugins:[]});
+  relay.emit({type:"project.list.result",sourceMachineId:"a",projects:[]});
+  expect(store.studioCurrent(tab)).toBe(false);
+  expect(store.studioTargets("a")).toEqual([]);
+});
+
 test("draft provider checks follow the requested machine, re-arm after settlement and allow older daemons",()=>{
   const {store,relay,local,calls}=connectedStore();
   store.spawnOrigin.set("relay");
@@ -5682,6 +5711,7 @@ function connectedStore(draftStorage?:Parameters<typeof createKaxStore>[2]) {
       setDone(...args:unknown[]) {calls.push([origin,"done",...args].join(":"));return "file-"+calls.length;},
       renameSession(...args:unknown[]) {calls.push([origin,"name",...args].join(":"));return "name-"+calls.length;},
       recoveryId:()=>"operation-"+(rewinds.length+1),
+      studioRead(...args:string[]) {calls.push([origin,"studio",...args].join(":"));return "studio-request";},
       readProviders:()=>"provider-config",
       probeProviders(machine:string) {calls.push(origin+":probe:"+machine);return "probe-"+calls.length;},
       switchProfile(id:string,profile:string) {calls.push(origin+":profile:"+id+":"+profile);},

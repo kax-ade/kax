@@ -1,0 +1,116 @@
+import { cleanup, effect, signal, Text, View, WebView, type WebViewRef } from "nsh";
+import type { KaxStore } from "../store";
+import type { ReferenceTab } from "../workspace";
+
+type StudioTab=Extract<ReferenceTab,{kind:"studio"}>;
+const pluginId="kax.ui-studio";
+
+// Never interpolate a package document into the host markup. Only the
+// sandboxed child sees it, and only its first document receives a port.
+export function studioPage(source:string,tab:StudioTab,instanceId:string) {
+  const identity={pluginId,contributionId:pluginId+".editor",instanceId,machineId:tab.machineId,workspacePath:tab.root};
+  const literal=(value:unknown)=>JSON.stringify(value).replaceAll("<","\\u003c");
+  return `<!doctype html><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline' blob:;style-src 'unsafe-inline';img-src blob: data:;font-src data:;frame-src 'self' about:;base-uri 'none';form-action 'none'">
+<style>body{margin:0}iframe{width:100%;height:100vh;border:none;display:block}</style>
+<iframe sandbox="allow-scripts"></iframe>
+<script>
+const frame=document.querySelector("iframe");
+const identity=${literal(identity)};
+let port;
+frame.onload=()=>{
+  if(port){
+    port.close();
+    frame.remove();
+    window.nsh.postMessage(JSON.stringify({instanceId:identity.instanceId,ended:true}));
+    return;
+  }
+  const channel=new MessageChannel();
+  port=channel.port1;
+  port.onmessage=event=>{
+    const m=event.data;
+    if(m?.type!=="kax-plugin-bridge.call" || Object.keys(identity).some(k=>identity[k]!==m[k]) || m.sessionId!=null) return;
+    window.nsh.postMessage(JSON.stringify({instanceId:identity.instanceId,nonce:m.nonce,ts:m.ts,method:m.method,payload:m.params?.payload}));
+  };
+  frame.contentWindow.postMessage({...identity,type:"kax-plugin-bridge.init",locale:"en"},"*",[channel.port2]);
+};
+addEventListener("message",event=>{
+  if((event.source && event.source!==window) || typeof event.data!=="string")return;
+  let reply;
+  try {reply=JSON.parse(event.data)} catch {return}
+  if(reply?.instanceId===identity.instanceId)port?.postMessage(reply);
+});
+frame.srcdoc=${literal(source)};
+</script>`;
+}
+
+export function StudioPane(props:{store:KaxStore;tab:StudioTab}) {
+  const store=props.store;
+  const tab=props.tab;
+  const instanceId=store.studioInstanceId();
+  const document=signal("");
+  const error=signal("");
+  let view:WebViewRef|undefined;
+  let disposed=false;
+  const pending=new Map<string,{nonce:string;timer:ReturnType<typeof setTimeout>}>();
+  const seen=new Set<string>();
+  const active=()=>!disposed && store.studioCurrent(tab);
+  function revoke() {
+    if (disposed) return;
+    disposed=true;
+    off();
+    for (const job of pending.values()) clearTimeout(job.timer);
+    pending.clear();
+    document.set("");
+    error.set("UI Studio is unavailable. Close this tab and reopen it from the Plugin Store.");
+  }
+  function reply(nonce:string,result:unknown,message?:string) {
+    if (active()) view?.postMessage(JSON.stringify({instanceId,nonce,result,message,
+      type:message?"kax-plugin-bridge.error":"kax-plugin-bridge.result"}));
+  }
+  function receive(data:string) {
+    if (!active() || data.length>300000) return;
+    let request;
+    try {request=JSON.parse(data);} catch {return;}
+    if (!request || request.instanceId!==instanceId) return;
+    if (request.ended===true) return revoke();
+    const {nonce,method,payload,ts}=request;
+    if (typeof nonce!=="string" || !nonce || nonce.length>128 || seen.has(nonce) ||
+        typeof method!=="string" || !Number.isFinite(ts) || Math.abs(Date.now()-ts)>30000) return;
+    if (seen.size>=10000) return revoke();
+    seen.add(nonce);
+    if (method==="kax-plugin-bridge.end") return revoke();
+    try {
+      if (pending.size>=32 || !payload || typeof payload!=="object") throw Error();
+      const id=store.studioRead(tab,method,JSON.stringify(payload));
+      const timer=setTimeout(()=>{
+        pending.delete(id);
+        reply(nonce,null,"UI Studio timed out.");
+      },125000);
+      pending.set(id,{nonce,timer});
+    } catch {reply(nonce,null,"This operation is unavailable in the read-only editor.");}
+  }
+  const off=store.onPluginResult((origin,msg)=>{
+    if (!active() || origin!==tab.origin || typeof msg.requestId!=="string" ||
+        (origin==="relay" && msg.sourceMachineId!==tab.machineId)) return;
+    const job=pending.get(msg.requestId);
+    const ref=msg.context as {machineId?:string;workspacePath?:string;sessionId?:string}|undefined;
+    if (!job || ref?.machineId!==tab.machineId || ref.workspacePath!==tab.root || ref.sessionId!==undefined ||
+        msg.pluginId!==pluginId || msg.contributionId!==pluginId+".service") return;
+    clearTimeout(job.timer);
+    pending.delete(msg.requestId);
+    if (msg.type==="plugin.result") reply(job.nonce,msg.result);
+    else reply(job.nonce,null,"UI Studio could not complete the request.");
+  });
+  cleanup(revoke);
+  effect(()=>{if (!store.studioCurrent(tab)) revoke();});
+  void WebView.available().then(ok=>ok && active()?store.studioDocument(tab):null).then(html=>{
+    if (active() && html) document.set(studioPage(html,tab,instanceId));
+    else revoke();
+  },revoke);
+  return <View class="flex-1">
+    <Text class="px-3 py-1 text-xs text-muted-foreground truncate">{"Read only · "+tab.root}</Text>
+    {document()?<WebView class="flex-1" incognito allowNavigation={[]} html={document()} ref={node=>{view=node;}}
+      onMessage={e=>receive(e.data)} onError={revoke}/>:<Text class="p-3 text-sm text-muted-foreground">{error() || "Loading UI Studio…"}</Text>}
+  </View>;
+}

@@ -3559,10 +3559,47 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       pluginStoreMachine.set(host);
     });
   }
-  function storeFileTargets(host:string):FilesTab[] {
+  function storeProject() {
     const chat=activeSession();
     const root=chat && registeredProject(chat,fileProjects().filter(p=>p.sharedRoot || (p.origin??"local")===chat.origin));
-    const key=draftMode()?draftProject()?.key:root && projectKey(root);
+    return {root,key:draftMode()?draftProject()?.key:root && projectKey(root)};
+  }
+  type StudioTab=Extract<ReferenceTab,{kind:"studio"}>;
+  function studioTargets(host:string):StudioTab[] {
+    const settings=settingsStore.settings();
+    const id="kax.ui-studio";
+    if (host==="local" && !daemonInfo()?.machineId) return [];
+    const origin=host===daemonInfo()?.machineId?"local":"relay";
+    const {key}=storeProject();
+    const group=fileGroups().find(g=>g.key===key);
+    if (!group || !host || machineOffline(origin,host) || (shared.selected() && origin==="local") ||
+        !settings.installedPlugins?.includes(id) || settings.disabledAppPlugins?.includes(id)) return [];
+    const row=machinePlugins()[host]?.find(p=>p.manifest.id===id);
+    if (!row?.enabled || row.blocked?.length || row.question ||
+        !row.manifest.contributions?.some(c=>c.kind==="editor" && c.id===id+".editor") ||
+        !row.manifest.contributions.some(c=>c.kind==="service" && c.id===id+".service")) return [];
+    const version=row.manifest.version;
+    const binding=origin==="local"?localHostGeneration():namespace(origin);
+    return group.folders.flatMap((f):StudioTab[]=>{
+      const root=f.path || f.repoRoot;
+      if (!root?.trim() || !f.projectId || (f.origin??"local")!==origin ||
+          (origin==="relay" && f.machineId!==host)) return [];
+      return [{kind:"studio",title:"UI Studio",origin,machineId:host,projectKey:group.key,root,version,
+        id:"studio:"+JSON.stringify([fileScope(origin),binding,host,group.key,f.projectId,root,version])}];
+    });
+  }
+  const studioCurrent=(tab:StudioTab)=>studioTargets(tab.machineId).some(t=>t.id===tab.id &&
+    t.origin===tab.origin && t.root===tab.root && t.projectKey===tab.projectKey && t.version===tab.version);
+  function openStudio(tab:StudioTab) {
+    if (workspaceDialog()!=="plugins" || !studioCurrent(tab)) return;
+    batch(()=>{
+      workspaceDialog.set(null);
+      activeWorkspacePage.set(null);
+      referenceState.update(st=>openReferenceTab({...st,tabs:st.tabs.filter(row=>row.id!==tab.id)},{...tab}));
+    });
+  }
+  function storeFileTargets(host:string):FilesTab[] {
+    const {key,root}=storeProject();
     const choices=key?projectFiles(host,key):[];
     if (choices.length) return choices;
     const fallback=workspaceFiles();
@@ -4708,6 +4745,17 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     openPreviewPlaceholder,
     workspaceFiles,openWorkspaceFiles,filesAvailable,filesEditor,storeFileTargets,openProjectFiles,showFilesStore,pluginStoreMachine,
     pinnedFiles,filesPinned,setFilesPinned,projectFilesEditor,
+    studioTargets,studioCurrent,openStudio,
+    studioInstanceId:()=>localClient.recoveryId(),
+    studioDocument:(tab:StudioTab)=>studioCurrent(tab)
+      ? (tab.origin==="local"?localClient:relayClient).studioDocument(tab.machineId):Promise.resolve(null),
+    studioRead:(tab:StudioTab,method:string,payload:string)=>{
+      const service=machinePlugins()[tab.machineId]?.find(p=>p.manifest.id==="kax.ui-studio")
+        ?.manifest.contributions?.find(c=>c.kind==="service" && c.id==="kax.ui-studio.service");
+      if (!studioCurrent(tab) || !service?.methods?.some(m=>m.name===method && m.access==="read"))
+        throw Error("UI Studio is no longer available.");
+      return (tab.origin==="local"?localClient:relayClient).studioRead(tab.machineId,tab.root,method,payload);
+    },
     reopenProjectFiles,canReopenFiles,
     selectReferenceTab,
     closeTab,

@@ -2168,6 +2168,20 @@ impl RelayFleetClient {
         crate::plugins::icons::package(client.as_ref(), true, machine_id, plugin_id, path).await
     }
 
+    /// Read the installed UI Studio editor document.
+    pub async fn studio_document(this: Instance<Self>, machine_id: String) -> Option<String> {
+        let (client, _) = this.with(|c| c.pool()).ok()?;
+        crate::plugins::studio::document(client.as_ref(), true, machine_id).await
+    }
+
+    /// Ask the selected UI Studio service for a read-only project operation.
+    pub fn studio_read(&self, machine_id: String, root: String, method: String, payload: String) -> Result<String, String> {
+        let (pool, _) = self.pool()?;
+        let (id, cmd) = crate::plugins::studio::read(machine_id, root, method, payload)?;
+        SessionTransport::send(pool.as_ref(), &cmd);
+        Ok(id)
+    }
+
     /// Fetch only the validated sprite pixels from the selected machine.
     pub async fn desktop_pet_sheet(this: Instance<Self>, machine_id: String) -> Option<String> {
         let (client, _) = this.with(|c| c.pool()).ok()?;
