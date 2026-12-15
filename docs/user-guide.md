@@ -2532,7 +2532,8 @@ If the machine registers a repository root instead of the subfolder you entered,
 NSH shows both paths. Choose **Done** to continue without submitting the folder again.
 Press **Enter** in the name field to create the project. Each machine has its
 own folder input. Press **Enter** there or **Add to list** to stage a typed
-path before switching machines. **Browse…** stages the selected folder
+path before switching machines. If no machine was connected when you
+started, choose one explicitly when it comes online. **Browse…** stages the selected folder
 immediately and clears the typed path. If you change destinations while the picker is open, pick again
 for the new destination. For local projects, select a suggested folder again
 to remove it from the list before creating the project.

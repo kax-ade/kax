@@ -1,5 +1,28 @@
 import { expect, open, test } from "nsh/test";
 
+test("a newly connected machine cannot inherit an unaddressed project folder",async()=>{
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1100,height:980});
+  await app.press("id:empty-hosts");
+  await app.type("id:new-project-name","Studio");
+  await app.type("id:project-path","/not-yet-assigned");
+  await app.press("id:connect-beta");
+  expect(app.enabled("id:projects-submit")).toBe(false);
+  expect(app.enabled("id:stage-folder")).toBe(false);
+  await app.press("id:project-machine");
+  await app.press("id:project-machine-b");
+  expect(app.value("id:project-path")).toBe("/not-yet-assigned");
+  await app.press("id:projects-submit");
+  await app.waitUntil(()=>app.texts().includes("create:Studio,b:/not-yet-assigned"));
+});
+
+test("a shared project still names the selected machine after it disappears",async()=>{
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1100,height:980});
+  await app.press("id:shared");
+  await app.type("id:project-path","/alpha");
+  await app.press("id:disconnect-alpha");
+  expect(app.texts()).toContain("Alpha is no longer connected. Pick another machine.");
+});
+
 for (const first of ["src","test","linked","nested"]) test("import handles refresh and clears results across machines: "+first,async()=>{
   const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1100,height:980});
   await app.press("id:manage");

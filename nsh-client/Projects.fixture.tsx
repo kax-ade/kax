@@ -192,6 +192,19 @@ mount(() => {
       manage.set(true);
       store.openWorkspacePage("projects");
     }}><Text>Existing</Text></Button>
+    <View class="flex-row">
+    <Button testID="empty-hosts" onPress={() => {
+      store.remoteMachines.set([]);
+      store.settings.set({...store.settings(),remoteFeaturesExperiment:true});
+      store.relayState.set("connected");
+      fake.workspaces.set([workspace]);
+      fake.selected.set("studio");
+      manage.set(true);
+      store.openWorkspacePage("newProject");
+    }}><Text>No hosts</Text></Button>
+    <Button testID="connect-beta" onPress={()=>store.remoteMachines.set([{machineId:"b",name:"Beta",online:true,capabilities:[]}])}>
+      <Text>Connect Beta</Text>
+    </Button>
     <Button testID="shared" onPress={() => {
       store.settings.set({...store.settings(),remoteFeaturesExperiment:true});
       store.relayState.set("connected");
@@ -201,6 +214,7 @@ mount(() => {
       manage.set(true);
       store.openWorkspacePage("newProject");
     }}><Text>Shared</Text></Button>
+    </View>
     <Text>{actions().join(",")}</Text>
     {requests().length ? <Text>{"Submitted: "+requests().join(",")}</Text> : null}
     <Button testID="manage" onPress={() => { manage.set(true); store.openWorkspacePage("projects"); }}><Text>Manage</Text></Button>

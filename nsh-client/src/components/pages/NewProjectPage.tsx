@@ -85,16 +85,19 @@ export function FolderAdder(props: {
 
 export function ProjectMachine(props: {
   store: KaxStore; shared: boolean; machine?: {name:string;machineId:string}; disabled: boolean; choose: (id:string) => void;
+  requireWrite?:boolean;
 }) {
   return <>
           <Text class="text-xs text-foreground font-medium">Machine</Text>
           <Menu placement="bottom" align="start" popupClass={MENU_POPUP_CLASS + " w-64"}
             trigger={<Button testID="project-machine" accessibilityLabel={projectLabels.panel.machineAria}
               disabled={!props.shared || props.disabled} class={field + " flex-row items-center justify-between"}>
-              <Text class="text-xs text-foreground">{props.machine?.name ?? "Choose an online machine"}</Text>
+              <Text class="text-xs text-foreground">{props.machine?.name ?? projectLabels.orgDialogs.machinePlaceholder}</Text>
               <Icon name="chevronDown" size={14} />
             </Button>}>
-            {props.store.remoteMachines().filter(m => m.online).map(m => <MenuItem testID={"project-machine-" + m.machineId} class={MENU_ITEM_CLASS} onSelect={() => props.choose(m.machineId)}>
+            {props.store.remoteMachines().filter(m => m.online).map(m => <MenuItem testID={"project-machine-" + m.machineId}
+              disabled={props.requireWrite && !props.store.shared.writableMachine(m.machineId)}
+              class={MENU_ITEM_CLASS} onSelect={() => props.choose(m.machineId)}>
               <MachineAccessMark store={props.store} machineId={m.machineId}/>
               <Text class="text-xs text-popover-foreground">{m.name}</Text>
             </MenuItem>)}
@@ -116,8 +119,14 @@ export function NewProjectPage(props: {store: KaxStore}) {
   const shared = () => !!workspaceId();
   const online = () => store.remoteMachines().filter(m => m.online);
   const chosen = signal(draft?.machine ?? online()[0]?.machineId ?? "");
-  const machine = () => shared() ? online().find(m => m.machineId === chosen()) ?? (!chosen() ? online()[0] : undefined)
+  // A late roster must never turn an unaddressed path into a checkout.
+  const machine = () => shared() ? online().find(m => m.machineId === chosen())
     : { machineId:store.daemonInfo()?.machineId ?? "local", name:"Local" };
+  const lastMachine=signal<{machineId:string;name:string}>();
+  effect(()=>{
+    const selected=machine();
+    if (shared() && selected) lastMachine.set(selected);
+  });
   const remote = () => {
     if (!shared()) return undefined;
     const selected = online().find(m => m.machineId === machine()?.machineId);
@@ -131,6 +140,14 @@ export function NewProjectPage(props: {store: KaxStore}) {
   // A typed path belongs to the machine it was entered for. Never offer it
   // as an unstaged checkout on a different host after a disconnect.
   const path = draftField(()=>JSON.stringify([workspaceId(),shared() ? chosen() : machine()?.machineId]),"");
+  function chooseMachine(id:string) {
+    if (busy() || !shared() || !online().some(m=>m.machineId===id)) return;
+    const unassigned=!chosen()?path():"";
+    if (unassigned && !store.shared.writableMachine(id)) return;
+    if (unassigned) path.set("");
+    chosen.set(id);
+    if (unassigned) path.set(unassigned);
+  }
   const suggestions = () => [...store.importableFolders()]
     .sort((a,b)=>b.lastActiveAt.localeCompare(a.lastActiveAt)).slice(0,6);
   function toggleSuggestion(candidate:string) {
@@ -292,9 +309,12 @@ export function NewProjectPage(props: {store: KaxStore}) {
           </View>
         )}</View> : null}
         <View class="gap-1.5">
-          <ProjectMachine store={store} shared={shared()} machine={machine()} disabled={busy()} choose={id => chosen.set(id)} />
-          {shared() && !machine() ? <Text class="text-xs text-destructive">{chosen() ?
-            projectLabels.panel.machineGone.replace("{{machine}}",()=>store.machineDisplayName(chosen(),"relay")) :
+          <ProjectMachine store={store} shared={shared()} machine={machine()} disabled={busy()} choose={chooseMachine}
+            requireWrite={!chosen() && !!path()} />
+          {shared() && !machine() && (chosen() || !online().length) ?
+            <Text class={"text-xs "+(path().trim() || chosen()?"text-destructive":"text-muted-foreground")}>{chosen() ?
+            projectLabels.panel.machineGone.replace("{{machine}}",()=>lastMachine()?.machineId===chosen() ?
+              lastMachine()!.name:store.machineDisplayName(chosen(),"relay")) :
             projectLabels.panel.noMachine}</Text> : null}
           {!shared() && staged().length ? <Text class="text-xs text-muted-foreground">A project's folders are on one machine in this workspace. Remove the folders above to pick another.</Text> : null}
         </View>
@@ -302,7 +322,6 @@ export function NewProjectPage(props: {store: KaxStore}) {
           <Text class="text-xs text-foreground font-medium">Folder</Text>
           <FolderAdder store={store} destination={path.key()} stage remote={remote()} value={path()}
             change={p => {
-              if (!chosen() && shared() && machine()) chosen.set(machine()!.machineId);
               error.set("");
               path.set(p);
             }} readOnly={busy()} busy={busy() || !canStage()} add={stage} />
