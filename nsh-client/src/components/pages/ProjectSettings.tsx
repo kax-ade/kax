@@ -4,6 +4,7 @@ import { Input } from "../../ui/Input";
 import { draftField, type KaxStore } from "../../store";
 import type { ProjectInfo } from "../../types";
 import { pathKey, projectEntries, projectKey, registeredProject } from "../../projects";
+import { localFiling } from "../../localFiling";
 import { Icon } from "../../ui/icons";
 import { formatRelativeTime, ICON_BTN_24, MENU_ITEM_CLASS, MENU_POPUP_CLASS, SECTION_LABEL, SETTINGS_DIALOG_SIZE, TOOLTIP_CLASS } from "../../ui/tokens";
 import { moveConfirmation, MoveFolderConfirm } from "./MoveFolderConfirm";
@@ -211,23 +212,19 @@ export function ProjectSettings(props: {store: KaxStore}) {
     });
   }
   async function fileFolder(folder: string, registeredPath: string, valid:()=>boolean, clearSubmitted:()=>void) {
-    const owner = store.projects().find(p => p.machineId === root().machineId && pathKey(p.path ?? "") === pathKey(registeredPath));
-    if (owner && entry().folders.includes(owner)) {
+    const filing=localFiling(store,root().machineId!,registeredPath,root().projectId!,valid);
+    if (filing.already) {
       clearSubmitted();
       notice.set(labels.alreadyInProject.replace(/{{(path|project)}}/g,(_,key)=>key==="path"?folder:root().name));
       return;
     }
-    const work = async () => {
-      const result=await store.changeProject({path: folder, parent: root().projectId},valid);
-      if (!valid()) return;
-      clearSubmitted();
-      if (!choosing()) switchTo("Folders");
-      notice.set(project.addFolder.added.replace(/{{(path|project)}}/g,(_,key)=>key==="path"?result.path??registeredPath:root().name));
-    };
-    if (owner) {
-      const from = store.projects().find(p => p.machineId === owner.machineId && p.projectId === owner.parentProjectId) ?? owner;
-      confirm.set({text:"Move " + folder + " from " + from.name + " to " + root().name + "?", label:"Move folder", run:work});
-    } else await work();
+    if (filing.moveFrom!==undefined && !await move.ask(registeredPath,filing.moveFrom)) return;
+    if (!valid()) return;
+    const result=await filing.submit(folder);
+    if (!valid()) return;
+    clearSubmitted();
+    if (!choosing()) switchTo("Folders");
+    notice.set(project.addFolder.added.replace(/{{(path|project)}}/g,(_,key)=>key==="path"?result.path??registeredPath:root().name));
   }
   function remove(folder: ProjectInfo, unfile: boolean) {
     const old = entry();

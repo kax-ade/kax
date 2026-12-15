@@ -3,6 +3,7 @@ import { fileChecks, machineHomes } from "./src/fileChecks";
 import { mediaPath, planVideos } from "./src/videoMentions";
 import { allocateVideos } from "../packages/client/src/components/markdown/videoMentions";
 import { createKaxStore, listedSessions } from "./src/store";
+import { localFiling } from "./src/localFiling";
 import { rewindState } from "./src/rewind";
 import { sessionList } from "./src/sessionView";
 import { memberRoster } from "./src/workspaceMembers";
@@ -5778,6 +5779,68 @@ test("detected folder picker filters by normalized parent, keeps adds open and d
   expect(app.texts()).toContain("C:/work/Beta");
 });
 
+test("local filing rejects a new owner or a removed destination before the queued write",async()=>{
+  const {store,local}=connectedStore();
+  store.daemonInfo.set({machineId:"m"});
+  const project=(id:string)=>({machineId:"m",projectId:id,name:id,path:"C:/"+id});
+  const rows=[project("source"),project("other"),project("target")];
+  const child={...project("docs"),parentProjectId:"source"};
+  let writes=0;
+  Object.assign(local,{addProject:()=>{writes++;throw Error("Unexpected filing");}});
+  for (const replaced of [
+    [...rows,{...child,parentProjectId:"other"}],
+    [...rows.slice(0,2),child],
+    [{...rows[0],parentProjectId:"unresolved"},...rows.slice(1),child],
+  ]) {
+    store.localProjects.set([...rows,child]);
+    const filing=localFiling(store,"m","C:/docs","target",()=>true);
+    expect(filing.moveFrom).toBe("source");
+    const result=filing.submit("C:/docs");
+    store.localProjects.set(replaced);
+    expect(await result.then(()=>"ok",err=>String(err))).toContain("selection changed");
+  }
+  expect(writes).toBe(0);
+});
+
+test("project settings confirm before taking a registered folder from another multi-folder project",async()=>{
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1000,height:1040});
+  await app.press("id:manage");
+  await app.press("id:projects-create");
+  await app.press("id:folder-0");
+  await app.press("id:folder-1");
+  await app.press("id:projects-submit");
+  await app.waitFor("id:edit-Alpha");
+  await app.press("id:projects-create");
+  await app.type("id:project-path","C:/work/Delta");
+  await app.press("id:projects-submit");
+  await app.waitFor("id:edit-Delta");
+  await app.press("id:edit-Delta");
+  await app.press("id:project-nav-Folders");
+  await app.type("id:project-path","C:/work/Beta");
+  await app.press("id:stage-folder");
+  await app.waitFor("id:accept-move");
+  expect(app.texts()).toContain("C:/work/Beta is already part of Alpha.");
+  expect(app.texts()).toContain("Submitted: Alpha,Beta,Delta");
+  await app.press("id:accept-move");
+  await app.waitFor("text:Submitted: Alpha,Beta,Delta,Beta");
+  expect(app.value("id:project-path")).toBe("");
+});
+
+test("project settings keep a refused parent assignment visible for correction",async()=>{
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1000,height:920});
+  await app.press("id:manage");
+  await app.press("id:projects-create");
+  await app.press("id:folder-0");
+  await app.press("id:projects-submit");
+  await app.waitFor("id:edit-Alpha");
+  await app.press("id:edit-Alpha");
+  await app.press("id:project-nav-Folders");
+  await app.type("id:project-path","C:/work/Legacy");
+  await app.press("id:stage-folder");
+  expect(app.texts()).toContain("The machine did not file this folder under the selected project. Refresh the project list and try again.");
+  expect(app.value("id:project-path")).toBe("C:/work/Legacy");
+});
+
 test("folder discovery offers counts without sessions; create files both folders under one project", async () => {
   const app = await open("./Projects.fixture.tsx", { platform: "windows", width: 930, height: 850 });
   await app.press("id:manage");
@@ -5808,8 +5871,8 @@ test("folder discovery offers counts without sessions; create files both folders
   await app.press("id:project-nav-Folders");
   await app.press("id:choose-detected");
   await app.press("id:add-to-project-C:/work/Beta");
-  expect(app.texts()).toContain("Move C:/work/Beta from Beta to Alpha?");
-  await app.press("id:confirm-project-change");
+  // After separating Beta it is a standalone folder, so Tauri files it directly.
+  expect(app.layout("id:accept-move")).toBeNull();
   await app.wait(40);
   await app.press("id:project-close");
   expect(app.texts()).toContain("2 locations · 0 chats");
@@ -10444,6 +10507,22 @@ test("creating a project from a draft returns to that prompt with the new folder
   expect(app.texts()).toContain("C:/Fresh");
   await app.press("id:draft-folder-0");
   expect(app.value("id:draft-prompt-input")).toBe("Keep this prompt");
+});
+
+test("draft Add folder keeps the prompt and candidate after declining a move from another project",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:930,height:860});
+  await app.type("id:draft-prompt-input","Keep this prompt");
+  await app.press("id:draft-folder-btn");
+  await app.press("id:draft-add-folder");
+  await app.type("id:project-path","C:/assets/subfolder");
+  await app.press("id:stage-folder");
+  await app.waitFor("id:decline-move");
+  expect(app.texts()).toContain("C:/assets is already part of Design.");
+  await app.press("id:decline-move");
+  expect(app.value("id:project-path")).toBe("C:/assets/subfolder");
+  await app.press("id:draft-cancel-add");
+  expect(app.value("id:draft-prompt-input")).toBe("Keep this prompt");
+  expect(app.texts()).toContain("C:/work/kax");
 });
 
 test("draft Add folder returns to the same project and selects the confirmed registration", async () => {

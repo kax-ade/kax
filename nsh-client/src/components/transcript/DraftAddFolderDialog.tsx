@@ -1,6 +1,7 @@
 import { cleanup, effect, signal, Text, View } from "nsh";
 import { Button, Dialog } from "nsh/base";
 import { pathKey, writable } from "../../projects";
+import { localFiling } from "../../localFiling";
 import type { KaxStore } from "../../store";
 import { FolderAdder } from "../pages/NewProjectPage";
 import { moveConfirmation, MoveFolderConfirm } from "../pages/MoveFolderConfirm";
@@ -54,11 +55,11 @@ export function DraftAddFolderDialog(props: { store: KaxStore; close: (picked: b
         if (workspace || store.spawnOrigin() !== "local" || !project.root.projectId) throw new Error("Choose a local project.");
         registered = await store.previewFolder(candidate);
         check();
-        const owner = store.draftGroups().find(p => p.folders.some(f => pathKey(f.path || "") === pathKey(registered)));
-        if (owner && owner.key !== project.key && !await move.ask(registered,owner.root.name)) return;
+        const filing=localFiling(store,machine,registered,project.root.projectId,()=>sameDraft() && !store.draftBlock());
+        if (filing.moveFrom!==undefined && !await move.ask(registered,filing.moveFrom)) return;
         check();
-        if (owner?.key !== project.key) {
-          const row = await store.changeProject({ path:registered, parent:project.root.projectId });
+        if (!filing.already) {
+          const row = await filing.submit(registered);
           registered = row.path || registered;
         }
       }
