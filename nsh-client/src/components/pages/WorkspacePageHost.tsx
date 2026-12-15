@@ -4,7 +4,7 @@ import type { KaxStore } from "../../store";
 import type { WorkspacePageId } from "../../types";
 import { Icon } from "../../ui/icons";
 import { ICON_BTN_24, SETTINGS_DIALOG_SIZE } from "../../ui/tokens";
-import { WindowControls } from "../chrome/WindowControls";
+import { DragSpacer, WindowControls } from "../chrome/WindowControls";
 import { ArchivedPage } from "./ArchivedPage";
 import { LocalHomePage } from "./LocalHomePage";
 import { WorkspaceHomePage } from "./WorkspaceHomePage";
@@ -76,9 +76,9 @@ export function WorkspacePageHost(props: { store: KaxStore }) {
                 <Icon name="panelLeft" size={15} tone="muted" />
               </Button>
             ) : null}
-            <Text class="text-foreground text-sm font-medium">{page() === "home" && store.shared.selected()
+            <Text class="shrink truncate text-foreground text-sm font-medium">{page() === "home" && store.shared.selected()
               ? workspace.page.startTitle : PAGE_LABELS[page()!]}</Text>
-            <View class="flex-1 h-full" desktop={{ windowDrag: true }} />
+            <DragSpacer id="page-drag"/>
             {page() !== "home" || store.selectedSessionId() || store.draftMode() ? <View class="pr-2">
               <Button
                 testID="workspace-page-close-btn"
@@ -89,7 +89,7 @@ export function WorkspacePageHost(props: { store: KaxStore }) {
                 <Icon name="x" size={14} tone="muted" />
               </Button>
             </View> : null}
-            <WindowControls />
+            <WindowControls store={store}/>
           </View>
 
           <View class="flex-1">

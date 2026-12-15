@@ -36,7 +36,7 @@ import {
   SUMMARY_PIN_MIN_PX,
   TOOLTIP_CLASS,
 } from "../ui/tokens";
-import { WindowControls } from "./chrome/WindowControls";
+import { DragSpacer, WindowControls } from "./chrome/WindowControls";
 import { SummaryCard } from "./summary/SummaryCard";
 import { ComposerCard } from "./transcript/ComposerCard";
 import { KeyboardLease } from "./KeyboardLease";
@@ -559,7 +559,7 @@ export function SessionColumn(props: { store: KaxStore }) {
             style={{
               width: Math.min(titleMaxWidth(), Math.max(64, titleDraft().length * 9 + 20)),
             }}
-            class="px-1.5 py-0.5 rounded-md bg-transparent hover:bg-accent focus:bg-accent text-foreground text-base font-semibold tracking-tight"
+            class="shrink px-1.5 py-0.5 rounded-md bg-transparent hover:bg-accent focus:bg-accent text-foreground text-base font-semibold tracking-tight"
             value={titleDraft()}
             disabled={!!store.filing.reason(store.activeSession()!,true)}
             onFocus={() => titleFocused.set(true)}
@@ -571,7 +571,7 @@ export function SessionColumn(props: { store: KaxStore }) {
           <Text
             testID="active-session-title"
             style={{maxWidth:titleMaxWidth()}}
-            class="text-foreground text-base font-semibold tracking-tight px-1 truncate"
+            class="shrink text-foreground text-base font-semibold tracking-tight px-1 truncate"
           >
             {store.draftMode() ? spawn.draft.tabTitle.replace("{{machine}}",()=>
               store.machineDisplayName(store.draftMachine(),store.spawnOrigin())) : "Kax"}
@@ -582,10 +582,7 @@ export function SessionColumn(props: { store: KaxStore }) {
           <ModeBadge store={store} chat={store.activeSession()!} width={measuredPaneWidth()} anchor={header}/> : null}
 
         {/* Window DragSpacer between title and right-side actions (`SessionHeader.tsx:304`) */}
-        <View
-          class={narrowHeader() ? "flex-1 h-full min-w-[12px]" : "flex-1 h-full min-w-[24px]"}
-          desktop={{ windowDrag: true }}
-        />
+        <DragSpacer id="session-drag"/>
 
         {store.draftMode()?<Button testID="draft-close" accessibilityLabel={spawn.draft.discard}
           tooltip={<HeaderTooltip label={spawn.draft.discard}/>} class={ICON_BTN_24+" mr-2"}
@@ -768,7 +765,7 @@ export function SessionColumn(props: { store: KaxStore }) {
         </View>}
 
         {/* Right-hand WindowControls when SessionColumn owns the top-right edge */}
-        {!store.hasReferenceColumn() ? <WindowControls /> : null}
+        {!store.hasReferenceColumn() ? <WindowControls store={store}/> : null}
       </View>
 
       {/* Main Session Body: Inline DraftPanel OR Live Transcript + RoundNav + SummaryCard */}

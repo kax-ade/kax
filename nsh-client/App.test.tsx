@@ -4437,7 +4437,8 @@ test("1:1 Visual Parity Headless UI: Sidebar collapse, Workspace Pages, DraftPan
   expect(app.texts()).toContain("DAEMON ENGINE");
   await app.press("id:machine-nav-providers");
   await app.press("id:models-codex");
-  expect(app.texts()).toContain("Models");
+  // Provider controls appear after the local daemon has identified this machine.
+  await app.waitUntil(()=>app.texts().includes("Models"));
   await app.press("id:machine-settings-close-btn");
 });
 
@@ -4710,6 +4711,34 @@ test("worktree header uses the selected checkout and shows a refused discard",as
   expect(app.texts().join()).toContain("Stop the running chat first.");
   await app.press("id:diff-removed");
   expect(app.layout("id:tree-merge")).toBeNull();
+});
+
+test("window chrome leaves room to drag in a narrow chat and keeps caption controls on screen",async()=>{
+  const app=await open("./SessionViews.fixture.tsx",{platform:"windows",width:380,height:700});
+  await app.press("id:diff-demo");
+  await app.wait(100);
+  const close=app.layout("id:window-close-btn")!;
+  expect(close.x+close.width).toBe(380);
+  expect(app.layout("id:session-drag")!.width>=56).toBe(true);
+  await app.hover("id:window-maximize-btn");
+  await app.wait(550);
+  expect(app.texts()).toContain("Maximize");
+  const preview=await open("./Preview.fixture.tsx",{platform:"windows",width:640,height:700});
+  await preview.press("id:open-md");
+  const offset=preview.layout("id:workspace-reference-column")!.x;
+  await preview.setViewport(offset+320,700);
+  expect(preview.layout("id:workspace-reference-column")!.width).toBe(320);
+  expect(preview.layout("id:reference-drag")!.width>=56).toBe(true);
+  const end=preview.layout("id:window-close-btn")!;
+  expect(end.x+end.width).toBe(offset+320);
+});
+
+test("window chrome sidebar lockup keeps the brand proportions beside the chat toggle",async()=>{
+  const app=await open("./DraftHeader.fixture.tsx",{platform:"windows",width:1000,height:720});
+  const logo=app.layout("id:kax-logo")!;
+  expect(logo.height).toBe(20);
+  expect(Math.abs(logo.width/20-1182.78/195.96)<0.05).toBe(true);
+  expect(logo.x>=app.layout("id:sidebar-collapse-btn")!.x+24).toBe(true);
 });
 
 test("worktree header folds actions into More in a narrow session",async()=>{

@@ -306,6 +306,8 @@ export function KaxLogo(props: { height?: number; compact?: boolean }) {
       `<path fill-rule="evenodd" d="${GEAR_SOLID}"/></svg>`;
     return (
       <Image
+        testID="kax-logo"
+        accessibilityLabel="Kax"
         src={`data:image/svg+xml;utf8,${encodeURIComponent(svg())}`}
         style={{ width: height, height }}
       />
@@ -314,11 +316,13 @@ export function KaxLogo(props: { height?: number; compact?: boolean }) {
   return (
     <View class="flex-row items-center">
       <Image
+        testID="kax-logo"
+        accessibilityLabel="Kax"
         src={colorScheme() === "dark"
           ? kaxLockupUri("#ffffff", "#80eaff", "#eef5f5")
           : kaxLockupUri("#131d20", "#0a7390", "#131d20")}
         style={{
-          width: height * LOCKUP_ASPECT,
+          width: Math.round(height * LOCKUP_ASPECT * 100) / 100,
           height,
         }}
       />

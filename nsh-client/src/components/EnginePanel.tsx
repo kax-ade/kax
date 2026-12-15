@@ -6,7 +6,7 @@ import { connection as ja } from "../../../packages/client/src/i18n/catalogs/ja/
 import { connection as zh } from "../../../packages/client/src/i18n/catalogs/zh-CN/connection";
 import type { KaxStore } from "../store";
 import { Icon } from "../ui/icons";
-import { WindowControls } from "./chrome/WindowControls";
+import { DragSpacer, WindowControls } from "./chrome/WindowControls";
 
 const labels={en,ja,"zh-CN":zh};
 const outline="rounded-md border border-border px-3 py-2 hover:bg-accent";
@@ -34,8 +34,8 @@ export function EnginePanel(props:{store:KaxStore}) {
         accessibilityLabel="Show sidebar" onPress={()=>store.toggleSidebar()}>
         <Icon name="panelLeft" size={15} tone="muted"/>
       </Button>:null}
-      <View class="flex-1 min-w-[56px] h-full" desktop={{windowDrag:true}}/>
-      <WindowControls/>
+      <DragSpacer id="engine-drag"/>
+      <WindowControls store={store}/>
     </View>
     <Scroll class="flex-1" contentClass="grow items-center justify-center px-6 pb-10">
       <View class="w-full max-w-[528px] rounded-md bg-card p-6 shadow-lg">

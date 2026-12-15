@@ -17,7 +17,7 @@ import { emptyTranscriptState } from "../transcript";
 import type { TranscriptEntry } from "../types";
 import { Icon } from "../ui/icons";
 import { ICON_BTN_24, MENU_ITEM_CLASS, MENU_POPUP_CLASS } from "../ui/tokens";
-import { WindowControls } from "./chrome/WindowControls";
+import { DragSpacer, WindowControls } from "./chrome/WindowControls";
 import { ToolDiff } from "./transcript/ToolDiff";
 import { ImagePane } from "./transcript/ToolImages";
 import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
@@ -546,7 +546,7 @@ export function ReferenceColumn(props: { store: KaxStore }) {
         </Scroll>
 
         {/* Window DragSpacer in tab strip */}
-        <View class="min-w-[32px] h-full" desktop={{ windowDrag: true }} />
+        <DragSpacer id="reference-drag" fixed/>
 
         <View class="pr-2 flex-row items-center gap-1">
           <Button
@@ -560,7 +560,7 @@ export function ReferenceColumn(props: { store: KaxStore }) {
           </Button>
         </View>
 
-        <WindowControls />
+        <WindowControls store={store}/>
       </View>
 
       {/* Active Reference Body */}

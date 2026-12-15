@@ -497,6 +497,8 @@ On Windows and Linux, the desktop app's own top rows serve as the title bar:
 - **To move the window**, drag the empty stretch of any top row: after the tabs, after the chat's
   title in buddy mode, or beside the window buttons. There is always at least a little of it, even
   with many tabs open or a very long title. Double-click it to maximize or restore the window.
+  In NSH, chat, reference, project and engine recovery headers reserve at least 56 pixels for dragging.
+  Hover over Minimize or Maximize to see its name; Maximize changes to Restore when maximized.
 - The chat's title is only as wide as its name, so a short title leaves plenty to drag. A long one
   is cut off with an ellipsis while you are not editing it.
 
