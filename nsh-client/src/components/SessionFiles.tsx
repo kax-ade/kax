@@ -61,7 +61,12 @@ function FilesPlaceholder(props:Props) {
   };
   const showStore=()=>reason()==="disabled" || reason()==="not-installed";
   const reopenFailed=signal(false);
-  effect(()=>{props.tab.id;reason();reopenFailed.set(false);});
+  effect(()=>{
+    // A reused placeholder must not carry a previous tab's failure.
+    void props.tab.id;
+    reason();
+    reopenFailed.set(false);
+  });
   const canReopen=()=>store.canReopenFiles(props.tab) && (reason()==="session-unknown" || reason()==="session-ended") &&
     (store.filesEditor(host())?.scope?.min ?? "project")==="project";
   return <View class="flex-1 items-center justify-center p-6 gap-3">

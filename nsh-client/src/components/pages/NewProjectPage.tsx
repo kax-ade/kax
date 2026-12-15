@@ -22,6 +22,7 @@ export const field = "h-8 rounded-sm border border-input px-2 bg-background text
 export function FolderAdder(props: {
   store: KaxStore; destination: string;
   value: string; change: (path: string) => void; add: (path: string) => void; busy: boolean; stage?: boolean; remote?: RemoteTarget | null;
+  readOnly?:boolean;
 }) {
   const error = signal("");
   const picker = signal("");
@@ -50,7 +51,8 @@ export function FolderAdder(props: {
     }
     const owner=scope();
     const request=++generation;
-    const valid=()=>request===generation && owner===scope();
+    const initial=props.value;
+    const valid=()=>request===generation && owner===scope() && props.value===initial;
     browsing.set(true);
     try {
       error.set("");
@@ -62,6 +64,7 @@ export function FolderAdder(props: {
   return <View class="gap-1">
     <View class="flex-row gap-2 items-center">
       <Input testID="project-path" class={field + " flex-1 font-mono"} placeholder="/absolute/path" value={props.value}
+        accessibilityLabel={projectLabels.panel.pathAria} disabled={props.readOnly ?? props.busy}
         onChange={e => props.change(e.value)} onSubmit={() => { if (!props.busy && props.value.trim()) props.add(props.value.trim()); }} />
       <Button testID="project-browse" class={smallButton} disabled={props.busy || browsing()} onPress={() => void browse()}>
         <Text class="text-xs text-foreground font-semibold">Browse…</Text>
@@ -86,7 +89,8 @@ export function ProjectMachine(props: {
   return <>
           <Text class="text-xs text-foreground font-medium">Machine</Text>
           <Menu placement="bottom" align="start" popupClass={MENU_POPUP_CLASS + " w-64"}
-            trigger={<Button testID="project-machine" disabled={!props.shared || props.disabled} class={field + " flex-row items-center justify-between"}>
+            trigger={<Button testID="project-machine" accessibilityLabel={projectLabels.panel.machineAria}
+              disabled={!props.shared || props.disabled} class={field + " flex-row items-center justify-between"}>
               <Text class="text-xs text-foreground">{props.machine?.name ?? "Choose an online machine"}</Text>
               <Icon name="chevronDown" size={14} />
             </Button>}>
@@ -132,7 +136,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
   function toggleSuggestion(candidate:string) {
     if (busy() || shared() || !canStage()) return;
     const row = staged().find(f=>f.key === pending(candidate)?.key);
-    if (!row) stage(candidate);
+    if (!row) stage(candidate,true);
     else if (!added().includes(row.key)) staged.update(rows=>rows.filter(f=>f !== row));
   }
   const busy = signal(false);
@@ -155,13 +159,13 @@ export function NewProjectPage(props: {store: KaxStore}) {
   const blocked = () => busy() || (shared()
     ? !workspace() || !writable(workspace()!) || !name().trim() || (!!path().trim() && !canStage())
     : !store.daemonInfo()?.machineId || !plan().length);
-  function stage(p: string) {
+  function stage(p: string,suggestion=false) {
     const row = pending(p);
     if (!row || busy() || !canStage()) return;
     if (includes(p)) { error.set("Already in the list: " + p); return; }
     error.set("");
     staged.update(prev => [...prev, row]);
-    if (p === path().trim()) path.set("");
+    if (!suggestion || pathKey(p) === pathKey(path().trim())) path.set("");
   }
   function finish() {
     if (!current()) return;
@@ -242,7 +246,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
       <Text class="text-2xl font-semibold tracking-tight text-foreground">New project</Text>
       <Text class="text-sm text-center text-muted-foreground">{shared() ? "A project in " + (workspace()?.name ?? "this workspace") + ": a name, and the folders it is checked out in, on any machine." : "Choose one or more local folders. Leave the name blank to use the first folder’s name."}</Text>
     </View>
-    <View class={COMPOSER_CARD + " w-full max-w-2xl gap-4 p-4"}>
+    <View class={COMPOSER_CARD + " w-full max-w-2xl gap-4 p-4"} role="group" accessibilityLabel={projectLabels.panel.newFormAria}>
       {(shared() || store.shared.workspaces().length) ? <View class="gap-1.5">
         <Text class="text-xs text-foreground font-medium">Workspace</Text>
         <Menu placement="bottom" align="start" popupClass={MENU_POPUP_CLASS + " w-64"}
@@ -258,7 +262,8 @@ export function NewProjectPage(props: {store: KaxStore}) {
       {store.shared.error() ? <Text class="text-xs text-destructive">{store.shared.error()}</Text> : null}
       <View class="gap-1.5">
         <Text class="text-xs text-foreground font-medium">Name</Text>
-        <Input testID="new-project-name" accessibilityLabel="Project name" class={field} value={name()} disabled={busy() || !!rootId()}
+        <Input testID="new-project-name" autoFocus={shared()} accessibilityLabel="Project name" class={field}
+          value={name()} disabled={busy() || !!rootId()} onSubmit={()=>void create()}
           placeholder={shared() ? "Project name" : "Defaults to the first folder"} onChange={e => name.set(e.value)} />
       </View>
       <View class="gap-2">
@@ -272,10 +277,14 @@ export function NewProjectPage(props: {store: KaxStore}) {
             {added().includes(p.key) ? <View accessible accessibilityLabel={projectLabels.panel.addedAria}>
               <Icon name="check" size={14}/>
             </View> : <Icon name="folder" size={14}/>}
-            <Text class="text-foreground text-xs flex-1 truncate font-mono">{p.path}</Text>
+            <View class="flex-1 min-w-0" tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{p.path}</Text></Tooltip>}>
+              <Text class="text-foreground text-xs truncate font-mono">{p.path}</Text>
+            </View>
             {shared() ? <Text class="text-xs text-muted-foreground">{p.name}</Text> : !i && !name().trim() ? <Text class="text-xs text-muted-foreground">names the project</Text> : null}
             {!added().includes(p.key) ? <Button testID={"unstage-" + i} class="w-5 h-5 rounded items-center justify-center hover:bg-background"
-              accessibilityLabel={"Remove " + p.path + " from list"} disabled={busy()} onPress={() => staged.update(rows => rows.filter(row => row !== p))}>
+              tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{projectLabels.panel.unstageAria.replace("{{path}}",()=>p.path)}</Text></Tooltip>}
+              accessibilityLabel={projectLabels.panel.unstageAria.replace("{{path}}",()=>p.path)}
+              disabled={busy()} onPress={() => staged.update(rows => rows.filter(row => row !== p))}>
               <Icon name="x" size={14} />
             </Button> : null}
           </View>
@@ -291,7 +300,12 @@ export function NewProjectPage(props: {store: KaxStore}) {
         </View>
         <View class="gap-1.5">
           <Text class="text-xs text-foreground font-medium">Folder</Text>
-          <FolderAdder store={store} destination={path.key()} stage remote={remote()} value={path()} change={p => { if (!chosen() && shared() && machine()) chosen.set(machine()!.machineId); path.set(p); }} busy={busy() || !canStage()} add={stage} />
+          <FolderAdder store={store} destination={path.key()} stage remote={remote()} value={path()}
+            change={p => {
+              if (!chosen() && shared() && machine()) chosen.set(machine()!.machineId);
+              error.set("");
+              path.set(p);
+            }} readOnly={busy()} busy={busy() || !canStage()} add={stage} />
         </View>
         {!shared() && store.importableFolders().length ? <View class="gap-1">
           <Text class="text-xs text-muted-foreground">Folders sessions have run in</Text>
@@ -300,6 +314,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
               class={"flex-row items-center gap-1 rounded-full border px-2 h-[22px] hover:bg-accent disabled:opacity-50 " +
                 (includes(f.path) ? "border-foreground/40 bg-accent" : "border-input")}
               accessibilityLabel={(includes(f.path) ? "Remove " : "Add ")+f.path}
+              accessibilityState={{pressed:includes(f.path)}}
               disabled={busy() || !canStage() || added().includes(pending(f.path)?.key ?? "")} onPress={() => toggleSuggestion(f.path)}>
               <Icon name={includes(f.path) ? "check" : "plus"} size={12} />
               <Text class="text-xs text-muted-foreground">{f.name}</Text>
@@ -307,7 +322,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
           )}</View>
         </View> : null}
       </View>
-      {error() ? <Text class="text-xs text-destructive">{error()}</Text> : null}
+      {error() ? <Text role="alert" class="text-xs text-destructive">{error()}</Text> : null}
       {notices().map(message=><Text class="text-xs text-muted-foreground">{message}</Text>)}
       <View class="flex-row items-center justify-end gap-2">
         <Button testID="projects-finish" class="px-4 h-9 rounded-md justify-center hover:bg-accent" disabled={busy()} onPress={() => {
