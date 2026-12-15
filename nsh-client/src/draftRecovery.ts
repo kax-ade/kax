@@ -103,5 +103,6 @@ export function draftRecovery(scope:()=>string, storage?:DraftStorage) {
     patch({projectKey:projectKey ?? undefined,path:path || undefined,locationCleared:path ? undefined : true});
   }
   return {text,model,vendor,unsupported,permission,choice,choose,clear,forget,error,ready,flush:()=>writes,
+    exists:()=>current()!==undefined,
     overflow:()=>draftIsDurable(current()) && draftTextOverflows(text())};
 }

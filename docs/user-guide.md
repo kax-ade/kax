@@ -2676,7 +2676,10 @@ provider switch or rewind, click the suspension notice and confirm **Resume chat
 to continue there. Resuming does not send a message or change the other chat.
 
 Unsent messages and staged files stay with their chat while the app is open.
-New-chat drafts are separate for each workspace and machine. In NSH, choosing or
+New-chat drafts are separate for each workspace and machine. A project's **New chat**
+shortcut brings an existing draft on that machine to the front. It keeps your
+current folder and attachments. To move the draft, use its folder picker.
+In NSH, choosing or
 explicitly clearing the folder saves the draft locally, including its provider,
 model and approval mode. Leaving the suggested folder untouched does not save
 the draft. NSH restores up to 131,072 characters of each saved prompt. You can

@@ -8216,6 +8216,62 @@ test("draft header discard during a pending start never sends the prompt on a la
   expect(calls).toEqual(["relay:spawn"]);
 });
 
+test("reopening a project draft on the same machine preserves the chosen folder, text and files",()=>{
+  const {store,relay}=connectedStore();
+  relay.emit({type:"project.list.result",sourceMachineId:"a",projects:[
+    {projectId:"alpha",machineId:"a",name:"Alpha",path:"/repo"},
+    {projectId:"beta",machineId:"a",name:"Beta",path:"/extra"},
+  ]});
+  store.openNewChatDraft("/repo","a");
+  store.draftText.set("Private to Alpha");
+  store.draftFiles.set([{id:"f",payload:"AA==",name:"file",bytes:1}]);
+  const beta=store.draftGroups().find(p=>p.root.projectId==="beta")!;
+  store.openNewChatDraft(undefined,"local");
+  store.openNewChatDraft("/extra","a",beta);
+  expect(store.spawnCwd()).toBe("/repo");
+  expect(store.draftText()).toBe("Private to Alpha");
+  expect(store.draftFiles().length).toBe(1);
+  store.chooseDraftLocation(null);
+  store.openNewChatDraft("/extra","a",beta);
+  expect(store.draftProject()).toBeNull();
+  store.cancelDraft();
+  store.openNewChatDraft("/extra","a",beta);
+  expect(store.spawnCwd()).toBe("/extra");
+  expect(store.draftText()).toBe("");
+});
+
+test("reopening a project draft with only an attachment does not move it away from the default folder",()=>{
+  const {store,relay}=connectedStore();
+  relay.emit({type:"project.list.result",sourceMachineId:"a",projects:[
+    {projectId:"alpha",machineId:"a",name:"Alpha",path:"/repo"},
+    {projectId:"beta",machineId:"a",name:"Beta",path:"/extra"},
+  ]});
+  store.openNewChatDraft(undefined,"a");
+  expect(store.spawnCwd()).toBe("/repo");
+  store.draftFiles.set([{id:"f",payload:"AA==",name:"file",bytes:1}]);
+  store.openNewChatDraft("/extra","a");
+  expect(store.spawnCwd()).toBe("/repo");
+  expect(store.draftFiles().length).toBe(1);
+});
+
+test("reopening a project draft while starting keeps the first prompt tied to a single request",async()=>{
+  const {store,calls,relay,summary}=connectedStore();
+  relay.emit({type:"project.list.result",sourceMachineId:"a",projects:[
+    {projectId:"alpha",machineId:"a",name:"Alpha",path:"/repo"},
+    {projectId:"beta",machineId:"a",name:"Beta",path:"/extra"},
+  ]});
+  store.openNewChatDraft("/repo","a");
+  store.draftText.set("first");
+  await store.spawnNewSession();
+  store.openNewChatDraft("/extra","a");
+  expect(store.spawnCwd()).toBe("/repo");
+  await store.spawnNewSession();
+  expect(calls.join()).toBe("relay:spawn");
+  relay.emit({type:"session.lifecycle",change:"created",requestId:"start",sessionId:"new",sourceMachineId:"a",
+    summary:{...summary,sessionId:"new"}});
+  expect(calls.join()).toBe("relay:spawn,relay:attach,relay:first");
+});
+
 test("first prompt waits for the selected machine, attaches on relay before roster, and only spawns once", async () => {
   const {store, calls, relay, summary} = connectedStore();
   store.openNewChatDraft("/repo","a");

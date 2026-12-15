@@ -2523,8 +2523,6 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
   function openNewChatDraft(explicitCwd?: string, explicitMachineId?: string, entry?: ProjectEntry, origin?: "local" | "relay") {
     navigationRevision++;
-    finishSpawn(null);
-    draftError.set(null);
     batch(() => {
       activeWorkspacePage.set(null);
       workspaceDialog.set(null);
@@ -2543,7 +2541,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       spawnMachineId.set(target || "local");
       spawnOrigin.set(origin ?? (draftWorkspace ? "relay" : explicitMachineId ? (local ? "local" : "relay") : implicitOrigin));
       draftMode.set(true);
-      if (!explicitCwd && !entry) return;
+      // A project shortcut focuses this machine's existing draft. Reopening
+      // it must neither cancel a pending start nor move text or staged files.
+      if (pending && pending.key===draftKey() && pending.machine===draftMachine()) return;
+      finishSpawn(null);
+      draftError.set(null);
+      if ((!explicitCwd && !entry) || recovery.exists() || draftFiles().length) return;
       const path = explicitCwd || "";
       const project = entry ?? draftGroups().find(p =>
         p.folders.some(f => pathKey(f.path || f.repoRoot || "") === pathKey(path)));
