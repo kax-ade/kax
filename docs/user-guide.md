@@ -178,6 +178,11 @@ or under **Machine settings → Daemon**.
 In **Appearance**, choose **System** to follow the computer’s preferred language,
 or select English, 简体中文 or 日本語. This changes the appearance controls and
 Quick setup navigation. Some embedded panels and other NSH screens still use English.
+
+If NSH can’t open your saved settings at startup, it keeps changes in this window
+and leaves the saved copy alone. If a save fails, choose **Retry** to save your
+current settings. The warning clears after a successful save.
+
 In **Settings → Appearance**, use **Agent reply language** to request a language
 with every message, follow the app language, or choose **Not set**. The request
 travels separately from the text you see in the chat.

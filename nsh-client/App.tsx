@@ -20,6 +20,7 @@ import { RelayOfflineBar } from "./src/components/RelayOfflineBar";
 import { RelayAuthRequired } from "./src/components/RelayAuthRequired";
 import { EnginePanel } from "./src/components/EnginePanel";
 import { PaneBoundary } from "./src/components/PaneBoundary";
+import { WorkbenchProblems } from "./src/components/WorkbenchProblems";
 import { DAEMON_POLL_INTERVAL_MS } from "../packages/client/src/daemon/status";
 
 const RAIL_WIDTH = 60;
@@ -168,6 +169,7 @@ function Workspace(props:{store:ReturnType<typeof createKaxStore>}) {
       )}
 
       {/* Native Dialog Overlays */}
+      <WorkbenchProblems problems={store.problems}/>
       <WorkspaceDialogHost store={store}/>
       <CommandPalette store={store} />
       <SettingsModal store={store} />

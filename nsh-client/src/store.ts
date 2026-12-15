@@ -4178,6 +4178,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     unarchiveSession,
     settings: settingsStore.settings,
     settingsLoaded: settingsStore.loaded,
+    problems:settingsStore.problems,
     notificationPermission: settingsStore.notificationPermission,
     loadSettings: async (read?:Parameters<typeof settingsStore.load>[0]) => {
       await recovery.ready;

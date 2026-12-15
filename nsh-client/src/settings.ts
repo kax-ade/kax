@@ -13,6 +13,10 @@ import { loadSummaryCardSections, loadSummarySubagents } from "../../packages/cl
 import { DEFAULT_STALL_MINUTES, isStallMinutes } from "../../packages/client/src/components/transcript/stallTiming";
 
 import { bindings, defaults } from "./keybindings";
+import { createProblems } from "./problems";
+
+const unavailable="This machine's settings store could not be opened, so settings changed here stay in this window";
+const unsaved="Your settings could not be saved, so they will not survive a restart";
 
 export const SETTINGS_STORAGE_KEY = "kax.settings.v1";
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -154,7 +158,11 @@ function applyThemeSafe(theme: ThemePreference) {
   }
 }
 
-export function createSettingsStore(nameChanged?:(name:string)=>void) {
+export function createSettingsStore(nameChanged?:(name:string)=>void,
+  write:(data:string)=>Promise<void>=data=>Storage.setItem(SETTINGS_STORAGE_KEY,data)) {
+  const problems=createProblems();
+  let writable=false;
+  let early:Partial<AppSettings>|undefined;
   const settings = signal<AppSettings>({ ...DEFAULT_SETTINGS });
   const loaded = signal<boolean>(false);
   const notificationPermission = signal<NotificationPermission>("default");
@@ -171,39 +179,67 @@ export function createSettingsStore(nameChanged?:(name:string)=>void) {
   async function load(read:()=>Promise<string|null|undefined>=()=>Storage.getItem(SETTINGS_STORAGE_KEY)): Promise<AppSettings> {
     const revision=nameRevision;
     const previousSetup=settings().quickSetup;
+    let parsed:Partial<AppSettings>|undefined;
     try {
       const raw = await read();
       if (raw!=null) {
-        const parsed = JSON.parse(raw) as Partial<AppSettings>;
-        const normalized = normalizeSettings(parsed);
+        parsed = JSON.parse(raw) as Partial<AppSettings>;
+        if(!parsed || typeof parsed!=="object" || Array.isArray(parsed)) throw Error("Invalid settings document");
+      }
+      writable=true;
+      problems.clear(unavailable);
+    } catch(error) {
+      writable=false;
+      problems.clear(unsaved);
+      problems.report(unavailable,error);
+    }
+    if(writable) {
+      try {
+        const normalized=parsed?normalizeSettings({...parsed,...early}):{...settings()};
+        if (!parsed && !early?.quickSetup) normalized.quickSetup=parseQuickSetup(null,true);
         if (previousSetup!==settings().quickSetup) normalized.quickSetup=settings().quickSetup;
         if (revision!==nameRevision) normalized.localDisplayName=settings().localDisplayName;
         apply(normalized);
+        if(early) void persist(settings());
         applyThemeSafe(normalized.theme);
         applyKaxTheme(normalized.themePreset);
-      } else {
-        if (previousSetup===settings().quickSetup) apply({...settings(),quickSetup:parseQuickSetup(null,true)});
-        applyKaxTheme(DEFAULT_SETTINGS.themePreset);
+      } catch(error) {
+        problems.report("Some saved preferences could not be applied",error);
       }
-    } catch {
-      // Ignore storage read errors or corrupt JSON and keep defaults.
-    } finally {
-      loaded.set(true);
     }
+    early=undefined;
+    loaded.set(true);
     await refreshNotificationPermission();
     return settings();
   }
 
+  // Keep one in-flight save and coalesce changes made while it is pending.
+  let pending:AppSettings|undefined;
+  let saving=false;
   async function persist(next: AppSettings): Promise<void> {
+    if (!writable) return;
+    pending=next;
+    if (saving) return;
+    saving=true;
     try {
-      await Storage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Ignore quota / unavailable storage errors in tests
+      while (writable && pending) {
+        const snapshot=pending;
+        pending=undefined;
+        try {
+          await write(JSON.stringify(snapshot));
+          problems.clear(unsaved);
+        } catch(error) {
+          problems.report(unsaved,error,()=>void persist(settings()));
+        }
+      }
+    } finally {
+      saving=false;
     }
   }
 
   function update(patch: Partial<AppSettings>): AppSettings {
     if (patch.autoRegisterFolders !== undefined) patch = {...patch,autoRegisterChosen:true};
+    if(!loaded()) early={...early,...patch};
     const prev = settings();
     const next = normalizeSettings({ ...prev, ...patch });
     apply(next);
@@ -219,6 +255,7 @@ export function createSettingsStore(nameChanged?:(name:string)=>void) {
 
   function reset(): AppSettings {
     const next = { ...DEFAULT_SETTINGS };
+    if(!loaded()) early=next;
     apply(next);
     applyThemeSafe(next.theme);
     applyKaxTheme(next.themePreset);
@@ -255,6 +292,7 @@ export function createSettingsStore(nameChanged?:(name:string)=>void) {
   }
 
   return {
+    problems,
     settings,
     loaded,
     notificationPermission,
