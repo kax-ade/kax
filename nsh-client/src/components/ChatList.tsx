@@ -21,6 +21,7 @@ import {
 } from "../ui/tokens";
 import { basenameOf } from "../workspace";
 import { AddThisMachine } from "./AddThisMachine";
+import { PinnedPluginBand } from "./PluginFiles";
 
 export function sessionDisplayTitle(session: SessionSummary): string {
   return chatTitle(session);
@@ -327,6 +328,7 @@ export function ChatList(props: { store: KaxStore }) {
         <Text class="text-xs text-destructive">{store.projectActionError()}</Text>
       </Button>:null}
       <AddThisMachine store={store}/>
+      <PinnedPluginBand store={store}/>
       {pinned().length ? (
         <View class="mb-1">
           <View class="flex-row items-center gap-1.5 px-2 py-1">

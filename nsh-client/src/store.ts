@@ -67,6 +67,7 @@ import { createCatalog } from "./catalog";
 import { MachinePluginState as PluginRow } from "../../packages/protocol/src/plugins";
 import { DEFAULT_INSTALLED_PLUGINS } from "../../packages/client/src/plugins/corePlugins";
 import { REMOTE_FILES_ID, REMOTE_FILES_EDITOR, hasRemoteFilesEditor } from "../../packages/client/src/plugins/remoteFilesEditor";
+import { pluginPinKey } from "../../packages/client/src/store/pins";
 import { isUnderRoot, usesWindowsPaths } from "../../packages/protocol/src/paths";
 import { cliEffortLevels, effortLevelsFor, effortOffered, effortToSend, isEffortWord, modelDefaultEffort } from "../../packages/client/src/components/effort";
 import { taskOutputReader } from "./taskOutput";
@@ -3387,6 +3388,23 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       c.id===REMOTE_FILES_EDITOR && c.kind==="editor");
   }
   type FilesTab=Extract<ReferenceTab,{kind:"files"}>;
+  const filesPinKey=(host:string)=>pluginPinKey(host,REMOTE_FILES_ID+":"+REMOTE_FILES_EDITOR);
+  function projectFilesEditor(host:string) {
+    const editor=filesEditor(host);
+    return editor && (!editor.scope || editor.scope.min==="project") ? editor : undefined;
+  }
+  function filesPinned(host:string) {
+    return (host!=="local" || !!daemonInfo()?.machineId) &&
+      settingsStore.settings().pinnedPlugins[filesPinKey(host)]===true;
+  }
+  function setFilesPinned(host:string,pin:boolean) {
+    if (host==="local" && !daemonInfo()?.machineId) return;
+    if (pin && !projectFilesEditor(host)) return;
+    const pinnedPlugins={...settingsStore.settings().pinnedPlugins};
+    if (pin) pinnedPlugins[filesPinKey(host)]=true;
+    else delete pinnedPlugins[filesPinKey(host)];
+    settingsStore.update({pinnedPlugins});
+  }
   // Project tabs keep their own checkout when another chat takes focus. Validate
   // against the full registry, not the sidebar's current machine filter.
   const fileProjects=computed(()=>shared.selected()?projects():[...localProjects(),...relayProjects()]);
@@ -3394,8 +3412,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   function projectFiles(host:string,key:string,directory?:string):FilesTab[] {
     const local=daemonInfo()?.machineId || "local";
     const origin=host===local?"local":"relay";
-    const editor=filesEditor(host);
-    if (!editor || (editor.scope && editor.scope.min!=="project") ||
+    const editor=projectFilesEditor(host);
+    if (!editor ||
         machineOffline(origin,host) || (shared.selected() && origin==="local")) return [];
     const group=fileGroups().find(g=>g.key===key);
     if (!group) return [];
@@ -3482,9 +3500,25 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const machine=fallback?.origin==="local"?daemonInfo()?.machineId || "local":fallback?.machineId;
     return fallback && host===machine?[fallback]:[];
   }
-  function openStoreFiles(host:string,id:string) {
-    if (workspaceDialog()!=="plugins") return;
-    const target=storeFileTargets(host).find(t=>t.id===id);
+  // Tauri's band passes only a machine anchor to openPlugin. Unlike the
+  // Store it can offer every registered project, never a chat-only fallback.
+  const pinnedFiles=computed(()=>{
+    const machine=sidebarMachine();
+    if (!machine || !filesPinned(machine.machineId)) return;
+    const {machineId:host,origin}=machine;
+    if ((origin==="local")!==(host===(daemonInfo()?.machineId || "local"))) return;
+    const editor=projectFilesEditor(host);
+    if (!editor) return;
+    const plugin=machinePlugins()[host]?.find(p=>p.manifest.id===REMOTE_FILES_ID);
+    if (!plugin) return;
+    return {host,origin,plugin,title:editor.title || session.sessionHeader.files,
+      targets:fileGroups().flatMap(group=>projectFiles(host,group.key))};
+  });
+  function openProjectFiles(host:string,id:string,source:"store"|"pin") {
+    if (workspaceDialog()!==(source==="store"?"plugins":null)) return;
+    const pin=source==="pin"?pinnedFiles():undefined;
+    const targets=source==="store"?storeFileTargets(host):pin?.host===host?pin.targets:[];
+    const target=targets.find(t=>t.id===id);
     if (!target) return;
     batch(()=>{
       workspaceDialog.set(null);
@@ -4599,7 +4633,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     permission, permissionTarget, decisionBlock, sentPrompts,
     question, questionIdentity, questionTarget, answerQuestion,
     openPreviewPlaceholder,
-    workspaceFiles,openWorkspaceFiles,filesAvailable,filesEditor,storeFileTargets,openStoreFiles,showFilesStore,pluginStoreMachine,
+    workspaceFiles,openWorkspaceFiles,filesAvailable,filesEditor,storeFileTargets,openProjectFiles,showFilesStore,pluginStoreMachine,
+    pinnedFiles,filesPinned,setFilesPinned,projectFilesEditor,
     reopenProjectFiles,canReopenFiles,
     selectReferenceTab,
     closeTab,

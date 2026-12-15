@@ -1,5 +1,51 @@
 import { expect, open, test } from "nsh/test";
 
+test("pinned Files offers registered folders on the sidebar machine, independently of the active project",async()=>{
+  const app=await open("./SessionFiles.fixture.tsx",{platform:"windows",width:1200,height:720});
+  await app.press("id:sidebar");
+  expect(app.layout("id:pinned-files")).toBeNull();
+  await app.press("id:shop");
+  expect(app.enabled("id:plugin-pin-files")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.press("id:info");
+  await app.press("id:shop");
+  await app.press("id:plugin-pin-files");
+  await app.keyboard.press("escape");
+  await app.press("id:pinned-files");
+  expect(app.texts()).toContain("/other");
+  await app.keyboard.press("escape");
+  expect(app.layout("id:plugin-target-0")).toBeNull();
+  await app.press("id:pinned-files");
+  await app.press("id:plugin-target-1");
+  await app.waitFor("id:entry-main.ts");
+  expect(app.texts()).toContain("local:local:/docs");
+  await app.press("id:block");
+  expect(app.layout("id:pinned-files")).toBeNull();
+  await app.press("id:enable");
+  await app.hover("id:pinned-files");
+  await app.press("id:unpin-files");
+  expect(app.layout("id:pinned-files")).toBeNull();
+});
+
+test("pinned Files stays on the chosen installation and won't open offline",async()=>{
+  const app=await open("./SessionFiles.fixture.tsx",{platform:"windows",width:1200,height:720});
+  await app.press("id:sidebar");
+  await app.press("id:team");
+  await app.press("id:plugin-machine");
+  await app.press("id:plugin-machine-east");
+  await app.press("id:plugin-pin-files");
+  await app.keyboard.press("escape");
+  await app.press("id:sidebar-west");
+  expect(app.layout("id:pinned-files")).toBeNull();
+  await app.press("id:sidebar-east");
+  await app.press("id:offline");
+  expect(app.enabled("id:pinned-files")).toBe(false);
+  await app.press("id:offline");
+  await app.press("id:pinned-files");
+  await app.waitFor("id:entry-main.ts");
+  expect(app.texts()).toContain("relay:east:C:/Repo");
+});
+
 test("a project Files tab waits through offline, resumes, and opens its own Store after disable",async()=>{
   const app=await open("./SessionFiles.fixture.tsx",{platform:"windows",width:1100,height:720});
   await app.press("id:team");

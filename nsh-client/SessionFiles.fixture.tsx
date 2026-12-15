@@ -3,12 +3,14 @@ import { Button } from "nsh/base";
 import type { KaxClient, RelayFleetClient } from "kax-native";
 import { createKaxStore } from "./src/store";
 import { SessionColumn } from "./src/components/SessionColumn";
+import { ChatList } from "./src/components/ChatList";
 import { ReferenceColumn } from "./src/components/ReferenceColumn";
 import { WorkspaceDialogHost } from "./src/components/pages/WorkspacePageHost";
 
 mount(()=>{
   const read=signal("");
   const listed=signal("");
+  const sidebar=signal(false);
   const id="kax.remote-file-manager";
   const events:Record<string,(raw:string)=>void>={};
   let hold=false;
@@ -52,7 +54,7 @@ mount(()=>{
   }
   select("local");
   function enable(blocked=false) {
-    const machine=store.activeSession()!.machineId;
+    const machine=store.activeSession()!.origin==="local"?store.daemonInfo()?.machineId || "local":store.activeSession()!.machineId;
     store.machinePlugins.set({[machine]:[{enabled:true,blocked:blocked?["policy"]:[],manifest:{
       id,name:"File Manager",version:"1",contributions:[{id:id+".editor",kind:"editor",title:"Files",scope:{min:"project",max:"session"}}]}}]});
   }
@@ -79,6 +81,9 @@ mount(()=>{
     <View class="flex-row flex-wrap gap-4">
       <Button testID="shop" onPress={shop}><Text>Store</Text></Button>
       <Button testID="team" onPress={team}><Text>Team</Text></Button>
+      <Button testID="sidebar" onPress={()=>sidebar.set(true)}><Text>Sidebar</Text></Button>
+      {["west","east"].map(host=><Button testID={"sidebar-"+host}
+        onPress={()=>store.selectSidebarMachine(host)}><Text>{host}</Text></Button>)}
       <Button testID="forget" onPress={()=>store.localProjects.set([])}><Text>Forget</Text></Button>
       <Button testID="register" onPress={()=>store.localProjects.set([{name:"Example",origin:"local",projectId:"repo",path:"/repo"}])}><Text>Register</Text></Button>
       <Button testID="missing" onPress={()=>events.local(JSON.stringify({type:"session.list.result",sessions:[]}))}><Text>Missing</Text></Button>
@@ -97,7 +102,10 @@ mount(()=>{
       <Button testID="info" onPress={()=>events.local(JSON.stringify({type:"daemon.info.result",machineId:"desktop"}))}><Text>Info</Text></Button>
       <Text>{read()}</Text>
     </View>
-    {store.hasReferenceColumn()?<ReferenceColumn store={store}/>:<SessionColumn store={store}/>}
+    <View class="flex-1 flex-row">
+      {sidebar()?<View class="w-[300px]"><ChatList store={store}/></View>:null}
+      {store.hasReferenceColumn()?<ReferenceColumn store={store}/>:<SessionColumn store={store}/>}
+    </View>
     <WorkspaceDialogHost store={store}/>
   </View>;
 });

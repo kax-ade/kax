@@ -26,7 +26,7 @@ function tile(key:keyof typeof pluginArtwork|null,tone?:string) {
 }
 
 export function PluginIcon(props:{manifest:Pick<MachinePluginManifest,"id"|"icon"|"contributions">&{version?:string};
-  refresh:()=>number;cache:Map<string,string>;
+  refresh:()=>number;cache:Map<string,string>;compact?:boolean;
   store:KaxStore;machine?:string;file?:"icon.png"|"icon.svg";catalogVersion?:string}) {
   const vendor=()=>BUILTIN_PROVIDER_IDS.find(id=>props.manifest.id==="kax."+id &&
     props.manifest.contributions?.some(c=>c.kind==="agentProvider" && c.provider?.providerId===id));
@@ -59,6 +59,8 @@ export function PluginIcon(props:{manifest:Pick<MachinePluginManifest,"id"|"icon
     }
     void read().catch(()=>{ /* Keep the contribution glyph if the machine or registry is unavailable. */ });
   });
+  if (props.compact) return <Image class="w-3.5 h-3.5" src={image() || tile(name(),props.manifest.icon?.tone)}
+    onError={()=>image.set(null)}/>;
   return <View class="w-14 h-14 rounded-xl bg-background items-center justify-center">
     {vendor()?<ProviderIcon vendor={vendor()} size={31}/>:image()?<View class="w-14 h-14 items-center justify-center">
       <Image class="absolute left-0 top-0 w-14 h-14" src={tile(null,props.manifest.icon?.tone)}/>

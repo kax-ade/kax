@@ -87,6 +87,7 @@ export interface AppSettings {
   railAutoHide: boolean;
   pinnedSessions: string[];
   pinnedProjects: string[];
+  pinnedPlugins: Record<string,true>;
   hideProjectsWithoutLocalFolder: boolean;
   turnLockExperiment: boolean;
   remoteFeaturesExperiment: boolean;

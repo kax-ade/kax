@@ -2941,6 +2941,12 @@ To keep browsing across chats, open **Plugins**, select the machine and choose
 that machine, choose one. This tab stays with the chosen folder when you
 switch chats. If there is no matching project checkout, the Store can still
 open the current chat's working directory on that machine as a chat tab.
+
+In NSH, choose **Pin plugin** on Remote File Manager to keep **Files** above
+the chats for that machine. The shortcut opens the machine's only registered
+folder directly or lets you choose from all its registered folders. To remove
+it, hover over or focus the shortcut and choose **Unpin plugin**.
+
 While the machine is offline, Files waits and resumes when it reconnects.
 If the plugin is turned off, choose **Open Plugin Store** in the tab to
 manage it on that machine.
