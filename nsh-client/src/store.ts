@@ -1,4 +1,5 @@
 import { batch, computed, effect, localeSettings, openUrl, signal, untracked } from "nsh";
+import { setupActions } from "./locale";
 import { replyLanguageForMessage } from "../../packages/client/src/store/replyLanguage";
 import { askParentBlock, askParentDraft, subagentControls } from "../../packages/client/src/components/subagentActions";
 import { attachmentReference, foldAttachmentPaths, type PendingAttachment } from "./attachments";
@@ -302,22 +303,37 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     refusedFolders.set([]);
     importableFolders.set([]);
   }
-  function finishVetting(id:string) {
+  function finishVetting(id:string, answers:{path:string;refusal?:string|null;caution?:string|null}[] = []) {
     const job = vetRequests.get(id);
     if (!job) return;
     clearTimeout(job.timer);
     vetRequests.delete(id);
-    vetting.set(vetRequests.size > 0);
-    return job.chunk;
+    const verdicts = new Map(answers.map(f => [pathKey(f.path),f]));
+    const registered = new Set(localProjects().map(p=>p.path && pathKey(p.path)));
+    const offered:Candidate[]=[];
+    const refused:{path:string;refusal:string}[]=[];
+    for (const folder of job.chunk) {
+      const key = pathKey(folder.path);
+      if (registered.has(key)) continue;
+      const verdict = verdicts.get(key);
+      if (verdict?.refusal) refused.push({path:folder.path,refusal:verdict.refusal});
+      // Like Tauri, let the user choose an unanswered path explicitly, but
+      // never suggest it in setup or let automatic registration pick it up.
+      else offered.push({...folder,caution:verdict ? verdict.caution ?? undefined : "unchecked"});
+    }
+    batch(()=>{
+      refusedFolders.update(prev=>[...prev,...refused]);
+      if (offered.some(f=>f.caution==="unchecked")) workspaceNotice.set(setupActions(settingsStore.settings().locale).retryChecks);
+      importableFolders.update(prev=>[...prev,...offered].sort((a,b)=>Number(!!a.caution)-Number(!!b.caution)));
+      vetting.set(vetRequests.size > 0);
+    });
   }
   function vetFolders(candidates: Candidate[]) {
     resetVetting();
     for (let start = 0; start < candidates.length; start += 500) {
       const chunk = candidates.slice(start, start + 500);
       const id = "vet-" + ++projectRequest;
-      const timer = setTimeout(()=>{
-        if (finishVetting(id)) workspaceNotice.set("Some folders could not be checked. Refresh the project list.");
-      },30000);
+      const timer = setTimeout(()=>finishVetting(id),30000);
       vetRequests.set(id, {chunk,timer});
       vetting.set(true);
       try {
@@ -1501,20 +1517,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       case "project.vetFolders.result": {
         if (origin !== "local") break;
         const request = String(msg.requestId);
-        batch(()=>{
-          const chunk = finishVetting(request);
-          if (!chunk || !Array.isArray(msg.folders)) return;
-          const verdicts = new Map(msg.folders.map(f => [pathKey(f.path),f]));
-          refusedFolders.update(prev=>[...prev,...chunk.flatMap(f=>{
-            const refusal = verdicts.get(pathKey(f.path))?.refusal;
-            return refusal ? [{path:f.path,refusal}] : [];
-          })]);
-          importableFolders.update(prev => [...prev, ...chunk.flatMap(folder => {
-            if (localProjects().some(p => p.path && pathKey(p.path) === pathKey(folder.path))) return [];
-            const verdict = verdicts.get(pathKey(folder.path));
-            return verdict && !verdict.refusal ? [{...folder,caution:verdict.caution}] : [];
-          })].sort((a,b)=>Number(!!a.caution)-Number(!!b.caution)));
-        });
+        finishVetting(request,Array.isArray(msg.folders) ? msg.folders : []);
         break;
       }
       case "project.list.result": {

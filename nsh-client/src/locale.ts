@@ -17,10 +17,13 @@ export function experimentalVendor(locale:LocaleSetting,label:string) {
 // Native wizard actions outside the shared settings catalog.
 const actions={
   en:{newChat:"New chat",local:"Local daemon",reconnect:"Reconnect Local",failed:"Connection failed",
+    unchecked:"The machine could not check this folder.",retryChecks:"Some folders could not be checked. Refresh the project list.",
     missing:"Configure authentication below, then test the connection."},
   ja:{newChat:"新しいチャット",local:"ローカルデーモン",reconnect:"ローカルに再接続",failed:"接続に失敗しました",
+    unchecked:"このフォルダーを確認できませんでした。",retryChecks:"一部のフォルダーを確認できませんでした。プロジェクト一覧を更新してください。",
     missing:"下で認証を設定し、接続をテストしてください。"},
   "zh-CN":{newChat:"新建对话",local:"本地守护进程",reconnect:"重新连接本机",failed:"连接失败",
+    unchecked:"本机无法检查此文件夹。",retryChecks:"部分文件夹无法检查。请刷新项目列表。",
     missing:"请在下方配置身份验证，然后测试连接。"},
 };
 

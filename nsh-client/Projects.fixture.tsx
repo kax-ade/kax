@@ -15,6 +15,7 @@ mount(() => {
   const projects = signal<ProjectInfo[]>([]);
   const actions = signal<string[]>([]);
   let complete: (()=>void)|undefined;
+  const requests=signal<string[]>([]);
   const directory = [{userId:"me",role:"member",displayName:"Avery"},{userId:"other",role:"member",displayName:"Taylor"}];
   let members = [{...directory[0],role:"owner"}];
   const existing = signal(false);
@@ -108,6 +109,7 @@ mount(() => {
           return folder;
         }
         const name = action.path.split("/").pop()!;
+        requests.update(rows=>[...rows,name]);
         if (name === "Delayed") actions.update(prev=>[...prev,"registered:Delayed"]);
         if (store.activeWorkspacePage() === "importProjects") {
           actions.update(prev=>[...prev,name]);
@@ -150,6 +152,7 @@ mount(() => {
     <Button testID="fail-next" onPress={()=>{failNext=true;}}><Text>Fail next</Text></Button>
     <Button testID="complete" onPress={()=>complete?.()}><Text>Complete</Text></Button>
     <Button testID="replace-host" onPress={()=>store.daemonInfo.set({machineId:store.daemonInfo()?.machineId==="m"?"replacement":"m"})}><Text>Replace host</Text></Button>
+    <Button testID="enroll" onPress={()=>store.daemonInfo.set({machineId:"m",bindings:[{machineId:"a",relayUrl:"https://relay.example"}]})}><Text>Enroll</Text></Button>
     <Button testID="import" onPress={()=>store.openWorkspacePage("importProjects")}><Text>Import</Text></Button>
     <Button testID="discover" onPress={()=>managed.importableFolders.update(rows=>[
       ...rows.map(row=>({...row,path:row.path.toLowerCase()})),
@@ -180,6 +183,7 @@ mount(() => {
       store.openWorkspacePage("newProject");
     }}><Text>Shared</Text></Button>
     <Text>{actions().join(",")}</Text>
+    {requests().length ? <Text>{"Submitted: "+requests().join(",")}</Text> : null}
     <Button testID="manage" onPress={() => { manage.set(true); store.openWorkspacePage("projects"); }}><Text>Manage</Text></Button>
     {manage() ? <WorkspacePageHost store={managed} /> : <View class="w-[308px]">
     <Button testID="register" onPress={() => registered.set(true)}><Text>Register</Text></Button>

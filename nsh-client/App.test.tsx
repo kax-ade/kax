@@ -1436,6 +1436,35 @@ test("a read-only machine blocks edits and a failed relay retraction reports the
   expect(shared.workspaces()[0].projects[0].checkouts.length).toBe(0);
 });
 
+test("local import warns about existing sharing even with remote features off",async()=>{
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1100,height:900});
+  await app.press("id:manage");
+  await app.press("id:import");
+  const warning="If this machine is shared with a workspace, chats in imported folders can be seen there.";
+  expect(app.texts().includes(warning)).toBe(false);
+  await app.press("id:enroll");
+  expect(app.texts()).toContain(warning);
+});
+
+test("local import blocks repeated presses and stops the queue on a workspace switch",async()=>{
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1100,height:900});
+  await app.press("id:manage");
+  await app.press("id:import");
+  await app.press("id:import-all");
+  await app.press("id:import-selected");
+  await app.waitUntil(()=>app.texts().includes("Submitted: Alpha"));
+  expect(app.enabled("id:import-selected")).toBe(false);
+  expect(app.enabled("id:import-auto")).toBe(false);
+  expect(app.enabled("id:import-folder-1")).toBe(false);
+  const second = await app.press("id:import-selected").then(()=>"pressed",err=>String(err));
+  expect(second.includes("disabled")).toBe(true);
+  await app.press("id:start");
+  await app.press("id:complete");
+  await app.wait(80);
+  expect(app.texts()).toContain("Submitted: Alpha");
+  expect(app.layout("id:import-all")).toBeNull();
+});
+
 test("reopening import cannot continue an abandoned multi-folder operation", async () => {
   const app = await open("./Projects.fixture.tsx", {platform:"windows",width:1100,height:900});
   await app.press("id:manage");
@@ -1490,6 +1519,7 @@ test("a partial import keeps the failed folder selected and reports the successf
   await app.wait(50);
   expect(app.texts()).toContain("Not added: C:/work/Alpha (Folder unavailable)");
   expect(app.texts()).toContain("Imported folders: 1");
+  expect(app.texts()).toContain("Added 1 project.");
   expect(app.texts()).toContain("Import selected folders (1)");
 });
 
@@ -1929,6 +1959,25 @@ test("quick setup checks prerequisites before restoring progress from machine se
   expect(app.texts()).toContain("Invalid executable");
   expect(app.enabled("id:setup-next")).toBe(false);
   expect(app.enabled("id:setup-step-agent")).toBe(false);
+});
+
+test("local import in setup defers auto registration until finish and removes the manual action",async()=>{
+  const app=await open("./QuickSetup.fixture.tsx",{platform:"windows",width:1100,height:920,clock:{}});
+  await app.press("id:setup-launch-home");
+  await app.wait(100);
+  await app.press("id:setup-step-import");
+  expect(app.texts()).toContain("Detected folders stay out of the workspace. Only the folders you import below become projects.");
+  await app.press("id:import-auto");
+  expect(app.layout("id:import-selected")).toBeNull();
+  expect(app.texts()).toContain("Every detected folder becomes a project when you finish setup, and so does any folder detected later.");
+  await app.wait(400);
+  expect(app.texts().some(t=>t.startsWith("Registered:"))).toBe(false);
+  await app.press("id:import-auto");
+  expect(app.texts()).toContain("Import selected folders (1)");
+  await app.press("id:import-auto");
+  await app.press("id:setup-finish");
+  await app.wait(600);
+  expect(app.texts()).toContain("Registered: /repo");
 });
 
 test("quick setup suggests only ordinary folders and remembers manual choices between steps",async()=>{
@@ -7172,6 +7221,16 @@ test("workspace chat list options distinguish live responses from replay on atta
   expect(count()).toBe(0);
   event(4,true);
   expect(count()).toBe(1);
+});
+
+test("local import keeps unanswered paths available only for manual selection",()=>{
+  const {store,local,calls}=connectedStore();
+  const importableFolders=["/unknown","/repo"].map(path=>({name:path,path,sessionCount:1,lastActiveAt:""}));
+  local.emit({type:"project.list.result",projects:[],importableFolders});
+  local.emit({type:"project.vetFolders.result",machineId:"local",requestId:calls[0],folders:[{path:"/repo"}]});
+  expect(store.importableFolders().map(f=>[f.path,!!f.caution])).toEqual([["/repo",false],["/unknown",true]]);
+  expect(store.refusedFolders()).toEqual([]);
+  expect(store.workspaceNotice()).toContain("Refresh");
 });
 
 test("vetting keeps refusal reasons out of the importable list, ignores stale answers and orders cautions last", () => {

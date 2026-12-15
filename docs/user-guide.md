@@ -148,7 +148,8 @@ folder, KAX's own install folder, a system folder such as `C:\Windows\System32`,
 agent app made for a chat with no project (Codex's `Documents/Codex/<date>/...`) are listed at the
 bottom with a label saying which, and start unticked; Auto register skips them, and you can still
 tick one by hand. Auto register also waits for that check, so a folder it cannot get an answer about
-yet is not added until it can. Every other folder starts ticked in the setup.
+yet is not added until it can. In NSH, a folder the machine couldn't check stays unticked
+with a warning. You can still select it manually. Every other folder starts ticked in the setup.
 Daemon, Node runtime and Agents show their information first, followed by source choices and
 other settings. Borderless Item rows keep the same height when selected, and the runtime details
 reserve the same space for errors and download feedback; the bundled runtime's Download or Update
@@ -2785,7 +2786,8 @@ in that no project holds, labelled and filtered as in the setup. None is ticked 
 the ones you want, or **Select all**, then **Import selected folders**, which stays at the bottom of
 the page. **Select all** includes folders discovered later on that machine. You can
 untick individual folders to exclude them. NSH shows why some folders cannot be registered and keeps failed imports
-selected so you can retry them. Turning Auto register on here
+selected so you can retry them. Switching workspaces stops the batch after the current
+folder. Turning Auto register on here
 registers nothing until you leave the page, so you can switch it on and off without losing your
 ticks. A worktree is counted under its repository. A folder that is already in a project stays where
 it is, so importing again adds nothing. Import projects is for your **local workspace** only: a

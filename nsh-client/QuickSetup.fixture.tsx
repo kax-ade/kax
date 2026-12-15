@@ -1,4 +1,4 @@
-import { mount, Text, View } from "nsh";
+import { mount, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { KaxClient, RelayFleetClient } from "kax-native";
 import { MachineSettingsDialog } from "./src/components/MachineSettingsDialog";
@@ -14,6 +14,7 @@ mount(()=>{
     {vendor:"claude",mode:"cli",profiles:[],reference:{entries:[]}},
   ],models:[]});
   let count=0;
+  const registered=signal<string[]>([]);
   function answer(response:object) {
     const requestId="request-"+(++count);
     setTimeout(()=>emit(JSON.stringify({...response,requestId})),10);
@@ -21,6 +22,7 @@ mount(()=>{
   }
   const store=createKaxStore({
     onEvent:(f:typeof emit)=>{emit=f;},
+    addProject:(_machine:string,path:string)=>registered.update(rows=>[...rows,path]),
     machineNode:(machineId:string,action:string)=>{
       if (action!=="read") throw Error("unexpected mutation");
       const system={path:"/bin/node",source:"system",version:"22.0"};
@@ -58,6 +60,7 @@ mount(()=>{
   store.importableFolders.set([{path:"/repo",name:"Repo",sessionCount:3,lastActiveAt:""},
     {path:"/tmp",name:"Temp",sessionCount:1,lastActiveAt:"",caution:"temp"}]);
   return <View class="flex-1">
+    {registered().length?<Text>{"Registered: "+registered().join(",")}</Text>:null}
     <Button testID="first-launch" onPress={async()=>{
       store.connectionState.set("disconnected");
       await store.loadSettings(async()=>null);

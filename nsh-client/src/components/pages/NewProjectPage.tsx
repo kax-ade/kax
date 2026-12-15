@@ -9,6 +9,7 @@ import { settings as settingsLabels } from "../../../../packages/client/src/i18n
 import { workspace as workspaceLabels } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
 import { pathKey, projectKey, writable } from "../../projects";
 import { Icon } from "../../ui/icons";
+import { setupActions } from "../../locale";
 import { COMPOSER_CARD, MENU_ITEM_CLASS, MENU_POPUP_CLASS, SECTION_LABEL, TOOLTIP_CLASS } from "../../ui/tokens";
 
 export const smallButton = "h-8 px-3 rounded-md bg-accent hover:bg-row-selected justify-center disabled:opacity-40";
@@ -330,6 +331,11 @@ export function LocalImport(props: {store: KaxStore;setup?:boolean;locked?:()=>b
   const error = signal("");
   const labels = settingsLabels.quickSetup;
   const auto = () => store.settings().autoRegisterFolders;
+  const hint = () => props.setup
+    ? auto() ? labels.autoRegisterOnHint : labels.autoRegisterOffHint
+    : auto() ? workspaceLabels.page.importAutoOnHint : workspaceLabels.home.autoRegisterOffHint;
+  // Hiding remote features does not revoke an earlier enrollment.
+  const mayShare = () => store.settings().remoteFeaturesExperiment || !!store.daemonInfo()?.bindings?.length;
   let revision = 0;
   let context = "";
   effect(()=>{
@@ -352,7 +358,7 @@ export function LocalImport(props: {store: KaxStore;setup?:boolean;locked?:()=>b
   const refusals = new Map([["home",labels.refusedHome],["contains-home",labels.refusedContainsHome],
     ["filesystem-root",labels.refusedRoot],["system",labels.refusedSystem]]);
   function caution(code:string) {
-    const reason = cautions.get(code) ?? labels.cautionOther;
+    const reason = code==="unchecked" ? setupActions(store.settings().locale).unchecked : cautions.get(code) ?? labels.cautionOther;
     return auto() ? labels.autoSkipped.replace("{{reason}}",reason) : reason;
   }
   async function submit() {
@@ -387,18 +393,26 @@ export function LocalImport(props: {store: KaxStore;setup?:boolean;locked?:()=>b
     } catch (err) { error.set(String(err)); }
     finally { busy.set(false); }
   }
+  const action = () => <Button testID="import-selected" class={smallButton+" self-center border border-divider"}
+    disabled={busy() || auto() || !machineKey() || !chosen().length || props.locked?.()} onPress={() => void submit()}>
+    <Text class="text-sm text-foreground">{busy() ? workspaceLabels.home.importing :
+      labels.importSelected.replace("{{count}}",String(chosen().length))}</Text>
+  </Button>;
+  const status = () => busy() ? workspaceLabels.home.importing : added()
+    ? (added()===1 ? workspaceLabels.home.importDone_one : workspaceLabels.home.importDone_other).replace("{{count}}",String(added())) : "";
   return <View class="flex-1 bg-background">
+    <Text accessibilityLiveRegion="polite" class="absolute w-px h-px overflow-hidden">{status()}</Text>
     <Scroll class="flex-1" contentClass="items-center p-6">
       <View class="w-full max-w-[528px] gap-4">
         <View class="flex-row items-center gap-3">
           <View class="flex-1 gap-1">
             <Text class="text-sm text-foreground font-medium">{labels.autoRegister}</Text>
-            <Text class="text-xs text-muted-foreground">{auto() ? workspaceLabels.page.importAutoOnHint : workspaceLabels.home.autoRegisterOffHint}</Text>
+            <Text class="text-xs text-muted-foreground">{hint()}</Text>
           </View>
           <Switch testID="import-auto" disabled={busy() || props.locked?.()} accessibilityLabel={labels.autoRegister} checked={auto()} trackClass="w-9 h-5 rounded-full bg-muted checked:bg-primary p-0.5 justify-center"
             thumbClass="w-4 h-4 rounded-full bg-background checked:translate-x-4" onChange={e => store.updateSettings({autoRegisterFolders: e.checked})} />
         </View>
-        <Text class="text-xs text-muted-foreground pt-4 border-t border-divider">{labels.importNotice}</Text>
+        {mayShare() ? <Text class="text-xs text-muted-foreground pt-4 border-t border-divider">{labels.importNotice}</Text> : null}
         {store.vetting() ? <Text class="text-xs text-muted-foreground">{labels.vetting}</Text> : null}
         {!paths().length && !store.vetting() ? <Text class="text-sm text-muted-foreground">{workspaceLabels.home.importNone}</Text> : null}
         {!auto() && paths().length ? <Button class="flex-row items-center gap-3" disabled={busy() || !machineKey() || props.locked?.()}
@@ -420,6 +434,7 @@ export function LocalImport(props: {store: KaxStore;setup?:boolean;locked?:()=>b
             <Text class="text-muted-foreground text-xs">{labels.sessions.replace("{{count}}",String(f.sessionCount))}</Text>
           </Button>
         )}</View>
+        {props.setup && !auto() && paths().length ? action() : null}
         {store.refusedFolders().length ? <View class="gap-2 border-t border-divider pt-3">
           <Text class="text-xs text-muted-foreground font-medium">{labels.refusedHeading}</Text>
           {store.refusedFolders().map(f=><View>
@@ -427,16 +442,11 @@ export function LocalImport(props: {store: KaxStore;setup?:boolean;locked?:()=>b
             <Text class="text-xs text-muted-foreground">{refusals.get(f.refusal) ?? labels.refusedOther}</Text>
           </View>)}
         </View> : null}
-        {added() ? <Text accessibilityLiveRegion="polite" class="text-sm text-ok">{labels.imported.replace("{{count}}",String(added()))}</Text> : null}
+        {!busy() && added() ? <Text class="text-sm text-ok">{labels.imported.replace("{{count}}",String(added()))}</Text> : null}
         {error() ? <Text role="alert" class="text-destructive text-xs">{error()}</Text> : null}
       </View>
     </Scroll>
-    <View class="items-center p-4 border-t border-divider gap-2">
-      <Button testID="import-selected" class={smallButton+" border border-divider"} disabled={busy() || auto() || !chosen().length || props.locked?.()} onPress={() => void submit()}>
-        <Text class="text-sm text-foreground">{busy() ? workspaceLabels.home.importing :
-          labels.importSelected.replace("{{count}}",String(chosen().length))}</Text>
-      </Button>
-    </View>
+    {!props.setup ? <View class="items-center p-4 border-t border-divider">{action()}</View> : null}
   </View>;
 }
 
