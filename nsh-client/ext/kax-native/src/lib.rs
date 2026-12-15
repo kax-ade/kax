@@ -1148,6 +1148,13 @@ impl KaxClient {
         Ok(id)
     }
 
+    /// Send the approved Studio task with its plugin attribution.
+    pub fn studio_task(&self, session_id: String, text: String, name: String, effort: Option<String>, language: Option<String>) -> Result<String, String> {
+        let (id, cmd) = plugins::studio::task("local-nsh".into(), session_id, text, name, effort, language)?;
+        self.active_transport()?.send(&cmd);
+        Ok(id)
+    }
+
     /// Fetch only the validated sprite pixels from the local widget package.
     pub async fn desktop_pet_sheet(this: Instance<Self>, machine_id: String) -> Option<String> {
         let client = this.with(|c| c.active_transport()).ok()?;

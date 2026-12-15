@@ -3107,7 +3107,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
   // The native call only confirms dispatch. A later daemon refusal carries
   // the client message id as requestId. Only recover text this client sent.
-  type Sent = { sessionId: string; machineId: string; origin: "local" | "relay"; text: string; recipients?:MentionRef[] };
+  type Sent = { sessionId: string; machineId: string; origin: "local" | "relay"; text: string; recipients?:MentionRef[]; plugin?:boolean };
   type Refusal = Sent & { reason: string; requestId: string; queueKey?:string };
   const sentMessages = new Map<string, Sent>();
   const refusals = signal<Refusal[]>([]);
@@ -3195,6 +3195,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     publishEvents();
     if (question().blocking) return;
     const failure = sendFailure();
+    if (failure && "plugin" in failure && failure.plugin) return;
     const sess = activeSession();
     if (failure?.text && sess && writeSession(sess, () => dispatchInput(sess, failure.text,
         "recipients" in failure ? failure.recipients : undefined))) dismissFailure(failure);
@@ -3590,6 +3591,24 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
   const studioCurrent=(tab:StudioTab)=>studioTargets(tab.machineId).some(t=>t.id===tab.id &&
     t.origin===tab.origin && t.root===tab.root && t.projectKey===tab.projectKey && t.version===tab.version);
+  const studioName=(tab:StudioTab)=>machinePlugins()[tab.machineId]?.find(p=>p.manifest.id==="kax.ui-studio")?.manifest.name || "kax.ui-studio";
+  function studioChats(tab:StudioTab) {
+    if (!studioCurrent(tab) || machineWriteBlock(tab.origin,tab.machineId)) return [];
+    return sessions().filter(chat=>chat.origin===tab.origin && chat.machineId===tab.machineId &&
+      chat.mode!=="pty" && !chat.parentSessionId && !chat.automated && pathKey(chat.cwd)===pathKey(tab.root) &&
+      !writeBlock(chat));
+  }
+  function sendStudioTask(tab:StudioTab,sessionId:string,text:string) {
+    const chat=studioChats(tab).find(row=>row.sessionId===sessionId);
+    if (!chat || !text.trim()) return false;
+    try {
+      const client=tab.origin==="relay"?relayClient:localClient;
+      const id=client.studioTask(sessionId,text,studioName(tab),effortOptions(chat,false)?.send ?? null,replyLanguage());
+      sentMessages.set(tab.origin+":"+id,{sessionId,machineId:tab.machineId,origin:tab.origin,text,plugin:true});
+      if (sentMessages.size>64) sentMessages.delete(sentMessages.keys().next().value!);
+      return true;
+    } catch {return false;}
+  }
   function openStudio(tab:StudioTab) {
     if (workspaceDialog()!=="plugins" || !studioCurrent(tab)) return;
     batch(()=>{
@@ -4745,7 +4764,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     openPreviewPlaceholder,
     workspaceFiles,openWorkspaceFiles,filesAvailable,filesEditor,storeFileTargets,openProjectFiles,showFilesStore,pluginStoreMachine,
     pinnedFiles,filesPinned,setFilesPinned,projectFilesEditor,
-    studioTargets,studioCurrent,openStudio,
+    studioTargets,studioCurrent,openStudio,studioChats,studioName,sendStudioTask,
     studioInstanceId:()=>localClient.recoveryId(),
     studioDocument:(tab:StudioTab)=>studioCurrent(tab)
       ? (tab.origin==="local"?localClient:relayClient).studioDocument(tab.machineId):Promise.resolve(null),

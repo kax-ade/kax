@@ -1,8 +1,65 @@
-use kax_protocol::generated::{ClientCommand, PluginCall, PluginContextRef};
+use kax_protocol::generated::{
+    ClientCommand, PluginCall, PluginContextRef, PluginTurnOrigin, SessionInput,
+};
 use kax_transport::SessionTransport;
 use serde_json::Value;
 
 const PLUGIN: &str = "kax.ui-studio";
+
+// Only the native approval dialog can supply a destination. Never accept a
+// frame-supplied plugin identity or turn this into an ordinary composer send.
+pub fn task(
+    user_id: String,
+    session_id: String,
+    text: String,
+    name: String,
+    effort: Option<String>,
+    language: Option<String>,
+) -> Result<(String, ClientCommand), String> {
+    if text.trim().is_empty() || text.len() > 65536 || session_id.is_empty() {
+        return Err("Invalid UI Studio task.".into());
+    }
+    let id = format!("nsh-{}", uuid::Uuid::new_v4());
+    let input = SessionInput {
+        client_msg_id: id.clone(),
+        effort: crate::parse_effort(effort)?,
+        mentions: vec![],
+        plugin_origin: Some(PluginTurnOrigin {
+            plugin_id: PLUGIN.into(),
+            contribution_id: Some("kax.ui-studio.editor".into()),
+            name: Some(name),
+        }),
+        queue_when_busy: true,
+        reply_language: crate::parse_reply_language(language)?,
+        session_id,
+        steer: false,
+        text,
+        r#type: SessionInput::TYPE.into(),
+        user_id,
+    };
+    Ok((id, ClientCommand::SessionInput(input)))
+}
+
+#[test]
+fn studio_turn_carries_attribution_and_verbatim_text() {
+    let (_, command) = task(
+        "me".into(),
+        "chat".into(),
+        "  task\n".into(),
+        "Studio".into(),
+        None,
+        None,
+    )
+    .unwrap();
+    let wire = serde_json::to_value(command).unwrap();
+    assert_eq!(wire["pluginOrigin"]["pluginId"], PLUGIN);
+    assert_eq!(
+        wire["pluginOrigin"]["contributionId"],
+        "kax.ui-studio.editor"
+    );
+    assert_eq!(wire["text"], "  task\n");
+    assert_eq!(wire["sessionId"], "chat");
+}
 
 pub async fn document(
     client: &dyn SessionTransport,

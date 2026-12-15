@@ -1190,8 +1190,10 @@ installed but switched off. Choose **Turn it on** or **Leave it off** for that m
 
 In NSH, **UI Studio** opens a read-only tab for a registered folder of the
 current project. Choose the folder beside **Open** if the project has several.
-Changing projects or disabling the plugin ends that tab's access. Saving,
-runtime capture and sending tasks to an agent still require the Tauri client.
+Changing projects or disabling the plugin ends that tab's access. To send a
+task to an agent, choose a writable chat in that folder, review the message
+and destination, then select **Allow once**. The chat identifies UI Studio as
+the sender. Saving files and runtime capture still require the Tauri client.
 
 Bundled plugins offer **Disable** while enabled and **Enable** while disabled; they cannot be
 uninstalled. Other installed plugins offer **Disable** and **Uninstall** separately. Disabling a

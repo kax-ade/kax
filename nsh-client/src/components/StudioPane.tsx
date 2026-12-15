@@ -1,6 +1,7 @@
 import { cleanup, effect, signal, Text, View, WebView, type WebViewRef } from "nsh";
 import type { KaxStore } from "../store";
 import type { ReferenceTab } from "../workspace";
+import { StudioTask } from "./StudioTask";
 
 type StudioTab=Extract<ReferenceTab,{kind:"studio"}>;
 const pluginId="kax.ui-studio";
@@ -30,7 +31,9 @@ frame.onload=()=>{
   port.onmessage=event=>{
     const m=event.data;
     if(m?.type!=="kax-plugin-bridge.call" || Object.keys(identity).some(k=>identity[k]!==m[k]) || m.sessionId!=null) return;
-    window.nsh.postMessage(JSON.stringify({instanceId:identity.instanceId,nonce:m.nonce,ts:m.ts,method:m.method,payload:m.params?.payload}));
+    let payload=m.method==="host.sendAgent"?m.params?.text:m.params?.payload;
+    if(m.method==="host.sendAgent" && (typeof payload!=="string" || new TextEncoder().encode(payload).length>65536)) payload=null;
+    window.nsh.postMessage(JSON.stringify({instanceId:identity.instanceId,nonce:m.nonce,ts:m.ts,method:m.method,payload}));
   };
   frame.contentWindow.postMessage({...identity,type:"kax-plugin-bridge.init",locale:"en"},"*",[channel.port2]);
 };
@@ -54,11 +57,22 @@ export function StudioPane(props:{store:KaxStore;tab:StudioTab}) {
   let disposed=false;
   const pending=new Map<string,{nonce:string;timer:ReturnType<typeof setTimeout>}>();
   const seen=new Set<string>();
+  type Task={nonce:string;text:string;timer:ReturnType<typeof setTimeout>;expires:number};
+  const task=signal<Task|null>(null);
+  function finish(request:Task,id?:string) {
+    if (task()!==request) return;
+    clearTimeout(request.timer);
+    task.set(null);
+    const sent=!!id && active() && Date.now()<request.expires && store.sendStudioTask(tab,id,request.text);
+    reply(request.nonce,{sent});
+  }
   const active=()=>!disposed && store.studioCurrent(tab);
   function revoke() {
     if (disposed) return;
     disposed=true;
     off();
+    const request=task();
+    if (request) finish(request);
     for (const job of pending.values()) clearTimeout(job.timer);
     pending.clear();
     document.set("");
@@ -80,6 +94,14 @@ export function StudioPane(props:{store:KaxStore;tab:StudioTab}) {
     if (seen.size>=10000) return revoke();
     seen.add(nonce);
     if (method==="kax-plugin-bridge.end") return revoke();
+    if (method==="host.sendAgent") {
+      if (task() || typeof payload!=="string" || !payload.trim() || payload.length>65536)
+        return reply(nonce,{sent:false});
+      const expires=Date.now()+125000;
+      const request:Task={nonce,text:payload,expires,timer:setTimeout(()=>finish(request),125000)};
+      task.set(request);
+      return;
+    }
     try {
       if (pending.size>=32 || !payload || typeof payload!=="object") throw Error();
       const id=store.studioRead(tab,method,JSON.stringify(payload));
@@ -112,5 +134,9 @@ export function StudioPane(props:{store:KaxStore;tab:StudioTab}) {
     <Text class="px-3 py-1 text-xs text-muted-foreground truncate">{"Read only · "+tab.root}</Text>
     {document()?<WebView class="flex-1" incognito allowNavigation={[]} html={document()} ref={node=>{view=node;}}
       onMessage={e=>receive(e.data)} onError={revoke}/>:<Text class="p-3 text-sm text-muted-foreground">{error() || "Loading UI Studio…"}</Text>}
+    {(() => {
+      const request=task();
+      return request?<StudioTask store={store} tab={tab} text={request.text} finish={id=>finish(request,id)}/>:null;
+    })()}
   </View>;
 }

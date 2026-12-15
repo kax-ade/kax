@@ -2182,6 +2182,14 @@ impl RelayFleetClient {
         Ok(id)
     }
 
+    /// Send the approved Studio task with its plugin attribution.
+    pub fn studio_task(&self, session_id: String, text: String, name: String, effort: Option<String>, language: Option<String>) -> Result<String, String> {
+        let (pool, user_id) = self.pool()?;
+        let (id, cmd) = crate::plugins::studio::task(user_id, session_id, text, name, effort, language)?;
+        SessionTransport::send(pool.as_ref(), &cmd);
+        Ok(id)
+    }
+
     /// Fetch only the validated sprite pixels from the selected machine.
     pub async fn desktop_pet_sheet(this: Instance<Self>, machine_id: String) -> Option<String> {
         let (client, _) = this.with(|c| c.pool()).ok()?;

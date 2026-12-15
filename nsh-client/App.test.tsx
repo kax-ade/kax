@@ -1352,8 +1352,25 @@ test("provider endpoint replies require the requested machine and latest read",(
   expect(store.endpointFor("relay","a","claude").served).toBeUndefined();
 });
 
-test("Studio binds only a registered checkout and revokes it on disable or project change",()=>{
-  const {store,relay,calls}=connectedStore();
+test("Studio chat selection needs a separate one-time approval and supports denial",async()=>{
+  for (const allow of [false,true]) {
+    const app=await open("./StudioTask.fixture.tsx",{platform:"windows",width:800,height:600});
+    expect(app.enabled("id:studio-send")).toBe(false);
+    await app.press("id:studio-chat");
+    await app.press("id:studio-chat-example");
+    await app.press("id:studio-send");
+    await app.waitUntil(()=>app.texts().includes("Allow once"));
+    expect(app.texts().join(" ")).toContain("resumes on send");
+    expect(app.texts()).toContain("Check the HUD margins against the reference layout.");
+    expect(app.texts().join(" ")).toContain("Laptop");
+    await app.press(allow?"id:studio-allow":"id:studio-deny");
+    await app.waitUntil(()=>app.texts().includes(allow?"example":"Cancelled"));
+  }
+});
+
+function studioStore(){
+  const fixture=connectedStore();
+  const {store}=fixture;
   const id="kax.ui-studio";
   store.settings.set({...store.settings(),installedPlugins:[id]});
   store.machinePlugins.set({a:[{enabled:true,manifest:{id,name:"UI Studio",version:"1",contributions:[
@@ -1362,6 +1379,33 @@ test("Studio binds only a registered checkout and revokes it on disable or proje
   ]}}]});
   store.openNewChatDraft("/repo","a");
   const [tab]=store.studioTargets("a");
+  return {...fixture,tab,id};
+}
+
+test("Studio targets recheck chat writability and the exact checkout at dispatch",()=>{
+  const {store,tab,roster,calls,relay}=studioStore();
+  expect(store.studioChats(tab).map(row=>row.sessionId)).toEqual(["chat"]);
+  for (const changes of [{cwd:"/repo/sub"},{mode:"pty"},{parentSessionId:"parent"},{state:"occupied"}]) {
+    roster(changes);
+    expect(store.studioChats(tab)).toEqual([]);
+    expect(store.sendStudioTask(tab,"chat","Hello")).toBe(false);
+  }
+  roster({state:"dead"});
+  store.shared.permissions.set({a:"read"});
+  expect(store.sendStudioTask(tab,"chat","Hello")).toBe(false);
+  store.shared.permissions.set({a:"write"});
+  expect(store.sendStudioTask(tab,"chat","Hello")).toBe(true);
+  expect(calls.filter(s=>s.includes("studio-task"))).toEqual(["relay:studio-task:chat:Hello:UI Studio"]);
+  store.selectedSessionId.set("chat");
+  relay.emit({type:"session.event",sessionId:"chat",requestId:"turn",sourceMachineId:"a",
+    event:{kind:"error",data:{message:"Busy"}}});
+  expect(store.sendFailure()?.text).toBe("Hello");
+  store.resendFailed();
+  expect(calls.includes("relay:Hello")).toBe(false);
+});
+
+test("Studio binds only a registered checkout and revokes it on disable or project change",()=>{
+  const {store,relay,calls,tab,id}=studioStore();
   expect(tab.root).toBe("/repo");
   expect(store.studioCurrent(tab)).toBe(true);
   expect(store.studioRead(tab,"status","{}")).toBe("studio-request");
@@ -5712,6 +5756,7 @@ function connectedStore(draftStorage?:Parameters<typeof createKaxStore>[2]) {
       renameSession(...args:unknown[]) {calls.push([origin,"name",...args].join(":"));return "name-"+calls.length;},
       recoveryId:()=>"operation-"+(rewinds.length+1),
       studioRead(...args:string[]) {calls.push([origin,"studio",...args].join(":"));return "studio-request";},
+      studioTask(id:string,text:string,name:string){calls.push([origin,"studio-task",id,text,name].join(":"));return "turn";},
       readProviders:()=>"provider-config",
       probeProviders(machine:string) {calls.push(origin+":probe:"+machine);return "probe-"+calls.length;},
       switchProfile(id:string,profile:string) {calls.push(origin+":profile:"+id+":"+profile);},

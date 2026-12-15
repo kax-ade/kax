@@ -369,7 +369,7 @@ export function ComposerCard(props: { store: KaxStore }) {
                     .replace("{{reason}}", () => store.sendFailure()?.reason ?? "")
                   : spawn.sendFailure.message}
               </Text>
-              {!store.composerBlock() && store.sendFailure()?.text ? (
+              {!store.composerBlock() && store.sendFailure()?.text && !("plugin" in store.sendFailure()!) ? (
                 <Button testID="resend-message" class="px-2 py-1 border border-border rounded-md hover:bg-accent"
                   onPress={() => store.resendFailed()}>
                   <Text class="text-foreground text-xs">{spawn.sendFailureNotice.resend}</Text>
