@@ -949,12 +949,14 @@ test("Codex commands in one batch open independently with their own output", asy
   expect(app.texts()).toContain("* feature");
 });
 
-test("a successful stored helper only disappears when every command and result survives",()=>{
+for(const source of ['await eval(load("commands"))("git status","git diff")',
+    "// @exec: {\"yield_time_ms\":10}\nawait eval(load('commands'))('git status', 'git diff');"]){
+test("a successful stored helper only disappears when every command and result survives: "+(source.startsWith("//")?"timed":"plain"),()=>{
   let state=emptyTranscriptState();
   function push(kind:string,data:Record<string,unknown>) {
     state=reduceSessionEvent(state,{type:"session.event",sessionId:"s",seq:state.lastSeq+1,event:{kind,data}});
   }
-  push("tool_call",{toolCallId:"cell",name:"exec",input:{input:'await eval(load("commands"))("git status","git diff")'}});
+  push("tool_call",{toolCallId:"cell",name:"exec",input:{input:source}});
   for (const [command,output] of [["git diff","patch"],["git status","modified"]]) {
     const toolCallId="exec-"+output;
     push("tool_call",{toolCallId,name:"commandExecution",input:{command}});
@@ -969,6 +971,7 @@ test("a successful stored helper only disappears when every command and result s
   push("tool_result",{toolCallId:"cell",output,isError:false});
   expect(calls()).toEqual(["commandExecution","commandExecution"]);
 });
+}
 
 test("tool steps replace pending Codex wrappers and keep reused ids separate", () => {
   let state = emptyTranscriptState();

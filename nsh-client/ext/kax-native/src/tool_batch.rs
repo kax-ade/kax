@@ -117,6 +117,63 @@ pub fn decode(output: &str, count: usize, ordered: bool) -> Option<Vec<Value>> {
     matched.into_iter().collect()
 }
 
+// Only accept a literal argument. JSON handles escapes in double quotes;
+// single quotes deliberately support only unescaped text.
+fn literal(source: &str) -> Option<(String, &str)> {
+    let source = source.trim_start();
+    if let Some(rest) = source.strip_prefix('\'') {
+        let (value, rest) = rest.split_once('\'')?;
+        if value.contains(['\\', '\n', '\r']) {
+            return None;
+        }
+        return Some((value.to_owned(), rest));
+    }
+    let mut strings = serde_json::Deserializer::from_str(source).into_iter::<String>();
+    let value = strings.next()?.ok()?;
+    Some((value, &source[strings.byte_offset()..]))
+}
+
+fn helper_commands(source: &str) -> Option<Vec<String>> {
+    let mut source = source.trim();
+    if let Some(header) = source.strip_prefix("// @exec:") {
+        let (options, rest) = header.split_once('\n')?;
+        let options = options.strip_suffix('\r').unwrap_or(options);
+        if options.contains(['\r', '\u{2028}', '\u{2029}']) {
+            return None;
+        }
+        serde_json::from_str::<Value>(options).ok()?.as_object()?;
+        source = rest.trim_start();
+    }
+    let rest = source.strip_prefix("await")?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    source = rest;
+    for token in ["eval", "(", "load", "("] {
+        source = source.trim_start().strip_prefix(token)?;
+    }
+    let (name, rest) = literal(source)?;
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return None;
+    }
+    source = rest;
+    for token in [")", ")", "("] {
+        source = source.trim_start().strip_prefix(token)?;
+    }
+    let mut commands = Vec::new();
+    while commands.len() < 64 {
+        let (command, rest) = literal(source)?;
+        commands.push(command);
+        let rest = rest.trim_start();
+        let after_comma = rest.strip_prefix(',').map(str::trim_start);
+        if let Some(end) = after_comma.unwrap_or(rest).strip_prefix(')') {
+            return matches!(end.trim(), "" | ";").then_some(commands);
+        }
+        source = after_comma?;
+    }
+    None
+}
+
 /// A stored JS helper is opaque. Only fold a literal invocation whose entire
 /// argument list and output can be read back from successful native rows.
 /// Never resolve the stored function or evaluate any transcript text.
@@ -127,27 +184,14 @@ pub fn repeated_helper(raw: &str) -> Option<()> {
     let rows: Vec<Value> = serde_json::from_str(raw).ok()?;
     let (call, rest) = rows.split_first()?;
     let (result, pairs) = rest.split_last()?;
-    let source = call["input"]["input"]
-        .as_str()?
-        .trim()
-        .trim_end_matches(';');
-    let (name, args) = source
-        .strip_prefix("await eval(load(\"")?
-        .split_once("\"))(")?;
-    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-        return None;
-    }
-    let commands: Vec<String> =
-        serde_json::from_str(&format!("[{}]", args.strip_suffix(')')?)).ok()?;
+    let commands = helper_commands(call["input"]["input"].as_str()?)?;
     let output = result["output"].as_str()?;
     let attachments = |row: &Value| match row.get("attachments") {
         None | Some(Value::Null) => false,
         Some(Value::Array(files)) => !files.is_empty(),
         _ => true,
     };
-    if commands.is_empty()
-        || commands.len() > 64
-        || pairs.len() != commands.len() * 2
+    if pairs.len() != commands.len() * 2
         || output.lines().next() != Some("Script completed")
         || result["isError"] != false
         || result.get("exitCode").is_some_and(|code| code != 0)
@@ -193,6 +237,58 @@ pub fn repeated_helper(raw: &str) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn helper_syntax_preserves_unmatched_output_and_never_evaluates_source() {
+        let mut rows = json!([
+            {"toolCallId":"cell","input":{"input":""}},
+            {"toolCallId":"exec-a","name":"commandExecution","input":{"command":"git status"}},
+            {"toolCallId":"exec-a","exitCode":0,"isError":false,"output":"clean\n"},
+            {"toolCallId":"cell","isError":false,"output":"Script completed\nWall time: 1 seconds\nOutput:\nclean"}
+        ]);
+        for (source, fold) in [
+            ("await eval(load('batch'))('git status');", true),
+            ("await eval(load('batch'))('git status', );", true),
+            (
+                "// @exec: {\"a\":\"\u{2028}other()//\"}\nawait eval(load('batch'))('git status')",
+                false,
+            ),
+            (
+                "// @exec: invalid\nawait eval(load('batch'))('git status')",
+                false,
+            ),
+            (
+                "// @exec: {\"yield_time_ms\":10}\r\nawait eval( load(\"batch\") )( \"git status\" );",
+                true,
+            ),
+            ("await eval(load('batch'))('git status'); other()", false),
+            ("await eval(load('batch'))(load('cmd'))", false),
+            (
+                "// some notes\nawait eval(load('batch'))('git status')",
+                false,
+            ),
+            ("await eval(load('batch'))('git status' + '')", false),
+        ] {
+            rows[0]["input"]["input"] = json!(source);
+            assert_eq!(
+                repeated_helper(&rows.to_string()).is_some(),
+                fold,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn quoted_helper_arguments_are_bounded() {
+        for arg in ["'a\\nb'", "'a\nb'", "'a\\'b'"] {
+            assert!(literal(arg).is_none());
+        }
+        for count in [64, 65] {
+            let args = vec!["'cmd'"; count].join(",");
+            let source = format!("await eval(load('batch'))({args})");
+            assert_eq!(helper_commands(&source).is_some(), count == 64);
+        }
+    }
 
     #[test]
     fn keep_the_only_record_of_a_failed_or_ambiguous_helper() {

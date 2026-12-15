@@ -553,7 +553,8 @@ exit code, and duration attached to its actual command, even when parallel comma
 order or their wrapper does not print the results. When individual results
 cannot be identified, the first operation retains the original batch input and clearly labelled
 combined output. NSH folds a completed Codex helper into its command rows
-when they account for every command and all its output. Extra output and errors
+when they account for every command and all its output, including helpers with
+an `@exec` timing directive. Extra output and errors
 keep the helper visible.
 Polling and input sent to an already running command are folded into that command's single
 activity and output card. Open the command row to inspect the accumulated output.
