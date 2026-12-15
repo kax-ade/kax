@@ -27,6 +27,7 @@ import { joinSubagents } from "../../../packages/client/src/components/transcrip
 import { providerLabel } from "../ui/ProviderIcon";
 import { chatTitle } from "../sessionView";
 import { RemoteFolderPicker, type RemoteTarget } from "./pages/RemoteFolderPicker";
+import { SessionFiles } from "./SessionFiles";
 import { outputLines } from "../../../packages/client/src/components/transcript/tool-line";
 import {
   isTabDirty,
@@ -508,7 +509,7 @@ export function ReferenceColumn(props: { store: KaxStore }) {
                 >
                   <Icon
                     name={
-                      tab.kind === "image" ? "eye" : tab.kind === "file"
+                      tab.kind === "files" ? "folderOpen" : tab.kind === "image" ? "eye" : tab.kind === "file"
                         ? "fileCode"
                         : tab.kind === "diff"
                           ? "gitBranch"
@@ -568,6 +569,7 @@ export function ReferenceColumn(props: { store: KaxStore }) {
         {(() => {
           const active = store.activeReferenceTab();
           if (!active) return null;
+          if (active.kind==="files") return <SessionFiles store={store} tab={active}/>;
           if (active.kind==="image") return active.owner===store.imageOwner()?<ImagePane tab={active}/>:
             <Text class="text-sm text-muted-foreground">{session.images.unavailable}</Text>;
           if (active.kind === "placeholder") {

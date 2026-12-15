@@ -628,16 +628,13 @@ export function SessionColumn(props: { store: KaxStore }) {
           ) : null}
 
           {/* FolderOpen button (`SessionHeader.tsx:350`, folds into `...` below 560px) */}
-          {!compactHeader() && store.activeSession()?.cwd ? (
+          {!compactHeader() && store.workspaceFiles() ? (
             <Button
               testID="open-files-btn"
               accessibilityLabel="Open workspace files"
               tooltip={<HeaderTooltip label="Workspace files" />}
               class={ICON_BTN_24}
-              onPress={() => {
-                void store.loadDirectory(store.activeSession()!.cwd);
-                store.openPreviewPlaceholder();
-              }}
+              onPress={store.openWorkspaceFiles}
             >
               <Icon name="folderOpen" size={14} tone="muted" />
             </Button>
@@ -679,13 +676,11 @@ export function SessionColumn(props: { store: KaxStore }) {
                 disabled={!!tree.reason() || tree.busy()} onSelect={action.run}>
                 <Text class="text-xs text-popover-foreground">{action.label}</Text>
               </MenuItem>):null}
-            {compactHeader() && store.activeSession()?.cwd ? (
+            {compactHeader() && store.workspaceFiles() ? (
               <MenuItem
+                testID="open-files-menu"
                 class={MENU_ITEM_CLASS}
-                onSelect={() => {
-                  void store.loadDirectory(store.activeSession()!.cwd);
-                  store.openPreviewPlaceholder();
-                }}
+                onSelect={store.openWorkspaceFiles}
               >
                 <Icon name="folderOpen" size={14} tone="muted" />
                 <Text class="text-popover-foreground text-xs flex-1">Workspace files</Text>

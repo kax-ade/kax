@@ -2813,6 +2813,12 @@ beside **Select**, then choose **Select** to confirm. To jump to a path, type it
 and press Enter or choose **Go**. Switching accounts or losing the connection
 closes the picker.
 
+With Remote File Manager enabled on the chat's machine, choose **Workspace files**
+in the NSH chat header (under **⋯** in a narrow chat). The Files tab starts in
+the chat's working directory and keeps navigation inside it. Search filters
+the current folder. Double-click an entry or select it and press Enter to
+open it. Files open in a separate tab on the same machine.
+
 Open **Edit project** from **Projects**, the project's **⋯** menu, or its hover card. The settings
 dialog leaves your current page open. **General** holds the project's name and delete action. For
 shared projects it also shows the owner. The owner can transfer ownership to a workspace member;

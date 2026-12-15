@@ -3653,6 +3653,69 @@ test("split preview opens search with no chat and can inspect a finished subagen
   await app.waitFor("id:ref-tab-subagent:child");
 });
 
+test("workspace files require an enabled editor, stay rooted, and revoke a live listing",async()=>{
+  const app=await open("./SessionFiles.fixture.tsx",{platform:"windows",width:1200,height:720});
+  expect(app.layout("id:open-files-btn")).toBeNull();
+  await app.press("id:enable");
+  await app.press("id:open-files-btn");
+  await app.waitFor("id:entry-main.ts");
+  expect(app.enabled("id:files-parent")).toBe(false);
+  expect(app.layout("id:entry-outside")).toBeNull();
+  await app.type("id:files-search","NOTES");
+  expect(app.layout("id:entry-main.ts")).toBeNull();
+  await app.press("id:files-refresh");
+  await app.waitFor("id:entry-notes.md");
+  expect(app.layout("id:entry-main.ts")).toBeNull();
+  await app.press("id:block");
+  expect(app.layout("id:entry-notes.md")).toBeNull();
+  expect(app.texts()).toContain("File Manager is unavailable on this machine.");
+});
+
+test("workspace files retain local identity through discovery and allow backing out of denied reads",async()=>{
+  const app=await open("./SessionFiles.fixture.tsx",{platform:"windows",width:1100,height:750});
+  await app.press("id:enable");
+  await app.press("id:open-files-btn");
+  await app.waitFor("id:entry-private");
+  await app.press("id:info");
+  expect(app.texts()).toContain("private");
+  await app.press("id:entry-private");
+  await app.keyboard.press("enter");
+  await app.waitUntil(()=>app.texts().includes("Access denied"));
+  await app.press("id:files-parent");
+  await app.waitFor("id:entry-main.ts");
+});
+
+test("workspace files in More discard late replies after an editor is blocked and re-enabled",async()=>{
+  const app=await open("./SessionFiles.fixture.tsx",{platform:"windows",width:460,height:780});
+  await app.press("id:enable");
+  await app.press("id:hold");
+  await app.press("id:session-header-more");
+  await app.press("id:open-files-menu");
+  await app.waitUntil(()=>app.texts().includes("Loading files…"));
+  await app.press("id:block");
+  await app.press("id:enable");
+  await app.waitFor("id:entry-main.ts");
+  await app.press("id:release");
+  await app.wait(50);
+  expect(app.layout("id:entry-stale")).toBeNull();
+  expect(app.texts()).toContain("main.ts");
+});
+
+test("workspace files use remote Windows paths and open on the same machine",async()=>{
+  const app=await open("./SessionFiles.fixture.tsx",{platform:"windows",width:1200,height:720});
+  await app.press("id:west");
+  await app.press("id:enable");
+  await app.press("id:open-files-btn");
+  await app.waitFor("id:entry-src");
+  await app.press("id:entry-src");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:files-root");
+  expect(app.enabled("id:files-parent")).toBe(true);
+  await app.press("id:entry-main.ts");
+  await app.keyboard.press("enter");
+  await app.waitUntil(()=>app.texts().includes("relay:west:C:/Repo/src/main.ts"));
+});
+
 test("split preview offers all-chat search without a chat and opens files on the chosen machine",async()=>{
   for (const source of ["local","relay"]) {
     const app=await open("./Preview.fixture.tsx",{platform:"windows",width:1100,height:850});

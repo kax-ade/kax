@@ -1,14 +1,11 @@
-import type { MachinePluginStateMsg } from "@kax/protocol";
 import type { SessionState } from "../store/store.js";
+import { hasRemoteFilesEditor, REMOTE_FILES_ID } from "./remoteFilesEditor.js";
 
-export const REMOTE_FILES_ID = "kax.remote-file-manager";
-export const REMOTE_FILES_EDITOR = "kax.remote-file-manager.editor";
+export { REMOTE_FILES_ID, REMOTE_FILES_EDITOR } from "./remoteFilesEditor.js";
 
 export function remoteFilesEnabled(state: SessionState, machineId: string): boolean {
   const machine = state.machines.get(machineId);
-  const plugin: MachinePluginStateMsg | undefined = machine?.plugins?.find(item => item.manifest.id === REMOTE_FILES_ID);
   return state.installedPlugins?.includes(REMOTE_FILES_ID) === true
     && !state.disabledAppPlugins?.includes(REMOTE_FILES_ID)
-    && machine?.online === true && plugin?.enabled === true && !plugin.blocked?.length
-    && plugin.manifest.contributions.some(item => item.kind === "editor" && item.id === REMOTE_FILES_EDITOR);
+    && machine?.online === true && hasRemoteFilesEditor(machine.plugins);
 }

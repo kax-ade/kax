@@ -57,6 +57,8 @@ import { createSettingsStore } from "./settings";
 import { createCatalog } from "./catalog";
 import { MachinePluginState as PluginRow } from "../../packages/protocol/src/plugins";
 import { DEFAULT_INSTALLED_PLUGINS } from "../../packages/client/src/plugins/corePlugins";
+import { REMOTE_FILES_ID, hasRemoteFilesEditor } from "../../packages/client/src/plugins/remoteFilesEditor";
+import { usesWindowsPaths } from "../../packages/protocol/src/paths";
 import { cliEffortLevels, effortLevelsFor, effortOffered, effortToSend, isEffortWord, modelDefaultEffort } from "../../packages/client/src/components/effort";
 import { taskOutputReader } from "./taskOutput";
 import { rememberSectionFold } from "../../packages/client/src/components/summary/summaryModel";
@@ -3166,6 +3168,26 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     JSON.stringify([namespace(origin),shared.selected()]);
   const sameFileMachine=(tab:FileReferenceTab)=>tab.scope===fileScope(tab.origin) &&
     !machineOffline(tab.origin,tab.machineId);
+  const workspaceFiles=computed(()=>{
+    const s=activeSession();
+    if (!s?.origin || draftMode() || !s.cwd?.trim() || machineOffline(s.origin,s.machineId)) return;
+    const {origin,machineId,sessionId,cwd:root}=s;
+    const localId=daemonInfo()?.machineId || "local";
+    const host=origin==="local"?localId:machineId;
+    if (origin==="relay" && (host==="local" || host===localId)) return;
+    if (!settingsStore.settings().installedPlugins?.includes(REMOTE_FILES_ID) || !hasRemoteFilesEditor(machinePlugins()[host])) return;
+    const style=origin==="local"?daemonInfo()?.pathStyle:remoteMachines().find(m=>m.machineId===machineId)?.pathStyle;
+    const windows=usesWindowsPaths(style==="windows" || style==="posix"?style:undefined,root);
+    // The roster key changes from "local" to the daemon id on discovery.
+    // The session's own machine id and transport scope remain stable.
+    const scope=JSON.stringify([fileScope(origin),shared.selected()]);
+    const id="files:"+JSON.stringify([scope,origin,machineId,sessionId,root,windows]);
+    return {kind:"files" as const,id,title:session.sessionHeader.files,scope,sessionId,machineId,origin,root,windows};
+  });
+  function openWorkspaceFiles() {
+    const target=workspaceFiles();
+    if (target) referenceState.update(st=>openReferenceTab(st,target));
+  }
   function setMarkdownMode(mode:"source"|"preview"|"sideBySide") {
     const tab=activeReferenceTab();
     if (!isMarkdown(tab)) return;
@@ -4176,6 +4198,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     permission, permissionTarget, decisionBlock, sentPrompts,
     question, questionIdentity, questionTarget, answerQuestion,
     openPreviewPlaceholder,
+    workspaceFiles,openWorkspaceFiles,
     selectReferenceTab,
     closeTab,
     openLinkInReference,
