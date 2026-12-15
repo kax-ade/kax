@@ -68,6 +68,8 @@ mount(() => {
     machineId: "m", lastSeq: 1,
   }));
   store.daemonInfo.set({machineId:"m"});
+  store.connectionState.set("connected");
+  store.daemonUrl.set("ws://127.0.0.1:7878");
   const managed: typeof store = { ...store, localProjects:projects,
       browseLocal:()=>new Promise<string>((resolve,reject)=>{
         complete=()=>{
@@ -93,8 +95,11 @@ mount(() => {
             {checkoutId:machineId,projectId,machineId,path,daemonProjectId:"d-"+machineId,createdAt:stamp}]}))})));
           return path;
         }},
-      browseRemote: async (id,path) => path ? {path,parent:"/"+id,entries:path === "/"+id ? [{name:"code",path:path+"/code",isDir:true}] : []} :
-        {home:"/"+id,roots:[{name:"Home",path:"/"+id}]},
+      browseRemote: async (id,path,origin) => {
+        if (id==="m" && origin!=="local") throw Error("Incorrect client");
+        return path ? {path,parent:"/"+id,entries:path === "/"+id ? [{name:"code",path:path+"/code",isDir:true}] : []} :
+          {home:"/"+id,roots:[{name:"Home",path:"/"+id}]};
+      },
       previewFolder: async path => {
         if (path==="C:/Repo/src" || path==="C:/Linked") return "C:/Repo";
         if (path === "C:/Rejected") throw Error("Access denied");
@@ -163,6 +168,15 @@ mount(() => {
     <Button testID="withdraw" onPress={()=>{withdraw=true;complete?.();}}><Text>Withdraw</Text></Button>
     <Button testID="fail-next" onPress={()=>{failNext=true;}}><Text>Fail next</Text></Button>
     <Button testID="complete" onPress={()=>complete?.()}><Text>Complete</Text></Button>
+    <Button testID="custom-daemon" onPress={()=>store.daemonUrl.set("ws://127.0.0.1:7879")}><Text>Reconnect</Text></Button>
+    <Button testID="restart-engine" onPress={()=>store.daemonInfo.set({...store.daemonInfo(),pid:101})}><Text>Restart</Text></Button>
+    <Button testID="files-editor" onPress={()=>{
+      const id="kax.remote-file-manager";
+      store.settings.update(s=>({...s,installedPlugins:[id],disabledAppPlugins:[]}));
+      store.machinePlugins.set({m:[{enabled:true,blocked:[],manifest:{id,name:"Files",version:"1",
+        contributions:[{id:id+".editor",kind:"editor",title:"Files",scope:{min:"project",max:"session"}}]}}]});
+    }}><Text>Enable Files</Text></Button>
+    <Button testID="remote-address" onPress={()=>store.daemonUrl.set("ws://worker.example:7878")}><Text>Custom daemon</Text></Button>
     <Button testID="replace-host" onPress={()=>store.daemonInfo.set({machineId:store.daemonInfo()?.machineId==="m"?"replacement":"m"})}><Text>Replace host</Text></Button>
     <View class="flex-row">
     <Button testID="enroll" onPress={()=>store.daemonInfo.set({machineId:"m",bindings:[{machineId:"a",relayUrl:"https://relay.example"}]})}><Text>Enroll</Text></Button>

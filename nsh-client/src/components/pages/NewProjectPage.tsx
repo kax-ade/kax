@@ -1,5 +1,5 @@
 import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
-import { Button, Menu, MenuItem, Switch, Tooltip } from "nsh/base";
+import { Button, Dialog, Menu, MenuItem, Switch, Tooltip } from "nsh/base";
 import { Input } from "../../ui/Input";
 import { moveConfirmation, MoveFolderConfirm } from "./MoveFolderConfirm";
 import { MachineAccessMark, MachineAccessNotice } from "../MachineAccess";
@@ -12,6 +12,7 @@ import { settings as settingsLabels } from "../../../../packages/client/src/i18n
 import { workspace as workspaceLabels } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
 import { pathKey, projectKey, writable } from "../../projects";
 import { localFiling } from "../../localFiling";
+import { localBinding } from "../../sessionView";
 import { Icon } from "../../ui/icons";
 import { setupActions } from "../../locale";
 import { COMPOSER_CARD, MENU_ITEM_CLASS, MENU_POPUP_CLASS, SECTION_LABEL, TOOLTIP_CLASS } from "../../ui/tokens";
@@ -20,19 +21,36 @@ export const smallButton = "h-8 px-3 rounded-md bg-accent hover:bg-row-selected 
 export const primaryButton = "h-9 px-4 rounded-md bg-primary hover:bg-primary/90 justify-center disabled:opacity-40";
 export const field = "h-8 rounded-sm border border-input px-2 bg-background text-xs text-foreground";
 
+// Match BrowsePath: the OS can only supply paths for the loopback daemon
+// or its exact relay binding. Prefer an enabled file manager over that dialog.
+function nativeFolderPicker(store:KaxStore, remote?:RemoteTarget|null) {
+  if (remote===null || store.connectionState()!=="connected") return false;
+  const id=remote?.machine.machineId ?? store.daemonInfo()?.machineId;
+  if (!id || store.filesEditor(id)) return false;
+  try {
+    const url=new URL(store.daemonUrl() ?? "");
+    if (url.protocol!=="ws:" || !["localhost","127.0.0.1","[::1]"].includes(url.hostname)) return false;
+  } catch {return false;}
+  return remote===undefined || localBinding(store)===id;
+}
+
 export function FolderAdder(props: {
   store: KaxStore; destination: string;
   value: string; change: (path: string) => void; add: (path: string) => void; busy: boolean; stage?: boolean; remote?: RemoteTarget | null;
   readOnly?:boolean;
 }) {
-  const error = signal("");
-  const picker = signal("");
+  const failed = signal(false);
+  const picker = signal<{target:RemoteTarget;owner:string}|null>(null);
   const browsing=signal(false);
   // Native folder dialogs may outlive the field. Invalidate a pending
   // selection even if the user switches away and back before it returns.
-  const scope = () => JSON.stringify([props.destination,props.busy,props.remote===undefined
-    ? ["local",props.store.connectionState(),props.store.daemonInfo()?.machineId]
-    : ["relay",props.store.relayAccountId(),props.store.relayUrl(),props.store.relayState(),props.remote?.machine.machineId]]);
+  const scope = () => {
+    const store=props.store;
+    const native=nativeFolderPicker(store,props.remote);
+    return JSON.stringify([props.destination,props.busy,store.daemonUrl(),store.shared.selected(),native,
+      native || props.remote===undefined ? [store.connectionState(),store.daemonInfo()?.machineId,store.daemonInfo()?.pid] : null,
+      props.remote===undefined ? "local" : [store.relayAccountId(),store.relayUrl(),store.relayState(),props.remote?.machine.machineId]]);
+  };
   let previous=scope();
   let generation = 0;
   cleanup(()=>{generation++;});
@@ -41,25 +59,31 @@ export function FolderAdder(props: {
     if (next===previous) return;
     previous=next;
     generation++;
-    error.set("");
-    picker.set("");
+    failed.set(false);
+    picker.set(null);
   });
   async function browse() {
-    if (props.busy || browsing()) return;
-    if (props.remote !== undefined) {
-      if (props.remote) picker.set(props.remote.machine.machineId);
+    if (props.busy || browsing() || props.remote===null) return;
+    const owner=scope();
+    if (!nativeFolderPicker(props.store,props.remote)) {
+      const store=props.store;
+      const info=store.daemonInfo();
+      const target:RemoteTarget=props.remote ?? {store,origin:"local",machine:{
+        machineId:info?.machineId ?? "local",name:store.settings().localDisplayName || "Local",
+        online:store.connectionState()==="connected",capabilities:info?.capabilities ?? [],pathStyle:info?.pathStyle,
+      }};
+      picker.set({target,owner});
       return;
     }
-    const owner=scope();
     const request=++generation;
     const initial=props.value;
     const valid=()=>request===generation && owner===scope() && props.value===initial;
     browsing.set(true);
     try {
-      error.set("");
+      failed.set(false);
       const path = await props.store.browseLocal();
       if (path && valid()) props.add(path);
-    } catch (err) { if (valid()) error.set(String(err)); }
+    } catch { if (valid()) failed.set(true); }
     finally { browsing.set(false); }
   }
   return <View class="gap-1">
@@ -74,13 +98,23 @@ export function FolderAdder(props: {
         <Text class="text-xs text-foreground font-semibold">{props.stage ? "Add to list" : "Add folder"}</Text>
       </Button>
     </View>
-    {picker() && !props.busy && picker() === props.remote?.machine.machineId ?
-      <RemoteFolderPicker target={props.remote!} initial={props.value.trim()} cancel={() => picker.set("")}
+    {picker() && !props.busy && picker()?.owner===scope() ?
+      <RemoteFolderPicker target={picker()!.target} initial={props.value.trim()} cancel={() => picker.set(null)}
         select={p => {
-          if (!props.busy && picker() === props.remote?.machine.machineId) props.add(p);
-          picker.set("");
+          if (!props.busy && picker()?.owner===scope()) props.add(p);
+          picker.set(null);
         }}/> : null}
-    {error() ? <Text class="text-xs text-destructive">{error()}</Text> : null}
+    {failed()?<Dialog open onOpenChange={e=>{if (!e.open) failed.set(false);}}
+      accessibilityLabel={projectLabels.pathPicker.nativeFailed} backdropClass="bg-black/50"
+      class="m-auto w-[448px] max-w-[90%] rounded-xl bg-background shadow-lg gap-2 p-5">
+      <View class="flex-row items-center gap-2">
+        <Text class="flex-1 text-sm font-semibold text-foreground">{projectLabels.pathPicker.nativeFailed}</Text>
+        <Button accessibilityLabel="Close" class="rounded p-1 hover:bg-accent" onPress={()=>failed.set(false)}>
+          <Icon name="x" size={14}/>
+        </Button>
+      </View>
+      <Text class="text-sm text-muted-foreground">{projectLabels.pathPicker.nativeFailedDescription}</Text>
+    </Dialog>:null}
   </View>;
 }
 
