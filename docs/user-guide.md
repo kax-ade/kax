@@ -1523,6 +1523,8 @@ destination beside the label.
 Code blocks in chat replies and Markdown documents have a **Copy** button. It copies the
 block's plain code, including indentation and blank lines. **Copied** appears only after the
 clipboard accepts it; if copying fails, select the code and copy it yourself.
+The copy status clears when the agent changes that block. NSH shows **Copy requested**
+when the platform cannot confirm a clipboard write.
 
 ![A code block with its Copy button](images/markdown-code-copy/light.png)
 

@@ -24,6 +24,7 @@ import { extractToolFileTarget, parseFileTarget } from "./src/links";
 import { DEFAULT_SETTINGS, nextThemePreference, normalizeSettings } from "./src/settings";
 import { engineControl } from "./src/engine";
 import { fileTarget } from "./src/components/pages/RemoteFolderPicker";
+import { fenceClipboard } from "./src/components/transcript/FenceCopy";
 import { machineEnrollment } from "./src/enrol";
 import {
   buildTranscriptDisplay,
@@ -3546,6 +3547,8 @@ test("markdown document previews the unsaved source on the same machine without 
   await app.press("id:open-md");
   await app.waitFor("id:markdown-document");
   expect(app.texts()).toContain("Release notes");
+  await app.press("id:copy-fence-0");
+  await app.waitUntil(()=>app.clipboard()==="  const x = 1;");
   await app.press("id:markdown-source");
   await app.waitFor("id:reference-code-editor");
   await app.press("id:edit-md");
@@ -5527,6 +5530,38 @@ test("embedded media reads on the chat machine, retries the clip and leaves remo
   expect(app.layout("id:looping-out/my clip.mp4")).not.toBeNull();
   await app.press("id:image-inline-out.png-0");
   expect(app.texts()).toContain("out.png");
+});
+
+test("reply fence ignores late success for older code and allows retry after clipboard rejection",async()=>{
+  let code="first";
+  const writes:((result:string)=>void)[]=[];
+  const clip=fenceClipboard(()=>code,()=>new Promise(resolve=>writes.push(resolve)));
+  const old=clip.copy();
+  await clip.copy();
+  expect(writes.length).toBe(1);
+  code="second";
+  expect(clip.state()).toBe(undefined);
+  const current=clip.copy();
+  writes[1]("failed");
+  await current;
+  writes[0]("written");
+  await old;
+  expect(clip.state()).toBe("failed");
+  const retry=clip.copy();
+  writes[2]("written");
+  await retry;
+  expect(clip.state()).toBe("copied");
+});
+
+test("reply fence copies one code block without its language or neighboring commands",async()=>{
+  const app=await open("./Reply.fixture.tsx",{platform:"windows",width:1000,height:1200});
+  await app.press("id:copy-fence-1");
+  await app.waitUntil(()=>app.clipboard()==="pwd\npwd");
+  expect(app.texts()).toContain("bash");
+  expect(app.texts()).toContain("Copy requested");
+  await app.press("id:finish");
+  expect(app.texts()).toContain("Copy requested");
+  expect(app.texts()).toContain("No commands");
 });
 
 test("reply command requires a settled single shell line and reattaches instead of replaying after reconnect",async()=>{

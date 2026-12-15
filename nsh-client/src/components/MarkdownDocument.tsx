@@ -5,6 +5,7 @@ import { workbench } from "../../../packages/client/src/i18n/catalogs/en/workben
 import type { KaxStore } from "../store";
 import type { FileReferenceTab } from "../workspace";
 import { linkPreviews } from "./transcript/ChatLinkPreview";
+import { fenceRenderer } from "./transcript/FenceCopy";
 
 const t=workbench.markdownPane;
 type Props={store:KaxStore;tab:FileReferenceTab};
@@ -54,7 +55,7 @@ export function MarkdownDocument(props:Props) {
   const doc=linkPreviews(TextView.parse(props.tab.content),false);
   return <Scroll testID="markdown-document" class="flex-1" contentClass="px-6 py-4 items-center">
     <View selectable class="w-full max-w-3xl">
-      <TextView selectable document={doc} codeBlockActions={[{id:"copy"}]}
+      <TextView selectable document={doc} renderCodeBlock={fenceRenderer(props.store,props.tab.id)}
         renderImage={image=><DocumentImage store={props.store} tab={props.tab} src={image.src} alt={image.alt}/>}
         onLinkPress={e=>{if (/^https?:/i.test(e.url)) props.store.openLinkInReference(e.url);}}/>
     </View>

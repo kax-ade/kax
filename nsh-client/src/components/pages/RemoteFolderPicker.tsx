@@ -88,7 +88,7 @@ export function RemoteFolderPicker(props: {target: RemoteTarget; initial:string;
         const candidates=target.windows?files.filter(e=>e.name.toLowerCase()===target.name.toLowerCase()):[];
         const found=files.find(e=>e.name===target.name) ?? (candidates.length===1?candidates[0]:undefined);
         if (!found) {
-          if (result.truncated) throw new Error(t().truncated.replace("{{path}}",()=>target.parent));
+          if (result.truncated) throw new Error(t().truncated.replace("{{path}}",()=>target.parent),{cause:error});
           throw error;
         }
         picked=found.path;

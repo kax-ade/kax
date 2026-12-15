@@ -14,7 +14,7 @@ mount(()=>{
     readFile:async(machine:string,path:string)=>{
       reads.update(n=>n+1);
       read.set([name,machine,path].join(":"));
-      return JSON.stringify({path,content:path.endsWith(".md")?"# Release notes\n\nSee **checklist**.":"hello",
+      return JSON.stringify({path,content:path.endsWith(".md")?"# Release notes\n\nSee **checklist**.\n\n~~~ts\n  const x = 1;\n~~~":"hello",
         bytes:5,language:path.endsWith(".md")?"markdown":"typescript",isBinary:false});
     }});
   const store=createKaxStore(fake("local") as unknown as KaxClient,fake("remote") as unknown as RelayFleetClient);
