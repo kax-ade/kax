@@ -1065,26 +1065,28 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     return {directory,online,relayUrl:origin==="relay" ? relayUrl() ?? relayClient.relayUrl ?? undefined : undefined};
   });
   const draftMentions = computed(()=>resolveDraftMentions(composerDraft(),picked()));
-  const personMatches = computed(()=>{
+  function personMatches(caret=composerDraft().length) {
     const text = composerDraft();
-    const found = findMentionQuery(text,text.length);
+    const found = findMentionQuery(text,caret);
     if (!found || draftMentions().some(m=>m.start===Array.from(text.slice(0,found.start)).length)) return [];
     const {directory,online} = people();
     const candidates = Array.from(directory.values(),({userId,name})=>({userId,name,
       self:userId===viewerId(),online:online.has(userId)}));
     candidates.sort((a,b)=>Number(b.self)-Number(a.self) || Number(b.online)-Number(a.online) || a.name.localeCompare(b.name));
     return matchPeople(found.query,candidates);
-  });
-  function pickPerson(id:string) {
+  }
+  function pickPerson(id:string,caret=composerDraft().length) {
     const text = composerDraft();
-    const found = findMentionQuery(text,text.length);
-    const user = personMatches().find(p=>p.userId===id);
+    const found = findMentionQuery(text,caret);
+    const user = personMatches(caret).find(p=>p.userId===id);
     if (!user || !found) return;
     const {relayUrl} = people();
+    const edit=replaceMentionQuery(text,found,caret,user.name);
     batch(()=>{
-      composerDraft.set(replaceMentionQuery(text,found,text.length,user.name).text);
+      composerDraft.set(edit.text);
       picked.update(prev=>[...prev.filter(p=>p.userId!==id),{userId:id,name:user.name,relayUrl}]);
     });
+    return edit.caret;
   }
   effect(()=>{
     const selection = picked();

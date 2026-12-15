@@ -2654,6 +2654,10 @@ Select it to see what that interface supports and, when applicable, why
 Terminal is unavailable on this machine. Choose the model and approval
 mode in the composer. For a running Codex or Gemini session, switching models
 requires **Restart and switch**. Wait for the current turn to finish first.
+In an NSH chat, the `/` command and `@` people menus follow the input when you resize the window.
+Use the arrow keys to highlight a command or person, Tab or Enter to choose, and Escape to
+dismiss the menu without interrupting a running turn.
+
 Where the agent offers `/model`, type it to open the picker or add a model ID
 to request the same change. A resting session uses the selection on resume.
 

@@ -1,4 +1,4 @@
-import { batch, computed, effect, keymap, Scroll, signal, Text, View, type InputRef, type ScrollRef } from "nsh";
+import { batch, computed, effect, keymap, Overlay, Scroll, signal, Text, View, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { findSlashQuery, matchSlashRows, replaceSlashRow, type SlashRow } from "../../../../packages/client/src/components/transcript/slashQuery";
 import { Button, Dialog, Input, Tooltip } from "nsh/base";
 import { buildInitPrompt, initTargetFile, parseSlashInput } from "../../../../packages/client/src/components/transcript/slashCommands";
@@ -86,6 +86,15 @@ export function ComposerCard(props: { store: KaxStore }) {
 
   const caret=signal<number|null>(null);
   const selectedSlash=signal(0);
+  const anchor=signal<ViewRef|null>(null);
+  const available=signal(288);
+  const popupHeight=()=>Math.min(available(),slashMatches().length?288:224,
+    (slashMatches().length || people().length+mentionMatches().length)*32+10);
+  function reveal(index:number) {
+    const visible=Math.max(1,Math.floor((popupHeight()-10)/32));
+    list?.scrollTo({y:Math.max(0,index-Math.floor(visible/2))*32});
+  }
+  const dismiss=()=>menuDismissed.set(true);
   let list:ScrollRef|undefined;
   const slash=computed(()=>{
     const text=store.composerDraft();
@@ -148,7 +157,7 @@ export function ComposerCard(props: { store: KaxStore }) {
       .filter((e) => !e.isDir && e.name.toLowerCase().includes(q))
       .slice(0, 8);
   });
-  const people = computed(()=>menuDismissed()?[]:store.personMatches().slice(0,8));
+  const people = computed(()=>menuDismissed()?[]:store.personMatches(caret()??undefined));
   const selectedPerson = signal(0);
   effect(()=>{
     if (selectedPerson()>=people().length && selectedPerson()!==0) selectedPerson.set(0);
@@ -156,9 +165,13 @@ export function ComposerCard(props: { store: KaxStore }) {
   function pickPerson(index:number) {
     const person = people()[index];
     if (!person) return;
-    store.pickPerson(person.userId);
+    const next=store.pickPerson(person.userId,caret()??undefined);
+    if(next===undefined) return;
     selectedPerson.set(0);
     menuDismissed.set(true);
+    input?.focus();
+    caret.set(next);
+    input?.setSelection(next);
   }
 
   function applyMention(fileName: string) {
@@ -303,7 +316,7 @@ export function ComposerCard(props: { store: KaxStore }) {
       const n=slashMatches().length;
       const next=(slashIndex()+delta+n)%n;
       selectedSlash.set(next);
-      list?.scrollTo({y:Math.max(0,next-3)*32});
+      reveal(next);
     };
     const up=keymap.bind("up",()=>step(-1),{when:"always",forFocus:true});
     const down=keymap.bind("down",()=>step(1),{when:"always",forFocus:true});
@@ -311,11 +324,15 @@ export function ComposerCard(props: { store: KaxStore }) {
     return ()=>{up();down();tab();};
   });
   effect(()=>{
-    if (!inputFocused() || !people().length) return;
-    const step = (delta:number)=>selectedPerson.update(n=>(n+delta+people().length)%people().length);
+    if (!inputFocused() || slashMatches().length || !people().length) return;
+    const step = (delta:number)=>{
+      selectedPerson.update(n=>(n+delta+people().length)%people().length);
+      reveal(selectedPerson());
+    };
     const up = keymap.bind("up",()=>step(-1),{when:"always",forFocus:true});
     const down = keymap.bind("down",()=>step(1),{when:"always",forFocus:true});
-    return ()=>{up();down();};
+    const tab=keymap.bind("tab",()=>pickPerson(selectedPerson()),{when:"always",forFocus:true});
+    return ()=>{up();down();tab();};
   });
   const canSend = () =>
     !store.composerBlock() &&
@@ -369,15 +386,18 @@ export function ComposerCard(props: { store: KaxStore }) {
             </Scroll>
           </View>
         ) : null}
-        {/* Floating Slash Command Menu (`SlashCommandMenu.tsx` parity, does not shift layout) */}
-        {slashMatches().length > 0 ? (
+        {slashMatches().length || people().length || mentionMatches().length ?
+          <Overlay anchor={anchor()} align="start" placement="top" margin={8} offset={4}
+            onPosition={e=>available.set(Math.max(0,e.available.height))} onPressOutside={dismiss} onCancel={dismiss}
+            style={{width:Math.min(slashMatches().length?320:256,Math.max(1,windowSize().width-16))}}>
+          {slashMatches().length > 0 ? (
           <Scroll ref={node=>{list=node;}} testID="slash-command-menu"
-            accessibilityLabel={session.commands.pickerAria}
-            class="absolute bottom-full left-0 right-0 mb-1.5 z-20 rounded-lg bg-popover border border-border shadow-lg"
-            style={{height:Math.min(8,slashMatches().length)*32+10}} contentClass="p-1">
+            role="listbox" accessibilityLabel={session.commands.pickerAria}
+            class="rounded-lg bg-popover border border-border shadow-lg"
+            style={{height:popupHeight()}} contentClass="p-1">
             {slashMatches().map((row,index)=>{
               const item=describe(row);
-              return <Button testID={"slash-cmd-"+item.name.replace(/^\//,"")}
+              return <Button role="option" focusable={false} testID={"slash-cmd-"+item.name.replace(/^\//,"")}
                 class={"px-2.5 h-8 rounded-sm flex-row items-center gap-2 "+(slashIndex()===index?"bg-accent":"hover:bg-accent")}
                 accessibilityState={{selected:slashIndex()===index}}
                 accessibilityHint={item.refused?item.description:undefined}
@@ -390,26 +410,25 @@ export function ComposerCard(props: { store: KaxStore }) {
               </Button>;
             })}
           </Scroll>
-        ) : null}
-
-        {store.draftMentions().length ? <Text class="text-muted-foreground text-xs py-1">{session.mentions.composerNotice}</Text>:null}
-        {people().length || mentionMatches().length ? (
-          <View
+        ) : (
+          <Scroll ref={node=>{list=node;}} role="listbox" accessibilityLabel={session.mentions.pickerAria}
             testID="inline-mention-menu"
-            class="absolute bottom-full left-0 right-0 mb-1.5 z-20 p-1 rounded-lg bg-popover border border-border shadow-lg gap-0.5"
+            style={{height:popupHeight()}}
+            class="rounded-lg bg-popover border border-border shadow-lg" contentClass="p-1"
           >
             {people().map((person,index)=>
-              <Button testID={"mention-person-"+person.userId} onPress={()=>pickPerson(index)}
-                class={"px-2.5 py-1.5 rounded-sm hover:bg-accent flex-row items-center gap-2 "+(selectedPerson()===index?"bg-accent":"")}>
+              <Button role="option" focusable={false} accessibilityState={{selected:selectedPerson()===index}}
+                testID={"mention-person-"+person.userId} onMouseEnter={()=>selectedPerson.set(index)} onPress={()=>pickPerson(index)}
+                class={"px-2.5 h-8 rounded-sm hover:bg-accent flex-row items-center gap-2 "+(selectedPerson()===index?"bg-accent":"")}>
                 <Icon name="user" size={12}/>
                 <Text class="text-popover-foreground text-xs truncate flex-1">{person.name}</Text>
                 <Text class="text-muted-foreground text-[11px]">{person.self?session.mentions.pickerYou:
                   person.online?session.mentions.pickerOnline:session.mentions.pickerOffline}</Text>
               </Button>)}
-            {mentionMatches().slice(0,8-people().length).map((entry) => (
+            {mentionMatches().map((entry) => (
               <Button
-                class="px-2.5 py-1.5 rounded-sm hover:bg-accent flex-row items-center gap-2"
-                onPress={() => applyMention(entry.name)}
+                role="option" focusable={false} class="px-2.5 h-8 rounded-sm hover:bg-accent flex-row items-center gap-2"
+                onPress={() => {applyMention(entry.name);input?.focus();input?.setSelection(store.composerDraft().length);}}
               >
                 <Icon name="fileCode" size={12} tone="muted" />
                 <Text
@@ -420,11 +439,14 @@ export function ComposerCard(props: { store: KaxStore }) {
                 </Text>
               </Button>
             ))}
-          </View>
-        ) : null}
+          </Scroll>
+        )}
+        </Overlay> : null}
+        {store.draftMentions().length ? <Text class="text-muted-foreground text-xs py-1">{session.mentions.composerNotice}</Text>:null}
 
         {/* Unified COMPOSER_CARD (`composer-chrome.ts`) */}
         <View class={COMPOSER_CARD}>
+          <View ref={node=>anchor.set(node)} style={{pointerEvents:"none"}} class="absolute left-2 right-2 top-0 bottom-0"/>
           {occupied() ? <>
             <OccupiedNotice store={store} />
             <View class="px-2 pb-2 flex-row items-center flex-wrap gap-1">
@@ -454,6 +476,7 @@ export function ComposerCard(props: { store: KaxStore }) {
               onSelectionChange={e=>caret.set(e.start)}
               onChange={(e) => {
                 selectedSlash.set(0);
+                list?.scrollTo({y:0});
                 menuDismissed.set(false);
                 selectedPerson.set(0);
                 store.composerDraft.set(e.value);

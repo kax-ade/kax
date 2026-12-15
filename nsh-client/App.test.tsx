@@ -938,6 +938,61 @@ test("a replay starting inside a response keeps its header without inventing a p
   expect(app.layout("id:pinned-round-header-u-3")!.y - app.layout("id:transcript-list")!.y).toBe(20);
 });
 
+test("composer typeahead escapes clipping below a high composer and follows window resizing",async()=>{
+  const app=await open("./Typeahead.fixture.tsx",{platform:"windows",width:640,height:540});
+  await app.paste("id:composer-input",{text:"/"});
+  await app.wait(60);
+  const box=app.layout("id:slash-command-menu")!;
+  const input=app.layout("id:composer-input")!;
+  expect(box.y).toBeGreaterThan(input.y+input.height);
+  expect(box.width).toBe(320);
+  await app.setViewport(290,330);
+  await app.wait(100);
+  const small=app.layout("id:slash-command-menu")!;
+  expect(small.x+small.width).toBeLessThan(283);
+  expect(small.y+small.height).toBeLessThan(323);
+  await app.setViewport(640,540);
+  await app.wait(100);
+  expect(app.layout("id:slash-command-menu")!.height).toBe(box.height);
+  await app.keyboard.press("down");
+  await app.keyboard.press("tab");
+  expect(app.value("id:composer-input")).toBe("/task1 ");
+});
+
+test("composer typeahead inserts a person before trailing punctuation at the caret",()=>{
+  const {store,relay}=connectedStore();
+  store.draftMode.set(false);
+  store.relayUrl.set("https://home.example");
+  relay.emit({type:"presence",sessionId:"chat",sourceMachineId:"a",viewers:[{name:"Sam",userId:"sam"}]});
+  store.composerDraft.set("Hi @Sa!");
+  expect(store.pickPerson("sam",6)).toBe(7);
+  expect(store.composerDraft()).toBe("Hi @Sam!");
+});
+
+test("composer typeahead scrolls to the last person and accepts it with Tab",async()=>{
+  const app=await open("./Typeahead.fixture.tsx",{platform:"windows",width:640,height:520});
+  await app.paste("id:composer-input",{text:"@Sa"});
+  await app.keyboard.press("up");
+  await app.wait(100);
+  const menu=app.layout("id:inline-mention-menu")!;
+  const last=app.layout("id:mention-person-user9")!;
+  expect(last.y+last.height).toBeLessThan(menu.y+menu.height);
+  await app.keyboard.press("tab");
+  expect(app.value("id:composer-input")).toBe("@Sam 9 ");
+});
+
+test("composer typeahead keeps mention picks on screen and returns typing to the input",async()=>{
+  const app=await open("./Typeahead.fixture.tsx",{platform:"windows",width:640,height:520});
+  await app.paste("id:composer-input",{text:"@Sa"});
+  await app.wait(60);
+  const box=app.layout("id:inline-mention-menu")!;
+  expect(box.y).toBeGreaterThan(app.layout("id:composer-input")!.y);
+  expect(box.width).toBe(256);
+  await app.press("id:mention-person-user1");
+  await app.keyboard.press("x");
+  expect(app.value("id:composer-input")).toBe("@Sam 1 x");
+});
+
 test("slash menu completes advertised models without running commands and keeps refusals visible",async()=>{
   const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1050,height:900});
   await app.press("id:models");

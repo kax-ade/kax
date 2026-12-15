@@ -50,7 +50,7 @@ export function ReplyMarkdown(props:{store:KaxStore;text:string;entry?:Transcrip
   const options = {streaming:true};
   const renderCode=fenceRenderer(store,JSON.stringify([origin,chat?.machineId,chat?.sessionId,props.entry?.id]));
   const link = (event:{url:string}) => store.openLinkInReference(event.url);
-  const links=/https?:|\]\s*[(\[:]|<file:/i.test(props.text);
+  const links=/https?:|\]\s*[(:[]|<file:/i.test(props.text);
   const fenced=!!props.entry && origin==="local" && /(?:`{3}|~{3})/.test(props.text);
   if (!links && !fenced && (!origin || !chat || !/\.(mp4|webm|ogv|mov|m4v)\b/i.test(props.text))) {
     return <TextView markdown={props.text} options={options} selectable renderImage={renderImage}
