@@ -85,7 +85,7 @@ function FilesPlaceholder(props:Props) {
         <Text class="text-sm text-foreground">{copy().reopenForProject.replace("{{directory}}",()=>props.tab.root)}</Text>
       </Button>:null}
       {showStore()?<Button testID="files-store" class="rounded-md px-3 py-1.5 border border-border hover:bg-row-hover"
-        onPress={()=>{if (showStore()) store.showFilesStore(host());}}>
+        onPress={()=>{if (showStore()) store.openPluginStore(host());}}>
         <Text class="text-sm text-foreground">{copy().openStore}</Text>
       </Button>:null}
       <Button testID="files-close" class="rounded-md px-3 py-1.5 hover:bg-row-hover" onPress={()=>store.closeTab(props.tab.id)}>

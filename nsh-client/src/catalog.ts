@@ -1,8 +1,18 @@
 import { signal } from "nsh";
 import { NativePlugins } from "kax-native";
-import { DEFAULT_REGISTRY_URL, PluginCatalogPage } from "../../packages/protocol/src/plugins";
+import { DEFAULT_REGISTRY_URL, PluginCatalogPage, MachinePluginState as PluginRow, type PluginCatalogEntryMsg } from "../../packages/protocol/src/plugins";
+import { updatesFor } from "../../packages/client/src/plugins/pluginUpdates";
 import { shouldCheckCatalog, type PluginCatalogSnapshot } from "../../packages/client/src/plugins/catalogCheck";
-import type { AppSettings } from "./types";
+import type { AppSettings, MachinePluginState } from "./types";
+
+export function catalogUpdates(roster:readonly MachinePluginState[],entries:readonly PluginCatalogEntryMsg[],version?:string) {
+  const unique=new Map(roster.map(row=>[row.manifest.id,row]));
+  const rows=[...unique.values()].flatMap(row=>{
+    const result=PluginRow.safeParse(row);
+    return result.success?[result.data]:[];
+  });
+  return new Map(updatesFor(rows,entries,version).map(u=>[u.pluginId,u]));
+}
 
 export function createCatalog(settings:()=>AppSettings,update:(patch:Partial<AppSettings>)=>unknown) {
   const url=()=>settings().registryUrl ?? DEFAULT_REGISTRY_URL;

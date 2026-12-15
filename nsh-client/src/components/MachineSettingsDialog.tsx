@@ -287,8 +287,9 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
                 <Button
                   class="px-2.5 py-1 rounded-md bg-accent hover:bg-row-selected"
                   onPress={() => {
+                    const machineId=req()?.machineId;
                     store.closeMachineSettings();
-                    store.openWorkspacePage("plugins");
+                    if (machineId) store.openPluginStore(machineId);
                   }}
                 >
                   <Text class="text-foreground text-xs">Open Plugin Store</Text>

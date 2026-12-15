@@ -65,6 +65,12 @@ mount(()=>{
   })));
   store.relayState.set("connected");
   store.remoteMachines.set(["east","west"].map(machineId=>({machineId,name:machineId,capabilities:[],online:true})));
+  const publishedAt="2026-12-15T00:00:00Z";
+  const manifest={id:"demo.paint",name:"Paint",version:"1.0.0",engines:{kax:"*"},permissions:[],contributions:[]};
+  const installed={source:"registry",version:"1.0.0",installedAt:publishedAt,platform:"any"};
+  store.machinePlugins.set({east:[{manifest,enabled:true,installed}],west:[{manifest,enabled:true}]});
+  store.catalog.fetch=async()=>JSON.stringify({entries:[{id:manifest.id,publisher:"demo",displayName:"Paint",
+    latest:{version:"2.0.0",engines:manifest.engines,publishedAt}}]});
   store.shared.workspaces.set([north]);
   store.shared.selected.set("studio");
   store.updateSettings = patch => {
@@ -82,6 +88,7 @@ mount(()=>{
         <Text>Scope machines</Text>
       </Button>
       <Button testID="fixture-empty" onPress={()=>store.remoteMachines.set([])}><Text>Empty roster</Text></Button>
+      <Button testID="fixture-catalog" onPress={()=>void store.catalog.check(true)}><Text>Check catalog</Text></Button>
       {store.draftMode() && !store.activeWorkspacePage()?<Text>{"draft:"+store.shared.selected()+":"+store.spawnOrigin()+":"+store.draftMachine()}</Text>:null}
       <Button testID="many-workspaces" onPress={()=>store.shared.workspaces.set([north,
         ...Array.from({length:24},(_,i)=>({...north,workspaceId:String(i),name:"Team "+i}))])}>

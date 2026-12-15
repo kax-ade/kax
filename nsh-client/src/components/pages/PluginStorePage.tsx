@@ -10,8 +10,7 @@ import { Input } from "../../ui/Input";
 import type { KaxStore } from "../../store";
 import { packageActions } from "../../pluginInstall";
 import { PluginInstallDialog, PackageSources } from "./PluginInstallDialog";
-import { updatesFor } from "../../../../packages/client/src/plugins/pluginUpdates";
-import { MachinePluginState as PluginRow } from "../../../../packages/protocol/src/plugins";
+import { catalogUpdates } from "../../catalog";
 import type { MachinePluginState } from "../../types";
 import { Icon } from "../../ui/icons";
 import { PluginIcon } from "../../ui/PluginIcon";
@@ -56,7 +55,7 @@ export function PluginStorePage(props: { store: KaxStore }) {
     untracked(()=>void catalog.check());
   });
   const search = signal("");
-  const chosen = signal(untracked(store.pluginStoreMachine));
+  const chosen = store.pluginStoreMachine;
   const local = () => store.daemonInfo()?.machineId || "local";
   const machines = computed(() => [...new Set([local(), ...store.remoteMachines().map(m => m.machineId)])]);
   const machine = computed(() => {
@@ -87,13 +86,7 @@ export function PluginStorePage(props: { store: KaxStore }) {
     return new Map((snapshot?.ok ? snapshot.entries : []).map(entry => [entry.id,entry]));
   });
   const installed = computed(() => new Set(store.settings().installedPlugins));
-  const updates = computed(() => {
-    const rows=roster().flatMap(row=>{
-      const result=PluginRow.safeParse(row);
-      return result.success?[result.data]:[];
-    });
-    return new Map(updatesFor(rows,[...entries().values()],actions.daemonVersion()).map(u=>[u.pluginId,u]));
-  });
+  const updates = computed(()=>catalogUpdates(roster(),[...entries().values()],actions.daemonVersion()));
   const official = (id:string) => (roster().some(p=>p.manifest.id===id) && DEFAULT_INSTALLED_PLUGINS.includes(id)) ||
     (id.startsWith("kax.") && entries().get(id)?.publisher === "kax");
   const allIds = computed(() => [...new Set([...roster().map(row => row.manifest.id), ...entries().keys()])]);

@@ -3658,7 +3658,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     referenceState.update(st=>openReferenceTab(closeReferenceTab(st,tab.id),target));
     return true;
   }
-  function showFilesStore(host:string) {
+  function openPluginStore(host:string) {
     batch(()=>{
       openWorkspacePage("plugins");
       pluginStoreMachine.set(host);
@@ -4990,7 +4990,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     permission, permissionTarget, decisionBlock, sentPrompts,
     question, questionIdentity, questionTarget, answerQuestion,
     openPreviewPlaceholder,
-    workspaceFiles,openWorkspaceFiles,filesAvailable,filesEditor,storeFileTargets,openProjectFiles,showFilesStore,pluginStoreMachine,
+    workspaceFiles,openWorkspaceFiles,filesAvailable,filesEditor,storeFileTargets,openProjectFiles,openPluginStore,pluginStoreMachine,
     pinnedFiles,filesPinned,setFilesPinned,projectFilesEditor,
     studioTargets,studioCurrent,openStudio,studioChats,studioName,sendStudioTask,
     syncTargets,sync,openSync,

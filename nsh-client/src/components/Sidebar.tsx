@@ -1,5 +1,6 @@
 import { keyLabel } from "../keybindings";
-import { effect, platform, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, platform, Scroll, signal, Text, View } from "nsh";
+import { catalogUpdates } from "../catalog";
 import { project } from "../../../packages/client/src/i18n/catalogs/en/project";
 import { NewWorkspaceDialog } from "./NewWorkspaceDialog";
 import { EngineNotice } from "./EngineNotice";
@@ -46,6 +47,13 @@ export function Sidebar(props: { store: KaxStore }) {
   const localMachineId = () => store.daemonInfo()?.machineId || "local";
   const chatHost=store.sidebarMachine;
   const localBlocked=()=>!store.shared.selected() && isThisMachineSelected() && store.connectionState()!=="connected";
+  const updates=computed(()=>{
+    const host=chatHost(), catalog=store.catalog.snapshot(), machines=store.machinePlugins();
+    if (!host || !catalog?.ok || !Object.hasOwn(machines,host.machineId)) return 0;
+    const info=store.daemonInfo();
+    const version=host.machineId===(info?.machineId || "local")?info?.kaxVersion:undefined;
+    return catalogUpdates(machines[host.machineId]!,catalog.entries,version).size;
+  });
   const settingsReason=()=>localBlocked()?workspace.nav.needsEngine:!chatHost()?workspace.nav.machineSettingsNoMachine:undefined;
   const currentSettings=()=>{
     const target=store.machineSettingsTarget();
@@ -185,14 +193,18 @@ export function Sidebar(props: { store: KaxStore }) {
           <MenuItem
             testID="switcher-plugins-item"
             class={MENU_ITEM_CLASS}
-            onSelect={() => store.openWorkspacePage("plugins")}
+            disabled={localBlocked()}
+            accessibilityDescription={localBlocked()?workspace.nav.needsEngine:undefined}
+            onSelect={()=>{if (!localBlocked()) store.openPluginStore(chatHost()?.machineId ?? "");}}
           >
             <Icon name="puzzle" size={14} tone="muted" />
             <Text class="text-popover-foreground text-sm flex-1">Plugins</Text>
-            {store.loadedPluginCount() > 0 ? (
-              <View class="px-1.5 py-0.5 rounded-full bg-accent">
+            {updates() > 0 ? (
+              <View testID="plugin-update-badge" class="px-1.5 py-0.5 rounded-full bg-accent"
+                accessibilityLabel={(updates()===1?workspace.pluginStore.catalogUpdatesAria_one:
+                  workspace.pluginStore.catalogUpdatesAria_other).replace("{{count}}",String(updates()))}>
                 <Text class="text-foreground text-[10px] font-medium">
-                  {`${store.loadedPluginCount()}`}
+                  {String(updates())}
                 </Text>
               </View>
             ) : null}
@@ -250,17 +262,19 @@ export function Sidebar(props: { store: KaxStore }) {
         <Button
           testID="sidebar-search-page-btn"
           accessibilityLabel="Search"
+          accessibilityState={{disabled:localBlocked()}}
+          accessibilityDescription={localBlocked()?workspace.nav.needsEngine:undefined}
           tooltip={
             <Tooltip placement="bottom" offset={6} class={TOOLTIP_CLASS}>
-              <Text class="text-popover-foreground text-xs">{"Search ("+keyLabel(store.settings(),"openSearch")+")"}</Text>
+              <Text class="text-popover-foreground text-xs">{localBlocked()?workspace.nav.needsEngine:"Search ("+keyLabel(store.settings(),"openSearch")+")"}</Text>
             </Tooltip>
           }
           class={
-            store.workspaceDialog() === "search"
+            localBlocked()?"w-8 h-8 rounded-md opacity-50 items-center justify-center":store.workspaceDialog() === "search"
               ? "w-8 h-8 rounded-md bg-accent items-center justify-center"
               : "w-8 h-8 rounded-md hover:bg-accent items-center justify-center"
           }
-          onPress={() => store.openWorkspacePage("search")}
+          onPress={() => {if (!localBlocked()) store.openWorkspacePage("search");}}
         >
           <Icon
             name="search"
@@ -392,7 +406,9 @@ export function Sidebar(props: { store: KaxStore }) {
           <MenuItem
             testID="projects-menu-search"
             class={MENU_ITEM_CLASS}
-            onSelect={() => store.openWorkspacePage("search")}
+            disabled={localBlocked()}
+            accessibilityDescription={localBlocked()?workspace.nav.needsEngine:undefined}
+            onSelect={() => {if (!localBlocked()) store.openWorkspacePage("search");}}
           >
             <Icon name="search" size={14} tone="muted" />
             <Text class="text-popover-foreground text-sm">Search chats</Text>

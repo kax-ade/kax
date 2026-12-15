@@ -6627,6 +6627,20 @@ test("older round index shows the answer, retries a failed read and pairs tools 
   expect(app.texts()).not.toContain("nothing to commit");
 });
 
+test("workspace plugins count upgrades on the selected machine and open its catalog",async()=>{
+  const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1100,height:820});
+  await app.press("id:fixture-catalog");
+  await app.press("id:machine-switcher-btn");
+  await app.waitFor("id:plugin-update-badge");
+  await app.press("id:switcher-plugins-item");
+  await app.waitFor("id:update-demo.paint");
+  await app.press("id:workspace-dialog-close");
+  await app.press("id:machine-switcher-btn");
+  await app.press("id:switcher-machine-west");
+  await app.press("id:machine-switcher-btn");
+  expect(app.layout("id:plugin-update-badge")).toBeNull();
+});
+
 test("workspace machine settings follow the switcher even when the local engine is offline",async()=>{
   const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1100,height:820});
   await app.press("id:machine-switcher-btn");
@@ -6645,6 +6659,9 @@ test("workspace machine settings follow the switcher even when the local engine 
   await app.press("id:fixture-local");
   expect(app.enabled("id:nav-machine-settings-btn")).toBe(false);
   expect(app.enabled("id:nav-archived-btn")).toBe(false);
+  expect(app.enabled("id:sidebar-search-page-btn")).toBe(false);
+  await app.press("id:machine-switcher-btn");
+  expect(app.enabled("id:switcher-plugins-item")).toBe(false);
 });
 
 test("workspace New chat targets a real machine before any folders exist and keeps the workspace after switching",async()=>{
