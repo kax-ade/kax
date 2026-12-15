@@ -6611,9 +6611,8 @@ test("sidebar cards count all chats but a folded heading counts only sessions it
 
 test("sidebar cards open on keyboard focus and return Escape to the focused row",async()=>{
   const app=await open("./Controls.fixture.tsx",{platform:"windows",width:970,height:820});
-  await app.keyboard.press("tab");
-  await app.keyboard.press("tab");
-  await app.keyboard.press("tab");
+  // Skip the fixture's catalog controls and focus the session row.
+  for (let i=0;i<4;i++) await app.keyboard.press("tab");
   expect(app.layout("id:session-card-fixture")).toBeTruthy();
   await app.keyboard.press("right");
   expect(app.layout("id:session-card-fixture")).toBeTruthy();
@@ -7248,6 +7247,35 @@ test("provider switch preserves a late target but never sends or navigates in an
   expect(store.draftMode()).toBe(true);
   store.draftMode.set(false);
   expect(f.draft()).toBeNull();
+});
+
+test("provider switch keeps current credentials accessible while browsing a different vendor",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1100,height:950});
+  await app.press("id:profiles");
+  await app.press("id:models");
+  await app.press("id:composer-model-btn");
+  await app.press("id:effort-models");
+  await app.waitFor("id:provider-profile-proxy");
+  expect(app.layout("id:provider-profile-cli")).toBeNull();
+  await app.press("id:provider-claude");
+  await app.press("id:provider-profile-proxy");
+  expect(app.texts()).toContain("profile:fixture:proxy");
+  expect(app.layout("id:models-back")).not.toBeNull();
+});
+
+test("provider switch honors explicit local launch failures but accepts an older silent daemon",()=>{
+  const {store,local,summary}=connectedStore();
+  store.draftMode.set(false);
+  local.emit({type:"daemon.info.result",machineId:"desk",capabilities:[]});
+  local.emit({type:"session.list.result",sessions:[{...summary,sessionId:"local-chat",machineId:"desk",tracked:true}]});
+  store.selectedSessionId.set("local-chat");
+  expect(store.providerFork.canChoose("claude")).toBe(true);
+  local.emit({type:"daemon.info.result",machineId:"desk",capabilities:[],
+    unavailable:[{vendor:"claude",reason:"Missing executable"}]});
+  expect(store.providerFork.canChoose("claude")).toBe(false);
+  local.emit({type:"daemon.info.result",machineId:"desk",capabilities:[]});
+  local.emit({type:"session.list.result",sessions:[{...summary,sessionId:"local-chat",machineId:"desk",tracked:true,vendor:"gemini"}]});
+  expect(store.providerFork.available()).toBe(false);
 });
 
 test("provider switch waits for Send and requires a deferred switch on the source machine",async()=>{

@@ -12,6 +12,7 @@ mount(() => {
   let reads = 0;
   let movies = 0;
   let probes = 0;
+  let showProfiles=false;
   let schedule = {mode:"interval",everySeconds:300};
   let prompt = "Check the build";
   function reportLoop(status:string) {
@@ -43,7 +44,12 @@ mount(() => {
       return JSON.stringify({content:pixel,bytes:68});
     },
     recoveryId:()=>"fixture-rewind",
-    readProviders:()=>"fixture-providers",
+    readProviders:()=>{
+      if (showProfiles) setTimeout(()=>emit(JSON.stringify({type:"machine.providers.result",requestId:"fixture-providers",
+        providers:[{vendor:"codex",profiles:[{id:"cli",name:"CLI"},{id:"proxy",name:"Proxy",hasToken:true}]}]})),5);
+      return "fixture-providers";
+    },
+    switchProfile(id:string,profile:string){childLog.set("profile:"+id+":"+profile);},
     rewindSession(raw:string) {
       const request=JSON.parse(raw);
       const recovery={at:request.at,seed:{text:"Already discussed: review the release notes."},
@@ -213,6 +219,8 @@ mount(() => {
           {name:"Docs",status:"pending"},
         ]});
       }}><Text>MCP</Text></Button>
+      <Button testID="profiles" onPress={()=>{showProfiles=true;}}><Text>Profiles</Text></Button>
+      {childLog().startsWith("profile:")?<Text>{childLog()}</Text>:null}
       <Button testID="efforts" onPress={()=>{
         store.connectionState.set("connected");
         emit(roster.replace('"state":"alive"','"state":"alive","tracked":true,"model":"base"'));

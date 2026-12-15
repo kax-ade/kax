@@ -1,5 +1,8 @@
 import { computed, effect, signal, Storage } from "nsh";
 import type { MachineProvider } from "../../packages/protocol/src/binding";
+import { providerCan } from "../../packages/protocol/src/providers";
+import { vendorSelectable } from "../../packages/client/src/components/draft/vendorSelectable";
+import type { MachineAdvertisement } from "../../packages/client/src/components/terminalAvailability";
 import { session } from "../../packages/client/src/i18n/catalogs/en/session";
 import type { MachineModel, SessionSummary, VendorName } from "./types";
 
@@ -16,7 +19,7 @@ export function providerForkState(host:{
   active:()=>SessionSummary|null;
   key:(s:Draft["source"])=>string;
   allowed:(s:Source,resuming:boolean)=>boolean;
-  capabilities:(s:Source)=>readonly string[];
+  machine:(s:Source)=>MachineAdvertisement|undefined;
   models:(s:Source,v:VendorName)=>MachineModel[];
   id:()=>string;
   read:(s:Source)=>string;
@@ -31,7 +34,7 @@ export function providerForkState(host:{
   const source=computed(()=>host.active() as Source|null);
   const key=computed(()=>source()?.origin?host.key(source()!):"");
   const available=()=>!!key() && !!source()?.tracked && !source()?.suspension &&
-    ["claude","codex"].includes(source()!.vendor) && host.allowed(source()!,false);
+    providerCan(source()!.vendor,"branching") && host.allowed(source()!,false);
   const config=signal<{key:string;rows:MachineProvider[]}|null>(null);
   let reading:{key:string;request:string}|undefined;
   const providers=()=>config()?.key===key()?config()!.rows:[];
@@ -48,9 +51,7 @@ export function providerForkState(host:{
   function canChoose(v:VendorName) {
     const s=source();
     if (!available() || !s || s.vendor===v || !vendors.includes(v)) return false;
-    const caps=host.capabilities(s);
-    const probe=providers().find(p=>p.vendor===v)?.probe?.state;
-    return (!caps.length || caps.includes(v)) && !["fail","unprobed","probing"].includes(probe ?? "");
+    return vendorSelectable(host.machine(s),providers(),v).selectable;
   }
   const models=(v:VendorName)=>source()?host.models(source()!,v):[];
   const intent=signal<Choice|null>(null);

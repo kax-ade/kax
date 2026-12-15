@@ -166,14 +166,13 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
               reason={draft?store.draftVendorProblem(v):null}
               disabled={draft?store.spawning() || !!store.draftVendorProblem(v):v!==vendor() && !fork.canChoose(v)}
               onSelect={()=>other.set(v===vendor()?null:v)}/>
+            {!draft && v===vendor() && canFork()?fork.profiles().map(p=>
+              <ProviderChoice vendor={v} profile={p} disabled={false} reason={null}
+                selected={p.id===store.activeSession()?.profileId} onSelect={()=>fork.profile(p.id)}/>
+            ):null}
           </View>)}
         </View>
         <View class="flex-1 min-w-0">
-          {!draft && !other() && canFork()?fork.profiles().map(p=><Button testID={"provider-profile-"+p.id}
-            class="px-2 py-1 hover:bg-accent rounded selected:bg-accent" selected={p.id===store.activeSession()?.profileId}
-            onPress={()=>{close();fork.profile(p.id);}}>
-            <Text class="text-xs text-muted-foreground truncate">{p.name}</Text>
-          </Button>):null}
           <ModelRows rows={draft?props.rows.filter(row=>row.vendor===listVendor()):other()?fork.models(other()!):props.rows} prefix={prefix} draft={draft} open={open()} disabled={listDisabled()}
             store={store} origin={origin()} machineId={machineId()} fork={!!other()} vendor={vendor()} modelId={modelId()} select={select}/>
         </View>
@@ -242,8 +241,9 @@ function EffortDial(props:{levels:readonly string[];stops:readonly string[];curr
   </View>;
 }
 
-function ProviderChoice(props:{vendor:VendorName;disabled:boolean;reason:string|null;selected:boolean;onSelect:()=>void}) {
+function ProviderChoice(props:{vendor:VendorName;profile?:{name:string;id:string};disabled:boolean;reason:string|null;selected:boolean;onSelect:()=>void}) {
   const expanded=signal(false);
+  const name=()=>props.profile?(props.profile.name.trim() || props.profile.id):providerLabel(props.vendor);
   let hover=false,focus=false;
   function refresh() {
     if (expanded()===(hover || focus)) return;
@@ -251,7 +251,7 @@ function ProviderChoice(props:{vendor:VendorName;disabled:boolean;reason:string|
     expanded.set(hover || focus);
   }
   return <View class="w-[30px] h-[34px]" onFocusIn={()=>{focus=inputModality()==="keyboard";refresh();}} onFocusOut={()=>{focus=false;refresh();}}>
-    <Button testID={"provider-"+props.vendor} accessibilityLabel={providerLabel(props.vendor)}
+    <Button testID={props.profile?"provider-profile-"+props.profile.id:"provider-"+props.vendor} accessibilityLabel={name()}
       class="group absolute top-0 left-0 h-[30px] overflow-hidden rounded bg-popover hover:shadow-md focus-visible:shadow-md"
       style={{width:expanded()?132:30}}
       onMouseEnter={()=>{hover=true;refresh();}} onMouseLeave={()=>{hover=false;refresh();}}
@@ -259,9 +259,10 @@ function ProviderChoice(props:{vendor:VendorName;disabled:boolean;reason:string|
       tooltip={props.reason?<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{props.reason}</Text></Tooltip>:undefined}>
       <View class={"h-full flex-row items-center gap-2.5 px-2 group-hover:bg-accent group-focus-visible:bg-accent"+
         (props.selected?" bg-accent":"")+(props.disabled?" opacity-40":"")}>
-        <ProviderIcon vendor={props.vendor}/>
-        <Text class="text-xs text-foreground font-medium"
-          style={{opacity:expanded()?1:0,transitionProperty:"opacity",transitionDuration:reduceMotion()?0:140}}>{providerLabel(props.vendor)}</Text>
+        {props.profile?<Text class="text-[11px] text-muted-foreground w-3.5 text-center">{Array.from(name())[0]}</Text>:
+          <ProviderIcon vendor={props.vendor}/>}
+        <Text class="text-xs text-foreground font-medium shrink truncate"
+          style={{opacity:expanded()?1:0,transitionProperty:"opacity",transitionDuration:reduceMotion()?0:140}}>{name()}</Text>
       </View>
     </Button>
   </View>;

@@ -2974,7 +2974,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     ...continuation,
     key:s=>JSON.stringify([namespace(s.origin),shared.selected(),s.origin==="relay"?relayClient.relayUserId:null,
       s.origin,s.machineId,s.sessionId,s.vendor,s.cwd]),
-    capabilities:s=>(s.origin==="relay"?remoteMachines().find(m=>m.machineId===s.machineId):daemonInfo())?.capabilities ?? [],
+    machine:s=>providerMachine(s.origin,s.machineId),
     models:(s,v)=>modelsFor(s.origin,s.machineId,v),
     read:s=>readModelProfiles(s.origin,s.machineId),
     profile:(s,id)=>writeSession(s,(sid,remote)=>(remote?relayClient:localClient).switchProfile(sid,id)),
@@ -3046,10 +3046,13 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
   const draftBlock = computed(() => machineWriteBlock(spawnOrigin(), spawnMachineId()) ??
     (recovery.unsupported() ? "The saved provider is unavailable. Choose a provider to continue." : null));
+  function providerMachine(origin:"local"|"relay",id:string) {
+    const machine=origin==="local"?daemonInfo():remoteMachines().find(m=>m.machineId===id);
+    return machine?{...machine,capabilities:(machine.capabilities??[]) as VendorName[]}:undefined;
+  }
   // A provider refusal blocks sending, but never the controls for correcting it.
   function draftVendorProblem(vendor:VendorName) {
-    const machine=spawnOrigin()==="local"?daemonInfo():remoteMachines().find(m=>m.machineId===draftMachine());
-    const availability=vendorSelectable(machine?{...machine,capabilities:(machine.capabilities??[]) as VendorName[]}:undefined,
+    const availability=vendorSelectable(providerMachine(spawnOrigin(),draftMachine()),
       providerRows().get(catalogKey(spawnOrigin(),draftMachine())),vendor);
     if(availability.selectable) return null;
     if(availability.reason==="testing") return machineWriteBlock(spawnOrigin(),draftMachine()) ?? spawn.draft.vendorTesting;
