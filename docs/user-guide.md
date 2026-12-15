@@ -519,6 +519,10 @@ On Windows and Linux, the desktop app's own top rows serve as the title bar:
 A **session** is one agent conversation: a `claude` or `codex` process, in one folder, on one
 machine, with a transcript everyone allowed to see it can read.
 
+In NSH, if the target machine reports that it cannot run the chosen provider,
+the draft shows the reason and disables Send. Pick another provider or machine
+to continue. Older machines may report a missing CLI only after you send.
+
 In the desktop app, opening a conversation you have opened before shows the copy this computer
 kept of it last time straight away, then brings it up to date as the machine answers, usually
 within a second. That copy is for reading only: permission prompts, questions from the agent, and

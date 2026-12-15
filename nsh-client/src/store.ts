@@ -36,7 +36,8 @@ import { contextControlState } from "./contextControls";
 import { messageQueue } from "./messageQueue";
 import { mcpState } from "./mcp";
 import { vendorCanSetModel } from "../../packages/protocol/src/binding";
-import { terminalAvailability } from "../../packages/client/src/components/terminalAvailability";
+import { terminalAvailability, vendorAvailability } from "../../packages/client/src/components/terminalAvailability";
+import { PROVIDERS } from "../../packages/protocol/src/providers";
 import { agentTerminal } from "./agentTerminal";
 import { MentionState, Presence, Turn, WorktreeStatusEvent, type TurnMsg } from "../../packages/protocol/src/events";
 import type { FileStatusEntry } from "../../packages/protocol/src/vcs";
@@ -2617,7 +2618,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     spawning.set(true);
     draftError.set(null);
     try {
-      const reason = draftBlock();
+      const reason = draftBlock() ?? draftProviderProblem();
       if (reason) throw new Error(reason);
       if (!cwd || cwd === ".") throw new Error("Choose a project folder before starting a chat.");
       const folder = draftFolder();
@@ -2635,7 +2636,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       const current = () => {
         const next = draftFolder();
         return pending === job && job.key === draftKey() && origin === spawnOrigin() && machine === draftMachine() &&
-          !draftBlock() && cwd === spawnCwd().trim() && draftFiles() === files && draftText() === original &&
+          !draftBlock() && !draftProviderProblem() && vendor===spawnVendor() &&
+          cwd === spawnCwd().trim() && draftFiles() === files && draftText() === original &&
           group === draftProjectKey() && !!next && next.projectId === projectId &&
           draftWorkspace === shared.selected() && next.workspaceId === folder.workspaceId &&
           next.checkoutId === folder.checkoutId && next.sharedId === folder.sharedId;
@@ -2910,6 +2912,18 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
   const draftBlock = computed(() => machineWriteBlock(spawnOrigin(), spawnMachineId()) ??
     (recovery.unsupported() ? "The saved provider is unavailable. Choose a provider to continue." : null));
+  // A provider refusal blocks sending, but never the controls for correcting it.
+  const draftProviderProblem=computed(()=>{
+    const machine=spawnOrigin()==="local"?daemonInfo():remoteMachines().find(m=>m.machineId===draftMachine());
+    const vendor=spawnVendor();
+    const availability=vendorAvailability(machine?{...machine,capabilities:(machine.capabilities??[]) as VendorName[]}:undefined,vendor);
+    if(availability.available) return null;
+    const descriptor=vendor==="claude" || vendor==="codex"?PROVIDERS[vendor]:undefined;
+    const label=descriptor?.label??vendor;
+    const name=machineDisplayName(draftMachine(),spawnOrigin());
+    const detail=availability.detail??`KAX found no usable ${descriptor?.executable.command??vendor} executable on it: install ${label} there, or point ${descriptor?.executable.envVar??"the path variable"} at the executable.`;
+    return `${name} cannot run ${label}, so this spawn would be refused. ${detail}`;
+  });
   const assistance=promptAssistance({
     key:t=>JSON.stringify([t.origin,t.machineId,namespace(t.origin)]),
     online:t=>!machineOffline(t.origin,t.machineId),
@@ -4242,6 +4256,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     rewind,
     providerFork,
     draftBlock,
+    draftProviderProblem,
     spawning,
     draftError,
     spawnFailure,

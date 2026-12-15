@@ -1,4 +1,5 @@
-import { mount, View } from "nsh";
+import { mount, Text, View } from "nsh";
+import { Button } from "nsh/base";
 import { SessionRow } from "./src/components/ChatList";
 import { DraftPanel } from "./src/components/transcript/DraftPanel";
 import { WorkspacePageHost } from "./src/components/pages/WorkspacePageHost";
@@ -36,6 +37,12 @@ mount(() => {
   return (
     <View class="flex-1">
       <View class="w-[308px]">
+        <View class="flex-row gap-2">
+          <Button testID="no-cli" onPress={()=>{
+            store.spawnVendor.set("claude");
+            store.daemonInfo.set({machineId:"local",unavailable:[{vendor:"claude",reason:"No usable claude.exe at this path"}]});
+          }}><Text>Missing</Text></Button>
+        </View>
         <SessionRow store={store} session={{
           vendor: "codex", sessionId: "fixture", lastSeq: 1, machineId: "local",
           endpoint:"https://user:p@ss@proxy.test/v1?token=secret#part",

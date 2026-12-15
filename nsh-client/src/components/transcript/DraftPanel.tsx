@@ -103,7 +103,7 @@ export function DraftPanel(props: { store: KaxStore }) {
     return ()=>{up();down();tab();};
   });
   const canSend = () =>
-    !store.spawning() && !store.draftBlock() &&
+    !store.spawning() && !store.draftBlock() && !store.draftProviderProblem() &&
     !!store.draftFolder() && (!!store.draftText().trim() || attachments().length > 0);
 
   async function pickAttachments() {
@@ -291,6 +291,8 @@ export function DraftPanel(props: { store: KaxStore }) {
         {/* Quiet status / attachment hint */}
         {attachError() ? (
           <Text class="text-destructive text-xs text-center">{attachError()}</Text>
+        ) : !store.draftBlock() && store.draftProviderProblem() ? (
+          <Text testID="draft-provider-refusal" role="alert" class="text-xs text-muted-foreground">{store.draftProviderProblem()}</Text>
         ) : store.draftError() || store.draftBlock() || store.spawning() ? (
           <Text testID="draft-status" class="text-muted-foreground text-xs text-center">
             {store.draftError() || store.draftBlock() || "Starting chat…"}

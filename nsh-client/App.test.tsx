@@ -8535,6 +8535,52 @@ function sharedDraft(registered = true) {
   return {...state,starts,replace:()=>roster("replacement")};
 }
 
+test("draft provider availability checks the selected machine before spawning and tolerates silent legacy hosts",async()=>{
+  const {store,calls}=connectedStore();
+  store.openNewChatDraft("/repo","a");
+  store.spawnVendor.set("claude");
+  store.draftText.set("keep this draft");
+  store.remoteMachines.set([{machineId:"a",name:"Alpha",online:true,capabilities:["codex"]}]);
+  await store.spawnNewSession();
+  expect(calls).not.toContain("relay:spawn");
+  expect(store.draftText()).toBe("keep this draft");
+  expect(store.draftError()).toContain("Alpha cannot run Claude");
+  store.remoteMachines.set([{machineId:"a",name:"Alpha",online:true,capabilities:[]}]);
+  await store.spawnNewSession();
+  expect(calls).toContain("relay:spawn");
+  store.cancelDraft();
+});
+
+test("draft provider availability shows the local executable refusal without locking provider selection",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:1060,height:850});
+  await app.type("id:draft-prompt-input","Hello");
+  expect(app.enabled("id:spawn-submit-btn")).toBe(true);
+  await app.press("id:no-cli");
+  expect(app.enabled("id:spawn-submit-btn")).toBe(false);
+  expect(app.texts().join(" ")).toContain("No usable claude.exe at this path");
+  await app.press("id:draft-model-btn");
+  await app.press("id:draft-model-codex-example");
+  expect(app.texts().join(" ")).not.toContain("No usable claude.exe at this path");
+  expect(app.enabled("id:spawn-submit-btn")).toBe(true);
+});
+
+test("draft provider availability is rechecked after attachment upload",async()=>{
+  const {store,calls,relay}=connectedStore();
+  store.openNewChatDraft("/repo","a");
+  store.spawnVendor.set("claude");
+  store.draftFiles.set([{id:"x",name:"image.png",bytes:3,payload:"AP+A"}]);
+  let uploaded=false;
+  Object.assign(relay,{uploadAttachment:async()=>{
+    uploaded=true;
+    store.remoteMachines.set([{machineId:"a",name:"Alpha",online:true,capabilities:["codex"]}]);
+    return "/repo/image.png";
+  }});
+  await store.spawnNewSession("hello");
+  expect(uploaded).toBe(true);
+  expect(calls).not.toContain("relay:spawn");
+  expect(store.draftFiles().length).toBe(1);
+});
+
 test("draft target uses the local child folder's registration rather than its project root",async()=>{
   const {store,local}=connectedStore();
   store.localProjects.set([
