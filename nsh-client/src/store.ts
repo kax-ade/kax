@@ -239,6 +239,16 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const relayState = signal<ConnectionState>("disconnected");
   const relayError = signal<string | null>(null);
   const relayLost=signal(false);
+  let resumeAfterDial:{revision:number;machine:string;id:string;listed:boolean}|undefined;
+  function resumeListedChat() {
+    const pending=resumeAfterDial;
+    if (!pending?.listed || pending.revision!==relayRevision || relayState()!=="connected") return;
+    resumeAfterDial=undefined;
+    const s=activeSession();
+    if (s?.origin!=="relay" || s.machineId!==pending.machine || s.sessionId!==pending.id || draftMode()) return;
+    try {relayClient.attachSession(s.sessionId,transcripts()[s.sessionId]?.lastSeq??0);}
+    catch (e) {relayError.set(String(e));}
+  }
   const lastRoster=signal<number|null>(null);
   let relayRevision=0;
   let navigationRevision=0;
@@ -1680,6 +1690,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
               for (const s of list) next.set(transcriptKey(s),s);
               return [...next.values()];
             });
+            if (resumeAfterDial?.revision===relayRevision && resumeAfterDial.machine===msg.sourceMachineId) {
+              resumeAfterDial.listed=ids.has(resumeAfterDial.id);
+              resumeListedChat();
+            }
           }
           const current = selectedSessionId();
           const activeTopLevel = filteredSessions();
@@ -1967,6 +1981,24 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     });
   });
 
+  function privacyAccount() {
+    return viewingRelay() ? relayAccounts().find(a=>a.accountId===relayAccountId() &&
+      a.relayUrl===relayUrl() && !a.signedOut && a.hasSecretKey) : undefined;
+  }
+
+  async function saveRelayOnly(account:RelayAccountSummary,enabled:boolean) {
+    const current=privacyAccount();
+    if (!current || editorKey(account)!==editorKey(current) || relayBusy()) throw Error("Relay account changed.");
+    relayClient.setRelayOnly(account.accountId,account.relayUrl,account.userId,enabled);
+    relayAccounts.update(rows=>rows.map(a=>a===current?{...a,relayOnly:enabled}:a));
+    if (enabled && relayState()==="connected") {
+      // Reuse outage recovery so the open workspace and unsent text survive the redial.
+      relayLost.set(true);
+      await connectRelay(account.accountId,false,true);
+      if (relayState()==="error") throw Error(relayError() || "Could not reconnect.");
+    }
+  }
+
   async function connectRelay(accountId?: string, openServer = false, reauthenticate = false) {
     if (!remoteEnabled() || relayBusy()) return;
     if (!reauthenticate && accountId && relayState()==="connected" && accountId===relayAccountId()) return;
@@ -1975,6 +2007,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     avatarReads.clear();
     selfPicture.set(null);
     const retry=relayLost() && !!accountId && relayAccountId()===accountId;
+    const selected=activeSession();
+    resumeAfterDial=retry && !draftMode() && selected?.origin==="relay"
+      ? {revision,machine:selected.machineId,id:selected.sessionId,listed:false} : undefined;
     if (pending?.origin === "relay") finishSpawn("Connection changed. Your message was not sent.");
     batch(() => {
       clearCatalogs("relay");
@@ -2028,6 +2063,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         remoteMachines.set(Array.isArray(res.machines) ? res.machines : []);
         relayError.set(null);
       });
+      resumeListedChat();
       if (!retry) await Promise.all([shared.refresh(), shared.loadAccess()]);
       // A late server roster must not replace a newer Local, page or chat choice.
       if (openServer && navigation === navigationRevision && revision === relayRevision &&
@@ -4188,6 +4224,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     lockSummary,
     relayAccounts,
     relayBusy,
+    privacyAccount,
+    saveRelayOnly,
+    liveRelayOnly:()=>relayClient.relayOnly,
+    peerConnected:()=>relayClient.peerConnected,
     outage,
     requiresRelayAuth,
     reauthenticating:()=>reauthenticating()===relayIdentity(),

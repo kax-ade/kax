@@ -3589,10 +3589,16 @@ relay); the rules for using it are the [beta terms](./legal/beta-terms.md) (`/te
 
 ### Relay-only mode
 
-The NSH client currently uses the encrypted relay socket for all remote
-connections. **Workspace settings → Connection** shows **Relay** for a remote
-workspace and **Direct** for the local daemon while connected. NSH does not
-negotiate direct WebRTC connections or offer the TURN switch described below.
+In NSH, **Workspace settings → Connection** shows **Direct** for the local daemon,
+**P2P** when every connected remote machine has an open WebRTC channel, and
+**Relay** otherwise. The encrypted relay socket still handles session admission
+and ordered chat inputs. **P2P** can include a TURN channel.
+
+While viewing a remote workspace, use **Machine settings → Daemon** on the local
+machine to change relay-only mode for that account. Enabling it on a live
+connection asks before reconnecting. Disabling it allows direct connections
+the next time you connect. Without TURN, relay-only mode uses the encrypted
+socket and skips direct negotiation.
 
 A direct peer-to-peer connection is faster, but it reveals your IP address to the other peer.
 That matters when the people watching a session are not all trusted with each other's network

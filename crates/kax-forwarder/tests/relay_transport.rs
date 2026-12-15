@@ -590,6 +590,32 @@ async fn a_denied_session_join_releases_what_was_held_and_reports_it() {
     );
 }
 
+#[tokio::test]
+async fn desktop_client_requires_relay_admission_before_releasing_input() {
+    let harness = connected(|o| {
+        o.enable_webrtc();
+        o.relay_only = true;
+    })
+    .await;
+    harness.relay.deny_room("session:s-1");
+    harness
+        .client
+        .send(&ClientCommand::SessionAttach(SessionAttach {
+            from_seq: 0,
+            session_id: "s-1".into(),
+            r#type: SessionAttach::TYPE.into(),
+        }));
+    harness.client.send(&session_input("s-1", "denied"));
+    until("the refused join to be reported", || {
+        harness.logged().contains("join failed")
+    })
+    .await;
+    assert_eq!(harness.client.held_frame_count(), 0);
+    harness.client.send(&session_input("s-1", "still denied"));
+    assert!(harness.frames().is_empty());
+    harness.client.close().await;
+}
+
 /// A `session.detach` that arrives while the attach's join is still in flight leaves the room
 /// **after** its own frame, not before the join it is undoing.
 ///

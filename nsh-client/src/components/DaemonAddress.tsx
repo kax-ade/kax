@@ -5,6 +5,7 @@ import { settings } from "../../../packages/client/src/i18n/catalogs/en/settings
 import type { KaxStore } from "../store";
 import { Icon } from "../ui/icons";
 import { RegistryUrl } from "./RegistryUrl";
+import { RelayOnlySwitch } from "./RelayOnlySwitch";
 
 const t=settings.connection;
 
@@ -29,8 +30,9 @@ export function DaemonAddress(props:{store:KaxStore;setup?:boolean}) {
     </>:null}
     {store.connectionError() && (!props.setup || store.connectionState()==="connected")?
       <Text role="alert" class="text-xs text-destructive">{store.connectionError()}</Text>:null}
+    {!props.setup?<RegistryUrl store={store}/>:null}
+    <RelayOnlySwitch store={store}/>
     {!props.setup?<View class="gap-1">
-      <RegistryUrl store={store}/>
       <Text class="text-xs font-medium text-muted-foreground">{t.storageHeading}</Text>
       <Text class="text-xs text-muted-foreground">{t.storageLocal}</Text>
       <Text class="text-xs text-muted-foreground">{t.storageRelay}</Text>

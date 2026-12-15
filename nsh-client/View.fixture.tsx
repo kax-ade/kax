@@ -1,6 +1,7 @@
 import { mount, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { ChatList } from "./src/components/ChatList";
+import { DaemonAddress } from "./src/components/DaemonAddress";
 import { WorkspaceSettingsPage } from "./src/components/pages/WorkspaceSettingsPage";
 import { createKaxStore } from "./src/store";
 import { DEFAULT_SETTINGS, normalizeSettings } from "./src/settings";
@@ -9,9 +10,17 @@ mount(()=>{
   const store = createKaxStore();
   const settings = signal(DEFAULT_SETTINGS);
   const wide = signal(true);
+  const privacy=signal(false);
+  const reconnects=signal(0);
+  const restricted=signal(false);
   const log = signal("");
   const history = signal("all");
   const view = {...store,settings,
+    liveRelayOnly:()=>restricted(),
+    saveRelayOnly:async(account:{accountId:string},next:boolean)=>{
+      store.relayAccounts.update(rows=>rows.map(a=>a.accountId===account.accountId?{...a,relayOnly:next}:a));
+      if(next){restricted.set(true);reconnects.update(n=>n+1);}
+    },
     disconnect:async()=>log.set("local disconnect"),
     connect:async()=>log.set("local connect"),
     disconnectRelay:async()=>{
@@ -43,6 +52,7 @@ mount(()=>{
   }));
   return <View class="flex-1 flex-row" onLayout={e=>wide.set(e.bounds.size.width>=760)}>
     {wide() ? <View class="w-[290px]">
+      <Button testID="privacy" onPress={()=>privacy.set(true)}><Text>Privacy</Text></Button>
       <Button testID="remote" onPress={()=>{
         store.machineFilter.set("b");
         store.relayUrl.set("wss://server.test");
@@ -71,6 +81,6 @@ mount(()=>{
         history()==="pending"?[rows[11],rows[7]]:[...rows,
         {...rows[11],machineId:"b",cwd:"/Remote",sessionId:"r",title:"Older remote chat"}]}}/>
     </View> : null}
-    <WorkspaceSettingsPage store={view}/>
+    {privacy()?<View class="flex-1 p-4 gap-3"><DaemonAddress store={view}/><Text>Reconnects: {reconnects()}</Text></View>:<WorkspaceSettingsPage store={view}/>}
   </View>;
 });

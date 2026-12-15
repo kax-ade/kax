@@ -2160,6 +2160,36 @@ pub(crate) fn save_checked_account(
     Ok(())
 }
 
+/// Change only the named account's ICE policy. Do not hydrate or rewrite vault keys
+/// or replace other settings with a stale snapshot from a desktop window.
+pub fn set_account_relay_only(
+    config_dir: &Path,
+    id: &str,
+    relay_url: &str,
+    user_id: &str,
+    enabled: bool,
+) -> Result<(), String> {
+    if id != account_id_for(relay_url, user_id) {
+        return Err("Relay account changed".into());
+    }
+    let _lock = lock_account_writes(config_dir).map_err(|e| e.to_string())?;
+    let path = account_path(config_dir, id);
+    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    let account: Account = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if account.account_id != id
+        || account.user_id != user_id
+        || account.relay_url != relay_url
+        || account.signed_out
+        || account.deleted_at_relay
+    {
+        return Err("Relay account changed".into());
+    }
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    record["relayOnly"] = enabled.into();
+    write_private_json(&path, &record).map_err(|e| e.to_string())
+}
+
 fn append_account_locked(
     config_dir: &Path,
     account: &Account,
@@ -4284,6 +4314,27 @@ mod tests {
         assert_ne!(
             account_id_for("http://r", "a"),
             account_id_for("http://r", "b")
+        );
+    }
+
+    #[test]
+    fn relay_only_updates_one_identity_without_touching_vault_custody() {
+        let dir = temp_dir("relay-only");
+        let url = "http://relay.test";
+        let id = account_id_for(url, "u1");
+        let mut a = account(&id, url, "u1");
+        a.secret_key.clear();
+        create_private_dir(&accounts_dir(&dir)).unwrap();
+        let path = account_path(&dir, &id);
+        let mut expected = serde_json::to_value(a).unwrap();
+        expected["secretCustody"] = "keychain".into();
+        write_private_json(&path, &expected).unwrap();
+        assert!(set_account_relay_only(&dir, &id, url, "u2", true).is_err());
+        set_account_relay_only(&dir, &id, url, "u1", true).unwrap();
+        expected["relayOnly"] = true.into();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(path).unwrap()).unwrap(),
+            expected
         );
     }
 

@@ -2020,6 +2020,24 @@ test("workspace chat list options keep pinned and selected chats and scope the h
   expect(app.texts()).toContain("Older remote chat");
 });
 
+test("relay privacy confirms before replacing a live connection and defers loosening until reconnect",async()=>{
+  const app=await open("./View.fixture.tsx",{platform:"windows",width:1100,height:920,clock:{}});
+  await app.press("id:privacy");
+  expect(app.layout("id:settings-relay-only")).toBeNull();
+  await app.press("id:remote");
+  const toggle="id:settings-relay-only";
+  expect(app.layout(toggle)).not.toBeNull();
+  await app.press(toggle);
+  await app.press("id:privacy-cancel");
+  expect(app.texts()).toContain("Peers can see your address on this connection.");
+  await app.press(toggle);
+  await app.press("id:privacy-confirm");
+  expect(app.texts()).toContain("In effect: this connection routes through the relay and hides your address.");
+  await app.press(toggle);
+  expect(app.texts()).toContain("This connection is still relay-only. Direct connections are allowed again from your next connection.");
+  expect(app.texts()).toContain("Reconnects: 1");
+});
+
 test("workspace chat list options keep connection bound to the relay account when disconnect clears the filter", async () => {
   const app = await open("./View.fixture.tsx",{platform:"windows",width:1100,height:920});
   await app.press("id:workspace-nav-connection");
@@ -5615,6 +5633,38 @@ test("relay outage shows the host, cached roster age, reachability and retry",as
   await app.waitUntil(()=>!app.layout("id:relay-offline"));
   await app.press("id:outage");
   expect(app.texts()).toContain("Showing machines and sessions as of now");
+});
+
+test("relay privacy saves before reconnect, reattaches after inventory and preserves the workspace and draft",async()=>{
+  const {store,relay,roster,calls}=connectedStore();
+  const account={accountId:"one",relayUrl:"https://work.invalid",userId:"me",displayName:"Alice",signedOut:false,hasSecretKey:true};
+  const workspace={workspaceId:"studio",name:"North",role:"owner" as const,projects:[]};
+  Object.assign(relay,{
+    setRelayOnly:(id:string,url:string,user:string,on:boolean)=>calls.push([id,url,user,on].join(" ")),
+    connectAccount:async()=>{
+      calls.push("dial");
+      return JSON.stringify({...account,machines:store.remoteMachines()});
+    },
+    orgTree:async()=>JSON.stringify({workspaces:[workspace]}),
+    machineAccess:async()=>JSON.stringify([{machineId:"a",permission:"write"}]),
+  });
+  store.relayAccountId.set(account.accountId);
+  store.relayUrl.set(account.relayUrl);
+  store.relayAccounts.set([account]);
+  store.shared.workspaces.set([workspace]);
+  store.shared.selected.set("studio");
+  store.selectSession("chat");
+  store.composerDraft.set("Held here");
+  calls.length=0;
+  await store.saveRelayOnly(account,true);
+  expect(calls).toEqual(["one https://work.invalid me true","dial"]);
+  roster();
+  roster();
+  expect(calls.filter(c=>c==="relay:attach").length).toBe(1);
+  expect(store.shared.selected()).toBe("studio");
+  expect(store.composerDraft()).toBe("Held here");
+  await store.saveRelayOnly(store.privacyAccount()!,false);
+  expect(calls.filter(c=>c==="dial").length).toBe(1);
 });
 
 test("relay outage keeps the selected workspace read-only, local mode hides it, and retry restores access",async()=>{

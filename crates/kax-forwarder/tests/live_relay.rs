@@ -386,6 +386,9 @@ impl HttpTransport for LiveRest {
                 body: value.to_string().into_bytes(),
             })
         };
+        if request.url.ends_with("/ice-servers") {
+            return json(serde_json::json!({"iceServers":[]}));
+        }
         if request.url.ends_with("/auth/challenge") {
             return json(serde_json::json!({
                 "challengeId": "c-1",
@@ -1414,6 +1417,9 @@ impl HttpTransport for ClientRest {
                 body: value.to_string().into_bytes(),
             })
         };
+        if request.url.ends_with("/ice-servers") {
+            return json(serde_json::json!({"iceServers":[]}));
+        }
         if request.url.ends_with("/auth/challenge") {
             return json(serde_json::json!({
                 "challengeId": "c-client",
@@ -1468,6 +1474,54 @@ impl HttpTransport for ClientRest {
 /// `tests/relay_transport.rs`, where an impostor can be manufactured.
 #[tokio::test]
 async fn a_relay_transport_client_lists_a_machines_sessions_through_the_real_relay() {
+    list_over_transport(false, false).await;
+}
+
+#[tokio::test]
+async fn desktop_client_lists_sessions_over_webrtc() {
+    list_over_transport(true, false).await;
+}
+
+#[tokio::test]
+async fn desktop_client_relay_only_without_turn_uses_socket() {
+    list_over_transport(true, true).await;
+}
+
+// Observe messages at the receiving SCTP peer, before the socket and channel
+// paths converge. A socket fallback must not pass for a data-channel test.
+#[derive(Clone, Default)]
+struct ObservedPeer {
+    peers: Arc<Mutex<Vec<Arc<dyn kax_webrtc::RtcDataPeer>>>>,
+    messages: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl kax_webrtc::PeerFactory for ObservedPeer {
+    fn create(
+        &self,
+        options: kax_webrtc::PeerOptions,
+    ) -> (
+        Arc<dyn kax_webrtc::RtcDataPeer>,
+        tokio::sync::mpsc::UnboundedReceiver<kax_webrtc::PeerEvent>,
+    ) {
+        let (peer, mut events) = kax_webrtc::WebRtcRsPeerFactory.create(options);
+        self.peers.lock().unwrap().push(peer.clone());
+        let messages = self.messages.clone();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                if matches!(event, kax_webrtc::PeerEvent::Message(_)) {
+                    messages.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                if tx.send(event).is_err() {
+                    break;
+                }
+            }
+        });
+        (peer, rx)
+    }
+}
+
+async fn list_over_transport(desktop: bool, relay_only: bool) {
     use kax_forwarder::relay_transport::{
         RelayIdentity, RelayTransportClient, RelayTransportClientOptions,
     };
@@ -1475,7 +1529,17 @@ async fn a_relay_transport_client_lists_a_machines_sessions_through_the_real_rel
 
     let binary =
         relay_or_skip!("a_relay_transport_client_lists_a_machines_sessions_through_the_real_relay");
-    let relay = Relay::start(&binary, "live-ps").await;
+    let relay = Relay::start(
+        &binary,
+        if !desktop {
+            "live-ps"
+        } else if relay_only {
+            "privacy"
+        } else {
+            "webrtc"
+        },
+    )
+    .await;
 
     let owner = generate_signing_key_pair();
     let machine = generate_signing_key_pair();
@@ -1521,6 +1585,10 @@ async fn a_relay_transport_client_lists_a_machines_sessions_through_the_real_rel
         writer_id: Some("w-live-ps".to_owned()),
     });
     forwarder_options.log = Some(Arc::new(|line: &str| eprintln!("forwarder: {line}")));
+    let receiver = ObservedPeer::default();
+    if desktop {
+        forwarder_options.peer_factory = Some(Arc::new(receiver.clone()));
+    }
     let forwarder = RelayForwarder::new(forwarder_options);
     forwarder
         .start()
@@ -1545,6 +1613,11 @@ async fn a_relay_transport_client_lists_a_machines_sessions_through_the_real_rel
     );
     options.pinned_machine_public_key = Some(machine.public_key.clone());
     options.log = Some(Arc::new(|line: &str| eprintln!("client: {line}")));
+    options.relay_only = relay_only;
+    let sender = ObservedPeer::default();
+    if desktop {
+        options.peer_factory = Some(Arc::new(sender.clone()));
+    }
     let client = RelayTransportClient::new(options);
     let events: Arc<Mutex<Vec<kax_protocol::generated::DaemonEvent>>> =
         Arc::new(Mutex::new(Vec::new()));
@@ -1570,6 +1643,22 @@ async fn a_relay_transport_client_lists_a_machines_sessions_through_the_real_rel
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
+    if desktop {
+        use kax_transport::session_transport::TransportMode;
+        assert_eq!(client.transport_info().relay_only, relay_only);
+        if relay_only {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert_eq!(client.transport_info().mode, TransportMode::Relay);
+        } else {
+            tokio::time::timeout(Duration::from_secs(12), async {
+                while client.transport_info().mode != TransportMode::P2p {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the desktop client negotiated the local data channel");
+        }
+    }
     // ---- what `kax ps` sends, and what it prints.
     client.send(&kax_protocol::generated::ClientCommand::SessionList(
         kax_protocol::generated::SessionList {
@@ -1615,8 +1704,76 @@ async fn a_relay_transport_client_lists_a_machines_sessions_through_the_real_rel
         vec![format!("relay:{MACHINE}:{OWNER}")]
     );
 
+    if desktop {
+        use kax_transport::session_transport::TransportMode;
+        assert_eq!(
+            receiver.messages.load(std::sync::atomic::Ordering::SeqCst),
+            usize::from(!relay_only)
+        );
+        if relay_only {
+            assert!(
+                sender.peers.lock().unwrap().is_empty(),
+                "no host ICE without TURN"
+            );
+        } else {
+            let old = receiver.peers.lock().unwrap()[0].clone();
+            old.close().await;
+            tokio::time::timeout(Duration::from_secs(15), async {
+                while receiver.peers.lock().unwrap().len() < 2
+                    || client.transport_info().mode != TransportMode::P2p
+                {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("a new offer after the answerer closes");
+            use kax_protocol::generated::{ClientCommand, SessionAttach, SessionRoundsCmd};
+            client.send(&ClientCommand::SessionAttach(SessionAttach {
+                from_seq: 0,
+                session_id: SESSION.into(),
+                r#type: SessionAttach::TYPE.into(),
+            }));
+            tokio::time::timeout(Duration::from_secs(6), async {
+                while !host
+                    .commands()
+                    .iter()
+                    .any(|cmd| matches!(cmd, ClientCommand::SessionAttach(_)))
+                {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("relay-stamped attach");
+            assert_eq!(
+                receiver.messages.load(std::sync::atomic::Ordering::SeqCst),
+                1,
+                "attach used the socket"
+            );
+            // The relay-stamped attach unlocks read requests over the new peer
+            // only once the daemon's encrypted admission has reached the client.
+            tokio::time::timeout(Duration::from_secs(6), async {
+                while receiver.messages.load(std::sync::atomic::Ordering::SeqCst) == 1 {
+                    client.send(&ClientCommand::SessionRoundsCmd(SessionRoundsCmd {
+                        session_id: SESSION.into(),
+                        machine_id: MACHINE.into(),
+                        cursor: None,
+                        round_id: None,
+                        request_id: uuid::Uuid::new_v4().to_string(),
+                        r#type: SessionRoundsCmd::TYPE.into(),
+                    }));
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("session read on the reopened channel");
+        }
+    }
     forwarder.stop().await;
     client.close().await;
+    assert_eq!(
+        client.transport_info().mode,
+        kax_transport::session_transport::TransportMode::Relay
+    );
     kax_archive::revoke_writer_lease(MACHINE);
 }
 

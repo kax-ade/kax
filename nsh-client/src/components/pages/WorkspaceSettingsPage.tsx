@@ -94,6 +94,15 @@ function Connection(props:{store:KaxStore}) {
     (failure()?.owner === target() && failure()?.message) ||
     (!target().remote ? store.connectionError() : matches() ? store.relayError() : null);
   const blocked = () => busy() || (target().remote ? store.relayState() : store.connectionState()) === "connecting";
+  const peer=signal(false);
+  effect(()=>{
+    if (!target().remote || state()!=="connected") return;
+    const read=()=>peer.set(store.peerConnected());
+    read();
+    const timer=setInterval(read,1000);
+    return ()=>clearInterval(timer);
+  });
+  const transport=()=>!target().remote?"Direct":peer()?"P2P":"Relay";
   const color = () => ({connected:"bg-ok",connecting:"bg-warn",error:"bg-destructive",disconnected:"bg-muted-foreground"})[state()];
   async function toggle() {
     if (blocked()) return;
@@ -117,11 +126,9 @@ function Connection(props:{store:KaxStore}) {
     <View class="flex-row flex-wrap items-center gap-2">
       <View class={"w-2.5 h-2.5 rounded-full "+color()}/>
       <Text class="text-sm text-foreground font-medium" accessibilityLiveRegion="polite">{status()}</Text>
-      {/* Local loopback and the native RelayTransportClient socket are the
-          only current paths. No per-peer WebRTC negotiation in NSH yet. */}
       {state()==="connected"?<View testID="workspace-transport" accessible
-        accessibilityLabel={target().remote?"Transport: Relay":"Transport: Direct"} class="bg-accent rounded px-1.5 py-0.5">
-        <Text class="text-xs text-muted-foreground">{target().remote?"Relay":"Direct"}</Text>
+        accessibilityLabel={"Transport: "+transport()} class="bg-accent rounded px-1.5 py-0.5">
+        <Text class="text-xs text-muted-foreground">{transport()}</Text>
       </View>:null}
     </View>
     <Text class="font-mono text-xs text-muted-foreground">{endpoint()}</Text>

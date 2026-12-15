@@ -256,6 +256,7 @@ export interface PresenceViewer {
 }
 
 export interface RelayAccountSummary {
+  relayOnly?: boolean;
   accountId: string;
   displayName: string;
   relayUrl: string;

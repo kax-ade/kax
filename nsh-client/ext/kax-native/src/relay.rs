@@ -46,6 +46,7 @@ use crate::{
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AccountSummary {
+    relay_only: bool,
     account_id: String,
     display_name: String,
     relay_url: String,
@@ -73,6 +74,7 @@ impl RelayAccounts {
             .into_iter()
             .filter(|a| !a.deleted_at_relay)
             .map(|a| AccountSummary {
+                relay_only: a.relay_only,
                 account_id: a.account_id,
                 display_name: a.display_name,
                 relay_url: a.relay_url,
@@ -962,6 +964,23 @@ impl RelayFleetClient {
         self.on_event_cb = Some(callback);
     }
 
+    /// Save the selected account's next connection policy without changing a live pool.
+    pub fn set_relay_only(&self, id: String, url: String, user: String, enabled: bool) -> Result<(), String> {
+        kaxd::paths::set_account_relay_only(&resolve_state_dir(None), &id, &url, &user, enabled)
+    }
+
+    /// All online members must have an open data channel for the fleet badge.
+    #[getter]
+    pub fn peer_connected(&self) -> bool {
+        self.active.as_ref().is_some_and(|a| a.pool.transport_info().mode == kax_transport::session_transport::TransportMode::P2p)
+    }
+
+    /// Live connection policy, independent of the preference for the next dial.
+    #[getter]
+    pub fn relay_only(&self) -> bool {
+        self.active.as_ref().is_some_and(|a| a.pool.transport_info().relay_only)
+    }
+
     /// Whether connected to a relay account.
     #[getter]
     pub fn is_connected(&self) -> bool {
@@ -1023,6 +1042,7 @@ impl RelayFleetClient {
         let http_for_factory = Arc::clone(&http) as Arc<dyn HttpTransport>;
         let pins_path = dir.join("known_machines.json");
 
+        let relay_only = account.relay_only;
         let mut pool_opts = MultiMachineTransportOptions::new(move |machine_id: &str| {
             let mut opts = RelayTransportClientOptions::new(
                 relay_url_for_factory.clone(),
@@ -1030,6 +1050,8 @@ impl RelayFleetClient {
                 identity.clone(),
                 Arc::clone(&http_for_factory),
             );
+            opts.relay_only = relay_only;
+            opts.enable_webrtc();
             opts.machine_key_pins = Some(Arc::new(FileMachineKeyPins::new(
                 pins_path.clone(),
                 relay_url_for_factory.clone(),
@@ -1037,6 +1059,7 @@ impl RelayFleetClient {
             RelayTransportClient::new(opts) as Arc<dyn SessionTransport>
         });
 
+        pool_opts.relay_only = relay_only;
         pool_opts.client_hello = Some(ClientHello {
             name: account.display_name.clone(),
             protocol_version: Some(PROTOCOL_VERSION.to_owned()),
