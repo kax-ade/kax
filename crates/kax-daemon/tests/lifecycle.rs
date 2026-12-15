@@ -1095,6 +1095,94 @@ async fn only_registered_folders_are_listed() {
     }
 }
 
+#[tokio::test]
+async fn mirror_updates_follow_the_current_registered_project() {
+    let roots = Arc::new(Mutex::new(Vec::new()));
+    let registry = roots.clone();
+    let h = Harness::build(HarnessOptions {
+        registered_folders: Some(Arc::new(move || registry.lock().unwrap().clone())),
+        liveness: Some(FixedProbe::reporting(Some(process_occupant()))),
+        ..HarnessOptions::default()
+    });
+    h.manager.register_deferred_mirror(
+        "mirror",
+        "local",
+        Vendor::Claude,
+        "/work/repo/src",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        Some("2026-06-20T00:00:00.000Z".into()),
+        None,
+        None,
+        SessionStatus::Running,
+    );
+    assert!(h.out.events().is_empty());
+    for (minute, expected) in [(1, Some("first")), (2, Some("second")), (3, None)] {
+        *roots.lock().unwrap() = expected
+            .map(|id| ("/work/repo".to_string(), id.to_string()))
+            .into_iter()
+            .collect();
+        h.out.clear();
+        h.manager
+            .mark_modified("mirror", &format!("2026-06-20T00:0{minute}:00.000Z"));
+        let events = h.out.events();
+        if let Some(id) = expected {
+            let [DaemonEvent::SessionLifecycle(update)] = events.as_slice() else {
+                panic!("expected a roster update");
+            };
+            assert_eq!(update.summary.project_id.as_deref(), Some(id));
+            if minute == 1 {
+                h.manager
+                    .handle(attach("mirror"), &quiet_ctx("c-1", Some(("u-1", "Alice"))))
+                    .await;
+                assert!(!h.manager.is_deferred_mirror("mirror"));
+            }
+        } else {
+            assert!(events.is_empty());
+        }
+        assert!(h.manager.list_session_summaries()[0].project_id.is_none());
+    }
+}
+
+#[tokio::test]
+async fn registered_project_is_stamped_on_spawn_without_gating_the_acknowledgement() {
+    for registered in [true, false] {
+        let h = Harness::build(HarnessOptions {
+            registered_folders: Some(Arc::new(move || {
+                if registered {
+                    vec![("/work/repo".into(), "project".into())]
+                } else {
+                    Vec::new()
+                }
+            })),
+            ..HarnessOptions::default()
+        });
+        let ClientCommand::SessionSpawn(mut spawn) = spawn_command() else {
+            unreachable!()
+        };
+        spawn.cwd = Some("/work/repo/src".into());
+        spawn.request_id = Some("request".into());
+        h.manager
+            .handle(ClientCommand::SessionSpawn(spawn), &quiet_ctx("c", None))
+            .await;
+        let ack = h
+            .out
+            .events()
+            .into_iter()
+            .find_map(|event| match event {
+                DaemonEvent::SessionLifecycle(update) => Some(update),
+                _ => None,
+            })
+            .expect("spawn acknowledged");
+        assert_eq!(ack.request_id.as_deref(), Some("request"));
+        assert_eq!(
+            ack.summary.project_id.as_deref(),
+            registered.then_some("project")
+        );
+    }
+}
+
 /// A deferred mirror is on the roster immediately and costs no tailer until the first attach.
 #[tokio::test]
 async fn a_deferred_mirror_is_listed_before_it_is_materialised() {
