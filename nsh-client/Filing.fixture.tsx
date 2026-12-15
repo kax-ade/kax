@@ -29,7 +29,13 @@ mount(()=>{
       setTimeout(()=>receive(JSON.stringify({type:"session.lifecycle",sessionId,requestId,change:"created",summary})),0);
       return requestId;
     },
-  } as unknown as KaxClient,{onEvent(fn:typeof remote){remote=fn;}} as unknown as RelayFleetClient);
+  } as unknown as KaxClient,{
+    onEvent(fn:typeof remote){remote=fn;},
+    reconnectProject(machineId:string,projectId:string){
+      remote(JSON.stringify({type:"project.lifecycle",change:"health",sourceMachineId:machineId,
+        project:{machineId,projectId,health:"ok"}}));
+    },
+  } as unknown as RelayFleetClient);
   store.settings.set(DEFAULT_SETTINGS);
   store.connectionState.set("connected");
   store.draftMode.set(true);

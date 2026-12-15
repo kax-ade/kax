@@ -6205,6 +6205,66 @@ test("workspace sidebar shortcut opens folder settings when only the other machi
   expect(app.texts()).toContain("Folders");
 });
 
+test("sidebar cards count all chats but a folded heading counts only sessions it would reveal",async()=>{
+  const app=await open("./View.fixture.tsx",{platform:"windows",width:1100,height:920});
+  const heading="id:project-header-"+JSON.stringify(["m","one"]);
+  await app.press(heading);
+  expect(app.accessibility(heading)?.expanded).toBe(false);
+  expect(app.accessibility(heading)?.name).toContain("11");
+  await app.hover(heading);
+  expect(app.texts()).toContain("12 sessions");
+});
+
+test("sidebar cards open on keyboard focus and return Escape to the focused row",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:970,height:820});
+  await app.keyboard.press("tab");
+  await app.keyboard.press("tab");
+  expect(app.layout("id:session-card-fixture")).toBeTruthy();
+  await app.keyboard.press("right");
+  expect(app.layout("id:session-card-fixture")).toBeTruthy();
+  await app.keyboard.press("escape");
+  expect(app.layout("id:session-card-fixture")).toBeNull();
+  await app.keyboard.press("tab");
+  await app.keyboard.press("enter");
+  await app.press("id:session-menu-fixture");
+  expect(app.texts()).toContain("Unpin session");
+});
+
+test("sidebar cards stay open for pointer travel and close when another row takes over",async()=>{
+  const app=await open("./Filing.fixture.tsx",{platform:"windows",width:970,height:820});
+  await app.hover("id:session-row-test-0");
+  await app.hover("id:session-card-test-0");
+  await app.wait(260);
+  expect(app.layout("id:session-card-test-0")).toBeTruthy();
+  await app.hover("id:session-row-test-1");
+  expect(app.layout("id:session-card-test-0")).toBeNull();
+  expect(app.layout("id:session-card-test-1")).toBeTruthy();
+  await app.keyboard.press("escape");
+  expect(app.layout("id:session-card-test-1")).toBeNull();
+  await app.hover("id:session-row-test-0");
+  await app.press("id:session-menu-test-1");
+  expect(app.layout("id:session-card-test-0")).toBeNull();
+  expect(app.layout("id:session-card-test-1")).toBeNull();
+});
+
+test("sidebar cards reconnect the named checkout, refresh the health mark and open settings",async()=>{
+  const app=await open("./Filing.fixture.tsx",{platform:"windows",width:970,height:820});
+  const key=JSON.stringify(["shared","team","demo"]);
+  await app.press("id:switch-team");
+  expect(app.texts()).toContain("offline");
+  await app.hover("id:project-header-"+key);
+  await app.hover("id:project-recover-Alpha-checkout");
+  await app.wait(260);
+  await app.press("id:project-recover-Alpha-checkout");
+  expect(app.texts()).toContain("sign in");
+  expect(app.texts()).toContain("Sign in");
+  await app.press("id:project-recover-Beta-checkout");
+  expect(app.texts().includes("sign in")).toBe(false);
+  await app.hover("id:group-new-chat-"+key);
+  await app.press("id:project-card-edit-"+key);
+  expect(app.texts()).toContain("General");
+});
+
 test("sidebar actions distinguish broken checkouts and open the selected host's permissions",async()=>{
   const app=await open("./Filing.fixture.tsx",{platform:"windows",width:970,height:820});
   await app.press("id:switch-team");

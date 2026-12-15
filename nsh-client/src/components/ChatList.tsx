@@ -1,5 +1,5 @@
 import { computed, effect, keymap, signal, Text, View, windowSize, type InputRef, type ViewRef } from "nsh";
-import { Button, Menu, MenuItem, MenuSeparator, Tooltip } from "nsh/base";
+import { Button, HoverCard, Menu, MenuItem, MenuSeparator, Tooltip } from "nsh/base";
 import { Input } from "../ui/Input";
 import type { KaxStore } from "../store";
 import { activityTime, chatTitle, chatView, localBinding, pinKey, sessionList, type ProjectGroup } from "../sessionView";
@@ -64,11 +64,20 @@ function Provenance(props:{chat:SessionSummary; last:number}) {
   </View>;
 }
 
-// The anchor ends before the 24px menu button and 4px padding. Project
-// headings also have a 24px shortcut and a 4px gap. Clear the whole row.
-const CARD_GAP = 8;
-const SESSION_OFFSET = 24 + 4 + CARD_GAP;
-const PROJECT_OFFSET = 2 * (24 + 4) + CARD_GAP;
+// Hover cards accept pointer input (unlike tooltips). Share one active
+// preview so the previous row's grace period never covers the next one.
+const activeCard = signal<symbol|string|null>(null);
+function previewCard(blocked:()=>boolean,id:string|symbol=Symbol()) {
+  let focused=false;
+  const open=()=>activeCard()===id && !blocked();
+  const close=()=>{ focused=false; if (activeCard()===id) activeCard.set(null); };
+  const show=()=>{ if (!blocked()) activeCard.set(id); };
+  function change(event:{open:boolean;reason:string}) {
+    if (event.open) show();
+    else if (!focused || event.reason!=="hover") close();
+  }
+  return {open,close,change,focus:()=>{focused=true;show();},blur:()=>{focused=false;close();}};
+}
 
 /**
  * Session status and unanswered mentions are independent, as in Tauri.
@@ -119,7 +128,8 @@ export function SessionRow(props: {
     const release=keymap.bind("escape",()=>finish(false,true),{when:"always",overFocused:true});
     return ()=>{clearTimeout(timer);release();};
   });
-  const cardOpen = signal(false);
+  const card = previewCard(()=>menuOpen() || editing());
+  let details:ViewRef|undefined;
   const key = pinKey(session);
   const pinned = () => store.settings().pinnedSessions.includes(key);
   const togglePin = () => {
@@ -134,7 +144,10 @@ export function SessionRow(props: {
   const cardBelow = () => windowSize().width < store.settings().sidebarWidth + 332;
 
   return (
-    <View
+    <HoverCard openDelay={0} closeDelay={200} open={card.open()} onOpenChange={card.change}
+      placement={cardBelow()?"bottom":"right"} align="start" offset={8}
+      popupClass="w-64 rounded-md border border-border bg-popover shadow-md p-3 gap-1.5"
+      trigger={<View onFocusIn={card.focus} onFocusOut={card.blur}
       class={
         selected()
           ? "group relative rounded-md bg-row-selected flex-row items-center pr-1"
@@ -148,38 +161,10 @@ export function SessionRow(props: {
         : <>
       <View role="button" focusable ref={node=>{opener=node; if(node) props.onReady?.(node);}}
         testID={`session-row-${session.sessionId}`}
+        onKeyDown={e=>{if (e.key==="ArrowRight" && card.open()) details?.focus();}}
         accessibilityLabel={rowLabel()}
         class="flex-1 flex-row items-center gap-2 py-1.5 pl-2 pr-1"
-        tooltip={
-          <Tooltip delay={0} placement={cardBelow()?"bottom":"right"}
-            align="start" offset={cardBelow()?CARD_GAP:SESSION_OFFSET} disabled={menuOpen()}
-            onOpenChange={event=>cardOpen.set(event.open)} class="w-64 rounded-md border border-border bg-popover shadow-md p-3 gap-1.5">
-            <View testID={"session-card-"+session.sessionId} selectable class="gap-1.5">
-              <View class="flex-row items-start gap-2">
-                <Text class="text-sm font-medium flex-1 max-h-[60px] overflow-hidden text-popover-foreground">{sessionDisplayTitle(session)}</Text>
-                <Text class="text-muted-foreground text-[11px]">{relTime()}</Text>
-              </View>
-              <View class="flex-row items-center gap-2">
-                <ProviderIcon vendor={session.vendor} working={store.sessionWorking(session)} />
-                <Text class="text-xs text-muted-foreground shrink truncate">{[providerLabel(session.vendor), session.model].filter(Boolean).join(" · ")}</Text>
-              </View>
-              {endpoint?<View class="flex-row items-start gap-2">
-                <Icon name="globe" size={14}/>
-                <Text class="text-xs text-muted-foreground font-mono flex-1">{endpoint}</Text>
-              </View>:null}
-              <View class="flex-row items-center gap-2">
-                <Icon name="monitor" size={14} />
-                <Text class="text-xs text-muted-foreground shrink truncate">{machine()}</Text>
-              </View>
-              <View class="flex-row items-center gap-2">
-                <Icon name="folder" size={14} />
-                <Text class="text-xs text-muted-foreground flex-1">{session.cwd}</Text>
-              </View>
-              {cardOpen() ? <Provenance chat={session} last={last()}/> : null}
-            </View>
-          </Tooltip>
-        }
-        onPress={e=>{if (e.clickCount===2) rename(); else store.selectSession(session.sessionId);}}
+        onPress={e=>{card.close(); if (e.clickCount===2) rename(); else store.selectSession(session.sessionId);}}
       >
         <View class="relative w-3.5 h-3.5 items-center justify-center">
           <View testID={`session-status-${session.sessionId}`} class={`w-1.5 h-1.5 rounded-full group-hover:opacity-0 ${dot}`} />
@@ -218,7 +203,7 @@ export function SessionRow(props: {
         <Icon name={archived ? "refresh" : "archive"} size={12} />
       </Button>
       <Menu
-        onOpenChange={(event) => menuOpen.set(event.open)}
+        onOpenChange={event=>{card.close();menuOpen.set(event.open);}}
         placement="bottom"
         align="end"
         offset={4}
@@ -270,7 +255,33 @@ export function SessionRow(props: {
         ) : null}
       </Menu>
       </>}
-    </View>
+    </View>}>
+      <View testID={"session-card-"+session.sessionId} selectable class="gap-1.5"
+        focusable ref={node=>{details=node;}} onFocusIn={card.focus} onFocusOut={card.blur}
+        accessibilityLabel={catalog.chatList.sessionCardAria.replace("{{title}}",()=>sessionDisplayTitle(session))}>
+        <View class="flex-row items-start gap-2">
+          <Text class="text-sm font-medium flex-1 max-h-[60px] overflow-hidden text-popover-foreground">{sessionDisplayTitle(session)}</Text>
+          <Text class="text-muted-foreground text-[11px]">{relTime()}</Text>
+        </View>
+        <View class="flex-row items-center gap-2">
+          <ProviderIcon vendor={session.vendor} working={store.sessionWorking(session)} />
+          <Text class="text-xs text-muted-foreground flex-1">{[providerLabel(session.vendor), session.model].filter(Boolean).join(" · ")}</Text>
+        </View>
+        {endpoint?<View class="flex-row items-start gap-2">
+          <Icon name="globe" size={14}/>
+          <Text class="text-xs text-muted-foreground font-mono flex-1">{endpoint}</Text>
+        </View>:null}
+        <View class="flex-row items-center gap-2">
+          <Icon name="monitor" size={14} />
+          <Text class="text-xs text-muted-foreground shrink truncate">{machine()}</Text>
+        </View>
+        <View class="flex-row items-center gap-2">
+          <Icon name="folder" size={14} />
+          <Text class="text-xs font-mono text-muted-foreground flex-1">{session.cwd}</Text>
+        </View>
+        {card.open() ? <Provenance chat={session} last={last()}/> : null}
+      </View>
+    </HoverCard>
   );
 }
 
@@ -288,6 +299,15 @@ export function ChatList(props: { store: KaxStore }) {
   const list = computed(() => sessionList(store, batches()));
   const pinned = () => list().pinned;
   const groups = () => list().groups;
+  // Reconnecting a checkout or pinning a project rebuilds the groups. Keep
+  // the same preview while its heading is still in this sidebar.
+  const projectMenu=signal<string|null>(null);
+  const projectCardId=(key:string)=>JSON.stringify([store.relayUrl(),store.relayAccountId(),store.shared.selected(),
+    store.sidebarMachine()?.machineId,key]);
+  effect(()=>{
+    const id=activeCard();
+    if (typeof id==="string" && !groups().some(g=>projectCardId(g.key)===id)) activeCard.set(null);
+  });
   const projectBelow = () => windowSize().width < store.settings().sidebarWidth + 364;
   function showAll() {
     const views={...store.settings().machineSessionViews};
@@ -329,6 +349,7 @@ export function ChatList(props: { store: KaxStore }) {
           const isCollapsed = () => collapsed()[group.key] === true;
           const remaining = () => group.remaining;
           const total = group.sessionCount;
+          const foldedCount = group.sessions.length + group.remaining;
           const more = () => remaining() === 1 ? "1 more chat" : `${remaining()} more chats`;
           const {entry} = group;
           // The card describes the sidebar host; the shortcut prefers the
@@ -338,7 +359,9 @@ export function ChatList(props: { store: KaxStore }) {
             ? entry.folders.find(f=>f.machineId===bound) : group.folders[0];
           const noLocalFolder = !target;
           const shortcutLabel = noLocalFolder ? catalog.chatList.openProjectFolders : catalog.chatList.newChatIn;
-          const edit = () => store.projectDialog.set({entry,section:"General"});
+          const card=previewCard(()=>projectMenu()===group.key,projectCardId(group.key));
+          let pinButton:ViewRef|undefined;
+          const edit = () => {card.close();store.projectDialog.set({entry,section:"General"});};
           const local = !entry.root.sharedId && entry.root.origin!=="relay" && !!entry.root.machineId && entry.root.machineId === store.daemonInfo()?.machineId;
           const actions=project.projectActions;
           const broken=entry.folders.filter(p=>p.projectId && p.health && p.health!=="ok" && p.origin);
@@ -346,47 +369,27 @@ export function ChatList(props: { store: KaxStore }) {
             store.remoteMachines().some(m=>m.machineId===p.machineId)?[p.machineId]:[]))];
           const recovery=broken.map(p=>{
             const name=store.machineDisplayName(p.machineId || "local",p.origin);
-            const verb=p.health==="unauthenticated"?"signInLabel":"reconnectLabel";
-            const label=actions[`${verb}_${broken.length===1?"one":"other"}`].replace("{{machine}}",name);
-            return {label,retry:()=>store.reconnectProject(p)};
+            const verb=p.health==="unauthenticated"?"signIn":"reconnect";
+            const form=broken.length===1?"one":"other";
+            const label=actions[`${verb}Label_${form}`].replace("{{machine}}",()=>name);
+            const aria=actions[`${verb}Aria_${form}`].replace(/{{(machine|project)}}/g,(_,key)=>key==="machine"?name:entry.root.name);
+            return {id:"project-recover-"+p.machineId+"-"+p.projectId,label,aria,retry:()=>store.reconnectProject(p)};
           });
           return (
             <View>
-              <View class="group px-2 py-1 flex-row items-center gap-1">
+              <HoverCard openDelay={0} closeDelay={200} open={card.open()} onOpenChange={card.change}
+                placement={projectBelow()?"bottom":"right"} align="start" offset={8}
+                popupClass="w-72 rounded-md border border-border bg-popover shadow-md"
+                trigger={<View class="group px-2 py-1 flex-row items-center gap-1" onFocusIn={card.focus} onFocusOut={card.blur}
+                  onKeyDown={e=>{if (e.key==="ArrowRight" && card.open()) pinButton?.focus();}}>
                 <Button
                   testID={`project-header-${group.key}`}
-                  tooltip={
-                    <Tooltip delay={0} placement={projectBelow()?"bottom":"right"} align="start"
-                      offset={projectBelow()?CARD_GAP:PROJECT_OFFSET} class="w-72 rounded-md border border-border bg-popover shadow-md">
-                      <View selectable class="gap-1.5 py-2 px-3">
-                        <View class="flex-row items-center gap-2">
-                          <Icon name="folder" size={14} />
-                          <Text class="text-sm font-medium text-popover-foreground flex-1">{group.label}</Text>
-                          <Button class={ICON_BTN_24} accessibilityLabel={projectPinned(group) ? "Unpin project" : "Pin project"} onPress={() => togglePin(group)}>
-                            <Icon name={projectPinned(group) ? "pinOff" : "pin"} size={13} />
-                          </Button>
-                        </View>
-                        <Text class="text-xs text-muted-foreground">{`${total} session${total === 1 ? "" : "s"}`+
-                          (group.key===entry.key ? "" : " "+catalog.chatList.inProject.replace("{{name}}",entry.root.name))}</Text>
-                        {group.folders.map(folder => (
-                          <View class="border-t border-border pt-1.5 flex-row items-center gap-2">
-                            <Icon name="folderOpen" size={14} />
-                            <Text class="text-muted-foreground text-xs flex-1">{folder.path || folder.repoRoot}</Text>
-                          </View>
-                        ))}
-                        {recovery.map(r=><Button onPress={r.retry} class="rounded hover:bg-accent p-1">
-                          <Text class="text-xs text-destructive">{r.label}</Text>
-                        </Button>)}
-                        <Button class="border-t border-divider pt-2 flex-row items-center gap-2" onPress={edit}>
-                          <Icon name="settings" size={14} /><Text class="text-xs font-medium text-popover-foreground">Edit project</Text>
-                        </Button>
-                      </View>
-                    </Tooltip>
-                  }
+                  accessibilityState={{expanded:!isCollapsed()}}
                   class="h-6 flex-1 min-w-0 flex-row items-center gap-1.5 rounded-md hover:bg-row-hover"
-                  onPress={() =>
-                    collapsed.update((prev) => ({ ...prev, [group.key]: !prev[group.key] }))
-                  }
+                  onPress={() => {
+                    card.close();
+                    collapsed.update((prev) => ({ ...prev, [group.key]: !prev[group.key] }));
+                  }}
                 >
                   <Icon
                     name={noLocalFolder ? "folderMinus" : "folder"}
@@ -399,15 +402,22 @@ export function ChatList(props: { store: KaxStore }) {
                   {noLocalFolder ? <Text class="rounded bg-muted px-1 text-[10px] text-muted-foreground shrink-0">
                     {catalog.chatList.noLocalFolder}
                   </Text> : null}
-                  <Icon name={isCollapsed() ? "chevronRight" : "chevronDown"} size={12} />
                   {projectPinned(group) ? <Icon name="pin" size={10} /> : null}
-                  {isCollapsed() && total > 0 ? (
+                  {broken.length ? <Text class="shrink-0 rounded bg-destructive/10 px-1 text-[10px] text-destructive">
+                    {broken[0].health==="unauthenticated"?catalog.chatList.healthSignIn:catalog.chatList.healthOffline}
+                  </Text> : null}
+                  {isCollapsed() && foldedCount > 0 ? (
                     <Text class="text-muted-foreground text-[11px]">
-                      {`${total}`}
+                      {String(foldedCount)}
                     </Text>
                   ) : null}
+                  <Icon name={isCollapsed() ? "chevronRight" : "chevronDown"} size={12} />
                 </Button>
                 <Menu placement="bottom" align="end" popupClass={MENU_POPUP_CLASS + " w-56"}
+                  onOpenChange={event=>{
+                    card.close();
+                    if (event.open || projectMenu()===group.key) projectMenu.set(event.open?group.key:null);
+                  }}
                   trigger={<Button testID={"project-menu-" + group.id} accessibilityLabel={"Project menu for " + group.label}
                     class={ICON_BTN_24 + " opacity-0 group-hover:opacity-100 focus:opacity-100"}><Icon name="moreHorizontal" size={13} /></Button>}>
                   <MenuItem class={MENU_ITEM_CLASS} onSelect={() => togglePin(group)}>
@@ -432,11 +442,40 @@ export function ChatList(props: { store: KaxStore }) {
                 </Menu>
                 <Button testID={`group-new-chat-${group.key}`} accessibilityLabel={shortcutLabel.replace("{{name}}",()=>group.label)}
                   class={`${ICON_BTN_24} opacity-0 group-hover:opacity-100 focus:opacity-100`}
-                  onPress={()=>target ? store.openNewChatDraft(target.path || target.repoRoot || "", target.machineId, entry, entry.root.sharedId ? "relay" : target.origin)
-                    : store.projectDialog.set({entry,section:"Folders"})}>
+                  onPress={()=>{
+                    card.close();
+                    if (target) store.openNewChatDraft(target.path || target.repoRoot || "", target.machineId, entry, entry.root.sharedId ? "relay" : target.origin);
+                    else store.projectDialog.set({entry,section:"Folders"});
+                  }}>
                   <Icon name={noLocalFolder ? "settings" : "squarePen"} size={14} />
                 </Button>
-              </View>
+              </View>}>
+                <View selectable class="gap-1.5 py-2 px-3" onFocusIn={card.focus} onFocusOut={card.blur}
+                  accessibilityLabel={catalog.chatList.projectCardLabel.replace("{{name}}",()=>group.label)}>
+                  <View class="flex-row items-center gap-2">
+                    <Icon name={noLocalFolder?"folderMinus":"folder"} size={14} />
+                    <Text class="text-sm font-medium text-popover-foreground flex-1">{group.label}</Text>
+                    <Button ref={node=>{pinButton=node;}} class={ICON_BTN_24} accessibilityLabel={projectPinned(group) ? "Unpin project" : "Pin project"} onPress={() => togglePin(group)}>
+                      <Icon name={projectPinned(group) ? "pinOff" : "pin"} size={13} />
+                    </Button>
+                  </View>
+                  <Text class="text-xs text-muted-foreground">{(total===1?catalog.chatList.sessionCount_one:
+                    catalog.chatList.sessionCount_other.replace("{{count}}",String(total)))+
+                    (group.key===entry.key ? "" : " "+catalog.chatList.inProject.replace("{{name}}",()=>entry.root.name))}</Text>
+                  {group.folders.map(folder => (
+                    <View class="border-t border-border pt-1.5 flex-row items-center gap-2">
+                      <Icon name="folderOpen" size={14} />
+                      <Text class="text-muted-foreground font-mono text-xs flex-1">{folder.path || folder.repoRoot}</Text>
+                    </View>
+                  ))}
+                  {recovery.map(r=><Button testID={r.id} accessibilityLabel={r.aria} onPress={r.retry} class="min-h-7 rounded bg-destructive/10 hover:bg-destructive/15 px-2 py-1">
+                    <Text class="text-xs text-destructive">{r.label}</Text>
+                  </Button>)}
+                  <Button testID={"project-card-edit-"+group.key} class="border-t border-divider pt-2 flex-row items-center gap-2" onPress={edit}>
+                    <Icon name="settings" size={14} /><Text class="text-xs font-medium text-popover-foreground">Edit project</Text>
+                  </Button>
+                </View>
+              </HoverCard>
 
               {!isCollapsed()
                 ? group.sessions.map(session => (

@@ -2427,7 +2427,11 @@ Choose **Projects › ⋯ › Open projects list** in the session sidebar to see
 in the active workspace, including projects with no folders. Use **Hide projects with no local folder**
 to hide projects that have no folder on this machine. The filter applies when this machine is
 linked to the workspace. The full Projects page and pinned chats are unaffected.
-Hover over a project heading or its actions to see its details. The **New chat** icon beside
+Hover over a project heading or its actions to see its details. Move into the card
+to pin or edit the project. An **offline** or **sign in** mark on the heading means a
+checkout needs attention. Use **Reconnect** or **Sign in** in the card for that machine.
+The card counts all chats, while a folded heading counts the ones it would reveal.
+Press **Esc** to dismiss a project or chat card. The **New chat** icon beside
 the actions menu opens a draft in this computer's first linked folder for the project,
 even while you browse another machine. Without a local machine binding, the shortcut uses
 the selected machine. Projects without a folder on the target machine show
