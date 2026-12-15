@@ -45,6 +45,13 @@ export function Sidebar(props: { store: KaxStore }) {
 
   const localMachineId = () => store.daemonInfo()?.machineId || "local";
   const chatHost=store.sidebarMachine;
+  const localBlocked=()=>!store.shared.selected() && isThisMachineSelected() && store.connectionState()!=="connected";
+  const settingsReason=()=>localBlocked()?workspace.nav.needsEngine:!chatHost()?workspace.nav.machineSettingsNoMachine:undefined;
+  const currentSettings=()=>{
+    const target=store.machineSettingsTarget();
+    const host=chatHost();
+    return !!target && !!host && target.machineId===host.machineId && !!target.relay===(host.origin==="relay");
+  };
   const noHost=()=>store.relayState()==="connected"?project.machineSwitcher.noMachines:project.machineSwitcher.notConnected;
   const isConnected=()=>chatHost()?.origin==="local" ? store.connectionState()==="connected" :
     store.relayState()==="connected" && store.sidebarHosts().some(m=>m.machineId===chatHost()?.machineId && m.online);
@@ -292,8 +299,16 @@ export function Sidebar(props: { store: KaxStore }) {
 
         <Button
           testID="nav-machine-settings-btn"
-          class={navRowClass(store.machineSettingsTarget() !== null)}
-          onPress={() => store.openMachineSettings(localMachineId(), "general", "local")}
+          class={navRowClass(currentSettings())+(settingsReason()?" opacity-50":"")}
+          accessibilityState={{disabled:!!settingsReason()}}
+          accessibilityDescription={settingsReason()}
+          tooltip={settingsReason()?<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{settingsReason()}</Text></Tooltip>:undefined}
+          onPress={()=>{
+            const host=chatHost();
+            if (!host || settingsReason()) return;
+            if (currentSettings()) store.closeMachineSettings();
+            else store.openMachineSettings(host.machineId,"general",host.origin);
+          }}
         >
           <Icon name="settings" size={14} tone="muted" />
           <Text class="text-foreground text-sm">Machine settings</Text>
@@ -301,8 +316,15 @@ export function Sidebar(props: { store: KaxStore }) {
 
         <Button
           testID="nav-archived-btn"
-          class={navRowClass(store.activeWorkspacePage() === "archived")}
-          onPress={() => store.openWorkspacePage("archived")}
+          class={navRowClass(store.activeWorkspacePage() === "archived")+(localBlocked()?" opacity-50":"")}
+          accessibilityState={{disabled:localBlocked()}}
+          accessibilityDescription={localBlocked()?workspace.nav.needsEngine:undefined}
+          tooltip={localBlocked()?<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{workspace.nav.needsEngine}</Text></Tooltip>:undefined}
+          onPress={()=>{
+            if (localBlocked()) return;
+            if (store.activeWorkspacePage()==="archived") store.closeWorkspacePage();
+            else store.openWorkspacePage("archived");
+          }}
         >
           <Icon name="archive" size={14} tone="muted" />
           <Text class="text-foreground text-sm flex-1">Archived</Text>

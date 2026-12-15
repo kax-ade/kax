@@ -6627,6 +6627,26 @@ test("older round index shows the answer, retries a failed read and pairs tools 
   expect(app.texts()).not.toContain("nothing to commit");
 });
 
+test("workspace machine settings follow the switcher even when the local engine is offline",async()=>{
+  const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1100,height:820});
+  await app.press("id:machine-switcher-btn");
+  await app.press("id:switcher-machine-west");
+  await app.press("id:nav-machine-settings-btn");
+  expect(app.texts()).toContain("west · Machine settings");
+  expect(app.layout("id:machine-nav-daemon")).toBeNull();
+  await app.press("id:machine-settings-close-btn");
+  expect(app.layout("id:machine-settings-header")).toBeNull();
+  await app.press("id:nav-archived-btn");
+  expect(app.layout("id:workspace-page-archived")).not.toBeNull();
+  await app.press("id:nav-archived-btn");
+  expect(app.layout("id:workspace-page-archived")).toBeNull();
+  await app.press("id:fixture-empty");
+  expect(app.enabled("id:nav-machine-settings-btn")).toBe(false);
+  await app.press("id:fixture-local");
+  expect(app.enabled("id:nav-machine-settings-btn")).toBe(false);
+  expect(app.enabled("id:nav-archived-btn")).toBe(false);
+});
+
 test("workspace New chat targets a real machine before any folders exist and keeps the workspace after switching",async()=>{
   const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:980,height:700});
   await app.press("id:new-chat-btn");

@@ -3,6 +3,7 @@ import { Button } from "nsh/base";
 import type { KaxClient, RelayFleetClient } from "kax-native";
 import { createKaxStore } from "./src/store";
 import { Sidebar } from "./src/components/Sidebar";
+import { MachineSettingsDialog } from "./src/components/MachineSettingsDialog";
 import { RelayAuthRequired } from "./src/components/RelayAuthRequired";
 import { WorkspaceRail } from "./src/components/WorkspaceRail";
 import { WorkspaceDialogHost, WorkspacePageHost } from "./src/components/pages/WorkspacePageHost";
@@ -94,6 +95,7 @@ mount(()=>{
           {product:"kax",apiVersion:"1.0.0"}));
       }}/>:store.activeWorkspacePage()?<WorkspacePageHost store={store}/>:null}
       <WorkspaceDialogHost store={store}/>
+      <MachineSettingsDialog store={store}/>
     </View>
   </View>;
 });
