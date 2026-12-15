@@ -1,9 +1,9 @@
 import { signal } from "nsh";
 import type { RelayFleetClient } from "kax-native";
 import type { WorkspaceArchiveSettingsRequest, WorkspaceArchiveSettingsResponse,
-  WorkspaceArchivesResponse } from "../../packages/protocol/src/relay";
+  WorkspaceArchiveSummary, WorkspaceArchivesResponse } from "../../packages/protocol/src/relay";
 
-type Client = Pick<RelayFleetClient,"workspaceArchiveSettings"|"workspaceArchives"|"relayUrl"|"relayUserId">;
+type Client = Pick<RelayFleetClient,"workspaceArchiveSettings"|"workspaceArchives"|"deleteArchive"|"relayUrl"|"relayUserId">;
 export type StorageChoice = "distributed"|"encrypted"|"raw";
 const MiB = 1024 * 1024;
 export function storageBytes(n:number) {
@@ -28,9 +28,41 @@ export function workspaceArchives(client:Client,id:string,active:()=>boolean,can
   const inventoryError = signal("");
   const saved = signal(false);
   const confirmation = signal<"raw"|"encrypted"|null>(null);
+  const deleting=signal<WorkspaceArchiveSummary|null>(null);
+  const deleteBusy=signal(false);
+  const deleteError=signal("");
   let closed = false;
   const live = () => !closed && active() && !!url && !!user && client.relayUrl===url && client.relayUserId===user;
-  const editable = () => live() && canEdit() && !!settings() && !saving() && !loading();
+  const editable = () => live() && canEdit() && !!settings() && !saving() && !loading() && !deleting();
+  const owns=(row:WorkspaceArchiveSummary)=>live() && row.ownerUserId===user && row.workspaceId===id &&
+    !!row.sessionId && inventory()?.archives.includes(row);
+  function requestDelete(row:WorkspaceArchiveSummary) {
+    if(!owns(row) || confirmation() || saving() || loading() || deleting()) return;
+    deleteError.set("");
+    deleting.set(row);
+  }
+  function cancelDelete() {
+    if(!deleteBusy()) deleting.set(null);
+  }
+  async function confirmDelete() {
+    const row=deleting(),list=inventory();
+    if(!list || !row || !owns(row) || deleteBusy()) return;
+    deleteBusy.set(true);
+    deleteError.set("");
+    try {
+      const result=JSON.parse(await client.deleteArchive(row.sessionId,url!,user!));
+      if(result.deleted!==true || result.sessionId!==row.sessionId) throw Error("The relay did not confirm archive deletion.");
+      if(!owns(row) || inventory()!==list) return;
+      inventory.set({...list,archives:list.archives.filter(a=>a!==row),
+        totalBytes:Math.max(0,list.totalBytes-row.totalBytes)});
+      deleting.set(null);
+    } catch(err) {
+      if(owns(row)) deleteError.set(err instanceof Error?err.message:String(err));
+    } finally {
+      if(!owns(row) || inventory()!==list) deleting.set(null);
+      deleteBusy.set(false);
+    }
+  }
   const current = ():StorageChoice => settings()?.archiveEnabled ? settings()!.archiveMode : "distributed";
   const rawBlocked = () => current()!=="raw" && (current()==="encrypted" || !inventory() ||
     inventory()!.archives.some(a=>a.hasSealedChunks));
@@ -46,7 +78,7 @@ export function workspaceArchives(client:Client,id:string,active:()=>boolean,can
     changed.set(false);
   }
   async function load() {
-    if (!live() || loading() || saving() || confirmation()) return;
+    if (!live() || loading() || saving() || confirmation() || deleting()) return;
     loading.set(true);
     failure.set("");
     saved.set(false);
@@ -102,5 +134,6 @@ export function workspaceArchives(client:Client,id:string,active:()=>boolean,can
     finally {saving.set(false);}
   }
   return {settings, inventory, mode, quota, days, changed, loading, saving, failure, inventoryError, saved,
+    owns,deleting,deleteBusy,deleteError,requestDelete,cancelDelete,confirmDelete,
     confirmation, editable, current, rawBlocked, total, bytes, load, valid, save, close:()=>{closed=true;}};
 }

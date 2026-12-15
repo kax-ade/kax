@@ -165,8 +165,21 @@ impl RelayFleetClient {
         route: String,
         body: Option<serde_json::Value>,
     ) -> Result<String, String> {
+        Self::account_request(this, method, route, body, None).await
+    }
+
+    async fn account_request(
+        this: Instance<Self>,
+        method: &'static str,
+        route: String,
+        body: Option<serde_json::Value>,
+        expected: Option<(&str, &str)>,
+    ) -> Result<String, String> {
         let (http, rest, url) = this.with(|c| {
             let fleet = c.active.as_ref().ok_or("Relay disconnected")?;
+            if expected.is_some_and(|(url,user)| fleet.relay_url != url || fleet.user_id != user) {
+                return Err("The active relay account changed.".into());
+            }
             Ok::<_, String>((Arc::clone(&fleet.http), fleet.rest.clone(), fleet.relay_url.clone()))
         })?;
         let bearer = rest.authenticate().await.map_err(|err| err.to_string())?;
@@ -626,6 +639,26 @@ impl RelayFleetClient {
             .map_err(|_| "Invalid archive inventory.")?;
         if list.archives.iter().any(|item| item.workspace_id != id) {
             return Err("Workspace changed.".into());
+        }
+        Ok(result)
+    }
+
+    /// The archive route uses a session id, not the inventory row id. Pin
+    /// the account from the confirmation before capturing the transport.
+    pub async fn delete_archive(
+        this: Instance<Self>, session_id: String, expected_url: String, expected_user: String,
+    ) -> Result<String, String> {
+        if session_id.is_empty() || matches!(session_id.as_str(), "." | "..") {
+            return Err("Invalid archive session id.".into());
+        }
+        let encoded = url::form_urlencoded::byte_serialize(session_id.as_bytes())
+            .collect::<String>().replace('+', "%20");
+        let result = Self::account_request(this, "DELETE", format!("/archives/{encoded}"), None,
+            Some((&expected_url, &expected_user))).await?;
+        let reply: kax_protocol::generated::ArchiveDeleteResponse = serde_json::from_str(&result)
+            .map_err(|_| "Invalid archive deletion response.")?;
+        if !reply.deleted || reply.session_id != session_id {
+            return Err("The relay did not confirm archive deletion.".into());
         }
         Ok(result)
     }

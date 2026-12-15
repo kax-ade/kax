@@ -3464,7 +3464,9 @@ Workspace owners and admins configure session durability under **Workspace setti
 
 In NSH, open **Workspace settings → Archives** to review archive usage and storage mode.
 Owners and admins can change retention and quota there. If the archive list cannot be
-read, refresh it before choosing raw storage. The NSH inventory currently shows summaries.
+read, refresh it before choosing raw storage. NSH shows each archive’s storage mode,
+status, size, chunk count and last update. On your own archives, choose **Delete**,
+check the session ID and confirm **Delete permanently** to remove the relay copy.
 
 Owners can permanently delete any of their own archived sessions (including frozen archives) from
 **Workspace settings › Archives** or the archive viewer, and can set per-workspace retention

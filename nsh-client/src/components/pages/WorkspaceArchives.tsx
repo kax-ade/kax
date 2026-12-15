@@ -5,10 +5,19 @@ import type { KaxStore } from "../../store";
 import { storageBytes, type StorageChoice } from "../../workspaceArchives";
 import { field, smallButton } from "./NewProjectPage";
 
+function updatedAt(seconds:number) {
+  const date=new Date(seconds*1000);
+  return seconds>0 && Number.isFinite(date.getTime())?" · "+date.toISOString().slice(0,10):"";
+}
+
 export function WorkspaceArchives(props:{store:KaxStore}) {
   const policy = untracked(props.store.archiveManager);
   cleanup(policy.close);
   effect(()=>{if (!policy.editable()) policy.confirmation.set(null);});
+  effect(()=>{
+    const row=policy.deleting();
+    if(row && !policy.owns(row)) policy.cancelDelete();
+  });
   untracked(()=>void policy.load());
   const disabled = () => !policy.editable() || !!policy.confirmation();
   const raw = () => policy.confirmation()==="raw";
@@ -51,7 +60,7 @@ export function WorkspaceArchives(props:{store:KaxStore}) {
         (policy.valid() && policy.bytes()>0?" / "+storageBytes(policy.bytes()):"")}</Text> : null}
       <Button testID="archive-save" disabled={disabled() || !policy.valid()} class={smallButton+" self-start"}
         onPress={()=>void policy.save()}><Text class="text-xs text-foreground">{policy.saving()?"Saving…":"Save archive settings"}</Text></Button>
-      {!policy.editable() && !policy.loading() && !policy.saving() ? <Text class="text-xs text-muted-foreground">Only workspace owners and admins can change archive settings.</Text>:null}
+      {!policy.editable() && !policy.loading() && !policy.saving() && !policy.deleting() ? <Text class="text-xs text-muted-foreground">Only workspace owners and admins can change archive settings.</Text>:null}
       {policy.saved()?<Text class="text-xs text-muted-foreground">Archive settings saved.</Text>:null}
       {policy.current()==="encrypted" ? <View class="gap-1 border-t border-divider pt-3">
         <Text class="text-xs font-medium text-foreground">Recovery posture</Text>
@@ -62,15 +71,42 @@ export function WorkspaceArchives(props:{store:KaxStore}) {
     {policy.failure()?<Text class="text-xs text-destructive">{policy.failure()}</Text>:null}
     <View class="flex-row items-center gap-2 border-t border-divider pt-3">
       <Text class="text-xs font-medium text-foreground flex-1">{"Archived sessions"+(policy.inventory()?" ("+policy.inventory()!.archives.length+")":"")}</Text>
-      <Button testID="archive-refresh" class={smallButton} disabled={policy.loading() || policy.saving() || !!policy.confirmation()}
+      <Button testID="archive-refresh" class={smallButton} disabled={policy.loading() || policy.saving() || !!policy.confirmation() || !!policy.deleting()}
         onPress={()=>void policy.load()}><Text class="text-xs text-foreground">Refresh</Text></Button>
     </View>
     {policy.inventoryError()?<Text class="text-xs text-destructive">{"Could not list archived sessions: "+policy.inventoryError()}</Text>:null}
-    {policy.inventory()?.archives.map(row=><View class="gap-1 p-2 border border-divider rounded-md">
-      <Text class="text-sm text-foreground truncate">{row.sessionId}</Text>
-      <Text class="text-xs text-muted-foreground">{[row.vendor,row.status,row.hasSealedChunks?(row.hasRawChunks?"Mixed":"Encrypted"):"Raw",
-        row.chunkCount+" chunks",storageBytes(row.totalBytes)].join(" · ")}</Text>
+    {policy.inventory()?.archives.length===0?<Text class="text-xs text-muted-foreground">No archived sessions in this workspace yet.</Text>:null}
+    {policy.inventory()?.archives.map(row=><View class="flex-row items-center gap-2 p-2 border border-divider rounded-md">
+      <View class="flex-1 gap-1">
+        <Text class="text-xs font-mono text-foreground truncate">{row.sessionId}</Text>
+        <View class="flex-row gap-2 flex-wrap">
+          <Text class="text-xs text-muted-foreground">{row.vendor}</Text>
+          <Text class={row.hasRawChunks?"text-xs text-warn":"text-xs text-muted-foreground"}>
+            {row.hasRawChunks?(row.hasSealedChunks?"Mixed (raw + encrypted)":"Plaintext"):row.hasSealedChunks?"Encrypted":"No chunks"}
+          </Text>
+          <Text class={row.status==="partial"?"text-xs text-warn":"text-xs text-muted-foreground"}>{row.status}</Text>
+        </View>
+        <Text class="text-xs text-muted-foreground">{storageBytes(row.totalBytes)+" · "+row.chunkCount+" chunks"+updatedAt(row.updatedAt)}</Text>
+      </View>
+      {policy.owns(row)?<Button testID={"delete-archive-"+row.sessionId} accessibilityLabel={"Delete archive "+row.sessionId}
+        class={smallButton} disabled={policy.saving() || policy.loading() || !!policy.deleting() || !!policy.confirmation()}
+        onPress={()=>policy.requestDelete(row)}><Text class="text-xs text-destructive">Delete</Text></Button>:null}
     </View>)}
+    {policy.deleting() && policy.owns(policy.deleting()!)?<Dialog open class="m-auto max-w-[90%] w-[448px] p-5 gap-4 bg-background rounded-xl"
+      backdropClass="bg-black/50" accessibilityLabel="Delete archived session?"
+      onOpenChange={e=>{if(!e.open) policy.cancelDelete();}}>
+      <Text class="text-base text-foreground font-semibold">Delete archived session?</Text>
+      <Text class="text-sm text-muted-foreground">{"This permanently deletes "+policy.deleting()?.sessionId+" and all stored chunks from the relay. This cannot be undone."}</Text>
+      {policy.deleteError()?<Text role="alert" class="text-xs text-destructive">{policy.deleteError()}</Text>:null}
+      <View class="flex-row justify-end gap-2">
+        <Button class={smallButton} testID="cancel-delete-archive" disabled={policy.deleteBusy()} onPress={policy.cancelDelete}>
+          <Text class="text-xs text-foreground">Cancel</Text>
+        </Button>
+        <Button class={smallButton} testID="confirm-delete-archive" disabled={policy.deleteBusy()} onPress={()=>void policy.confirmDelete()}>
+          <Text class="text-xs text-destructive">{policy.deleteBusy()?"Deleting…":"Delete permanently"}</Text>
+        </Button>
+      </View>
+    </Dialog>:null}
     {policy.confirmation() && policy.editable() ? <Dialog open class="m-auto max-w-[90%] w-[448px] p-5 gap-4 bg-background rounded-xl"
       backdropClass="bg-black/50" accessibilityLabel="Archive storage confirmation"
       onOpenChange={e=>{if (!e.open) policy.confirmation.set(null);}}>

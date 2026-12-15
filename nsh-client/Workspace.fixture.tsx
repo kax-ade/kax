@@ -55,7 +55,15 @@ mount(() => {
     },
     connectAccount:async(accountId:string)=>JSON.stringify({accountId,relayUrl:"https://workspace.invalid",machines:[]}),
     orgTree:async()=>JSON.stringify({workspaces:[workspace]}),
-    workspaceArchives:async()=>JSON.stringify({archives:[],totalBytes:0,quotaBytes:archive.archiveQuotaBytes}),
+    workspaceArchives:async()=>JSON.stringify({archives:["me","Bao"].map(ownerUserId=>({
+      sessionId:"chat-"+ownerUserId,id:"row-"+ownerUserId,workspaceId:"studio",ownerUserId,
+      vendor:"codex",status:"partial",hasRawChunks:true,hasSealedChunks:false,chunkCount:1,
+      totalBytes:512,updatedAt:1735689600})),totalBytes:1024,quotaBytes:archive.archiveQuotaBytes}),
+    deleteArchive:async(sessionId:string,url:string,user:string)=>{
+      if(sessionId!=="chat-me" || url!=="https://workspace.invalid" || user!=="me") throw Error("Wrong account or archive");
+      log.set("deleted:"+sessionId);
+      return JSON.stringify({sessionId,deleted:true,deletedObjects:1});
+    },
     workspaceArchiveSettings:async(id:string,patch:string|null)=>{
       if (patch) {
         const change = JSON.parse(patch);

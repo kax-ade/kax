@@ -2471,6 +2471,7 @@ test("workspace archive settings refuse plaintext when archive history is sealed
   let writes = 0;
   const client = {
     relayUrl:"https://example.invalid",relayUserId:"me",
+    deleteArchive:async()=>{throw Error("Unexpected delete");},
     workspaceArchiveSettings:async(id:string,raw:string|null)=>{
       if (raw) writes++;
       return JSON.stringify({id,archiveEnabled:false,archiveMode:"raw",archiveQuotaBytes:0,archiveRetentionDays:0});
@@ -2496,6 +2497,63 @@ test("workspace archive settings refuse plaintext when archive history is sealed
   expect(model.confirmation()).toBe(null);
   await model.save(true);
   expect(writes).toBe(0);
+});
+
+test("workspace archive delete rejects stale accounts and duplicate requests, and keeps failures visible",async()=>{
+  let calls=0;
+  let reject!:(e:Error)=>void;
+  const client={
+    relayUrl:"https://workspace.invalid",relayUserId:"me",
+    workspaceArchiveSettings:async()=>JSON.stringify({id:"w",archiveEnabled:false,archiveMode:"raw",archiveQuotaBytes:0}),
+    workspaceArchives:async()=>JSON.stringify({archives:[{
+      workspaceId:"w",sessionId:"a",ownerUserId:"me",hasSealedChunks:true,totalBytes:123,
+    }],totalBytes:123}),
+    deleteArchive:async()=>{
+      calls++;
+      return new Promise<string>((_,fail)=>{reject=fail;});
+    },
+  };
+  const policy=workspaceArchives(client,"w",()=>true,()=>true);
+  await policy.load();
+  const row=policy.inventory()!.archives[0]!;
+  policy.requestDelete(row);
+  client.relayUserId="other";
+  await policy.confirmDelete();
+  expect(calls).toBe(0);
+  client.relayUserId="me";
+  policy.cancelDelete();
+  policy.requestDelete(row);
+  const result=policy.confirmDelete();
+  policy.cancelDelete();
+  await policy.confirmDelete();
+  expect(calls).toBe(1);
+  reject(Error("Archive refused"));
+  await result;
+  expect(policy.deleteError()).toBe("Archive refused");
+  expect(policy.deleting()).toBe(row);
+  expect(policy.total()).toBe(123);
+  const retry=policy.confirmDelete();
+  client.relayUserId="other";
+  reject(Error("Disconnected"));
+  await retry;
+  expect(policy.deleting()).toBeNull();
+  expect(policy.total()).toBe(123);
+});
+
+test("workspace archive delete requires owner confirmation and preserves other rows",async()=>{
+  const app=await open("./Workspace.fixture.tsx",{platform:"windows",width:1020,height:1180});
+  await app.press("id:workspace-nav-archives");
+  await app.waitFor("id:delete-archive-chat-me");
+  expect(app.layout("id:delete-archive-chat-Bao")).toBeNull();
+  await app.press("id:delete-archive-chat-me");
+  await app.press("id:cancel-delete-archive");
+  expect(app.texts()).not.toContain("deleted:chat-me");
+  await app.press("id:delete-archive-chat-me");
+  await app.press("id:confirm-delete-archive");
+  await app.waitUntil(()=>app.texts().includes("deleted:chat-me"));
+  expect(app.texts()).not.toContain("chat-me");
+  expect(app.texts()).toContain("chat-Bao");
+  expect(app.texts()).toContain("Archived sessions (1)");
 });
 
 test("workspace archive settings require raw consent, preserve exact quota and block downgrade", async () => {
