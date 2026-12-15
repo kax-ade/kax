@@ -298,6 +298,8 @@ export type TranscriptEntryKind =
 export interface TranscriptEntry {
   mentions?: import("../../packages/protocol/src/mentions").MentionRef[];
   authorId?:string;
+  automationOrigin?:string;
+  pluginOrigin?:import("../../packages/client/src/components/transcript/convert").KaxPluginOrigin;
   branchPoint?: import("../../packages/protocol/src/branch").BranchPoint;
   id: string;
   seq: number;

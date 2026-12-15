@@ -28,6 +28,7 @@ import { BackgroundTasks } from "./transcript/BackgroundTasks";
 import type { SessionSummary, VendorName } from "../types";
 import { PresenceAvatars } from "./ViewerCard";
 import { MentionedText } from "./transcript/MentionedText";
+import { Speaker, speakerFor } from "./transcript/Speaker";
 import { Icon } from "../ui/icons";
 import { ProviderIcon, providerLabel } from "../ui/ProviderIcon";
 import { elapsedMs, elapsedParts } from "../../../packages/client/src/components/transcript/elapsed";
@@ -288,7 +289,7 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
 
           const entry = cur.entry;
           if (entry.kind === "user") {
-            const mine = entry.authorId ? entry.authorId===store.viewerId() : !entry.title || entry.title === "You";
+            const turn = computed(()=>speakerFor(store,entry));
             const held = !!entry.mentions?.length;
             const sent=held || !host() ? {text:entry.text,paths:[]} : splitAttachmentImages(entry.text);
             const cwd=store.activeSession()?.cwd??"";
@@ -315,23 +316,21 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
             images.push(...attachmentImages(carried,entry.id,session.images.attachments));
             return (
               <View class="group w-full items-end gap-0.5 py-1">
-                <Text class="text-primary-ink text-[11px] font-medium pr-1">
-                  {entry.title || "You"}
-                </Text>
+                <Speaker store={store} entry={entry} turn={turn()}/>
                 {images.length || files.length?<View class="max-w-[85%]" style={{width:Math.max(files.length?480:0,images.length*160-8)}}>
                   <ImageStrip store={store} id={"user-"+entry.id} images={images} files={files} label={session.images.attachments}/>
                 </View>:null}
                 {sent.text?<View
                   selectable
                   class={
-                    mine && !held
+                    turn().mine && !held
                       ? "max-w-[85%] px-3.5 py-2 rounded-2xl bg-primary"
                       : "max-w-[85%] px-3.5 py-2 rounded-2xl bg-primary/25"
                   }
                 >
                   {held ? <MentionedText store={store} entry={entry}/> : <Text
                     class={
-                      mine
+                      turn().mine
                         ? "text-primary-foreground text-sm"
                         : "text-foreground text-sm"
                     }

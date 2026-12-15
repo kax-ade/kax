@@ -13,7 +13,7 @@ import type {
   TranscriptEntry,
 } from "./types";
 import { formatTurnTimestamp } from "./ui/tokens";
-import { attachmentsOf, eventsToMessages } from "../../packages/client/src/components/transcript/convert";
+import { attachmentsOf, eventsToMessages, turnOrigin } from "../../packages/client/src/components/transcript/convert";
 import { lifecycleKnown, sessionActivity } from "../../packages/client/src/components/transcript/activity";
 import { runningPlan } from "../../packages/client/src/components/transcript/board";
 import { screenInUse } from "../../packages/client/src/components/transcript/screen-in-use";
@@ -271,7 +271,8 @@ export function reduceSessionEvent(
             kind: "user",
             providerMetadata:attachments?{kax:{attachments}}:undefined,
             authorId: asString(data.userId) || undefined,
-            title: asString(data.name) || asString(data.userName) || asString(data.userId) || "You",
+            title: asString(data.name) || asString(data.userName) || undefined,
+            ...turnOrigin(data),
             mentions: mentions.length ? mentions : undefined,
             text,
           },

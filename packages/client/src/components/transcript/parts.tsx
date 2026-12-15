@@ -21,7 +21,8 @@ import { ImageStrip } from "../chatImages/ChatImages.js";
 import { useGalleryImages } from "./TurnSummary.js";
 import { attachmentImages, baseName, isDrawnImage, isImageAttachment, isInlineImageMime, splitAttachmentImages, type TurnImage } from "./turnImages.js";
 import { AttachedFiles } from "../chatImages/AttachedFiles.js";
-import { useViewer, isLocalInstallId, type ViewerIdentity } from "./viewer.js";
+import { useViewer } from "./viewer.js";
+import { resolveUserTurn } from "./userTurn.js";
 import {
   DATA_PART,
   UNKNOWN_TOOL_NAME,
@@ -464,48 +465,7 @@ export function useUserTurn(): UserTurn {
   return { ...resolveUserTurn(authorId, authorName, viewer), grouped, ...attribution };
 }
 
-/**
- * Whose turn this is and what to call its author - the whole rule, as a pure function.
- *
- * Shared by the heading (`useUserTurn`) and the screen-reader announcer, which reads the tail
- * outside any message context: two copies drifted once already, so that one said a name the
- * heading said "You" for. `name` empty means nobody could establish one.
- */
-export function resolveUserTurn(
-  authorId: string,
-  authorName: string,
-  viewer: ViewerIdentity,
-): { name: string; userId: string; mine: boolean } {
-  const { userId: viewerUserId, ownsUnattributed = false, unattributedAuthor, ownsLocalInstallTurns = false, onlyHumanIsReader = false } = viewer;
-  // Local: the reader is the only human there is. See `ViewerIdentity.onlyHumanIsReader`.
-  if (onlyHumanIsReader) return { name: authorName || authorId, userId: authorId, mine: true };
-  // Name as well as id: a turn carrying only a display name is still attributed to *somebody*, so
-  // it must not fall through to the session-level rule and be claimed by the reader.
-  const attributed = authorId.length > 0 || authorName.length > 0;
-  /*
-    **The name is what licenses the substitution, not the id.** An owner id with no display name
-    behind it (the relay could not read the user row) is not something this can head a turn with,
-    and passing the id alone was actively worse than passing nothing. So the two travel together or
-    not at all. A stamped author always wins: the owner is an inference about the host, a stamped
-    author is a fact about the message.
-  */
-  if (!attributed && unattributedAuthor?.name !== undefined && unattributedAuthor.name.length > 0) {
-    // `mine` is still the session's answer: the provider withholds the name for the reader's own
-    // machine precisely so that `You` survives.
-    return { name: unattributedAuthor.name, userId: unattributedAuthor.userId ?? "", mine: ownsUnattributed };
-  }
-  return {
-    // No placeholder: a turn with no attribution at all says nothing here; the label decides.
-    name: authorName || authorId,
-    userId: authorId,
-    // An unknown viewer means "not mine" - see `viewer.tsx` for why that is the safe direction.
-    mine: attributed
-      ? (viewerUserId !== undefined && authorId.length > 0 && authorId === viewerUserId)
-        // A turn a local install wrote on this machine: the reader's, whichever install it was.
-        || (ownsLocalInstallTurns && isLocalInstallId(authorId))
-      : ownsUnattributed,
-  };
-}
+export { resolveUserTurn };
 
 /** `user_message` text. Whose it is decides which side and which fill; `UserMessage` aligns it. */
 /**

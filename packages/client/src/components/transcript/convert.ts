@@ -284,6 +284,28 @@ export type KaxAuthor = { userId: string; name: string };
  */
 export type KaxPluginOrigin = { pluginId: string; contributionId?: string; name?: string };
 
+/** Keep attribution independent of the React message model for native readers. */
+export function turnOrigin(d: Record<string, unknown>) {
+  const custom: { automationOrigin?: string; pluginOrigin?: KaxPluginOrigin } = {};
+  const origin = typeof d.origin === "string" && d.origin.length > 0 ? d.origin.slice(0, 64) : undefined;
+  if (origin !== undefined) custom.automationOrigin = origin;
+  if (origin === "plugin") {
+    const p = (d.pluginOrigin ?? undefined) as { pluginId?: unknown; contributionId?: unknown; name?: unknown } | undefined;
+    // A malformed identity is dropped, not invented: the class above still says a machine
+    // composed this, which is the honest reading of an event whose identity cannot be read.
+    if (p !== null && typeof p === "object" && typeof p.pluginId === "string" && p.pluginId.length > 0) {
+      custom.pluginOrigin = {
+        pluginId: p.pluginId,
+        ...(typeof p.contributionId === "string" ? { contributionId: p.contributionId } : {}),
+        // A name the manifest gave itself, and not verified anywhere. Bounded here so a
+        // hostile manifest cannot make one row taller than the window.
+        ...(typeof p.name === "string" && p.name.length > 0 ? { name: p.name.slice(0, 100) } : {}),
+      } satisfies KaxPluginOrigin;
+    }
+  }
+  return custom;
+}
+
 /**
  * How long the round this prompt opened has been going, as the two instants it spans.
  *
@@ -1725,22 +1747,7 @@ export function eventsToMessages(
           machine-authored, which is the one thing this line must never get wrong. The class is what
           a reader dispatches on; the identity is an enrichment of it.
         */
-        const origin = typeof d.origin === "string" && d.origin.length > 0 ? d.origin.slice(0, 64) : undefined;
-        if (origin !== undefined) custom["automationOrigin"] = origin;
-        if (origin === "plugin") {
-          const p = (d.pluginOrigin ?? undefined) as { pluginId?: unknown; contributionId?: unknown; name?: unknown } | undefined;
-          // A malformed identity is dropped, not invented: the class above still says a machine
-          // composed this, which is the honest reading of an event whose identity cannot be read.
-          if (p !== null && typeof p === "object" && typeof p.pluginId === "string" && p.pluginId.length > 0) {
-            custom["pluginOrigin"] = {
-              pluginId: p.pluginId,
-              ...(typeof p.contributionId === "string" ? { contributionId: p.contributionId } : {}),
-              // A name the manifest gave itself, and not verified anywhere. Bounded here so a
-              // hostile manifest cannot make one row taller than the window.
-              ...(typeof p.name === "string" && p.name.length > 0 ? { name: p.name.slice(0, 100) } : {}),
-            } satisfies KaxPluginOrigin;
-          }
-        }
+        Object.assign(custom, turnOrigin(d));
         out.push({
           role: "user",
           id: id(),

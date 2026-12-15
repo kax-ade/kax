@@ -2742,6 +2742,11 @@ Click a viewer’s initials in the chat header to see their ID, session access,
 relay verification and outstanding mentions. **+N** opens the remaining viewers.
 Session owners can change another viewer’s role from **Access**.
 
+In NSH, click a name above a message to see the sender’s ID when available.
+Mirrored prompts without a sender use the machine owner’s name if known, or
+**Unknown user**. Your own prompts say **You**. An extra line identifies turns
+composed by a goal, loop, command or plugin.
+
 In NSH, type `@` and choose a person to address a message to them. The composer
 shows who will receive it before you send. The transcript marks messages held
 for a human reply. Click a mention to see the person’s profile or why the name
