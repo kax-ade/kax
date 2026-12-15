@@ -3618,6 +3618,9 @@ tracker** opens GitHub without sending the report; attach the saved file yoursel
 uploaded automatically. Closing the dialog discards its draft. Diagnostics arriving after review
 are included only if you press **Review report** again.
 
+If an NSH pane fails to render, use **Try again** to reopen that pane. You
+can preview and edit diagnostics even if the engine is unavailable.
+
 When you report a problem, include the diagnostics bundle: **Settings → About → Copy
 diagnostics**, or the same button on an error screen. It shows you everything it will copy, and
 lets you edit it, before anything reaches the clipboard. Common token shapes and paths under your

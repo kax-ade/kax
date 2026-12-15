@@ -21,7 +21,7 @@ export function reportSnapshot(store:KaxStore,version:string,data:Log|null,faile
   });
 }
 
-export function CopyDiagnostics(props:{store:KaxStore;version:string}) {
+export function CopyDiagnostics(props:{store:KaxStore;version:string;build?:never}|{store?:never;version?:never;build:()=>string}) {
   const store=props.store;
   const log=signal<Log|null>(null);
   const text=signal<string|null>(null);
@@ -34,7 +34,7 @@ export function CopyDiagnostics(props:{store:KaxStore;version:string}) {
   cleanup(()=>{generation++;copyId++;});
   const latest=computed(()=>{
     if (!visible()) return "";
-    return reportSnapshot(store,props.version,log(),failure());
+    return store?reportSnapshot(store,props.version!,log(),failure()):props.build!();
   });
   function edit(value:string|null) {
     copyId++;
@@ -52,6 +52,7 @@ export function CopyDiagnostics(props:{store:KaxStore;version:string}) {
     failure.set(false);
     visible.set(true);
     refresh();
+    if (!store) return;
     try {
       const data=JSON.parse(await store.diagnosticsSnapshot()) as Log;
       if (request===generation) log.set(data);

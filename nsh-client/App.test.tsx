@@ -6053,6 +6053,25 @@ test("rewind save failure prevents suspension and a reloaded pending input requi
   r.receive("local",{type:"session.inputAccepted",sessionId:"next",clientMsgId:"r"});
 });
 
+test("pane failure clears on navigation without requiring a manual retry",async()=>{
+  const app=await open("./Failure.fixture.tsx",{platform:"windows",width:650,height:520});
+  await app.press("id:navigate");
+  expect(app.texts()).toContain("Recovered");
+});
+
+test("pane failure isolates a render error and allows redacted diagnostics and retry",async()=>{
+  const app=await open("./Failure.fixture.tsx",{platform:"windows",width:650,height:520});
+  await app.press("id:other");
+  await app.press("id:diagnostics-open");
+  const report=app.value("id:diagnostics-preview")!;
+  expect(report.includes("Cannot load preview")).toBe(true);
+  expect(report.includes("private123")).toBe(false);
+  expect(app.clipboardItem()).toBeNull();
+  await app.press("id:pane-retry");
+  await app.waitUntil(()=>app.texts().includes("Recovered"));
+  expect(app.texts()).toContain("Other pane: 1");
+});
+
 test("prompt actions reveal the full sent date on hover alongside rewind",async()=>{
   const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1050,height:930});
   await app.press("id:rewind");

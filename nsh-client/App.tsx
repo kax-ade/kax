@@ -19,6 +19,7 @@ import { shouldStackReference } from "./src/workspace";
 import { RelayOfflineBar } from "./src/components/RelayOfflineBar";
 import { RelayAuthRequired } from "./src/components/RelayAuthRequired";
 import { EnginePanel } from "./src/components/EnginePanel";
+import { PaneBoundary } from "./src/components/PaneBoundary";
 import { DAEMON_POLL_INTERVAL_MS } from "../packages/client/src/daemon/status";
 
 const RAIL_WIDTH = 60;
@@ -69,6 +70,13 @@ export function KaxApp() {
       store.openMachineSettings(store.daemonInfo()?.machineId || "local","daemon","local");
   });
 
+  return <PaneBoundary label="the workspace" render={()=><Workspace store={store}/>}/>;
+}
+
+function Workspace(props:{store:ReturnType<typeof createKaxStore>}) {
+  const store=props.store;
+  const chatTarget=()=>JSON.stringify([store.draftMode(),store.selectedSessionId()]);
+  const refTarget=()=>store.activeReferenceTab()?.id;
   const sidebarWidth = () => store.settings().sidebarWidth;
   const isMaximized = () => currentWindow()?.state()?.mode === "maximized";
 
@@ -85,10 +93,10 @@ export function KaxApp() {
     <View class="flex-1 relative bg-background">
       <RelayOfflineBar store={store}/>
       {store.requiresRelayAuth() ? <RelayAuthRequired store={store}/> : store.activeWorkspacePage() !== null ? (
-        <WorkspacePageHost store={store} />
+        <PaneBoundary label="this page" target={store.activeWorkspacePage} render={()=><WorkspacePageHost store={store}/>}/>
       ) : !store.hasReferenceColumn() ? (
         /* I3: With no reference tabs open, Session takes 100% width. */
-        <SessionColumn store={store} />
+        <PaneBoundary label="this chat" target={chatTarget} render={()=><SessionColumn store={store}/>}/>
       ) : isStacked() ? (
         /* Stacked (< 1200px): Reference on TOP, Session on BOTTOM. */
         <ResizablePanelGroup
@@ -97,10 +105,10 @@ export function KaxApp() {
           handleClass="bg-transparent h-[6px] group-hover:bg-primary/40"
         >
           <ResizablePanel minSize={220}>
-            <ReferenceColumn store={store} />
+            <PaneBoundary label="the reference pane" target={refTarget} render={()=><ReferenceColumn store={store}/>}/>
           </ResizablePanel>
           <ResizablePanel minSize={240}>
-            <SessionColumn store={store} />
+            <PaneBoundary label="this chat" target={chatTarget} render={()=><SessionColumn store={store}/>}/>
           </ResizablePanel>
         </ResizablePanelGroup>
       ) : (
@@ -111,10 +119,10 @@ export function KaxApp() {
           handleClass="bg-transparent w-[6px] group-hover:bg-primary/40"
         >
           <ResizablePanel minSize={380}>
-            <SessionColumn store={store} />
+            <PaneBoundary label="this chat" target={chatTarget} render={()=><SessionColumn store={store}/>}/>
           </ResizablePanel>
           <ResizablePanel size={560} minSize={320}>
-            <ReferenceColumn store={store} />
+            <PaneBoundary label="the reference pane" target={refTarget} render={()=><ReferenceColumn store={store}/>}/>
           </ResizablePanel>
         </ResizablePanelGroup>
       )}
@@ -148,7 +156,7 @@ export function KaxApp() {
             fixed
             onResize={(e) => store.updateSettings({ sidebarWidth: e.size })}
           >
-            <Sidebar store={store} />
+            <PaneBoundary label="the sidebar" render={()=><Sidebar store={store}/>}/>
           </ResizablePanel>
 
           <ResizablePanel minSize={380}>
@@ -180,6 +188,6 @@ mount(() => (
     defaultPosition="center"
     restoreBounds
   >
-    {KaxApp}
+    {()=><PaneBoundary label="the app" render={KaxApp}/>}
   </Window>
 ));
