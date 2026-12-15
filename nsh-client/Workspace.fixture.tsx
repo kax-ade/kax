@@ -11,6 +11,7 @@ mount(() => {
   let finishShare:(()=>void)|undefined;
   let failShare=false;
   let exportCount=0;
+  let withOrg=false;
   let archive = {id:"studio",name:"North",archiveEnabled:false,archiveMode:"raw",
     archiveRetentionDays:30,archiveQuotaBytes:1048577,recoveryMode:"none",orgRecoveryPublicKey:null};
   const users = ["Alex","Bao","Cam"].map(displayName=>({displayName,userId:displayName,createdAt:"2026-01-01T00:00:00Z"}));
@@ -56,9 +57,9 @@ mount(() => {
     },
     connectAccount:async(accountId:string)=>JSON.stringify({accountId,relayUrl:"https://workspace.invalid",machines:[]}),
     orgTree:async()=>JSON.stringify({workspaces:[workspace]}),
-    workspaceArchives:async()=>JSON.stringify({archives:["me","Bao"].map(ownerUserId=>({
+    workspaceArchives:async()=>JSON.stringify({archives:(withOrg?["Org"]:["me","Bao"]).map(ownerUserId=>({
       sessionId:"chat-"+ownerUserId,id:"row-"+ownerUserId,workspaceId:"studio",ownerUserId,
-      vendor:"codex",status:"partial",hasRawChunks:true,hasSealedChunks:false,chunkCount:1,
+      vendor:"codex",status:"partial",hasRawChunks:ownerUserId!=="Org",hasSealedChunks:ownerUserId==="Org",chunkCount:1,
       totalBytes:512,updatedAt:1735689600})),totalBytes:1024,quotaBytes:archive.archiveQuotaBytes}),
     archiveMachineKey:(machine:string)=>machine==="other"?"saved-key":"",
     saveAtif:async(id:string,text:string)=>{
@@ -69,6 +70,11 @@ mount(() => {
     },
     viewArchive:async(raw:string)=>{
       const request=JSON.parse(raw);
+      if(request.id==="row-Org"){
+        if(!request.shares?.length) return JSON.stringify({orgRecovery:true});
+        if(request.shares.length!==4) throw Error("Shares do not open this archive.");
+        return JSON.stringify({mode:"encrypted",events:[{kind:"assistant_text",data:{text:"Recovered transcript"}}]});
+      }
       if(request.id==="row-Bao") return JSON.stringify({mode:"raw",portable:JSON.stringify({
         schema_version:"ATIF-v1.6",steps:[],extra:{kax:{format:"kax.portable-transcript",version:2,
           provider:"claude",revision:1,producedAt:"2026-10-13T00:00:00Z",producer:{name:"kaxd",reader:"history"},
@@ -165,6 +171,7 @@ mount(() => {
     <WorkspaceSettingsPage store={store}/>
     <MachineSettingsDialog store={store}/>
     <Text>{log()}</Text>
+    <Button testID="org-archive" onPress={()=>{withOrg=true;}}><Text>Org archive</Text></Button>
     <Button testID="local-name" onPress={()=>{
       store.connectionState.set("connected");
       store.daemonInfo.set({machineId:"home"});

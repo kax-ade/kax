@@ -2561,6 +2561,34 @@ test("workspace archive fork restricts mixed archives to pinned targets, and sto
   expect(calls).toBe(0);
 });
 
+test("workspace archive org recovery gates the quorum and preserves shares on failure",async()=>{
+  const app=await open("./Workspace.fixture.tsx",{platform:"windows",width:1020,height:1200});
+  await app.press("id:org-archive");
+  await app.press("id:workspace-nav-archives");
+  await app.press("id:view-archive-chat-Org");
+  await app.waitFor("id:recover-org");
+  await app.press("id:recover-org");
+  await app.type("id:org-share-1","one");
+  await app.type("id:org-share-2","two");
+  expect(app.enabled("id:org-reconstruct")).toBe(false);
+  await app.type("id:org-share-3","three");
+  await app.press("id:org-reconstruct");
+  await app.waitUntil(()=>app.texts().some(t=>t.includes("Shares do not open")));
+  await app.press("id:close-org");
+  expect(app.texts().some(t=>t.includes("Shares do not open"))).toBe(false);
+  expect(app.texts()).toContain("Retry");
+  await app.press("id:recover-org");
+  expect(app.enabled("id:org-reconstruct")).toBe(false);
+  for(let i=1;i<=3;i++) await app.type("id:org-share-"+i,"test-"+i);
+  await app.press("id:org-reconstruct");
+  await app.waitUntil(()=>app.texts().some(t=>t.includes("Shares do not open")));
+  await app.press("id:add-org-share");
+  await app.type("id:org-share-4","four");
+  await app.press("id:org-reconstruct");
+  await app.waitUntil(()=>app.texts().includes("Recovered transcript"));
+  expect(app.layout("id:org-share-1")).toBeNull();
+});
+
 test("workspace archive export offers the portable bundle and treats a cancelled save as a normal return",async()=>{
   const app=await open("./Workspace.fixture.tsx",{platform:"windows",width:1020,height:1180});
   await app.press("id:workspace-nav-archives");

@@ -3476,6 +3476,12 @@ For archives with a portable ATIF document, **Export as ATIF** saves a decrypted
 ZIP containing `trajectory.json` and the retained images and files. Choose where
 to save it in the system dialog.
 
+If an encrypted archive offers **Recover with org key**, enter the opened
+recovery shares for that archive and choose **Reconstruct**. Start with three
+shares and use **Add share** if the organisation requires more. If the key has
+rotated, you may need shares from an earlier generation. Close the viewer to
+clear the entered shares.
+
 Choose **Fork** to request a new session from an archive. Pick a target machine
 and optionally enter a working directory on that machine. For encrypted or mixed
 archives, connect to the target first so Kax can verify its saved key. A successful

@@ -1,4 +1,4 @@
-use super::{Contents, Encoding, Instance, RelayFleetClient, segment};
+use super::{Contents, Encoding, Instance, RelayFleetClient, Wrap, segment};
 use kax_adapter::{
     claude_tail::{ClaudeThread, ThreadItem, normalize_claude_transcript_record},
     codex_tail::normalize_codex_rollout,
@@ -16,12 +16,50 @@ const STEP: usize = 8 * 1024 * 1024;
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Selection {
+    #[serde(default)]
+    shares: Vec<String>,
     id: String,
     session_id: String,
     workspace_id: String,
     machine_id: Option<String>,
     step: usize,
     portable: bool,
+}
+
+// A workspace's current org public key may postdate the transcript.
+// Only an authenticated opening of an org wrap for this archive is proof.
+fn recover(shares: &[String], wraps: &[Wrap]) -> Result<BTreeMap<u64, String>, String> {
+    let refused = "These shares do not open this archive. Check each share and the key generation.";
+    if !(3..=255).contains(&shares.len()) || shares.iter().any(|s| s.len() > 128) {
+        return Err(refused.into());
+    }
+    let secret = kax_crypto::combine_shares(shares).map_err(|_| refused)?;
+    let recipient = kax_crypto::convert_secret_key(&secret).map_err(|_| refused)?;
+    let mut keys = BTreeMap::new();
+    for wrap in wraps {
+        let Wrap::ArchiveUnwrapOrg(w) = wrap else {
+            continue;
+        };
+        if !(0.0..=9_007_199_254_740_991.0).contains(&w.key_id) || w.key_id.fract() != 0. {
+            continue;
+        }
+        let Some(sender) = kax_crypto::convert_public_key(&w.sender_public_key) else {
+            continue;
+        };
+        let sealed = Sealed {
+            nonce: w.nonce.clone(),
+            ciphertext: w.boxed.clone(),
+        };
+        if let Some(opened) = kax_crypto::box_open(&sealed, &sender, &recipient)
+            && kax_crypto::b64_decode(&opened).is_ok_and(|key| key.len() == 32)
+        {
+            keys.insert(w.key_id as u64, opened);
+        }
+    }
+    if keys.is_empty() {
+        return Err(refused.into());
+    }
+    Ok(keys)
 }
 
 struct Object<'a> {
@@ -100,6 +138,28 @@ impl Object<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quorum_must_authenticate_against_an_archive_epoch() {
+        let org = kax_crypto::generate_signing_key_pair();
+        let sender = kax_crypto::generate_signing_key_pair();
+        let key = kax_crypto::generate_symmetric_key();
+        let sealed = kax_crypto::box_seal(
+            &key,
+            &kax_crypto::convert_public_key(&org.public_key).unwrap(),
+            &kax_crypto::convert_secret_key(&sender.secret_key).unwrap(),
+        )
+        .unwrap();
+        let wraps: Vec<Wrap> =
+            serde_json::from_value(json!([{"kind":"org","keyId":7,"nonce":sealed.nonce,
+            "boxed":sealed.ciphertext,"senderPublicKey":sender.public_key}]))
+            .unwrap();
+        let shares = kax_crypto::split_shares(&org.secret_key, 3, 5).unwrap();
+        assert_eq!(recover(&shares[..3], &wraps).unwrap()[&7], key);
+        assert!(recover(&shares[..2], &wraps).is_err());
+        let other = kax_crypto::split_shares(&sender.secret_key, 3, 5).unwrap();
+        assert!(recover(&other, &wraps).is_err());
+        assert!(recover(&shares, &[]).is_err());
+    }
     #[test]
     fn digest_and_epoch_are_required_before_rendering_a_record() {
         let line = r#"{"type":"event_msg","payload":{"type":"user_message","message":"Archive question"}}"#;
@@ -235,7 +295,18 @@ pub(in crate::relay) async fn view(
             }
         }
     }
-    let keys = identity.keys(&contents, relay.as_deref());
+    let mut keys = identity.keys(&contents, relay.as_deref());
+    if !selected.shares.is_empty() {
+        keys.extend(recover(&selected.shares, &contents.unwraps)?);
+    } else if keys.is_empty()
+        && !super::pure_raw(&contents)
+        && contents
+            .unwraps
+            .iter()
+            .any(|wrap| matches!(wrap, Wrap::ArchiveUnwrapOrg(_)))
+    {
+        return Ok(json!({"orgRecovery":true}).to_string());
+    }
     if !current() {
         return Err("Relay disconnected.".into());
     }

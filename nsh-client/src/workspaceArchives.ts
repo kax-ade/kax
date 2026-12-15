@@ -58,10 +58,10 @@ export function workspaceArchives(client:Client & Partial<ForkClient>,id:string,
       viewing.set(row);
     }
   }
-  async function read(row:WorkspaceArchiveSummary,step:number,portable:boolean) {
+  async function read(row:WorkspaceArchiveSummary,step:number,portable:boolean,shares:string[]=[]) {
     if(!live() || !client.viewArchive || row!==viewing()) throw Error("Relay disconnected.");
     const raw=await client.viewArchive(JSON.stringify({id:row.id,sessionId:row.sessionId,workspaceId:id,
-      machineId:row.machineId,step,portable}),url!,user!);
+      machineId:row.machineId,step,portable,shares}),url!,user!);
     if(!live() || row!==viewing()) throw Error("Relay disconnected.");
     return raw;
   }
