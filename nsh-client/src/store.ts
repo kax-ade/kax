@@ -1583,7 +1583,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
             const first = filteredSessions()[0];
             if (first) selectSession(first.sessionId);
           }
-          if (!currentDir() && list.length > 0) {
+          if (!currentDir() && list.length > 0 && !activeSession() && activeOrigin()==="local") {
             const root = list[0].path || list[0].repoRoot || "";
             if (root) {
               void loadDirectory(root);
@@ -2201,9 +2201,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }
 
     if (sess?.cwd) {
-      if (sess.cwd !== currentDir()) {
-        void loadDirectory(sess.cwd, origin, sess.machineId);
-      }
+      void loadDirectory(sess.cwd, origin, sess.machineId);
       refreshGitStatus(sess.cwd);
     }
   }
@@ -3792,6 +3790,58 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   // Sidebar Files & Git Status
   // -------------------------------------------------------------------------
 
+  // Checkout paths are only meaningful on the connection that reported them.
+  // Invalidate both pending and displayed data even on an account change that
+  // leaves the same machine id, chat id and path selected.
+  const checkoutTarget=computed(()=>{
+    const origin=activeOrigin();
+    return JSON.stringify([fileScope(origin),origin,activeMachineId(),chatKey(),activeSession()?.cwd]);
+  });
+  const checkoutOwner=computed(()=>{
+    const origin=activeOrigin();
+    return JSON.stringify([checkoutTarget(),
+      origin==="local"?connectionState():relayState(),origin==="local"?daemonInfo()?.pid:undefined]);
+  });
+  let dirTicket=0,gitTicket=0;
+  let lastOwner=untracked(checkoutOwner);
+  let lastTarget=untracked(checkoutTarget);
+  function resetCheckout(){
+    const next=checkoutOwner();
+    if(lastOwner===next) return;
+    lastOwner=next;
+    lastTarget=checkoutTarget();
+    dirTicket++;
+    gitTicket++;
+    batch(()=>{
+      currentDir.set("");
+      currentDirOrigin.set(activeOrigin());
+      currentDirMachineId.set(activeMachineId());
+      parentDir.set(null);
+      dirEntries.set([]);
+      dirError.set(null);
+      dirLoading.set(false);
+      gitStatus.set({isRepo:false,branch:"",files:[],error:null});
+    });
+  }
+  effect(()=>{
+    const owner=checkoutOwner();
+    if(lastOwner===owner) return;
+    return untracked(()=>{
+      const reconnect=lastTarget===checkoutTarget();
+      resetCheckout();
+      const session=activeSession();
+      if(!reconnect || !session?.cwd || !session.origin || draftMode() || machineOffline(session.origin,session.machineId)) return;
+      const dir=session.cwd;
+      const ticket=dirTicket;
+      const timer=setTimeout(()=>{
+        if(owner!==checkoutOwner() || ticket!==dirTicket || draftMode()) return;
+        void loadDirectory(dir,session.origin,session.machineId);
+        refreshGitStatus(dir);
+      },0);
+      return ()=>clearTimeout(timer);
+    });
+  });
+
   async function loadDirectory(
     path: string,
     explicitOrigin?: "local" | "relay",
@@ -3799,14 +3849,24 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   ) {
     const origin = explicitOrigin ?? activeOrigin();
     const machineId = explicitMachineId ?? activeMachineId();
+    resetCheckout();
+    if(origin!==activeOrigin() || machineId!==activeMachineId()) return;
+    const owner=checkoutOwner(), ticket=++dirTicket;
+    const current=()=>ticket===dirTicket && owner===checkoutOwner();
     const canList =
       (origin === "relay" && relayState() === "connected") ||
       (origin === "local" && connectionState() === "connected");
     if (!path || !canList) return;
 
     batch(() => {
+      if(!activeSession() && path!==currentDir()){
+        gitTicket++;
+        gitStatus.set({isRepo:false,branch:"",files:[],error:null});
+      }
       dirLoading.set(true);
       dirError.set(null);
+      dirEntries.set([]);
+      parentDir.set(null);
       currentDir.set(path);
       currentDirOrigin.set(origin);
       currentDirMachineId.set(machineId);
@@ -3816,6 +3876,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         origin === "relay"
           ? await relayClient.listDir(machineId, path)
           : await localClient.listDir(machineId, path);
+      if(!current()) return;
       const res = JSON.parse(raw) as {
         path?: string;
         parent?: string | null;
@@ -3837,15 +3898,18 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         }
       });
     } catch (err) {
-      dirError.set(err instanceof Error ? err.message : String(err));
+      if(current()) dirError.set(err instanceof Error ? err.message : String(err));
     } finally {
-      dirLoading.set(false);
+      if(current()) dirLoading.set(false);
     }
   }
 
   function refreshGitStatus(cwd?: string) {
+    resetCheckout();
     const dir = cwd || activeCwd();
-    if (!dir) return;
+    if (!dir || (activeSession()?.cwd && dir!==activeSession()?.cwd)) return;
+    const owner=checkoutOwner(),ticket=++gitTicket;
+    const current=()=>ticket===gitTicket && owner===checkoutOwner();
 
     if (activeOrigin() === "relay") {
       if (relayState() !== "connected") return;
@@ -3853,12 +3917,15 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       void relayClient
         .vcsStatus(mid, dir)
         .then((raw) => {
+          if(!current()) return;
           const res = JSON.parse(raw) as {
+            root?:string;
             available?: boolean;
             kind?: string;
             files?: { path: string; status?: string; code?: string }[];
             error?: string | null;
           };
+          if(res.root && res.root!==dir) throw Error("Git status returned for a different folder.");
           const files: GitChangedFile[] = (res.files ?? []).map((f) => {
             const code = (f.code || f.status || "M").slice(0, 2);
             return {
@@ -3877,6 +3944,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
           });
         })
         .catch((err) => {
+          if(!current()) return;
           gitStatus.set({
             isRepo: false,
             branch: "",

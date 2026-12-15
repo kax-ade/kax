@@ -519,6 +519,9 @@ On Windows and Linux, the desktop app's own top rows serve as the title bar:
 A **session** is one agent conversation: a `claude` or `codex` process, in one folder, on one
 machine, with a transcript everyone allowed to see it can read.
 
+When you switch chats in NSH, Git changes and `@` file suggestions follow the
+selected machine, even when another machine uses the same folder path.
+
 In NSH, if the target machine reports that it cannot run the chosen provider,
 the draft shows the reason and disables Send. Pick another provider or machine
 to continue. Older machines may report a missing CLI only after you send.

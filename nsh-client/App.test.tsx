@@ -8568,6 +8568,57 @@ function sharedDraft(registered = true) {
   return {...state,starts,replace:()=>roster("replacement")};
 }
 
+test("same-path machines keep late Git and mention suggestions with their original chat",async()=>{
+  const {store,relay,summary}=connectedStore();
+  store.remoteMachines.set([...store.remoteMachines(),{machineId:"b",name:"Beta",online:true,capabilities:[]}]);
+  relay.emit({type:"project.list.result",sourceMachineId:"b",projects:[{projectId:"beta",machineId:"b",name:"Beta",path:"/repo"}]});
+  relay.emit({type:"session.list.result",sourceMachineId:"b",sessions:[{...summary,machineId:"b",sessionId:"other"}]});
+  let release!:()=>void;
+  const delayed=new Promise<void>(done=>{release=done;});
+  Object.assign(relay,{
+    listDir:async(machine:string)=>{
+      if(machine==="a") await delayed;
+      return JSON.stringify({path:"/repo",entries:[{path:"/repo/"+machine,name:machine,isDir:false}]});
+    },
+    vcsStatus:async(machine:string)=>{
+      if(machine==="a") await delayed;
+      return JSON.stringify({root:"/repo",available:true,kind:"git",files:[{path:machine,status:"modified"}]});
+    },
+  });
+  store.selectSession("chat");
+  store.selectSession("other");
+  await Promise.resolve();
+  release();
+  await delayed;
+  await Promise.resolve();
+  expect(store.activeSession()?.machineId).toBe("b");
+  expect(store.gitStatus().files.map(f=>f.path)).toEqual(["b"]);
+  expect(store.dirEntries().map(f=>f.name)).toEqual(["b"]);
+  store.relayAccountId.set("different");
+  expect(store.gitStatus().files).toEqual([]);
+  expect(store.dirEntries()).toEqual([]);
+});
+
+test("same-path machines ignore late failures after refreshing the same chat",async()=>{
+  const {store,relay}=connectedStore();
+  let reject!:()=>void;
+  const delayed=new Promise<string>((_,fail)=>{reject=()=>fail(Error("slow refusal"));});
+  Object.assign(relay,{listDir:()=>delayed,vcsStatus:()=>delayed});
+  store.selectSession("chat");
+  Object.assign(relay,{
+    listDir:async()=>JSON.stringify({path:"/repo",entries:[{path:"/repo/ready",name:"ready",isDir:false}]}),
+    vcsStatus:async()=>JSON.stringify({available:true,root:"/repo",files:[{path:"ready",status:"modified"}]}),
+  });
+  store.refreshGitStatus();
+  await store.loadDirectory("/repo");
+  reject();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(store.gitStatus().files.map(f=>f.path)).toEqual(["ready"]);
+  expect(store.dirError()).toBeNull();
+  expect(store.dirLoading()).toBe(false);
+});
+
 test("draft provider availability checks the selected machine before spawning and tolerates silent legacy hosts",async()=>{
   const {store,calls}=connectedStore();
   store.openNewChatDraft("/repo","a");
