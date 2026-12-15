@@ -2985,9 +2985,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const draftBlock = computed(() => machineWriteBlock(spawnOrigin(), spawnMachineId()) ??
     (recovery.unsupported() ? "The saved provider is unavailable. Choose a provider to continue." : null));
   // A provider refusal blocks sending, but never the controls for correcting it.
-  const draftProviderProblem=computed(()=>{
+  function draftVendorProblem(vendor:VendorName) {
     const machine=spawnOrigin()==="local"?daemonInfo():remoteMachines().find(m=>m.machineId===draftMachine());
-    const vendor=spawnVendor();
     const availability=vendorAvailability(machine?{...machine,capabilities:(machine.capabilities??[]) as VendorName[]}:undefined,vendor);
     if(availability.available) return null;
     const descriptor=vendor==="claude" || vendor==="codex"?PROVIDERS[vendor]:undefined;
@@ -2995,7 +2994,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const name=machineDisplayName(draftMachine(),spawnOrigin());
     const detail=availability.detail??`KAX found no usable ${descriptor?.executable.command??vendor} executable on it: install ${label} there, or point ${descriptor?.executable.envVar??"the path variable"} at the executable.`;
     return `${name} cannot run ${label}, so this spawn would be refused. ${detail}`;
-  });
+  }
+  const draftProviderProblem=computed(()=>draftVendorProblem(spawnVendor()));
   const assistance=promptAssistance({
     key:t=>JSON.stringify([t.origin,t.machineId,namespace(t.origin)]),
     online:t=>!machineOffline(t.origin,t.machineId),
@@ -4531,6 +4531,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     providerFork,
     draftBlock,
     draftProviderProblem,
+    draftVendorProblem,
     spawning,
     draftError,
     spawnFailure,

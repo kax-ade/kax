@@ -2345,6 +2345,9 @@ Its narrow left rail shows provider icons. Hover or keyboard focus widens only t
 cell to reveal its name. The model list scrolls independently, keeping the provider icons fixed.
 Selecting another provider browses that provider's models. Picking a model opens the confirmation
 to create a live fork draft; the real fork is deferred until its first prompt.
+In a new NSH draft, picking a model sets both the provider and model for that
+draft. Press Escape before picking to keep your previous selection. **Configure
+providers…** opens the selected machine’s provider settings.
 The list shows the current provider's models and
 keeps the current session model selected, including custom or proxied models. Models without
 effort levels keep the effort panel visible without a dial.

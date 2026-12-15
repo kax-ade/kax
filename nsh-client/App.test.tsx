@@ -1347,12 +1347,14 @@ test("provider endpoint notes follow the active profile and clear when the list 
   const app=await open("./Providers.fixture.tsx",{platform:"windows",width:1050,height:780});
   await app.press("id:machine-settings-close-btn");
   await app.press("id:draft-model-btn");
+  await app.press("id:effort-models");
   await app.hover("id:draft-model-claude-sonnet-id");
   await app.waitUntil(()=>app.texts().includes("sonnet[1m] → claude-sonnet-4-5 · listed by gateway, sent as sonnet[1m]"));
   await app.hover("id:draft-model-claude-custom-id");
   await app.waitUntil(()=>app.texts().includes("custom · gateway did not list this id"));
   await app.keyboard.press("escape");
   await app.press("id:draft-model-btn");
+  await app.press("id:effort-models");
   await app.hover("id:draft-model-claude-custom-id");
   await app.waitUntil(()=>app.texts().includes("custom"));
   expect(app.texts().some(text=>text.includes("listed by gateway") || text.includes("did not list"))).toBe(false);
@@ -1375,15 +1377,18 @@ test("provider settings fold aliases on the selected machine and hide upstream i
   await app.press("id:hide-gateway/gpt-5");
   await app.press("id:machine-settings-close-btn");
   await app.press("id:draft-model-btn");
+  await app.press("id:effort-models");
   expect(app.layout("id:draft-model-claude-gateway/gpt-5")).toBeNull();
   await app.keyboard.press("escape");
   await app.press("id:local");
   await app.press("id:restore-gateway/gpt-5");
   await app.press("id:machine-settings-close-btn");
   await app.press("id:draft-model-btn");
+  await app.press("id:effort-models");
   expect(app.layout("id:draft-model-claude-gateway/gpt-5")).not.toBeNull();
   await app.keyboard.press("escape");
   await app.press("id:composer-model-btn");
+  await app.press("id:effort-models");
   expect(app.layout("id:composer-model-gateway/gpt-5")).toBeNull();
   expect(app.layout("id:composer-model-remote")).not.toBeNull();
   await app.press("id:provider-codex");
@@ -1402,6 +1407,7 @@ test("provider source filters apply across hosts and retain the selected 1M row 
   expect(app.texts().includes("Claude Sonnet")).toBe(false);
   await app.press("id:machine-settings-close-btn");
   await app.press("id:draft-model-btn");
+  await app.press("id:effort-models");
   expect(app.layout("id:draft-model-claude-gateway/gpt-5")).toBeNull();
   expect(app.layout("id:draft-model-claude-sonnet")).not.toBeNull();
   expect(app.layout("id:draft-model-claude-default")).not.toBeNull();
@@ -1411,6 +1417,7 @@ test("provider source filters apply across hosts and retain the selected 1M row 
 test("draft model families group proxy IDs after native rows and reveal the sent alias on hover",async()=>{
   const app=await open("./Controls.fixture.tsx",{platform:"windows",width:780,height:980});
   await app.press("id:draft-model-btn");
+  await app.press("id:effort-models");
   expect(app.texts()).toContain("Claude models");
   expect(app.texts()).toContain("OpenAI models");
   expect(app.layout("id:draft-model-claude-gateway/gpt-5")!.y).toBeGreaterThan(app.layout("id:draft-model-claude-sonnet")!.y);
@@ -1421,21 +1428,76 @@ test("draft model families group proxy IDs after native rows and reveal the sent
   expect(app.texts()).toContain("Gateway");
 });
 
+test("draft provider rail expands over models, browses without changing the draft, then commits a pair",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:540,height:760});
+  await app.press("id:draft-model-btn");
+  await app.press("id:effort-models");
+  expect(app.layout("id:draft-model-codex-example")).toBeNull();
+  const left=app.layout("id:draft-model-claude-sonnet")!.x;
+  expect(app.layout("id:provider-codex")!.width).toBeLessThan(40);
+  await app.hover("id:provider-codex");
+  await app.waitUntil(()=>app.layout("id:provider-codex")!.width>120);
+  expect(app.layout("id:draft-model-claude-sonnet")!.x).toBe(left);
+  await app.press("id:provider-codex");
+  expect(app.layout("id:draft-model-claude-sonnet")).toBeNull();
+  await app.hover("id:models-back");
+  await app.waitUntil(()=>app.layout("id:provider-codex")!.width<40);
+  await app.keyboard.press("escape");
+  await app.press("id:draft-model-btn");
+  await app.press("id:effort-models");
+  expect(app.layout("id:draft-model-claude-sonnet")).not.toBeNull();
+  await app.press("id:provider-codex");
+  await app.press("id:draft-model-codex-example");
+  expect(app.texts()).toContain("Example");
+  await app.press("id:draft-model-btn");
+  expect(app.texts()).toContain("The model's default: Medium");
+  await app.keyboard.press("end");
+  expect(app.texts()).toContain("Ultra");
+  await app.press("id:effort-models");
+  await app.press("id:models-back");
+  expect(app.texts()).toContain("Ultra");
+  await app.press("id:effort-reset");
+  expect(app.enabled("id:effort-reset")).toBe(false);
+});
+
+test("draft effort dial distinguishes implicit default from clicking its first or only stop",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:650,height:800});
+  await app.press("id:implicit");
+  await app.press("id:draft-model-btn");
+  expect(app.enabled("id:effort-reset")).toBe(false);
+  await app.touch([{id:1,actions:[{type:"down",target:"id:effort-slider",position:{x:14,y:14}},{type:"up"}]}]);
+  expect(app.texts()).toContain("Low");
+  expect(app.enabled("id:effort-reset")).toBe(true);
+  await app.drag("id:effort-slider",{x:115});
+  expect(app.texts()).toContain("High");
+  await app.keyboard.press("home");
+  expect(app.enabled("id:effort-reset")).toBe(false);
+  await app.press("id:effort-models");
+  await app.press("id:draft-model-claude-single");
+  await app.press("id:draft-model-btn");
+  await app.drag("id:effort-slider",{x:5});
+  expect(app.texts()).toContain("Max");
+});
+
 test("draft model typeahead and context keys choose only advertised 1M variants",async()=>{
   const app = await open("./Controls.fixture.tsx",{platform:"windows",width:430,height:800});
   await app.press("id:draft-model-btn");
+  await app.press("id:effort-models");
   expect(app.layout("id:draft-model-claude-sonnet[1m]")).toBeNull();
-  expect(app.texts()).toContain("Claude · Opus");
+  expect(app.texts()).toContain("Opus");
   await app.keyboard.press("s");
   await app.keyboard.press("right");
   expect(app.texts()).toContain("Sonnet (1M context)");
   await app.press("id:draft-model-btn");
+  await app.press("id:effort-models");
   await app.keyboard.press("left");
   expect(app.texts()).toContain("Sonnet");
   await app.press("id:draft-model-btn");
+  await app.press("id:effort-models");
   await app.press("id:draft-model-claude-sonnet-1m");
   expect(app.texts()).toContain("Sonnet (1M context)");
   await app.press("id:draft-model-btn");
+  await app.press("id:effort-models");
   await app.keyboard.press("o");
   await app.keyboard.press("enter");
   expect(app.texts()).toContain("Opus (1M context)");
@@ -1463,6 +1525,8 @@ test("approval picker explains Full access and disables Plan only after switchin
   await app.press("id:draft-permission-bypass");
   expect(app.texts()).toContain("Full access");
   await app.press("id:draft-model-btn");
+  await app.press("id:effort-models");
+  await app.press("id:provider-codex");
   await app.press("id:draft-model-codex-example");
   await app.press("id:draft-permission-btn");
   expect(app.enabled("id:draft-permission-plan")).toBe(false);
@@ -1561,6 +1625,8 @@ test("draft controls fit the narrow column and select provider with model", asyn
   expect(app.layout("id:draft-folder-btn")!.y < app.layout("id:draft-prompt-input")!.y).toBe(true);
   expect(app.layout("id:draft-model-btn")!.y).toBe(app.layout("id:spawn-submit-btn")!.y);
   await app.press("id:draft-model-btn");
+  await app.press("id:effort-models");
+  await app.press("id:provider-codex");
   await app.press("id:draft-model-codex-example");
   expect(app.texts()).toContain("Example");
 });
@@ -6382,6 +6448,7 @@ test("sidebar cards open on keyboard focus and return Escape to the focused row"
   const app=await open("./Controls.fixture.tsx",{platform:"windows",width:970,height:820});
   await app.keyboard.press("tab");
   await app.keyboard.press("tab");
+  await app.keyboard.press("tab");
   expect(app.layout("id:session-card-fixture")).toBeTruthy();
   await app.keyboard.press("right");
   expect(app.layout("id:session-card-fixture")).toBeTruthy();
@@ -6978,6 +7045,7 @@ test("provider switch opens an unsent composer and cancel returns to the origina
   const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1000,height:850});
   await app.press("id:models");
   await app.press("id:composer-model-btn");
+  await app.press("id:effort-models");
   await app.press("id:provider-claude");
   await app.press("id:composer-model-default");
   await app.press("id:provider-confirm");
@@ -7276,7 +7344,7 @@ test("reasoning effort picker resets stale levels and reports the model default"
   await app.keyboard.press("down");
   await app.press("id:models-back");
   expect(app.enabled("id:effort-reset")).toBe(false);
-  await app.press("id:effort-high");
+  await app.keyboard.press("end");
   expect(app.enabled("id:effort-reset")).toBe(true);
   await app.keyboard.press("escape");
   await app.press("id:no-levels");
@@ -7902,12 +7970,14 @@ test("model changes share a cancellable restart prompt for the picker and slash 
   const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:900,height:720});
   await app.press("id:models");
   await app.press("id:composer-model-btn");
+  await app.press("id:effort-models");
   await app.press("id:composer-model-next");
   expect(app.texts()).toContain("Switch model and restart agent?");
   await app.keyboard.press("escape");
   expect(app.layout("id:model-rebind-confirm")).toBeNull();
   await app.paste("id:composer-input",{text:"/model"});
   await app.press("id:send-btn");
+  await app.press("id:effort-models");
   await app.press("id:composer-model-next");
   await app.press("id:model-rebind-cancel");
   await app.paste("id:composer-input",{text:"/model next"});
@@ -9139,6 +9209,9 @@ test("draft provider availability shows the local executable refusal without loc
   expect(app.enabled("id:spawn-submit-btn")).toBe(false);
   expect(app.texts().join(" ")).toContain("No usable claude.exe at this path");
   await app.press("id:draft-model-btn");
+  await app.press("id:effort-models");
+  expect(app.enabled("id:provider-claude")).toBe(false);
+  await app.press("id:provider-codex");
   await app.press("id:draft-model-codex-example");
   expect(app.texts().join(" ")).not.toContain("No usable claude.exe at this path");
   expect(app.enabled("id:spawn-submit-btn")).toBe(true);

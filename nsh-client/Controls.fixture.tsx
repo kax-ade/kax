@@ -17,7 +17,7 @@ mount(() => {
   store.connectionState.set("connected");
   store.openNewChatDraft("C:/work/kax","local");
   store.catalogs.set(new Map([["local",[
-    {vendor:"codex",id:"example",label:"Example"},
+    {vendor:"codex",id:"example",label:"Example",efforts:["low","medium","high","max","ultra"],defaultEffort:"medium"},
     {vendor:"claude",id:"gateway/gpt-5",label:"Gateway",origin:"endpoint"},
     {vendor:"claude",id:"sonnet",label:"Sonnet",origin:"cli",resolvedModel:"claude-sonnet-4-5-20250929"},
     {vendor:"claude",id:"sonnet[1m]",label:"Sonnet (1M context)"},
@@ -38,6 +38,10 @@ mount(() => {
     <View class="flex-1">
       <View class="w-[308px]">
         <View class="flex-row gap-2">
+          <Button testID="implicit" onPress={()=>store.catalogs.set(new Map([["local",[
+            {vendor:"claude",id:"default",label:"Default",efforts:["low","medium","high"]},
+            {vendor:"claude",id:"single",label:"Single",efforts:["max"]},
+          ]]]))}><Text>Implicit</Text></Button>
           <Button testID="no-cli" onPress={()=>{
             store.spawnVendor.set("claude");
             store.daemonInfo.set({machineId:"local",unavailable:[{vendor:"claude",reason:"No usable claude.exe at this path"}]});

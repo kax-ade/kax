@@ -1,5 +1,5 @@
-import { computed, effect, keymap, Scroll, signal, Text, View, type ViewRef } from "nsh";
-import { Button, Popover, Slider, Tooltip } from "nsh/base";
+import { batch, cleanup, computed, createMotion, effect, inputModality, keymap, LayoutAnimation, reduceMotion, Scroll, signal, Text, View, type ViewRef } from "nsh";
+import { Button, Popover, Tooltip } from "nsh/base";
 import { effortLabel } from "../../../../packages/client/src/components/effort";
 import { contextRows, nameModel, splitModifier } from "../../../../packages/client/src/components/modelIdentity";
 import type { EndpointModels } from "../../../../packages/client/src/components/machine/modelEntries";
@@ -28,7 +28,9 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   const fork = store.providerFork;
   const other = signal<VendorName|null>(null);
   const canFork = ()=>!draft && fork.available();
-  const listDisabled = ()=>other() ? !fork.canChoose(other()!) : modelDisabled();
+  const listVendor=()=>other()??vendor();
+  const listDisabled = ()=>draft?store.spawning() || !!store.draftVendorProblem(listVendor() as VendorName):
+    other() ? !fork.canChoose(other()!) : modelDisabled();
   const options = computed(()=>store.effortOptions(store.activeSession(),draft));
   const mirrored = () => !draft && store.activeSession()?.state==="occupied";
   const present = computed(()=>!!options()?.levels.length || (options()?.choice ?? "default")!=="default");
@@ -46,7 +48,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   // As on the Tauri dial, an implicit default is reachable with Home, but
   // doesn't take up a separate stop on the visible track.
   const keyStops = ()=>options()?.defaultLevel ? levels() : ["default",...levels()];
-  const showSlider = computed(()=>levels().length>1);
+  const showSlider = computed(()=>levels().length>0);
   const disabled = ()=>!canFork() && modelDisabled() && (!present() || locked());
   const detail = ()=>{
     if (atDefault()) return options()?.defaultLevel?t.modelDefault.replace("{{level}}",label(current())):t.defaultDetail;
@@ -84,19 +86,23 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
     },{when:"always",forFocus:true});
   });
   function choose(level:string) {
-    if (!locked() && level!==current()) store.chooseEffort(level,draft);
+    if (!locked() && level!==current()) {
+      if (!reduceMotion()) LayoutAnimation.configureNext({duration:450,update:{type:"bezier",bezier:[0.3,1.4,0.5,1]}});
+      store.chooseEffort(level,draft);
+    }
   }
   function select(row:Row,id:string) {
     if (!open() || listDisabled()) return;
     const target=other();
     close();
-    if (target) fork.prepare(target,id);
-    else if (draft) {
+    if (draft) batch(()=>{
       store.spawnVendor.set(row.vendor as VendorName);
       store.draftModel.set(id);
-    } else store.setSessionModel(id);
+    });
+    else if (target) fork.prepare(target,id);
+    else store.setSessionModel(id);
   }
-  return <Popover placement="top" align="end" offset={6} margin={8} open={open()}
+  return <Popover placement="top" align="end" offset={8} margin={8} open={open()}
     onOpenChange={e=>{
       if (!e.open) return close();
       if (canFork()) fork.read();
@@ -120,59 +126,135 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
     </Button>}>
     {/* Keep the Popover's root mounted while its two views switch. */}
     <View>
-    {present() && !browsing()?<View class="px-2 py-1 gap-1">
+    {!browsing()?<View class="px-2 py-1 gap-1">
       <View class="flex-row justify-end">
-        <Button testID="effort-reset" class="px-2 py-1 rounded hover:bg-accent disabled:opacity-40"
+        <Button testID="effort-reset" class="flex-row items-center gap-1 px-2 py-1 rounded hover:bg-accent disabled:opacity-40"
           disabled={locked() || atDefault()} onPress={()=>choose(options()?.defaultLevel ?? "default")}>
-          <Text class="text-muted-foreground text-xs">{t.reset}</Text>
+          <Icon name="rotateCcw" size={12}/><Text class="text-muted-foreground text-[11px]">{t.reset}</Text>
         </Button>
       </View>
-      <Text class="text-center text-popover-foreground text-xl font-medium">{label(current())}</Text>
+      <View class="flex-row items-center justify-center gap-1.5">
+        <Text class="text-center text-primary-ink text-xl font-medium">{label(current())}</Text>
+        {current()===options()?.defaultLevel?<Text class="text-[10px] text-muted-foreground">{"("+label("default").toLocaleLowerCase()+")"}</Text>:null}
+      </View>
       <Button testID="effort-models" class="flex-row justify-center items-center rounded hover:bg-accent p-1 gap-1"
         disabled={modelDisabled() && !canFork()} onPress={()=>browsing.set(true)}>
         <ProviderIcon vendor={vendor()}/><Text class="shrink truncate text-xs text-muted-foreground">{props.label}</Text>
         <Icon name="chevronRight" size={12} tone="muted"/>
       </Button>
-      <Text class="text-center text-xs text-muted-foreground">{detail()}</Text>
-      {showSlider()?<Slider testID="effort-slider" min={0} max={levels().length-1} step={1}
-        class="px-3 w-full" trackClass="h-6 justify-center" indicatorClass="h-1.5 rounded-full bg-border"
-        rangeClass="rounded-full bg-primary" thumbClass="size-4 rounded-full bg-background border-2 border-primary"
-        value={Math.max(0,levels().indexOf(current()))} disabled={locked()} accessibilityLabel={t.aria}
-        onChange={e=>{if(typeof e.value==="number" && levels()[e.value]) choose(levels()[e.value]);}}/>:null}
-      <View class="flex-row flex-wrap justify-between">
-        {levels().map(level=><Button testID={"effort-"+level} disabled={locked()}
-          class="p-1 rounded hover:bg-accent" onPress={()=>choose(level)}>
-          <Text class={current()===level?"text-xs text-primary-ink font-semibold":"text-xs text-muted-foreground"}>{label(level)}</Text>
-        </Button>)}
-      </View>
+      <Text class="text-center text-[11px] min-h-8 text-muted-foreground">{detail()}</Text>
+      {showSlider()?<EffortDial levels={levels()} stops={keyStops()} current={current()} disabled={locked()} choose={choose}/>:null}
       {options()?.offered===false?<Text class="text-center text-xs text-muted-foreground">{t.notOffered}</Text>:null}
     </View>:<View>
-      {present()?<Button testID="models-back" class={MENU_ITEM_CLASS} onPress={()=>browsing.set(false)}>
-        <Text class="text-xs text-muted-foreground">{"‹ "+t.aria}</Text>
-      </Button>:null}
-      <View class="flex-row items-start">
-        {canFork()?<View class="w-[124px] gap-1 pr-1 border-r border-border">
+      <Button testID="models-back" class={MENU_ITEM_CLASS} onPress={()=>browsing.set(false)}>
+        <Icon name="chevronLeft" size={12}/><Text class="text-xs text-muted-foreground">{t.aria}</Text>
+      </Button>
+      <View class="flex-row items-start gap-1.5">
+        {draft || canFork()?<View class="w-9 pr-1 border-r border-border z-10" accessibilityLabel={session.transcript.providerAria}>
           {vendors.map(v=><View>
-            <Button testID={"provider-"+v} disabled={v!==vendor() && !fork.canChoose(v)}
-              class={MENU_ITEM_CLASS+" disabled:opacity-40 selected:bg-accent"} selected={(other()||vendor())===v}
-              onPress={()=>other.set(v===vendor()?null:v)}>
-              <ProviderIcon vendor={v}/><Text class="text-xs text-foreground shrink truncate">{providerLabel(v)}</Text>
-            </Button>
-            {v===vendor()?fork.profiles().map(p=><Button testID={"provider-profile-"+p.id}
-              class="ml-4 px-1 py-1 hover:bg-accent rounded selected:bg-accent" selected={p.id===store.activeSession()?.profileId}
-              onPress={()=>{close();fork.profile(p.id);}}>
-              <Text class="text-xs text-muted-foreground truncate">{p.name}</Text>
-            </Button>):null}
+            <ProviderChoice vendor={v} selected={listVendor()===v}
+              reason={draft?store.draftVendorProblem(v):null}
+              disabled={draft?store.spawning() || !!store.draftVendorProblem(v):v!==vendor() && !fork.canChoose(v)}
+              onSelect={()=>other.set(v===vendor()?null:v)}/>
           </View>)}
         </View>:null}
         <View class="flex-1 min-w-0">
-          <ModelRows rows={other()?fork.models(other()!):props.rows} prefix={prefix} draft={draft} open={open()} disabled={listDisabled()}
+          {!draft && !other() && canFork()?fork.profiles().map(p=><Button testID={"provider-profile-"+p.id}
+            class="px-2 py-1 hover:bg-accent rounded selected:bg-accent" selected={p.id===store.activeSession()?.profileId}
+            onPress={()=>{close();fork.profile(p.id);}}>
+            <Text class="text-xs text-muted-foreground truncate">{p.name}</Text>
+          </Button>):null}
+          <ModelRows rows={draft?props.rows.filter(row=>row.vendor===listVendor()):other()?fork.models(other()!):props.rows} prefix={prefix} draft={draft} open={open()} disabled={listDisabled()}
             store={store} origin={origin()} machineId={machineId()} fork={!!other()} vendor={vendor()} modelId={modelId()} select={select}/>
         </View>
       </View>
+      {draft?<Button testID="configure-providers" class={MENU_ITEM_CLASS+" mt-1"} onPress={()=>{
+        close();
+        store.openMachineSettings(machineId(),"providers",origin());
+      }}><Text class="text-xs text-muted-foreground">{spawn.draft.configureProviders}</Text></Button>:null}
     </View>}
     </View>
   </Popover>;
+}
+
+function Spark(props:{index:number;count:number;reach:number;end:string}) {
+  const i=props.index;
+  const motion=createMotion({enter:{
+    keyframes:{opacity:[0,0.85,0],translateY:[0,-20-i%5*6],translateX:[0,i%9-4]},
+    duration:700+i%7*65,delay:i*41,iterations:"infinite",
+  }});
+  cleanup(()=>motion.stop());
+  return <View class="absolute rounded-full" style={{...motion.style,width:2+i%2,height:2+i%2,
+    left:`${(i*13%props.count+0.5)*props.reach*100/props.count}%`,top:2,backgroundColor:props.end}}/>;
+}
+
+const sparkCount=new Map([["medium",4],["high",8],["xhigh",14],["max",21],["ultra",32]]);
+function EffortDial(props:{levels:readonly string[];stops:readonly string[];current:string;disabled:boolean;choose:(level:string)=>void}) {
+  const at=()=>props.levels.indexOf(props.current);
+  const stop=()=>props.stops.indexOf(props.current);
+  const unset=()=>stop()<0;
+  const hot=()=>props.current==="max" || props.current==="ultra";
+  const end=()=>props.current==="ultra"?"#ff7140":hot()?"#ffac46":"#45c9ee";
+  const width=signal(0);
+  const track=()=>Math.max(1,width()-28);
+  const position=()=>14+track()*Math.max(0,at())/Math.max(1,props.levels.length-1);
+  function pick(x:number) {
+    if (!props.disabled && width()>0) {
+      const share=Math.max(0,Math.min(1,(x-14)/track()));
+      props.choose(props.levels[Math.round(share*(props.levels.length-1))]);
+    }
+  }
+  return <View class="my-3 h-7 justify-center rounded-full bg-border" testID="effort-slider"
+    onLayout={e=>width.set(e.bounds.size.width)} role="adjustable" focusable={!props.disabled}
+    accessibilityLabel={t.aria} accessibilityState={{disabled:props.disabled}}
+    accessibilityValue={{min:0,max:props.stops.length-1,now:Math.max(0,stop()),text:label(props.current)}}
+    accessibilityActions={[{name:"increment"},{name:"decrement"}]}
+    onAccessibilityAction={e=>{
+      const index=Math.max(0,stop()+(e.actionName==="increment"?1:-1));
+      if (!props.disabled && props.stops[index]) props.choose(props.stops[index]);
+    }}
+    onTouchStart={e=>pick(e.locationX)} onTouchMove={e=>pick(e.locationX)}>
+    {!reduceMotion() && sparkCount.has(props.current)?<View class="absolute inset-x-[14px] top-0 h-7 pointer-events-none">
+      {Array.from({length:sparkCount.get(props.current)??0},(_,i)=>
+        <Spark index={i} count={sparkCount.get(props.current)??1} reach={Math.max(10,position()-14)/track()} end={end()}/>)}
+    </View>:null}
+    {!unset()?<View class="absolute left-0 h-7 rounded-full bg-primary pointer-events-none"
+      style={{width:position()+14,backgroundImage:"linear-gradient(90deg, #80eaff, "+end()+")"}}/>:null}
+    {!unset()?<View class="absolute size-[30px] rounded-full bg-white shadow-md pointer-events-none"
+      style={{left:position()-15}}>
+      <View class="absolute inset-0 rounded-full" style={{borderWidth:hot()?2:0,
+        borderColor:end(),animationName:hot() && !reduceMotion()?"ping":"none",animationDuration:960}}/>
+    </View>:null}
+    <View class="absolute inset-x-[11px] top-[11px] h-1.5 flex-row justify-between pointer-events-none">
+      {props.levels.map((level,i)=><View testID={"effort-stop-"+level}
+        class={"size-1.5 rounded-full "+(i===Math.max(0,at()) && !unset()?"opacity-0":i<at()?"bg-popover/60":"bg-muted-foreground")}/>)}
+    </View>
+  </View>;
+}
+
+function ProviderChoice(props:{vendor:VendorName;disabled:boolean;reason:string|null;selected:boolean;onSelect:()=>void}) {
+  const expanded=signal(false);
+  let hover=false,focus=false;
+  function refresh() {
+    if (expanded()===(hover || focus)) return;
+    if (!reduceMotion()) LayoutAnimation.configureNext({duration:200,update:{type:"bezier",bezier:[0.2,0.8,0.2,1]}});
+    expanded.set(hover || focus);
+  }
+  return <View class="w-[30px] h-[34px]" onFocusIn={()=>{focus=inputModality()==="keyboard";refresh();}} onFocusOut={()=>{focus=false;refresh();}}>
+    <Button testID={"provider-"+props.vendor} accessibilityLabel={providerLabel(props.vendor)}
+      class="group absolute top-0 left-0 h-[30px] overflow-hidden rounded bg-popover hover:shadow-md focus-visible:shadow-md"
+      style={{width:expanded()?132:30}}
+      onMouseEnter={()=>{hover=true;refresh();}} onMouseLeave={()=>{hover=false;refresh();}}
+      disabled={props.disabled} selected={props.selected} onPress={props.onSelect}
+      tooltip={props.reason?<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{props.reason}</Text></Tooltip>:undefined}>
+      <View class={"h-full flex-row items-center gap-2.5 px-2 group-hover:bg-accent group-focus-visible:bg-accent"+
+        (props.selected?" bg-accent":"")+(props.disabled?" opacity-40":"")}>
+        <ProviderIcon vendor={props.vendor}/>
+        <Text class="text-xs text-foreground font-medium"
+          style={{opacity:expanded()?1:0,transitionProperty:"opacity",transitionDuration:reduceMotion()?0:140}}>{providerLabel(props.vendor)}</Text>
+      </View>
+    </Button>
+  </View>;
 }
 
 type Row = Pick<MachineModel,"vendor"|"id"|"label"|"description"|"resolvedModel"> & {
@@ -258,7 +340,7 @@ function ModelRows(props:ModelRowsProps) {
     };
     return keymap.bind(keys,{when:"notEditing",forFocus:true});
   });
-  return <Scroll class="max-h-[320px]">
+  return <Scroll class="max-h-[360px]">
     {rows().map(row=><View class={row.divider?"mt-1 pt-1 border-t border-border":""}>
       {row.heading?<Text class="text-muted-foreground text-xs px-2 py-1">{row.heading}</Text>:null}
       <View class="flex-row items-center">
@@ -266,11 +348,9 @@ function ModelRows(props:ModelRowsProps) {
         class={MENU_ITEM_CLASS+" flex-1 min-w-0"+(active()===id(row)?" bg-accent":"")}
         onMouseMove={()=>{if(active()!==id(row)) highlight(row);}}
         disabled={props.disabled} selected={selected(row)} onPress={()=>props.select(row,row.id)}>
-        <MenuCheck selected={selected(row)}/>
-        {props.draft?<ProviderIcon vendor={row.vendor}/>:null}
         <View class="flex-1 min-w-0">
           <View class="flex-row items-center gap-2">
-            <Text class="text-popover-foreground text-xs flex-1 truncate">{(props.draft?providerLabel(row.vendor)+" · ":"")+(row.label||row.id)}</Text>
+            <Text class="text-popover-foreground text-xs flex-1 truncate">{row.label||row.id}</Text>
             {aside(row)?<View testID={id(row)+"-id"} class="max-w-[45%]" accessibilityLabel={aside(row)?.full}
               tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-popover-foreground text-xs">{aside(row)?.full}</Text></Tooltip>}>
               <Text class="text-muted-foreground text-[10px] truncate">{aside(row)?.alias}</Text>
@@ -280,6 +360,7 @@ function ModelRows(props:ModelRowsProps) {
             <Text class="text-popover-foreground text-xs">{row.description}</Text>
           </Tooltip>}><Text class="text-muted-foreground text-xs truncate">{row.description}</Text></View>:null}
         </View>
+        {selected(row)?<MenuCheck selected/>:null}
       </Button>
       {row.longContextOnly?<View class="px-2" tooltip={<Tooltip class={TOOLTIP_CLASS}>
         <Text class="text-popover-foreground text-xs">{session.transcript.longContextOnly}</Text>

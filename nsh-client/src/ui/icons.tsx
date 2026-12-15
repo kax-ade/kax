@@ -38,6 +38,8 @@ export type IconName =
   | "bell"
   | "x"
   | "chevronRight"
+  | "chevronLeft"
+  | "rotateCcw"
   | "chevronDown"
   | "chevronsUpDown"
   | "moreHorizontal"
@@ -127,6 +129,8 @@ const ICON_PATHS: Record<IconName, string> = {
   bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
   chevronRight: '<path d="m9 18 6-6-6-6"/>',
+  chevronLeft: '<path d="m15 18-6-6 6-6"/>',
+  rotateCcw: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5"/>',
   chevronDown: '<path d="m6 9 6 6 6-6"/>',
   chevronsUpDown: '<path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>',
   moreHorizontal: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
