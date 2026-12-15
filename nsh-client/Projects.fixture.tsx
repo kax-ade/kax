@@ -101,7 +101,8 @@ mount(() => {
         return path;
       },
       importableFolders: signal(detected),
-      changeProject: async action => {
+      changeProject: async (action,allowed) => {
+        if (allowed && !allowed()) throw Error("Selection changed");
         if ("remove" in action) {
           const folder = projects().find(p => p.projectId === action.remove)!;
           projects.update(ps => ps.filter(p => p.projectId !== action.remove));
@@ -114,10 +115,10 @@ mount(() => {
         if (store.activeWorkspacePage() === "importProjects") {
           actions.update(prev=>[...prev,name]);
           if (name === "Alpha") await new Promise<void>(resolve=>{complete=resolve;});
-          if (failNext) {
-            failNext=false;
-            throw new Error("Folder unavailable");
-          }
+        }
+        if (failNext) {
+          failNext=false;
+          throw new Error("Folder unavailable");
         }
         const project = { projectId: name, name, machineId:"m", path: action.path, parentProjectId: action.parent };
         projects.update(ps => [...ps.filter(p => p.projectId !== name), project]);
@@ -142,6 +143,14 @@ mount(() => {
     <Button testID="disconnect-alpha" onPress={()=>store.remoteMachines.update(ms=>ms.filter(m=>m.machineId!=="a"))}>
       <Text>Disconnect Alpha</Text>
     </Button>
+    <Button testID="offline-soon" onPress={()=>setTimeout(()=>store.remoteMachines.update(ms=>
+      ms.map(m=>m.machineId==="a"?{...m,online:false}:m)),600)}><Text>Alpha goes offline</Text></Button>
+    <Button testID="late-roster" onPress={()=>{
+      const rows=store.remoteMachines();
+      store.machineFilter.set("b");
+      store.remoteMachines.set([]);
+      setTimeout(()=>store.remoteMachines.set(rows),600);
+    }}><Text>Load machines</Text></Button>
     <Button testID="peer-rename" onPress={()=>{
       for (const ms of [1000,2000,3000]) setTimeout(()=>fake.workspaces.update(rows=>rows.map(w=>({...w,
         projects:w.projects.map(p=>({...p,name:p.name+" East"}))}))),ms);

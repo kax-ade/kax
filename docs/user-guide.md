@@ -2885,6 +2885,10 @@ project and does not bring its history into the workspace.
 - **On other machines**: the project's folders on every other machine, under each machine's name,
   so you can see the whole project. A machine that is offline is marked. These lists are read-only.
 
+In NSH, use **Machine** to choose which online machine to edit in a shared workspace.
+If two machines both have `/app`, removing one leaves the other registered. If the selected
+machine disconnects, its folders stay visible and a typed path won't carry over to another machine.
+
 Each folder on this machine has two ways to leave the project:
 
 - **Take out of the project** (the folder icon) keeps the folder on the machine. In a shared

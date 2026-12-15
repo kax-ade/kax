@@ -1709,7 +1709,41 @@ test("moving a shared folder asks before changing the relay and leaves other mac
   await app.press("id:accept-move");
   await app.wait(60);
   expect(app.texts()).toContain("unfile:a,attach:p:a:da");
-  expect(app.texts()).toContain("Alpha · /app");
+  expect(app.texts()).toContain("On Alpha");
+  expect(app.texts()).toContain("/app");
+});
+
+test("project folders respect the selected machine even if its roster arrives after opening", async () => {
+  const app = await open("./Projects.fixture.tsx", {platform:"windows",width:930,height:850});
+  await app.press("id:existing-projects");
+  await app.press("id:late-roster");
+  await app.press("id:edit-q");
+  await app.press("id:project-nav-Folders");
+  expect(app.layout("id:remove-checkout-a")).toBeNull();
+  await app.wait(650);
+  expect(app.texts()).toContain("On Beta");
+  expect(app.layout("id:remove-checkout-a")).toBeNull();
+  expect(app.enabled("id:remove-checkout-b")).toBe(true);
+});
+
+test("project folders stay visible when the selected machine disconnects without retargeting edits", async () => {
+  const app = await open("./Projects.fixture.tsx", {platform:"windows",width:930,height:850});
+  await app.press("id:existing-projects");
+  await app.press("id:offline-soon");
+  await app.press("id:edit-q");
+  await app.press("id:project-nav-Folders");
+  await app.wait(60);
+  await app.type("id:project-path","/local-only");
+  await app.wait(650);
+  expect(app.texts()).toContain("offline");
+  expect(app.texts().filter(t=>t==="/app").length).toBe(2);
+  expect(app.layout("id:remove-checkout-a")).toBeNull();
+  expect(app.layout("id:remove-checkout-b")).toBeNull();
+  expect(app.enabled("id:stage-folder")).toBe(false);
+  await app.press("id:project-machine");
+  await app.press("id:project-machine-b");
+  expect(app.value("id:project-path")).toBe("");
+  expect(app.enabled("id:remove-checkout-b")).toBe(true);
 });
 
 test("unfile keeps the registration; removal waits for its machine then retracts only its checkout", async () => {
@@ -1718,11 +1752,17 @@ test("unfile keeps the registration; removal waits for its machine then retracts
   await app.press("id:edit-q");
   await app.press("id:project-nav-Folders");
   await app.wait(60);
+  expect(app.texts()).toContain("On Alpha");
+  expect(app.texts()).toContain("On other machines");
+  expect(app.texts().filter(t=>t==="/app").length).toBe(2);
+  expect(app.layout("id:remove-checkout-b")).toBeNull();
   await app.press("id:unfile-checkout-a");
   await app.wait(60);
   expect(app.texts()).toContain("unfile:a");
   await app.press("id:project-machine");
   await app.press("id:project-machine-b");
+  expect(app.texts()).toContain("On Beta");
+  expect(app.texts()).toContain("This project has no folders on any other machine.");
   await app.press("id:remove-checkout-b");
   await app.wait(60);
   expect(app.texts()).toContain("unfile:a,remove:b:db,unfile:b");
@@ -4735,7 +4775,8 @@ test("a shared project created without folders accepts a checkout from Edit", as
   await app.type("id:project-path", "/app");
   await app.press("id:stage-folder");
   await app.wait(50);
-  expect(app.texts()).toContain("Alpha · /app");
+  expect(app.texts()).toContain("On Alpha");
+  expect(app.texts()).toContain("/app");
 });
 
 test("reopening New project cannot continue an abandoned folder preview", async () => {
@@ -4867,6 +4908,28 @@ test("a named workspace project keeps same-path checkouts on two machines throug
   expect(app.texts()).toContain("create:Night Shift,a:/work/app,b:/work/app,b:/work/app");
 });
 
+test("taking a folder out reports a failed second registration and offers a way back", async () => {
+  const app = await open("./Projects.fixture.tsx", { platform:"windows", width:930, height:850 });
+  await app.press("id:manage");
+  await app.press("id:projects-create");
+  await app.press("id:folder-0");
+  await app.press("id:folder-1");
+  await app.press("id:projects-submit");
+  await app.wait(40);
+  await app.press("id:fail-next");
+  await app.press("id:edit-Alpha");
+  await app.press("id:project-nav-Folders");
+  await app.press("id:unfile-Beta");
+  await app.press("id:confirm-project-change");
+  await app.wait(40);
+  expect(app.texts()).toContain("C:/work/Beta was removed from the project but could not be registered on this machine again: Folder unavailable. Add it again with Add folder.");
+  expect(app.layout("id:unfile-Beta")).toBeNull();
+  await app.type("id:project-path","C:/work/Beta");
+  await app.press("id:stage-folder");
+  await app.wait(40);
+  expect(app.layout("id:unfile-Beta")).not.toBeNull();
+});
+
 test("folder discovery offers counts without sessions; create files both folders under one project", async () => {
   const app = await open("./Projects.fixture.tsx", { platform: "windows", width: 930, height: 850 });
   await app.press("id:manage");
@@ -4954,7 +5017,7 @@ test("compact settings switch sections without squeezing the project name or los
   await app.type("id:project-name"," Wave");
   await app.press("id:project-section-picker");
   await app.press("id:project-nav-Folders");
-  expect(app.texts()).toContain("Project folders");
+  expect(app.texts()).toContain("No folders on this machine yet.");
   await app.press("id:project-section-picker");
   await app.press("id:project-nav-General");
   expect(app.value("id:project-name")).toBe("New Wave");

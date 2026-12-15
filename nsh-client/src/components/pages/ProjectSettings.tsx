@@ -1,4 +1,4 @@
-import { cleanup, effect, Scroll, signal, Text, untracked, View } from "nsh";
+import { cleanup, computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { Button, Dialog, Menu, MenuItem, Tooltip } from "nsh/base";
 import { Input } from "../../ui/Input";
 import { draftField, type KaxStore } from "../../store";
@@ -10,6 +10,8 @@ import { moveConfirmation, MoveFolderConfirm } from "./MoveFolderConfirm";
 import { OwnerSection, ProjectAccessStatus, ProjectPermissions } from "./ProjectPermissions";
 import { field, FolderAdder, ProjectMachine, smallButton } from "./NewProjectPage";
 import { settingsFrame, SettingsSectionPicker } from "../SettingsSectionPicker";
+import { localBinding } from "../../sessionView";
+import { project } from "../../../../packages/client/src/i18n/catalogs/en/project";
 
 const sections = ["General", "Folders", "Permissions"] as const;
 
@@ -21,16 +23,28 @@ export function ProjectSettings(props: {store: KaxStore}) {
   const section = signal(route.section);
   const frame = settingsFrame();
   const held = signal(route.entry);
-  const current = () => projectEntries(store.projects()).find(p => p.key === held().key);
+  const current = computed(() => projectEntries(store.projects()).find(p => p.key === held().key));
   const entry = () => current() ?? held();
   const root = () => entry().root;
-  const local = () => !!root().projectId && root().machineId === store.daemonInfo()?.machineId;
+  const localProject = () => !root().sharedId && root().origin !== "relay";
+  const local = () => localProject() && !!root().projectId && root().machineId === store.daemonInfo()?.machineId;
   const workspace = () => store.shared.workspaces().find(w => w.workspaceId === root().workspaceId);
   const online = () => store.remoteMachines().filter(m => m.online);
-  const chosen = signal(online()[0]?.machineId ?? "");
-  const machine = () => online().find(m => m.machineId === chosen()) ?? (!chosen() ? online()[0] : undefined);
+  const chosen = signal("");
+  const machine = () => online().find(m => m.machineId === chosen());
   const editor = root().sharedId ? store.shared.edit(root().workspaceId!,root().sharedId!) : undefined;
   if (editor) void editor.load();
+  // A roster can arrive after the dialog opens. Once selected, never replace
+  // that destination just because another machine comes online first.
+  const preferred = () => {
+    const filter=store.machineFilter();
+    return filter!=="all" && filter!=="local" ? filter : localBinding(store);
+  };
+  effect(()=>{
+    if (!editor || chosen()) return;
+    const id=preferred() ?? (editor.access().canWrite ? online()[0]?.machineId : undefined);
+    if (id) chosen.set(id);
+  });
   const canManage = () => local() || editor?.access().canManage;
   const move = moveConfirmation();
   const canEditMachine = () => !!machine() && editor?.access().canWrite && store.shared.writableMachine(machine()!.machineId);
@@ -48,6 +62,41 @@ export function ProjectSettings(props: {store: KaxStore}) {
   const sort = signal("Sessions");
   const group = signal("Location");
   const busy = signal(false);
+  const labels=project.panel;
+  const here=()=>localProject()?root().machineId:editor?machine()?.machineId:undefined;
+  const grouped = computed(() => {
+    const {root, folders}=entry();
+    const groups=new Map<string,ProjectInfo[]>();
+    for (const f of folders) {
+      const id=f.machineId??"";
+      if (!groups.has(id)) groups.set(id,[]);
+      groups.get(id)!.push(f);
+    }
+    for(const rows of groups.values()) rows.sort((a,b)=>Number(b===root)-Number(a===root) ||
+      (a.path??"").localeCompare(b.path??""));
+    return groups;
+  });
+  const hereFolders=()=>here() ? grouped().get(here()!)??[] : [];
+  const elsewhere=computed(()=>[...grouped()].filter(([id])=>id!==here()));
+  const hostName=(id:string)=>store.machineDisplayName(id,localProject()?"local":"relay");
+  const folderLabel=(f:ProjectInfo)=><Text class="font-mono text-xs text-foreground flex-1 truncate"
+    tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground max-w-96">{f.path}</Text></Tooltip>}>{f.path}</Text>;
+  function sharedRow(f:ProjectInfo,editable:boolean) {
+    return <View class="flex-row items-center gap-2 h-7 bg-accent px-2 rounded-md">
+      <Icon name="folder" size={14}/>
+      {folderLabel(f)}
+      {f.checkoutId && editable && canEditMachine() && f.machineId===machine()?.machineId ? <>
+        <Button class={ICON_BTN_24} testID={"unfile-checkout-" + f.checkoutId} disabled={busy()}
+          accessibilityLabel={labels.unfileAria.replace("{{path}}",()=>f.path??"")}
+          tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{labels.unfile}</Text></Tooltip>}
+          onPress={() => detach(f,false)}><Icon name="folderOpen" size={13}/></Button>
+        {f.projectId ? <Button class={ICON_BTN_24} testID={"remove-checkout-" + f.checkoutId} disabled={busy()}
+          accessibilityLabel={labels.removeAria.replace("{{path}}",()=>f.path??"")}
+          tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{labels.remove}</Text></Tooltip>}
+          onPress={() => detach(f,true)}><Icon name="x" size={13}/></Button> : null}
+      </> : null}
+    </View>;
+  }
   const error = signal("");
   const notice = signal("");
   // Refresh untouched fields when a teammate renames the project. Compare
@@ -141,13 +190,20 @@ export function ProjectSettings(props: {store: KaxStore}) {
   }
   function remove(folder: ProjectInfo, unfile: boolean) {
     const old = entry();
+    const sameMachine = () => store.daemonInfo()?.machineId === old.root.machineId;
+    const stillFiled = () => {
+      const live=current();
+      return mounted && store.projectDialog() === route && local() && sameMachine() &&
+        live?.key===old.key && live.folders.length===old.folders.length && (!unfile || live.folders.length>1) &&
+        live.folders.every(f=>f.origin!=="relay" && old.folders.some(p=>p.projectId===f.projectId && p.path===f.path));
+    };
     confirm.set({
       text: unfile ? "Make " + folder.path + " a separate project?" : "Unregister " + folder.path + "? Files and chats stay on disk.",
       label: unfile ? "Make separate project" : "Remove folder",
       run: async () => {
-        await store.changeProject({remove: folder.projectId!});
+        await store.changeProject({remove: folder.projectId!},stillFiled);
         if (folder.projectId === old.root.projectId) {
-          const heir = projectEntries(store.projects()).find(p => old.folders.some(f => projectKey(f) === p.key));
+          const heir = projectEntries(store.localProjects()).find(p => old.folders.some(f => projectKey(f) === p.key));
           const names = {...store.settings().projectNames};
           const oldName = names[old.key];
           delete names[old.key];
@@ -158,8 +214,17 @@ export function ProjectSettings(props: {store: KaxStore}) {
           }
           store.updateSettings({projectNames:names});
         }
-        if (unfile) await store.changeProject({path: folder.path!});
-        if (old.folders.length === 1) store.projectDialog.set(null);
+        if (unfile) {
+          try {
+            await store.changeProject({path: folder.path!},sameMachine);
+            notice.set(labels.unfiledLocal.replace("{{path}}",()=>folder.path!));
+          } catch (err) {
+            const message=err instanceof Error ? err.message : String(err);
+            throw new Error(labels.unfileReAddFailed.replace(/{{(path|message)}}/g,
+              (_,key)=>key==="path"?folder.path!:message),{cause:err});
+          }
+        }
+        if (old.folders.length === 1 && store.projectDialog()===route) store.projectDialog.set(null);
       }
     });
   }
@@ -276,46 +341,50 @@ export function ProjectSettings(props: {store: KaxStore}) {
                 <Text class={SECTION_LABEL}>Folders</Text>
                 <Text class="text-xs text-muted-foreground">Where this project lives. Folders on this machine can be added and removed here; other machines are listed so you can see the whole project.</Text>
               </View>
-              {local() ? <>
-                <Text class="text-xs font-medium text-foreground">{"On " + store.machineDisplayName(root().machineId || "local")}</Text>
-                <View class="gap-1">{entry().folders.map(folder =>
+              {localProject() ? <>
+                <Text class="text-xs font-medium text-foreground">{labels.thisMachine.replace("{{machine}}",()=>hostName(root().machineId || "local"))}</Text>
+                <View class="gap-1">{hereFolders().map(folder =>
                   <View class="flex-row items-center gap-2 h-7 bg-accent px-2 rounded-md">
                     <Icon name="folder" size={14} />
-                    <Text class="font-mono text-xs text-foreground flex-1 truncate">{folder.path}</Text>
+                    {folderLabel(folder)}
                     {!folder.parentProjectId ? <Text class="text-muted-foreground text-xs">names the project</Text> : null}
-                    {entry().folders.length > 1 ? <Button testID={"unfile-" + folder.projectId} class={ICON_BTN_24} disabled={busy()} accessibilityLabel={"Make separate project: " + folder.path}
+                    {local() && entry().folders.length > 1 ? <Button testID={"unfile-" + folder.projectId} class={ICON_BTN_24} disabled={busy()} accessibilityLabel={"Make separate project: " + folder.path}
                       tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">Make separate project</Text></Tooltip>}
                       onPress={() => remove(folder,true)}><Icon name="folderOpen" size={13}/></Button> : null}
-                    <Button class={ICON_BTN_24} disabled={busy()} accessibilityLabel={"Remove " + folder.path}
+                    {local() ? <Button class={ICON_BTN_24} disabled={busy()} accessibilityLabel={"Remove " + folder.path}
                       tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">Remove folder</Text></Tooltip>}
-                      onPress={() => remove(folder,false)}><Icon name="x" size={13}/></Button>
+                      onPress={() => remove(folder,false)}><Icon name="x" size={13}/></Button>:null}
                   </View>
                 )}</View>
+                {local()?<>
                 <FolderAdder store={store} destination={path.key()} value={path()} change={p => path.set(p)} add={add} busy={busy()} />
                 <Button testID="choose-detected" class="flex-row gap-2 items-center px-3 h-8 rounded-md hover:bg-accent self-start" onPress={() => switchTo("add")}>
                   <Icon name="folderOpen" size={14} /><Text class="text-xs text-foreground font-medium">Choose from detected folders…</Text>
                 </Button>
+                </>:null}
               </> : null}
               {editor && !editor.roster() ? <ProjectAccessStatus editor={editor}/> : null}
-              {editor?.access().canWrite ? <View class="gap-2">
-                <ProjectMachine store={store} shared machine={machine()} disabled={busy()} choose={id => chosen.set(id)} />
-                <FolderAdder store={store} destination={path.key()} remote={machine() ? {store,machine:machine()!} : null} value={path()} change={p => { if (!chosen() && machine()) chosen.set(machine()!.machineId); path.set(p); }} add={add} busy={busy() || !canEditMachine()} />
+              {editor ? <View class="gap-2">
+                {editor.access().canWrite?<ProjectMachine store={store} shared machine={machine()} disabled={busy()} choose={id => chosen.set(id)} />:null}
+                {here()?<>
+                <Text class="text-xs font-medium text-foreground">{labels.thisMachine.replace("{{machine}}",()=>hostName(here()!))}</Text>
+                {hereFolders().length?<View class="gap-1" accessibilityLabel={labels.hereListAria}>
+                  {hereFolders().map(f=>sharedRow(f,true))}
+                </View>:<Text class="text-muted-foreground text-xs">{labels.noFoldersHere}</Text>}
+                </>:null}
+                {editor.access().canWrite?<FolderAdder store={store} destination={path.key()} remote={machine() ? {store,machine:machine()!} : null} value={path()} change={p => { if (!chosen() && machine()) chosen.set(machine()!.machineId); path.set(p); }} add={add} busy={busy() || !canEditMachine()} />:null}
               </View> : null}
-              <Text class="text-foreground text-xs font-medium">{root().sharedId ? "Project folders" : "On other machines"}</Text>
-              {local() ? <Text class="text-muted-foreground text-xs">This project has no folders on any other machine.</Text>
-                : entry().folders.map(f => <View class="flex-row items-center gap-2 h-8 bg-accent px-2 rounded-md">
-                  <Icon name="folder" size={14}/>
-                  <Text class="text-foreground text-xs font-mono flex-1 truncate">{store.machineDisplayName(f.machineId || "", "relay") + " · " + f.path}</Text>
-                  {!online().some(m => m.machineId === f.machineId) ? <Text class="text-xs text-muted-foreground">Offline</Text> : null}
-                  {f.checkoutId && canEditMachine() && f.machineId === machine()?.machineId ? <>
-                    <Button class={ICON_BTN_24} testID={"unfile-checkout-" + f.checkoutId} disabled={busy()} accessibilityLabel={"Take " + f.path + " out of the project"}
-                      tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">Take out of the project</Text></Tooltip>}
-                      onPress={() => detach(f,false)}><Icon name="folderOpen" size={13}/></Button>
-                    {f.projectId ? <Button class={ICON_BTN_24} testID={"remove-checkout-" + f.checkoutId} disabled={busy()} accessibilityLabel={"Remove " + f.path}
-                      tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">Remove folder</Text></Tooltip>}
-                      onPress={() => detach(f,true)}><Icon name="x" size={13}/></Button> : null}
-                  </> : null}
+              <Text class="text-foreground text-xs font-medium">{labels.otherMachines}</Text>
+              {!elsewhere().length ? <Text class="text-muted-foreground text-xs">{labels.noOtherMachines}</Text>:<>
+                {elsewhere().map(([id,folders])=><View class="gap-1" accessibilityLabel={labels.machineGroupAria.replace("{{machine}}",()=>hostName(id))}>
+                  <View class="flex-row items-center gap-2">
+                    <Text class="text-xs text-foreground font-medium">{hostName(id)}</Text>
+                    {!online().some(m=>m.machineId===id)?<Text class="text-xs text-muted-foreground">{labels.machineOffline}</Text>:null}
+                  </View>
+                  {folders.map(f=>sharedRow(f,false))}
                 </View>)}
+                {editor?.access().canWrite ? <Text class="text-xs text-muted-foreground">Choose an online machine above to add or remove its folders.</Text>:null}
+              </>}
             </>}
             {notice() ? <Text class="text-xs text-muted-foreground">{notice()}</Text> : null}
           </View>
