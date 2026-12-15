@@ -48,7 +48,7 @@ pub async fn account_recovery(
     user: &str,
     review: Option<&str>,
 ) -> Result<String, String> {
-    let account = membership(dir, id, url, user)?;
+    let mut account = membership(dir, id, url, user)?;
     let token = super::device_token(&account, http.clone()).await?;
     let session = Session {
         origin: url,
@@ -56,6 +56,19 @@ pub async fn account_recovery(
         http: http.as_ref(),
     };
     let mut result = inspect(&session, &account, review, || still_current(dir, &account)).await?;
+    if review.is_none() && matches!(result["state"].as_str(), Some("missing" | "different")) {
+        if let Some(public) = result["publicKey"].as_str().filter(|s| !s.is_empty()) {
+            match super::reset::resume(dir, &session, &account, public).await {
+                Ok(true) => {
+                    account = membership(dir, id, url, user)?;
+                    result =
+                        inspect(&session, &account, None, || still_current(dir, &account)).await?;
+                }
+                Ok(false) => {}
+                Err(_) => result["codeUnavailable"] = json!(true),
+            }
+        }
+    }
     if review.is_none() && result["state"] == "configured" {
         if let Some(public) = account
             .recovery_public_key
@@ -114,7 +127,7 @@ async fn inspect(
         if review.is_some() {
             return Err("This machine cannot approve devices for this account key.".into());
         }
-        return Ok(json!({"state":state,"secure":secure,"devices":[]}));
+        return Ok(json!({"state":state,"secure":secure,"devices":[],"publicKey":public}));
     }
     let devices = session
         .read::<Vec<Device>>("devices")

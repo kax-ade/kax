@@ -17,6 +17,8 @@ pub use approvals::account_recovery;
 pub use deletion::delete_account;
 mod export;
 pub use export::AccountFile;
+mod reset;
+pub use reset::reset_recovery_identity;
 mod rotation;
 pub use rotation::rotate_code;
 mod sign_in;
@@ -329,6 +331,29 @@ pub(super) async fn pending_code(
     Ok(Some(code))
 }
 
+async fn new_root(account: &Account) -> Result<(crypto::SigningKeyPairB64, String, Value), String> {
+    let id = account.device_id.as_deref().ok_or("Missing device id.")?;
+    let root = crypto::generate_signing_key_pair();
+    let recipient = crypto::convert_public_key(&account.public_key).ok_or("Invalid device key.")?;
+    let sender =
+        crypto::convert_secret_key(&root.secret_key).map_err(|_| "Invalid signing key.")?;
+    let device = crypto::box_seal(&root.secret_key, &recipient, &sender)
+        .map_err(|_| "Could not seal device key.")?;
+    let secret = zeroize::Zeroizing::new(root.secret_key.clone());
+    let (code, wrap) = tokio::task::spawn_blocking(move || {
+        let code = crypto::generate_recovery_code();
+        crypto::seal_with_recovery_code(&secret, &code).map(|wrap| (code, wrap))
+    })
+    .await
+    .map_err(|_| "Recovery setup failed.")?
+    .map_err(|_| "Recovery setup failed.")?;
+    let body = json!({
+        "recoveryPublicKey":root.public_key,"recoveryCodeWrap":encode_wrap(&wrap),
+        "deviceWraps":[{"deviceId":id,"senderPublicKey":root.public_key,"boxed":device.ciphertext,"nonce":device.nonce}]
+    });
+    Ok((root, code, body))
+}
+
 /// The device identity is already saved, so even an interrupted response
 /// leaves a retrievable device wrap. Don't wait for a UI acknowledgment
 /// before saving the new root locally.
@@ -345,20 +370,7 @@ pub(super) async fn provision(
         origin: &account.relay_url,
         token,
     };
-    let root = crypto::generate_signing_key_pair();
-    let recipient = crypto::convert_public_key(&account.public_key).ok_or("Invalid device key.")?;
-    let sender =
-        crypto::convert_secret_key(&root.secret_key).map_err(|_| "Invalid signing key.")?;
-    let device = crypto::box_seal(&root.secret_key, &recipient, &sender)
-        .map_err(|_| "Could not seal device key.")?;
-    let secret = zeroize::Zeroizing::new(root.secret_key.clone());
-    let (code, wrap) = tokio::task::spawn_blocking(move || {
-        let code = crypto::generate_recovery_code();
-        crypto::seal_with_recovery_code(&secret, &code).map(|wrap| (code, wrap))
-    })
-    .await
-    .map_err(|_| "Recovery setup failed.")?
-    .map_err(|_| "Recovery setup failed.")?;
+    let (root, code, body) = new_root(account).await?;
     let unchanged = || {
         if super::membership(dir, &account.relay_url, &account.user_id)?.as_ref() != Some(account) {
             return Err("Saved identity changed during recovery setup.".to_owned());
@@ -367,11 +379,15 @@ pub(super) async fn provision(
     };
     unchanged()?;
     let receipt = Receipt::new(dir, account, &root.public_key);
-    receipt.stage(&code, &encode_wrap(&wrap))?;
-    session.request("POST","recovery/provision",Some(json!({
-        "recoveryPublicKey":root.public_key,"recoveryCodeWrap":encode_wrap(&wrap),
-        "deviceWraps":[{"deviceId":id,"senderPublicKey":root.public_key,"boxed":device.ciphertext,"nonce":device.nonce}]
-    }))).await?;
+    receipt.stage(
+        &code,
+        body["recoveryCodeWrap"]
+            .as_str()
+            .ok_or("Missing code wrap.")?,
+    )?;
+    session
+        .request("POST", "recovery/provision", Some(body))
+        .await?;
     let mut saved = account.clone();
     saved.usk = Some(root.secret_key.clone());
     saved.recovery_secret_key = Some(root.secret_key.clone());

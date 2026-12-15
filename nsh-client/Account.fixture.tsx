@@ -8,10 +8,17 @@ mount(()=>{
   let attempts=0, reads=0;
   let keys=0, downloads=0;
   let uploads=0;
+  let resets=0;
   let unsaved=false, retries=0;
   const hello=signal("");
   const store=createKaxStore({onEvent:()=>{},renameLocal:(name:string)=>hello.set(name)} as unknown as KaxClient,{
     onEvent:()=>{},
+    resetRecoveryIdentity:async(id:string,url:string,user:string,reviewed:string)=>{
+      if(id!=="one" || url!=="https://example.invalid" || user!=="me" || reviewed!=="reviewed-root") throw Error("Wrong account");
+      if (!resets++) throw Error("Reset refused");
+      unsaved=true;
+      return JSON.stringify({code:"ABCD-EFGH-JKLM-NPQR",report:{revokedDevices:2,deregisteredMachines:3,tombstonedArchives:4}});
+    },
     deleteAccount:async(id:string,url:string,user:string,password:string)=>{
       if(id!=="one" || url!=="https://example.invalid" || user!=="me") throw Error("Wrong account");
       return JSON.stringify(password==="confirmed"?{kind:"deleted"}:password==="blocked"?

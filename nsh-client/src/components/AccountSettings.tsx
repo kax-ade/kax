@@ -8,7 +8,7 @@ import type { RelayAccountSummary } from "../types";
 import { JoinServer } from "./JoinServer";
 import { AccountExport } from "./AccountExports";
 import { DeleteAccount } from "./DeleteAccount";
-import { RotateCode } from "./RecoveryCode";
+import { RecoveryCode, RotateCode } from "./RecoveryCode";
 import { ApproveSignIn, signedIn } from "./ApproveSignIn";
 import { signin } from "../../../packages/client/src/i18n/catalogs/en/signin";
 
@@ -28,8 +28,10 @@ function Recovery(props:{store:KaxStore;account:RelayAccountSummary}) {
   const busy=signal("");
   const problem=signal("");
   const approved=signal(false);
+  const consent=signal(false);
+  const reset=signal<{code:string;report?:{revokedDevices:number;deregisteredMachines:number;tombstonedArchives:number}}|null>(null);
   let live=true, loading=false;
-  cleanup(()=>{live=false;});
+  cleanup(()=>{live=false; reset.set(null);});
   const current=()=>live && store.settingsOpen() && store.settingsSection()==="account" &&
     signedIn(store,account);
 
@@ -37,6 +39,7 @@ function Recovery(props:{store:KaxStore;account:RelayAccountSummary}) {
     if (!current() || busy() || loading) return;
     loading=true;
     problem.set("");
+    consent.set(false);
     listing.set(null);
     approved.set(false);
     try {
@@ -48,6 +51,26 @@ function Recovery(props:{store:KaxStore;account:RelayAccountSummary}) {
       loading=false;
     }
   }
+  async function replaceIdentity(){
+    const key=listing()?.publicKey;
+    if (!key || !consent() || !current() || busy() || reset()) return;
+    busy.set("reset");
+    problem.set("");
+    try {
+      const result=await store.resetRecoveryIdentity(account,key);
+      if (current()) {
+        reset.set(JSON.parse(result));
+        consent.set(false);
+      }
+    } catch(err) {
+      if(current()) problem.set(err instanceof Error?err.message:String(err));
+    } finally { if(live) busy.set(""); }
+  }
+  const summary=()=>{
+    const r=reset()?.report;
+    return r?"Revoked "+r.revokedDevices+" other device(s), de-registered "+r.deregisteredMachines+" machine(s), and tombstoned "+
+      r.tombstonedArchives+" archive(s) as encrypted with a key that no longer exists.":"The server confirmed the new key but did not return the counts.";
+  };
   async function approve(device:Device){
     const view=listing();
     if (!view?.devices.includes(device) || !current() || busy()) return;
@@ -66,14 +89,29 @@ function Recovery(props:{store:KaxStore;account:RelayAccountSummary}) {
   }
   void load();
   return <View class="gap-2">
-    {listing() ? <View class="gap-2">
+    {reset()?<View class="gap-2">
+      <Text class="text-xs text-foreground font-medium">Recovery identity reset.</Text>
+      <Text class={muted}>{summary()}</Text>
+      <RecoveryCode store={store} account={account} code={reset()!.code} onSaved={()=>{reset.set(null);void load();}}/>
+    </View>:listing() ? <View class="gap-2">
       <Text class={muted}>Recovery code: {status[listing()!.state]}</Text>
       {listing()!.secure ? <View class="gap-1">
         <Text class="text-xs font-medium text-foreground">{settings.secureMode.heading}</Text>
         <Text class={muted}>{settings.secureMode.body} {settings.secureMode.recovery}</Text>
       </View> : null}
-      {listing()!.state==="configured" ? <View class="gap-2">
-        {listing()!.codeUnavailable?<Text role="alert" class="text-xs text-destructive">Could not check for an unsaved code. Reopen Account to try again.</Text>:null}
+      {consent()?<View class="p-3 gap-2 rounded-md border border-destructive">
+        <Text role="alert" class="text-xs text-destructive">Resetting your recovery identity cannot recover lost encrypted archives. Existing encrypted archives will become permanently unreadable. All other devices will be revoked, and enrolled machines will need to be re-enrolled. Check backups and other devices first.</Text>
+        <View class="flex-row flex-wrap gap-2">
+          <Button testID={"reset-cancel-"+account.accountId} class={button} disabled={!!busy()} onPress={()=>{consent.set(false);problem.set("");}}>
+            <Text class="text-xs text-foreground">Cancel</Text>
+          </Button>
+          <Button testID={"reset-confirm-"+account.accountId} class={button} disabled={!!busy()} accessibilityLabel="Confirm recovery identity reset" onPress={()=>void replaceIdentity()}>
+            <Text class="text-xs text-destructive">{busy()?"Resetting...":"Reset recovery identity"}</Text>
+          </Button>
+        </View>
+      </View>:null}
+      {listing()!.codeUnavailable?<Text role="alert" class="text-xs text-destructive">Could not check for an unsaved code. Reopen Account to try again.</Text>:null}
+      {!consent() && listing()!.state==="configured" ? <View class="gap-2">
         {listing()!.canRotate && listing()!.publicKey?<RotateCode store={store} account={account}
           publicKey={listing()!.publicKey!} unsaved={!!listing()!.unsaved}/>:null}
         {listing()!.publicKey?<AccountExport store={store} account={account} publicKey={listing()!.publicKey}/>:null}
@@ -90,6 +128,11 @@ function Recovery(props:{store:KaxStore;account:RelayAccountSummary}) {
             <Text class="text-xs text-foreground">{busy()===d.id?t.approvingCta:t.approveCta}</Text>
           </Button>
         </View>)}
+      </View>:null}
+      {!consent() && listing()!.state!=="unset" && listing()!.publicKey ? <View class="items-start">
+        <Button class={button} testID={"reset-identity-"+account.accountId} disabled={!!busy()} onPress={()=>{consent.set(true);problem.set("");}}>
+          <Text class="text-xs text-foreground">Reset recovery identity</Text>
+        </Button>
       </View>:null}
     </View> : !problem()?<Text class={muted}>{t.loading}</Text>:null}
     {problem()?<View class="items-start gap-2">

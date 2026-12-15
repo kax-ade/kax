@@ -10,7 +10,8 @@ use url::Url;
 
 mod enrolment;
 pub use enrolment::{
-    account_recovery, acknowledge, delete_account, recover, rotate_code, sign_in_request, AccountFile,
+    account_recovery, acknowledge, delete_account, recover, reset_recovery_identity, rotate_code,
+    sign_in_request, AccountFile,
 };
 pub mod registration;
 

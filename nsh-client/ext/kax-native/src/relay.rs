@@ -330,6 +330,16 @@ impl RelayFleetClient {
         crate::avatar::picture(id,url,user,action).await
     }
 
+    /// Replace the reviewed recovery identity after destructive confirmation.
+    pub async fn reset_recovery_identity(
+        this: Instance<Self>, id: String, url: String, user: String, reviewed: String,
+    ) -> Result<String, String> {
+        drop(this);
+        kaxd::desktop_login::reset_recovery_identity(
+            &resolve_state_dir(None), Arc::new(DaemonHttpTransport::new()), &id, &url, &user, &reviewed,
+        ).await
+    }
+
     /// Confirm deletion with the reviewed membership, independent of the active server.
     pub async fn delete_account(
         this: Instance<Self>, id: String, url: String, user: String, password: String,

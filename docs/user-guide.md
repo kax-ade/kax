@@ -2477,6 +2477,12 @@ someone who already used a leaked code. NSH requires a server with conditional
 recovery updates. If another device changes the code or resets the account key
 first, reopen Account to review the current state.
 
+**Reset recovery identity** in NSH is a last resort when you have lost the key.
+Check backups, guardians and other devices first. Confirming replaces the key, revokes
+other devices, and requires you to enroll machines again. Existing encrypted archives become
+permanently unreadable. Save the new code before leaving Account. If the response is
+interrupted, reopen Account on the same device and check for an unsaved code.
+
 NSH keeps each account’s cached chats and unsent drafts separate in memory until you close the app.
 **Sign out** clears the selected account’s cached chats and drafts on this device.
 It keeps your archive keys, machine connections and running sessions. If the server

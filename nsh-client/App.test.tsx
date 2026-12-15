@@ -3760,6 +3760,26 @@ test("local profile refreshes local presence with a trimmed name and updates the
   expect(app.texts()).toContain("AT");
 });
 
+test("account identity reset warns before revocation, retries refusal, reports losses and acknowledges the fresh code",async()=>{
+  const app=await open("./Account.fixture.tsx",{platform:"windows",width:1050,height:900});
+  await app.press("id:recovery-retry-one");
+  await app.waitFor("id:rotate-one");
+  await app.press("id:reset-identity-one");
+  expect(app.texts().some(s=>s.includes("cannot recover lost encrypted archives"))).toBe(true);
+  await app.press("id:reset-cancel-one");
+  expect(app.layout("id:reset-confirm-one")).toBeNull();
+  await app.press("id:reset-identity-one");
+  await app.press("id:reset-confirm-one");
+  await app.waitUntil(()=>app.texts().includes("Reset refused"));
+  await app.press("id:reset-confirm-one");
+  await app.waitFor("id:recovery-saved-one");
+  expect(app.texts().some(s=>s.includes("Revoked 2 other device(s), de-registered 3 machine(s), and tombstoned 4 archive(s)"))).toBe(true);
+  expect(app.layout("id:reset-confirm-one")).toBeNull();
+  await app.press("id:recovery-saved-one");
+  await app.waitFor("id:rotate-one");
+  expect(app.texts()).not.toContain("ABCD-EFGH-JKLM-NPQR");
+});
+
 test("account rotation requires consent and keeps the new code until saved and acknowledged",async()=>{
   const app=await open("./Account.fixture.tsx",{platform:"windows",width:1050,height:820});
   await app.press("id:recovery-retry-one");

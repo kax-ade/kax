@@ -4276,6 +4276,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       relayClient.signInRequest(acc.accountId,acc.relayUrl,acc.userId,action),
     accountRecovery: (acc:RelayAccountSummary,review:string|null) =>
       relayClient.accountRecovery(acc.accountId,acc.relayUrl,acc.userId,review),
+    resetRecoveryIdentity:(acc:RelayAccountSummary,publicKey:string)=>
+      relayClient.resetRecoveryIdentity(acc.accountId,acc.relayUrl,acc.userId,publicKey),
     serverLogin: {
       rotate:(a:RelayAccountSummary,publicKey:string,resume:boolean)=>
         relayClient.rotateCode(a.accountId,a.relayUrl,a.userId,publicKey,resume),
