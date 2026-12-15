@@ -17,6 +17,15 @@ export function ArchiveViewer(props:{policy:ReturnType<typeof workspaceArchives>
   const row=policy.viewing()!;
   const entries=signal<TranscriptEntry[]>([]),error=signal(""),busy=signal(false);
   const info=signal<PortableTranscriptInfo|null>(null);
+  const document=signal(""),saving=signal(false),saveFailed=signal(false);
+  async function save() {
+    if(!active() || !document() || saving()) return;
+    saving.set(true);
+    saveFailed.set(false);
+    try {await policy.saveAtif(row,document());}
+    catch {if(active()) saveFailed.set(true);}
+    finally {if(active()) saving.set(false);}
+  }
   const more=signal(false),cut=signal(false);
   const mode=signal(row.hasRawChunks?(row.hasSealedChunks?"mixed":"raw"):"encrypted");
   let step=0,closed=false;
@@ -33,6 +42,7 @@ export function ArchiveViewer(props:{policy:ReturnType<typeof workspaceArchives>
       if(page.portable!==undefined){
         try {
           const projection=readPortableTranscript(page.portable);
+          document.set(projection.document??"");
           page.events=projection.events as Page["events"];
           info.set(projection.info);
         } catch {
@@ -68,6 +78,13 @@ export function ArchiveViewer(props:{policy:ReturnType<typeof workspaceArchives>
       {mode()==="raw"?t.modeRawBanner:mode()==="mixed"?t.modeMixedBanner:t.modeEncryptedBadge}
     </Text>
     {row.status==="partial"?<Text class="text-xs text-warn">{t.statusPartialBanner}</Text>:null}
+    {document() && policy.canExport?<View class="flex-row items-center gap-2">
+      <Text class="flex-1 text-xs text-muted-foreground">{t.exportAtifNote}</Text>
+      <Button testID="export-atif" disabled={saving()} class={smallButton} onPress={()=>void save()}>
+        <Text class="text-xs text-foreground">{t.exportAtif}</Text>
+      </Button>
+    </View>:null}
+    {saveFailed()?<Text role="alert" class="text-xs text-destructive">{t.exportAtifFailed}</Text>:null}
     {info() && !info()!.complete?<Text class="text-xs text-warn">{t.failureProjectionPartial.replace("{{omitted}}",String(info()!.omittedEvents))}</Text>:null}
     {info()?.missingMedia?<Text class="text-xs text-warn">{(info()!.missingMedia===1?t.mediaMissing_one:t.mediaMissing_other)
       .replace("{{count}}",String(info()!.missingMedia))}</Text>:null}

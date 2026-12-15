@@ -681,6 +681,23 @@ impl RelayFleetClient {
         archive::view(this, &raw, &expected_url, &expected_user).await
     }
 
+    /// Build an ATIF zip only on export. False means the user cancelled.
+    pub async fn save_atif(this: Instance<Self>, id: String, document: String) -> Result<bool, String> {
+        let identity = this.with(|c| c.active.as_ref().map(|f| f.archive.clone()))
+            .ok_or("Relay disconnected.")?;
+        let name = crate::sanitize_attachment_name(&id);
+        let bytes = tokio::task::spawn_blocking(move || archive::pack(&document))
+            .await.map_err(|_| "Archive export stopped.")??;
+        if !this.with(|c| c.active.as_ref().is_some_and(|f| Arc::ptr_eq(&identity, &f.archive))) {
+            return Err("The active account changed.".into());
+        }
+        let Some(file) = rfd::AsyncFileDialog::new()
+            .set_file_name(format!("{name}.atif.zip"))
+            .add_filter("ZIP", &["zip"]).save_file().await else {return Ok(false)};
+        file.write(&bytes).await.map_err(|_| "Could not save archive.")?;
+        Ok(true)
+    }
+
     /// Read effective grants; a null report indicates the owner-only refusal.
     pub async fn machine_permissions(
         this: Instance<Self>, id: String, expected_url: String, expected_user: String,

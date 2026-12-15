@@ -2561,12 +2561,25 @@ test("workspace archive fork restricts mixed archives to pinned targets, and sto
   expect(calls).toBe(0);
 });
 
+test("workspace archive export offers the portable bundle and treats a cancelled save as a normal return",async()=>{
+  const app=await open("./Workspace.fixture.tsx",{platform:"windows",width:1020,height:1180});
+  await app.press("id:workspace-nav-archives");
+  await app.press("id:view-archive-chat-Bao");
+  await app.waitFor("id:export-atif");
+  await app.press("id:export-atif");
+  await app.waitUntil(()=>app.texts().includes("export:chat-Bao") && app.enabled("id:export-atif"));
+  expect(app.texts()).not.toContain("Could not export this archive as ATIF.");
+  await app.press("id:export-atif");
+  await app.waitUntil(()=>app.texts().includes("Could not export this archive as ATIF."));
+});
+
 test("workspace archive viewer shows the selected conversation with storage warnings and returns to the list",async()=>{
   const app=await open("./Workspace.fixture.tsx",{platform:"windows",width:1020,height:1180});
   await app.press("id:workspace-nav-archives");
   await app.waitFor("id:view-archive-chat-me");
   await app.press("id:view-archive-chat-me");
   await app.waitUntil(()=>app.texts().includes("The report is ready."));
+  expect(app.layout("id:export-atif")).toBeNull();
   expect(app.texts()).toContain("Where is the report?");
   expect(app.texts().some(t=>t.includes("Plaintext archive"))).toBe(true);
   expect(app.texts().some(t=>t.includes("Partial archive"))).toBe(true);

@@ -9,7 +9,9 @@ use kax_protocol::generated::{
     FrameScope, KeyGrant,
 };
 use std::path::Path;
+mod bundle;
 mod reader;
+pub(super) use bundle::pack;
 pub(super) use reader::view;
 
 pub(super) struct Identity {

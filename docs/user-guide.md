@@ -3472,6 +3472,9 @@ Choose **View** to read the conversation. NSH first looks for a portable transcr
 For Claude and Codex it can also read recent messages directly from archived chunks.
 Choose **Load earlier messages** to expand the window up to 32 MiB. The viewer
 is read-only and shows warnings for plaintext, mixed and partial archives.
+For archives with a portable ATIF document, **Export as ATIF** saves a decrypted
+ZIP containing `trajectory.json` and the retained images and files. Choose where
+to save it in the system dialog.
 
 Choose **Fork** to request a new session from an archive. Pick a target machine
 and optionally enter a working directory on that machine. For encrypted or mixed

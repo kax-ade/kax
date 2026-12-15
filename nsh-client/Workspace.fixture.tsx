@@ -10,6 +10,7 @@ mount(() => {
   const log = signal("");
   let finishShare:(()=>void)|undefined;
   let failShare=false;
+  let exportCount=0;
   let archive = {id:"studio",name:"North",archiveEnabled:false,archiveMode:"raw",
     archiveRetentionDays:30,archiveQuotaBytes:1048577,recoveryMode:"none",orgRecoveryPublicKey:null};
   const users = ["Alex","Bao","Cam"].map(displayName=>({displayName,userId:displayName,createdAt:"2026-01-01T00:00:00Z"}));
@@ -60,8 +61,18 @@ mount(() => {
       vendor:"codex",status:"partial",hasRawChunks:true,hasSealedChunks:false,chunkCount:1,
       totalBytes:512,updatedAt:1735689600})),totalBytes:1024,quotaBytes:archive.archiveQuotaBytes}),
     archiveMachineKey:(machine:string)=>machine==="other"?"saved-key":"",
+    saveAtif:async(id:string,text:string)=>{
+      if(JSON.parse(text).schema_version!=="ATIF-v1.6") throw Error("Unexpected document");
+      if(++exportCount===2) throw Error("Disk full");
+      log.set("export:"+id);
+      return false;
+    },
     viewArchive:async(raw:string)=>{
       const request=JSON.parse(raw);
+      if(request.id==="row-Bao") return JSON.stringify({mode:"raw",portable:JSON.stringify({
+        schema_version:"ATIF-v1.6",steps:[],extra:{kax:{format:"kax.portable-transcript",version:2,
+          provider:"claude",revision:1,producedAt:"2026-10-13T00:00:00Z",producer:{name:"kaxd",reader:"history"},
+          coverage:{complete:true,sourceBytes:0,omittedEvents:0}}}})});
       if(request.id!=="row-me" || request.workspaceId!=="studio") throw Error("Wrong archive");
       return JSON.stringify({mode:"raw",more:false,events:[
         {kind:"user_message",data:{text:"Where is the report?"}},

@@ -4,7 +4,7 @@ import type { WorkspaceArchiveSettingsRequest, WorkspaceArchiveSettingsResponse,
   WorkspaceArchiveSummary, WorkspaceArchivesResponse } from "../../packages/protocol/src/relay";
 
 type Client = Pick<RelayFleetClient,"workspaceArchiveSettings"|"workspaceArchives"|"deleteArchive"|"relayUrl"|"relayUserId">;
-type ForkClient=Pick<RelayFleetClient,"archiveMachineKey"|"forkArchive"|"viewArchive">;
+type ForkClient=Pick<RelayFleetClient,"archiveMachineKey"|"forkArchive"|"viewArchive"|"saveAtif">;
 type Machine={machineId:string;name:string;online?:boolean};
 export type StorageChoice = "distributed"|"encrypted"|"raw";
 const MiB = 1024 * 1024;
@@ -64,6 +64,10 @@ export function workspaceArchives(client:Client & Partial<ForkClient>,id:string,
       machineId:row.machineId,step,portable}),url!,user!);
     if(!live() || row!==viewing()) throw Error("Relay disconnected.");
     return raw;
+  }
+  async function saveAtif(row:WorkspaceArchiveSummary,document:string) {
+    if(!live() || !client.saveAtif || row!==viewing()) throw Error("Relay disconnected.");
+    return client.saveAtif(row.sessionId,document);
   }
   function requestFork(row:WorkspaceArchiveSummary) {
     if(!live() || occupied() || !inventory()?.archives.includes(row)) return;
@@ -197,7 +201,7 @@ export function workspaceArchives(client:Client & Partial<ForkClient>,id:string,
   }
   return {settings, inventory, mode, quota, days, changed, loading, saving, failure, inventoryError, saved,
     owns,deleting,deleteBusy,deleteError,requestDelete,cancelDelete,confirmDelete,
-    viewing,view,read,
+    viewing,view,read,saveAtif,canExport:!!client.saveAtif,
     live,occupied,forking,forkBusy,forkError,forked,targetId,cwd,eligible,forkTargets,selected,refreshPins,requestFork,cancelFork,confirmFork,
     confirmation, editable, current, rawBlocked, total, bytes, load, valid, save, close:()=>{closed=true;}};
 }
