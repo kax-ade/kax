@@ -54,7 +54,7 @@ impl Session<'_> {
         body: Option<Value>,
     ) -> Result<HttpResponse, String> {
         let response = self.request_if_match(method, path, body, None).await?;
-        if !response.ok() && !(method == "GET" && response.status == 404) {
+        if !(response.ok() || (method == "GET" && response.status == 404)) {
             return Err(format!("Account recovery failed ({}).", response.status));
         }
         Ok(response)
