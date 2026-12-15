@@ -1,4 +1,4 @@
-import { mount, Text, View } from "nsh";
+import { keymap, mount, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { SessionRow } from "./src/components/ChatList";
 import { DraftPanel } from "./src/components/transcript/DraftPanel";
@@ -35,6 +35,9 @@ mount(() => {
       return project;
     },
   };
+  keymap.bind("f6",()=>store.catalogs.update(c=>new Map(c).set("local",[
+    ...c.get("local")!,{vendor:"claude",id:"latest",label:"Latest"},
+  ])),{when:"always",forFocus:true});
   return (
     <View class="flex-1">
       {store.machineSettingsTarget()?.section==="providers"?<Text>Opened provider settings</Text>:null}

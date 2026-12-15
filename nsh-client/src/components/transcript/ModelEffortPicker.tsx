@@ -510,11 +510,21 @@ function ModelRows(props:ModelRowsProps) {
     node?.focus();
     node?.reveal({vertical:"nearest",animated:false});
   }
+  let selection="";
   effect(()=>{
-    if (!props.open || props.disabled) return;
+    if (!props.open || props.disabled) {selection="";return;}
     const items = rows();
-    if (!items.length) return;
-    highlight(items.find(selected) ?? items[0]);
+    if (!items.length) {selection="";return;}
+    // A late catalog or endpoint reply may rebuild all the row nodes.
+    // Preserve the highlighted option within this provider, without
+    // pulling focus back from Configure providers.
+    const target=JSON.stringify([props.origin,props.machineId,props.vendor,items[0].vendor,props.modelId]);
+    const refresh=selection===target;
+    selection=target;
+    const prior=untracked(active);
+    const row=(refresh?items.find(item=>id(item)===prior):undefined) ?? items.find(selected) ?? items[0];
+    if (!refresh || untracked(()=>props.focused)) highlight(row);
+    else active.set(id(row));
     const index = ()=>Math.max(0,items.findIndex(row=>id(row)===active()));
     props.setReturn(()=>highlight(items[index()]));
     cleanup(()=>props.setReturn(undefined));
