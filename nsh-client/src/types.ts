@@ -100,6 +100,9 @@ export interface AppSettings {
 }
 
 export interface MachinePluginContribution {
+  panel?:string;
+  sizeHint?:string;
+  icon?:{glyph:string;tone:string};
   provider?: {providerId:string};
   scope?: {min:string;max:string};
   methods?: {name:string;access:string}[];

@@ -12,6 +12,42 @@ test("summary labels reject non-leaves and links with credentials, and keep a bo
   expect(JSON.stringify(doc.document)).toContain("256 of 300");
 });
 
+test("Git summary uses the chat machine's contribution and honors only compact outer folds",async()=>{
+  const app=await open("./Panel.fixture.tsx",{platform:"windows",width:780,height:660});
+  await app.press("id:disabled");
+  expect(app.texts()).not.toContain("feature/summary");
+  await app.press("id:blocked");
+  expect(app.texts()).not.toContain("feature/summary");
+  await app.press("id:compact");
+  expect(app.layout("id:section-icon-library")).not.toBeNull();
+  await app.press("Checkout");
+  expect(app.texts()).not.toContain("feature/summary");
+  await app.press("id:full");
+  expect(app.texts()).toContain("feature/summary");
+  expect(app.texts()).not.toContain("Checkout");
+  await app.press("id:fallback");
+  expect(app.layout("id:section-icon-puzzle")).not.toBeNull();
+  expect(app.texts()).not.toContain("feature/summary");
+  await app.press("Checkout");
+  expect(app.texts()).toContain("feature/summary");
+  await app.press("id:off");
+  expect(app.texts()).not.toContain("feature/summary");
+});
+
+test("Git never borrows another machine's section or assumes an installation",async()=>{
+  const app=await open("./Panel.fixture.tsx",{platform:"windows",width:780,height:660});
+  await app.press("id:relay");
+  expect(app.texts()).not.toContain("feature/summary");
+  await app.press("id:disabled");
+  expect(app.texts()).toContain("feature/summary");
+  await app.press("id:full");
+  await app.press("id:collision");
+  expect(app.texts()).not.toContain("feature/summary");
+  await app.press("id:relay");
+  await app.press("id:missing");
+  expect(app.texts()).not.toContain("feature/summary");
+});
+
 test("clean Git summary refreshes, keeps file actions and changes language",async()=>{
   const app=await open("./Panel.fixture.tsx",{platform:"windows",width:780,height:660});
   expect(app.texts()).toContain("Working tree clean");

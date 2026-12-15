@@ -1,4 +1,6 @@
-import { computed, localeSettings, openUrl, Scroll, signal, Text, View } from "nsh";
+import { computed, Image, localeSettings, openUrl, Scroll, signal, Text, token, View } from "nsh";
+import { PluginIconGlyph } from "../../../../packages/protocol/src/plugins";
+import { pluginArtwork } from "../../ui/pluginArtwork";
 import type { PluginPanelDocumentMsg, PluginPanelRow, PluginPanelSection } from "../../../../packages/protocol/src/plugin-panel";
 import { resolveLocale } from "../../../../packages/client/src/i18n/locale";
 import { gitDocument, panelText, panelUrl } from "./panel";
@@ -17,12 +19,20 @@ const row = "px-1 py-1 flex-row items-center gap-1.5 rounded";
 const rowClass = row+" hover:bg-row-hover";
 const tooltip = (label:string)=><Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{label}</Text></Tooltip>;
 
-function Section(props:{store:KaxStore;id:string;label:string;aside?:string;controls?:ReturnType<typeof View>;children?:ReturnType<typeof View>}) {
+function PluginSectionIcon(props:{glyph?:string}) {
+  const name=()=>PluginIconGlyph.safeParse(props.glyph).data??"puzzle";
+  const svg=()=>'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'+pluginArtwork[name()]+'</svg>';
+  return <Image testID={"section-icon-"+name()} style={{width:12,height:12,tintColor:token("muted-foreground")}}
+    src={"data:image/svg+xml;utf8,"+encodeURIComponent(svg())}/>;
+}
+
+function Section(props:{store:KaxStore;id:string;label:string;aside?:string;pluginIcon?:string;controls?:ReturnType<typeof View>;children?:ReturnType<typeof View>}) {
   const open = ()=>!props.store.settings().summaryFolds[props.id];
   return <View class={props.id==="core"?"gap-1 py-1":"gap-1 py-1 border-t border-divider"}>
     <View class="flex-row items-center">
     <Button testID={"summary-"+props.id} accessibilityLabel={props.aside?props.label+" "+props.aside:props.label} accessibilityState={{expanded:open()}}
       class={rowClass+" flex-1"} onPress={()=>props.store.toggleSummarySection(props.id)}>
+      {props.pluginIcon?<PluginSectionIcon glyph={props.pluginIcon}/>:null}
       <Text class="text-muted-foreground text-xs font-medium flex-1">{props.label}</Text>
       {props.aside?<Text class="text-muted-foreground text-xs">{props.aside}</Text>:null}
       <Icon name={open()?"chevronDown":"chevronRight"} size={12} tone="muted"/>
@@ -125,12 +135,24 @@ export function SummaryCard(props: { store: KaxStore; overlay?: boolean }) {
   const loop = computed(()=>store.activeTranscript().loop);
   const servers = computed(()=>sortForDisplay(store.activeTranscript().mcp?.servers ?? []));
   const subagents = computed(()=>store.activeTranscriptDisplay().delegations(store.activeSessionSubagents()));
+  const gitSection=computed(()=>{
+    const id="kax.git-panel";
+    const settings=store.settings();
+    if (!settings.installedPlugins?.includes(id) || settings.disabledAppPlugins?.includes(id)) return;
+    const local=store.daemonInfo()?.machineId || "local";
+    const host=store.activeOrigin()==="local"?local:store.activeMachineId();
+    if (store.activeOrigin()==="relay" && (host===local || host==="local")) return;
+    const rows=store.machinePlugins()[host];
+    const plugin=Array.isArray(rows)?rows.find(row=>row.manifest.id===id):undefined;
+    if (!plugin?.enabled || plugin.blocked?.length) return;
+    return plugin.manifest.contributions?.find(c=>c.kind==="panelSection" && c.panel==="summary" && c.id===id+".summary");
+  });
   const git = computed(()=>gitDocument(store.gitStatus(),resolveLocale(store.settings().locale,localeSettings().languages)));
   function renderGit(snapshot:ReturnType<typeof gitDocument>){
     if(!snapshot.document) return null;
     return <PluginPanelContent store={store} document={snapshot.document}
       namespace="kax.git-panel:kax.git-panel.summary" onAction={action=>{
-        if(snapshot!==git()) return;
+        if(!gitSection() || snapshot!==git()) return;
         if(action==="refresh") return store.refreshGitStatus();
         if(action==="diff") return store.openDiffInReference(null);
         const path=snapshot.paths.get(action);
@@ -201,7 +223,11 @@ export function SummaryCard(props: { store: KaxStore; overlay?: boolean }) {
           </Button>;
         }}/>
       </Section>:null}
-      {store.gitStatus().isRepo || store.gitStatus().error?renderGit(git()):null}
+      {gitSection() && (store.gitStatus().isRepo || store.gitStatus().error) && git().document?
+        gitSection()?.sizeHint==="compact"?
+          <Section store={store} id="kax.git-panel:kax.git-panel.summary" label={gitSection()?.title || t.git.groupTitle}
+            pluginIcon={gitSection()?.icon?.glyph || "puzzle"}>{renderGit(git())}</Section>:
+          renderGit(git()):null}
     </Scroll>
   </View>;
 }
