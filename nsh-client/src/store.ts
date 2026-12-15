@@ -25,7 +25,7 @@ import { KAX_COMMANDS, parseSlashInput, type SlashIntent } from "../../packages/
 import { CommandsListResult, type SlashCommand } from "../../packages/protocol/src/events";
 import { recentChips } from "../../packages/client/src/components/draft/recentChips";
 import { isControllable, isTerminal, type LoopRow } from "../../packages/client/src/components/transcript/automation";
-import { checkoutRegistration, projectEntries, registeredProject, projectKey, pathKey, sharedFolders, type ProjectEntry } from "./projects";
+import { checkoutRegistration, projectEntries, registeredFolder, registeredProject, projectKey, pathKey, sharedFolders, type ProjectEntry } from "./projects";
 import { rememberDraftLocation, type DraftLocationReceipt } from "../../packages/client/src/store/draftLocations";
 import { recallMachine, rememberMachine } from "../../packages/client/src/store/selectionMemory";
 import { sharedProjectStore } from "./sharedProjects";
@@ -750,9 +750,19 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     return session.done === true;
   }
 
+  // Keep other workspaces' claims for exclusion only. When two workspaces
+  // claim the exact same folder or ID, the active workspace wins the tie.
+  const claims=computed(()=>[
+    ...projects(),
+    ...shared.workspaces().filter(w=>w.workspaceId!==shared.selected()).flatMap(sharedFolders),
+  ]);
+  function registeredChat(s:SessionSummary){
+    const workspace=shared.selected();
+    return workspace ? s.origin==="relay" && !!registeredFolder(s,claims(),workspace)
+      : !!registeredFolder(s,s.origin==="relay"?relayProjects():localProjects());
+  }
   const listed = computed(() => listedSessions(sessions(), settingsStore.settings().showAutomatedSessions)
-    .filter(s => shared.selected() ? s.origin === "relay" && registeredProject(s, projects()) :
-      registeredProject(s, s.origin === "relay" ? relayProjects() : localProjects())));
+    .filter(registeredChat));
   function inSidebar(s:SessionSummary) {
     if (shared.selected()) {
       const host=sidebarMachine();
@@ -984,8 +994,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const history=roundIndex(()=>{
     const s=activeSession();
     if(!s?.origin || draftMode() || activeWorkspacePage() || machineOffline(s.origin,s.machineId))return;
-    const folders=shared.selected()?projects():s.origin==="relay"?relayProjects():localProjects();
-    if(!registeredProject(s,folders))return;
+    if(!registeredChat(s))return;
     return {key:JSON.stringify([transcriptKey(s),shared.selected(),s.origin==="local"?settingsStore.settings().daemonAddress:null]),
       sessionId:s.sessionId,machineId:s.machineId,origin:s.origin};
   },(s,round,cursor)=>(s.origin==="relay"?relayClient:localClient).readRounds(s.machineId,s.sessionId,round,cursor));

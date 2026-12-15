@@ -2510,6 +2510,8 @@ daemon's access checks.
   machines: choose the machine before you add each one. Each folder becomes a checkout of the
   project. The **Projects** section lists only projects created in that workspace. Registering a
   folder locally does not make it a shared project or list its chats under a project there.
+  When a folder moves, NSH lists its chats under the most specific shared folder on that
+  machine. A nested folder assigned to another workspace stays out of this list.
 
 In the **NSH client**, open **Servers** near the bottom of the rail to switch
 between saved accounts or open the current server’s web dashboard. When two

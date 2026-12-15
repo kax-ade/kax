@@ -6088,6 +6088,49 @@ function connectedStore(draftStorage?:Parameters<typeof createKaxStore>[2]) {
   return {store, calls, local, relay, summary, roster, branches, recipients,efforts,languages,rewinds,assistance};
 }
 
+test("checkout filing follows nested folder claims without crossing a workspace or machine",async()=>{
+  const {store,relay,summary}=connectedStore();
+  const createdAt="2026-12-01T00:00:00Z";
+  const project=(workspaceId:string,name:string,machineId:string,path:string)=>({
+    workspaceId,name,createdAt,projectId:name,
+    checkouts:[{machineId,path,daemonProjectId:name,projectId:name,checkoutId:name,createdAt}],
+  });
+  store.shared.workspaces.set([
+    {workspaceId:"studio",name:"Studio",role:"owner",projects:[
+      project("studio","App","a","/repo"),project("studio","Docs","a","/repo/docs")]},
+    {workspaceId:"other",name:"Other",role:"owner",projects:[
+      project("other","Secret","a","/repo/docs/internal"),project("other","Remote","b","/repo/docs/public"),
+      project("other","App","a","/repo")]},
+  ]);
+  store.switchWorkspace("all","studio");
+  const rows=[
+    ["moved","App","/repo/docs/public"],
+    ["tree","App","/trees/work"],
+    ["private","App","/repo/docs/internal/tools"],
+    ["elsewhere","Secret","/repo"],
+  ].map(([sessionId,projectId,cwd])=>({...summary,sessionId,projectId,cwd}));
+  relay.emit({type:"session.list.result",sourceMachineId:"a",sessions:rows});
+  expect(store.listed().map(s=>s.sessionId).sort()).toEqual(["moved","tree"]);
+  const groups=sessionList(store,{}).groups;
+  expect(groups.find(g=>g.label==="Docs")?.sessions.map(s=>s.sessionId)).toEqual(["moved"]);
+  expect(groups.find(g=>g.label==="App")?.sessions.map(s=>s.sessionId)).toEqual(["tree"]);
+  store.selectSession("private",true);
+  store.selectSession("elsewhere",true);
+  expect(relay.roundReads).toEqual([]);
+  store.selectSession("moved",true);
+  expect(relay.roundReads).toEqual(["a|moved||recent:"]);
+  const [studio,other]=store.shared.workspaces();
+  store.shared.workspaces.set([studio,{...other,projects:[...other.projects,
+    project("other","Transferred","a","/repo/docs/public")]}]);
+  expect(store.listed().map(s=>s.sessionId)).toEqual(["tree"]);
+  const head={seq:1,ts:createdAt,event:{kind:"user_message",data:{text:"Earlier chat"}}};
+  relay.emit({type:"session.rounds.result",sourceMachineId:"a",machineId:"a",sessionId:"moved",
+    requestId:"page-1",hasMore:false,rounds:[{id:"before",head,tail:head,prompt:head,
+      startedAt:createdAt,endedAt:createdAt,toolCalls:0,complete:true,truncated:false}],events:[],count:1});
+  await new Promise(done=>setTimeout(done,10));
+  expect(store.roundHistory.index()).toEqual([]);
+});
+
 test("older round index binds pages to the active host, skips repeated replay and keeps tools out of live state",async()=>{
   const {store,relay}=connectedStore();
   store.draftMode.set(false);

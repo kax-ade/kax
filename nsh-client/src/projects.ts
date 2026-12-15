@@ -41,10 +41,14 @@ export function registeredProject(session: Pick<SessionSummary, "machineId" | "c
   return folder && projectRoot(folder,projects);
 }
 
-export function registeredFolder(session: Pick<SessionSummary, "machineId" | "cwd" | "projectId">, projects: readonly ProjectInfo[]) {
+export function registeredFolder(session: Pick<SessionSummary, "machineId" | "cwd" | "projectId">, projects: readonly ProjectInfo[],workspaceId?:string) {
   const local = projects.filter(p => !p.machineId || p.machineId === session.machineId);
   const byId = session.projectId && local.find(p => (p.projectId || p.id) === session.projectId);
-  if (byId) return byId;
+  // Shared checkouts can move after a chat starts. Match Tauri's orgPartitions:
+  // reject a foreign claim before considering paths, but allow a more specific
+  // checkout to supersede a stale ID within this workspace.
+  if (byId && !byId.sharedId) return byId;
+  if (byId && workspaceId && byId.workspaceId!==workspaceId) return;
   const cwd = pathKey(session.cwd || "");
   let match: ProjectInfo | undefined;
   let longest = 0;
@@ -55,7 +59,8 @@ export function registeredFolder(session: Pick<SessionSummary, "machineId" | "cw
       longest = root.length;
     }
   }
-  return match;
+  if (match && workspaceId && match.workspaceId!==workspaceId) return;
+  return match || byId || undefined;
 }
 
 export function projectRoot(folder: ProjectInfo, projects: readonly ProjectInfo[]) {
