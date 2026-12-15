@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, keymap, signal, Text, View, windowSize, type InputRef, type ViewRef } from "nsh";
+import { cleanup, computed, effect, inputModality, keymap, signal, Text, View, windowSize, type InputRef, type ViewRef } from "nsh";
 import { Button, HoverCard, Menu, MenuItem, MenuSeparator, Tooltip } from "nsh/base";
 import { Input } from "../ui/Input";
 import type { KaxStore } from "../store";
@@ -156,9 +156,14 @@ export function SessionRow(props: {
     const keys = store.settings().pinnedSessions;
     store.updateSettings({ pinnedSessions: pinned() ? keys.filter(k => k !== key) : [...keys, key] });
   };
-  const archive = () => archived ? store.unarchiveSession(session) : store.archiveSession(session);
-  const archiveLabel=archived?catalog.chatList.unarchive:catalog.chatList.archive;
   const blocked = () => store.filing.reason(session);
+  const archive = () => {
+    if(blocked())return;
+    if(archived)store.unarchiveSession(session);
+    else store.archiveSession(session);
+  };
+  const renameBlock=()=>store.filing.reason(session,true);
+  const archiveLabel=archived?catalog.chatList.unarchive:catalog.chatList.archive;
   const actionClass = "absolute pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto w-6 h-6 rounded-md items-center justify-center hover:bg-accent opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100";
   const machine = () => store.machineDisplayName(session.machineId, session.origin);
   const cardBelow = () => windowSize().width < store.settings().sidebarWidth + 332;
@@ -196,7 +201,9 @@ export function SessionRow(props: {
         class="flex-1 flex-row items-center gap-2 py-1.5 pl-2 pr-1"
         onPress={e=>{card.close(); if (e.clickCount===2) rename(); else store.selectSession(session.sessionId);}}
       >
-        <View class="relative w-3.5 h-3.5 items-center justify-center">
+        <View class="relative w-3.5 h-3.5 items-center justify-center"
+          onMouseEnter={()=>card.change({open:false,reason:"hover"})} onMouseLeave={titleEnter}
+          tooltip={<Tooltip disabled={menuOpen()} class={TOOLTIP_CLASS}><Text testID={"provider-hint-"+session.sessionId} class="text-xs text-popover-foreground">{providerLabel(session.vendor)}</Text></Tooltip>}>
           <View testID={`session-status-${session.sessionId}`} class={`w-1.5 h-1.5 rounded-full group-hover:opacity-0 ${dot}`} />
           <View testID={`session-provider-${session.sessionId}`} class="absolute inset-0 opacity-0 group-hover:opacity-100">
             <ProviderIcon vendor={session.vendor} working={store.sessionWorking(session)} />
@@ -227,10 +234,10 @@ export function SessionRow(props: {
       </Button> : null}
       <Button {...actionHover} testID={`session-archive-${session.sessionId}`} class={`${actionClass} right-[30px]`}
         accessibilityLabel={(archived?catalog.chatList.unarchiveSessionAria:catalog.chatList.archiveSessionAria).replace("{{title}}",()=>sessionDisplayTitle(session))}
-        disabled={!!blocked()}
+        accessibilityState={{disabled:!!blocked()}} accessibilityDescription={blocked()??undefined}
         tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{blocked() || archiveLabel}</Text></Tooltip>}
         onPress={archive}>
-        <Icon name={archived ? "refresh" : "archive"} size={12} />
+        <View class={blocked()?"opacity-50":""}><Icon name={archived ? "refresh" : "archive"} size={12} /></View>
       </Button>
       <Menu
         onOpenChange={event=>{card.close();menuOpen.set(event.open);}}
@@ -249,11 +256,15 @@ export function SessionRow(props: {
           </Button>
         }
       >
-        <MenuItem testID={"rename-session-"+session.sessionId} class={MENU_ITEM_CLASS}
-          disabled={!!store.filing.reason(session,true)} onSelect={rename}>
+        <MenuItem testID={"rename-session-"+session.sessionId} class={MENU_ITEM_CLASS+(renameBlock()?" opacity-50":"")}
+          accessibilityState={{disabled:!!renameBlock()}} accessibilityDescription={renameBlock()}
+          closeOnSelect={!renameBlock()} onSelect={rename}
+          tooltip={renameBlock()?<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{renameBlock()}</Text></Tooltip>:undefined}>
           <Icon name="squarePen" size={13}/>
           <Text class="text-xs text-popover-foreground">{catalog.chatList.renameTitle}</Text>
         </MenuItem>
+        {renameBlock() && inputModality()==="keyboard"?<Text testID={"rename-reason-"+session.sessionId}
+          class="text-[11px] text-muted-foreground px-2 pb-1">{renameBlock()}</Text>:null}
         {!archived ? <MenuItem testID={`session-menu-pin-${session.sessionId}`} class={MENU_ITEM_CLASS} onSelect={togglePin}>
           <Icon name={pinned() ? "pinOff" : "pin"} size={13} />
           <Text class="text-xs text-popover-foreground">{pinned() ? "Unpin session" : "Pin session"}</Text>
@@ -264,14 +275,18 @@ export function SessionRow(props: {
               ? `unarchive-session-${session.sessionId}`
               : `archive-session-${session.sessionId}`
           }
-          class={MENU_ITEM_CLASS}
-          disabled={!!blocked()} onSelect={archive}
+          class={MENU_ITEM_CLASS+(blocked()?" opacity-50":"")}
+          accessibilityState={{disabled:!!blocked()}} accessibilityDescription={blocked()}
+          closeOnSelect={!blocked()} onSelect={archive}
+          tooltip={blocked()?<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{blocked()}</Text></Tooltip>:undefined}
         >
           <Icon name={archived ? "refresh" : "archive"} size={13} tone="muted" />
           <Text class="text-popover-foreground text-xs">
             {archiveLabel}
           </Text>
         </MenuItem>
+        {blocked() && inputModality()==="keyboard"?<Text testID={"archive-reason-"+session.sessionId}
+          class="text-[11px] text-muted-foreground px-2 pb-1">{blocked()}</Text>:null}
         {session.cwd ? (
           <>
             <MenuSeparator class={MENU_SEP_CLASS} />

@@ -6981,7 +6981,7 @@ test("sidebar cards count all chats but a folded heading counts only sessions it
 test("sidebar cards open on keyboard focus and return Escape to the focused row",async()=>{
   const app=await open("./Controls.fixture.tsx",{platform:"windows",width:970,height:820});
   // Skip the fixture's catalog controls and focus the session row.
-  for (let i=0;i<4;i++) await app.keyboard.press("tab");
+  for (let i=0;i<6 && !app.layout("id:session-card-fixture");i++) await app.keyboard.press("tab");
   expect(app.layout("id:session-card-fixture")).toBeTruthy();
   await app.hover("id:session-menu-fixture");
   await app.wait(260);
@@ -6994,6 +6994,31 @@ test("sidebar cards open on keyboard focus and return Escape to the focused row"
   await app.keyboard.press("enter");
   await app.press("id:session-menu-fixture");
   expect(app.texts()).toContain("Unpin session");
+});
+
+test("sidebar cards leave room for the provider and unavailable Archive explanations",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:970,height:820});
+  await app.hover("id:session-provider-fixture");
+  await app.waitFor("id:provider-hint-fixture");
+  expect(app.layout("id:session-card-fixture")).toBeNull();
+  await app.hover("id:session-row-fixture");
+  expect(app.layout("id:session-card-fixture")).toBeTruthy();
+  await app.hover("id:session-archive-fixture");
+  await app.wait(300);
+  expect(app.layout("id:session-card-fixture")).toBeNull();
+  expect(app.accessibility("id:session-archive-fixture")?.description).toBe("Chat not available in this workspace.");
+  expect(app.accessibility("id:session-archive-fixture")?.disabled).toBe(true);
+  await app.press("id:session-menu-fixture");
+  await app.hover("id:archive-session-fixture");
+  await app.waitUntil(()=>app.texts().includes("Chat not available in this workspace."));
+  expect(app.accessibility("id:archive-session-fixture")?.disabled).toBe(true);
+  await app.hover("id:session-menu-fixture");
+  await app.keyboard.press("home");
+  await app.waitFor("id:rename-reason-fixture");
+  await app.keyboard.press("enter");
+  expect(app.layout("id:rename-input-fixture")).toBeNull();
+  expect(app.layout("id:rename-session-fixture")).toBeTruthy();
+  expect(app.accessibility("id:rename-session-fixture")?.description).toBe("Chat not available in this workspace.");
 });
 
 test("sidebar cards yield to row actions without blocking travel to the preview",async()=>{

@@ -2294,6 +2294,8 @@ gives the chat the whole height back.
 
 Hover a session row to see its provider, recorded model and endpoint (when available), machine,
 folder and timing. Endpoints are shown without URL credentials.
+Hover over the provider icon for its name. If **Archive** or **Rename** is unavailable,
+focus or hover over the action in the session menu to see why.
 
 When the agent process behind a session exits, the session stays in the list with its transcript
 and normal composer.
