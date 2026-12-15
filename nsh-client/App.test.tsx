@@ -1706,6 +1706,20 @@ test("model picker shows the running 1M model using its base name",async()=>{
   expect(app.accessibility("id:composer-model-base")?.selected).toBe(true);
 });
 
+test("model picker keeps an unadvertised running 1M model locked beside its base",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1100,height:950});
+  await app.press("id:stop");
+  await app.press("id:missing-long");
+  expect(app.texts()).toContain("base · 1M");
+  await app.press("id:composer-model-btn");
+  await app.press("id:effort-models");
+  expect(app.accessibility("id:composer-model-base[1m]")?.selected).toBe(true);
+  expect(app.layout("id:composer-model-base")).not.toBeNull();
+  expect(app.layout("id:composer-model-base-1m")).toBeNull();
+  await app.press("id:composer-model-base[1m]");
+  expect(app.layout("id:model-rebind-confirm")).toBeNull();
+});
+
 test("model picker follows the app language through provider, model and effort selection",async()=>{
   const app=await open("./Controls.fixture.tsx",{platform:"windows",width:540,height:840});
   await app.press("id:zh");
@@ -9255,6 +9269,27 @@ test("model changes abandon confirmations on session or role changes", () => {
   store.selectedSessionId.set("chat");
   store.confirmModelRebind();
   expect(calls).toEqual([]);
+});
+
+test("model picker can withdraw an in-flight switch and ignores repeated picks of the recorded id",()=>{
+  const {store,relay,calls,roster}=connectedStore();
+  store.draftMode.set(false);
+  roster({vendor:"claude",tracked:true,model:"default"});
+  relay.emit({type:"session.event",sessionId:"chat",sourceMachineId:"a",seq:1,
+    event:{kind:"status",data:{phase:"session_metadata",model:"current"}}});
+  store.setSessionModel("current");
+  expect(calls).toEqual([]);
+  store.setSessionModel("next");
+  store.setSessionModel("current");
+  store.setSessionModel("current");
+  expect(calls).toEqual(["relay:model","relay:model"]);
+  store.setSessionModel("next");
+  roster({vendor:"claude",tracked:true,model:"next"});
+  roster({vendor:"claude",tracked:true,model:"default"});
+  store.setSessionModel("current");
+  expect(calls.length).toBe(3);
+  store.setSessionModel("next");
+  expect(calls.length).toBe(4);
 });
 
 test("model changes allow retry after refusal and protect unavailable pickers", () => {

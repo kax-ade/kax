@@ -258,6 +258,11 @@ mount(() => {
           {id:"base",label:"Base",vendor:"codex"},{id:"base[1m]",label:"base[1m]",vendor:"codex"},
         ]}));
       }}><Text>Live 1M</Text></Button>
+      <Button testID="missing-long" onPress={()=>{
+        store.connectionState.set("connected");
+        emit(roster.replace('"state":"alive"','"state":"alive","tracked":true,"model":"base[1m]"'));
+        emit(JSON.stringify({type:"machine.models.result",models:[{id:"base",label:"Base",vendor:"codex"}]}));
+      }}><Text>Old 1M</Text></Button>
       <Button testID="long-model" onPress={()=>{
         store.connectionState.set("connected");
         emit(roster.replace('"state":"alive"','"state":"alive","tracked":true,"model":"base"'));

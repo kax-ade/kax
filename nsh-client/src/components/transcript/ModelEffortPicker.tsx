@@ -4,6 +4,7 @@ import { effortLabel } from "../../../../packages/client/src/components/effort";
 import { contextRows, nameModel, splitModifier } from "../../../../packages/client/src/components/modelIdentity";
 import type { EndpointModels } from "../../../../packages/client/src/components/machine/modelEntries";
 import { groupModelOptions } from "../../../../packages/client/src/components/modelFamily";
+import { modelOptionFor, modelOptionsFor } from "../../../../packages/client/src/components/modelOptions";
 import { visibleModelOptions } from "../../models";
 import { machine } from "../../../../packages/client/src/i18n/catalogs/en/machine";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
@@ -462,7 +463,11 @@ function menuRows(models:MachineModel[],props:ModelRowsProps):Row[] {
     const visible=visibleModelOptions(rows,vendor,props.store.settings(),props.machineId,
       vendor===props.vendor?props.modelId:undefined,props.fork,
       props.store.endpointFor(props.origin,props.machineId,vendor).served);
-    const groups=groupModelOptions(visible,vendor);
+    // A running model can outlive its advertisement. Fold it separately:
+    // adding a missing 1M id to the raw catalog would invent a toggle.
+    const missing=!props.draft && !props.fork && vendor===props.vendor && !modelOptionFor(visible,props.modelId);
+    const own=missing?modelOptionsFor([{vendor,id:props.modelId,label:props.modelId,source:"custom"}],vendor):[];
+    const groups=groupModelOptions([...own,...visible],vendor);
     return groups.flatMap((group,groupIndex)=>group.options.map((option,index)=>({
       ...option,vendor,
       label:option.id==="default" && option.label==="Default"?pickerCatalog(props.store).spawn.effort.levels.default:option.label,

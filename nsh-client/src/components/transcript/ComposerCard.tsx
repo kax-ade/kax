@@ -344,18 +344,12 @@ export function ComposerCard(props: { store: KaxStore }) {
     !store.sending();
 
   const vendorLabel = () => store.activeSession()?.vendor || "claude";
-  const recorded = () => store.activeTranscriptDisplay().recorded;
   const mirrored = () => store.activeSession()?.state==="occupied";
-  const selectedModel = () => {
-    const chat=store.activeSession();
-    if (mirrored()) return recorded().model || chat?.model || "default";
-    return chat?.pendingModel || (!chat?.model || (chat.model==="default" && chat.state!=="dead")
-      ? recorded().model || chat?.model || "default" : chat.model);
-  };
+  const selectedModel = store.selectedModel;
   const modelRows = computed(()=>contextRows(store.activeVendorModels()));
   const modelLabel = () => {
     const model = selectedModel();
-    const row=modelOptionFor(modelRows(),model);
+    const row=modelOptionFor(modelRows(),model) ?? contextRows([{id:model,label:model}])[0];
     if (row?.longContextId===model) return pickerCatalog(store).session.transcript.longContextPill.replace("{{model}}",()=>row.label);
     if (model==="default" && (!row?.label || row.label==="Default")) return pickerCatalog(store).spawn.effort.levels.default;
     return row?.label || model;

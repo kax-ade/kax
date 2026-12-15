@@ -3330,10 +3330,17 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     writeSession(current,(id,remote) => (remote ? relayClient : localClient).stopSubagent(id,latest.subagentId));
   }
 
+  const selectedModel = computed(()=>{
+    const chat=activeSession();
+    const recorded=()=>activeTranscriptDisplay().recorded.model;
+    if (chat?.state==="occupied") return recorded() || chat.model || "default";
+    return chat?.pendingModel || (!chat?.model || (chat.model==="default" && chat.state!=="dead")
+      ? recorded() || chat?.model || "default" : chat.model);
+  });
   const modelBinding = computed(() => {
     const s = activeSession();
     return !s || !s.vendor || draftMode() || activeWorkspacePage() || settingsOpen() || pluginsOpen() || writeBlock(s)
-      ? null : JSON.stringify([transcriptKey(s),s.vendor,s.mode,s.model,s.pendingModel]);
+      ? null : JSON.stringify([transcriptKey(s),s.vendor,s.mode,s.model,s.pendingModel,selectedModel()]);
   });
   const modelRebind = signal<{binding:string;id:string;label:string}|null>(null);
   const modelBusy = () => {
@@ -3363,8 +3370,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const s = activeSession();
     const binding = modelBinding();
     if (!binding || !s || !modelId || (confirmed && confirmed.binding !== binding)) return false;
-    if (modelId === (s.pendingModel || s.model || "default") ||
-        (lastSwitch?.binding === binding && lastSwitch.id === modelId && Date.now()-lastSwitch.at < 5000)) return true;
+    // Until the daemon answers, a second pick can withdraw the first one.
+    const pending=lastSwitch?.binding===binding && Date.now()-lastSwitch.at<5000?lastSwitch.id:undefined;
+    if (modelId === (pending ?? selectedModel())) return true;
     const restart = s.state !== "dead" && !vendorCanSetModel(s.vendor as VendorName);
     if (modelBusy()) {
       workspaceNotice.set(session.transcript.modelBusyWhy);
@@ -4673,6 +4681,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     activeCwd,
     modelPickerOpen,
     modelPickerDisabled,
+    selectedModel,
     modelPickerReason,
     openModelPicker,
     commandPaletteOpen,
