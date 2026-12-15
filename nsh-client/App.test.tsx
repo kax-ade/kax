@@ -207,7 +207,10 @@ test("Headless UI starts full-width, splits on Reference, collapses on close, an
   expect(app.texts()).toContain("PROJECTS");
   expect(app.texts()).not.toContain("No file open");
 
-  // The wide header is measured again when Quick setup releases the window.
+  // The empty roster may have opened a draft before Quick setup released
+  // the window. The split control belongs to the session header.
+  await app.waitUntil(()=>!!app.layout("id:draft-close") || !!app.layout("id:open-previewer-btn"));
+  if (app.layout("id:draft-close")) await app.press("id:draft-close");
   await app.waitFor("id:open-previewer-btn");
   await app.press("id:open-previewer-btn");
   expect(app.texts()).toContain("No file open");
@@ -932,6 +935,32 @@ test("a replay starting inside a response keeps its header without inventing a p
   await app.scroll("id:transcript-list", 600);
   expect(app.layout("id:pinned-round-header-tc-1")).toBeNull();
   expect(app.layout("id:pinned-round-header-u-3")!.y - app.layout("id:transcript-list")!.y).toBe(20);
+});
+
+test("slash menu completes advertised models without running commands and keeps refusals visible",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1050,height:900});
+  await app.press("id:models");
+  await app.paste("id:composer-input",{text:"/"});
+  expect(app.texts()).toContain("Explain selected code");
+  expect(app.texts().some(x=>x.includes("cannot do this in place"))).toBe(true);
+  await app.press("id:slash-cmd-model");
+  expect(app.value("id:composer-input")).toBe("/model ");
+  expect(app.texts()).toContain("Next model");
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  expect(app.value("id:composer-input")).toBe("/model next ");
+  expect(app.layout("id:model-rebind-confirm")).toBeNull();
+});
+
+test("slash menu keeps a refused command editable on Send",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1050,height:900});
+  await app.press("id:models");
+  await app.paste("id:composer-input",{text:"/go"});
+  await app.press("id:slash-cmd-goal");
+  expect(app.layout("id:slash-command-menu")).toBeNull();
+  await app.press("id:send-btn");
+  expect(app.texts()).toContain("/goal is not available here.");
+  expect(app.value("id:composer-input")).toBe("/goal ");
 });
 
 test("Escape dismisses the command menu before interrupting a running turn in the composer", async () => {

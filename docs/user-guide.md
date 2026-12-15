@@ -2686,6 +2686,11 @@ While the agent controls the screen, **Using this machine's screen** shows
 the current action. The indicator clears when the call finishes or the turn
 returns to idle.
 
+In NSH, type `/` at the start of the composer to see the chat’s commands.
+Use the arrow keys and Enter or Tab, or click a suggestion, to fill the draft.
+For `/model`, type part of the model name to narrow the list. Press Escape to
+dismiss suggestions. Commands unavailable in this chat show the reason.
+
 In a chat that offers `/loop`, send `/loop 10m check the build` to repeat
 that prompt every ten minutes. **Summary → Loop** shows the schedule, fire
 count and prompt. Pause, resume or stop a Kax loop from the section header,

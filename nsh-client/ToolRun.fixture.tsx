@@ -226,7 +226,10 @@ mount(() => {
         store.connectionState.set("connected");
         emit(roster.replace('"state":"alive"','"state":"alive","tracked":true'));
         emit(JSON.stringify({type:"machine.models.result",models:[{id:"next",label:"Next model",vendor:"codex"}]}));
-        emit(JSON.stringify({type:"session.commands",sessionId:"fixture",commands:[{name:"model",source:"kax"}]}));
+        emit(JSON.stringify({type:"session.commands",sessionId:"fixture",commands:[
+          {name:"model",source:"kax"},{name:"goal",source:"kax",refusal:"vendorLacksCapability"},
+          {name:"explain",source:"vendor",description:"Explain selected code"},
+        ]}));
       }}><Text>Models</Text></Button>
       <Button testID="queue" onPress={()=>{
         store.connectionState.set("connected");

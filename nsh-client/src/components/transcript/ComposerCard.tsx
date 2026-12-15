@@ -1,4 +1,5 @@
-import { computed, effect, keymap, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, keymap, Scroll, signal, Text, View, type InputRef, type ScrollRef } from "nsh";
+import { findSlashQuery, matchSlashRows, replaceSlashRow, type SlashRow } from "../../../../packages/client/src/components/transcript/slashQuery";
 import { Button, Dialog, Input, Tooltip } from "nsh/base";
 import { parseSlashInput } from "../../../../packages/client/src/components/transcript/slashCommands";
 import { OccupiedNotice } from "./OccupiedNotice";
@@ -55,7 +56,7 @@ import { AssistanceActions, AssistanceCard } from "./PromptAssistance";
 export function ComposerCard(props: { store: KaxStore }) {
   const narrow = signal(false);
   const { store } = props;
-  let input:{focus():void}|undefined;
+  let input:InputRef|undefined;
   effect(()=>{
     if (store.focusChat()) input?.focus();
   });
@@ -82,25 +83,47 @@ export function ComposerCard(props: { store: KaxStore }) {
     }
   }
 
-  const slashMatches = computed<SlashCommandDef[]>(() => {
-    if (menuDismissed()) return [];
-    const val = store.composerDraft().trim();
-    if (!val.startsWith("/")) return [];
-    const q = val.toLowerCase();
-    const model = store.queue.commands().find(c=>c.source==="kax" && c.name==="model");
-    const commands = model && !model.refusal ? [...SLASH_COMMANDS,{
-      command:"/model",description:session.commands.label.model,run:(s:KaxStore)=>s.openModelPicker(),
-    }] : SLASH_COMMANDS;
-    const matches = commands.filter((c) => c.command.startsWith(q));
-    const loop = store.queue.commands().find(c=>c.name==="loop");
-    if (loop?.source==="kax" && !loop.refusal && "/loop".startsWith(q) && !/\s/u.test(store.composerDraft())) {
-      matches.push({command:"/loop",description:session.commands.label.loop,run:s=>{
-        s.composerDraft.set("/loop ");
-        return false;
-      }});
-    }
-    return matches;
+  const caret=signal<number|null>(null);
+  const selectedSlash=signal(0);
+  let list:ScrollRef|undefined;
+  const slash=computed(()=>{
+    const text=store.composerDraft();
+    const pos=caret()??text.length;
+    const run=menuDismissed()?undefined:findSlashQuery(text,pos);
+    if (!run) return null;
+    const advertised=store.queue.commands();
+    const commands=advertised.length?advertised:SLASH_COMMANDS.map(item=>({
+      name:item.command.slice(1),source:"kax" as const,
+    }));
+    if (run.stage==="argument" && !commands.some(c=>c.name===run.command && c.source==="kax" && !("refusal" in c && c.refusal))) return null;
+    const rows=matchSlashRows(run.query,commands,run,store.activeVendorModels());
+    return {rows,run,text,pos};
   });
+  const slashMatches=()=>slash()?.rows??[];
+  const slashIndex=()=>Math.min(selectedSlash(),slashMatches().length-1);
+  const chooseSlash=(index:number)=>{
+    const current=slash();
+    const row=current?.rows[index];
+    if (!current || !row) return;
+    const edit=replaceSlashRow(current.text,current.run,current.pos,row);
+    selectedSlash.set(0);
+    store.composerDraft.set(edit.text);
+    caret.set(edit.caret);
+    input?.focus();
+    input?.setSelection(edit.caret);
+  };
+  const describe=(row:SlashRow)=>{
+    if (row.kind==="argument") return {name:row.value,hint:"",description:row.label??"",refused:false};
+    const c=row.command;
+    const t=session.commands;
+    const builtin=SLASH_COMMANDS.find(item=>item.command==="/"+c.name);
+    const refusal=c.refusal==="vendorLacksCapability"?t.refusal.vendorLacksCapability.replace("{{vendor}}",()=>providerLabel(vendorLabel())):
+      c.refusal?t.unavailable:"";
+    const description=c.source==="vendor"?c.description:
+      Object.hasOwn(t.label,c.name)?t.label[c.name as keyof typeof t.label]:builtin?.description;
+    const hint=c.source==="vendor"?c.argumentHint:Object.hasOwn(t.hint,c.name)?t.hint[c.name as keyof typeof t.hint]:"";
+    return {name:"/"+c.name,hint:hint??"",description:refusal || description || "",refused:!!refusal};
+  };
 
   const mentionMatches = computed(() => {
     if (menuDismissed()) return [];
@@ -132,12 +155,19 @@ export function ComposerCard(props: { store: KaxStore }) {
   }
 
   function submitText(raw?: string) {
+    if (raw!==undefined && slashMatches().length) return chooseSlash(slashIndex());
     if (raw !== undefined && people().length) return pickPerson(selectedPerson());
     const base = (raw ?? store.composerDraft()).trim();
     const files = attachments();
     if (!base && files.length === 0) return;
     if (store.assistance.intercept()) return;
     if (base.startsWith("/") && files.length === 0) {
+      const name=base.slice(1).split(/\s/u)[0];
+      const advertised=store.queue.commands().find(c=>c.name===name);
+      if (advertised?.refusal) {
+        store.workspaceNotice.set(session.commands.refusedOnSend.replace("{{name}}",()=>name));
+        return;
+      }
       const intent = parseSlashInput(base,store.queue.commands());
       if ((intent?.kind === "needsInterval" || intent?.kind === "needsArgument") && intent.name==="loop") {
         store.workspaceNotice.set(session.commands[intent.kind].replaceAll("{{name}}","loop"));
@@ -159,9 +189,16 @@ export function ComposerCard(props: { store: KaxStore }) {
         store.composerDraft.set("");
         return;
       }
-      const exact = SLASH_COMMANDS.find((c) => c.command === base.toLowerCase());
+      const exact = (!store.queue.commands().length || advertised?.source==="kax" || intent?.kind==="compact") &&
+        SLASH_COMMANDS.find((c) => c.command === base.toLowerCase());
       if (exact) {
         applyCommand(exact);
+        return;
+      }
+      if (intent) {
+        const message=intent.kind==="needsArgument"?session.commands.needsArgument:
+          intent.kind==="tooLong"?session.commands.tooLong.replace("{{limit}}",String(intent.limit)):session.commands.unsupported;
+        store.workspaceNotice.set(message.replaceAll("{{name}}",()=>name));
         return;
       }
     }
@@ -185,6 +222,19 @@ export function ComposerCard(props: { store: KaxStore }) {
       if (slashMatches().length || people().length || mentionMatches().length) menuDismissed.set(true);
       else if (isRunning() && !store.decisionBlock()) store.interruptActiveSession();
     }, {when:"always",forFocus:true});
+  });
+  effect(()=>{
+    if (!inputFocused() || !slashMatches().length) return;
+    const step=(delta:number)=>{
+      const n=slashMatches().length;
+      const next=(slashIndex()+delta+n)%n;
+      selectedSlash.set(next);
+      list?.scrollTo({y:Math.max(0,next-3)*32});
+    };
+    const up=keymap.bind("up",()=>step(-1),{when:"always",forFocus:true});
+    const down=keymap.bind("down",()=>step(1),{when:"always",forFocus:true});
+    const tab=keymap.bind("tab",()=>chooseSlash(slashIndex()),{when:"always",forFocus:true});
+    return ()=>{up();down();tab();};
   });
   effect(()=>{
     if (!inputFocused() || !people().length) return;
@@ -247,28 +297,25 @@ export function ComposerCard(props: { store: KaxStore }) {
         ) : null}
         {/* Floating Slash Command Menu (`SlashCommandMenu.tsx` parity, does not shift layout) */}
         {slashMatches().length > 0 ? (
-          <View
-            testID="slash-command-menu"
-            class="absolute bottom-full left-0 right-0 mb-1.5 z-20 p-1 rounded-lg bg-popover border border-border shadow-lg gap-0.5"
-          >
-            {slashMatches().map((item) => (
-              <Button
-                testID={`slash-cmd-${item.command.slice(1)}`}
-                class="px-2.5 py-1.5 rounded-sm hover:bg-accent flex-row items-center justify-between gap-2"
-                onPress={() => applyCommand(item)}
-              >
-                <Text
-                  style={{ fontFamily: FONT_MONO }}
-                  class="text-popover-foreground text-xs font-semibold"
-                >
-                  {item.command}
-                </Text>
-                <Text class="text-muted-foreground text-xs flex-1 truncate">
+          <Scroll ref={node=>{list=node;}} testID="slash-command-menu"
+            accessibilityLabel={session.commands.pickerAria}
+            class="absolute bottom-full left-0 right-0 mb-1.5 z-20 rounded-lg bg-popover border border-border shadow-lg"
+            style={{height:Math.min(8,slashMatches().length)*32+10}} contentClass="p-1">
+            {slashMatches().map((row,index)=>{
+              const item=describe(row);
+              return <Button testID={"slash-cmd-"+item.name.replace(/^\//,"")}
+                class={"px-2.5 h-8 rounded-sm flex-row items-center gap-2 "+(slashIndex()===index?"bg-accent":"hover:bg-accent")}
+                accessibilityState={{selected:slashIndex()===index}}
+                accessibilityHint={item.refused?item.description:undefined}
+                onMouseEnter={()=>selectedSlash.set(index)} onPress={()=>chooseSlash(index)}>
+                <Text style={{fontFamily:FONT_MONO}} class="text-popover-foreground text-xs font-semibold truncate max-w-[45%]">{item.name}</Text>
+                {item.hint?<Text class="text-muted-foreground text-xs shrink truncate">{item.hint}</Text>:null}
+                <Text class={item.refused?"text-warn text-xs flex-1 truncate":"text-muted-foreground text-xs flex-1 truncate"}>
                   {item.description}
                 </Text>
-              </Button>
-            ))}
-          </View>
+              </Button>;
+            })}
+          </Scroll>
         ) : null}
 
         {store.draftMentions().length ? <Text class="text-muted-foreground text-xs py-1">{session.mentions.composerNotice}</Text>:null}
@@ -330,7 +377,9 @@ export function ComposerCard(props: { store: KaxStore }) {
                   : "Select or start a chat to send messages..."
               }
               value={store.composerDraft()}
+              onSelectionChange={e=>caret.set(e.start)}
               onChange={(e) => {
+                selectedSlash.set(0);
                 menuDismissed.set(false);
                 selectedPerson.set(0);
                 store.composerDraft.set(e.value);
