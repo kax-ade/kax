@@ -460,6 +460,27 @@ export function SessionColumn(props: { store: KaxStore }) {
   const titleDraft = signal<string>("");
   const titleFocused = signal<boolean>(false);
   let transcriptListRef: ListRef | undefined;
+  let wheel:{delta:number}|undefined;
+  effect(()=>{
+    store.selectedSessionId();
+    wheel=undefined;
+    return ()=>{wheel=undefined;};
+  });
+  async function scrollFromRail(delta:number) {
+    const list=transcriptListRef;
+    if(!list)return;
+    if(wheel){wheel.delta+=delta;return;}
+    const pending=wheel={delta};
+    try {
+      // The virtualized list can open at the end or resize without emitting
+      // a scroll event. Anchor to its actual first row on every wheel burst.
+      const at=await list.measureScrollPosition();
+      if(at && list===transcriptListRef && wheel===pending)
+        list.scrollToIndex({index:at.index,viewOffset:-at.offset-pending.delta,animated:false});
+    } catch {
+      // The native list can disappear during a session or pane switch.
+    } finally {if(wheel===pending)wheel=undefined;}
+  }
 
   // Keep inline title input synchronized with active session unless user is editing it.
   effect(() => {
@@ -484,6 +505,7 @@ export function SessionColumn(props: { store: KaxStore }) {
   }
 
   function jumpToRound(roundIdx: number) {
+    wheel=undefined;
     const indices = store.activeTranscriptDisplay().roundDisplayIndices;
     const targetItemIndex = indices[roundIdx];
     if (typeof targetItemIndex === "number" && transcriptListRef) {
@@ -810,6 +832,8 @@ export function SessionColumn(props: { store: KaxStore }) {
               visibleRounds={visibleRounds}
               running={() => store.activeTranscriptDisplay().roundOpen}
               onSelectRound={(idx) => jumpToRound(idx)}
+              chat={store.selectedSessionId()}
+              onWheel={delta=>void scrollFromRail(delta)}
             />
 
             <View class="relative flex-1 flex-col">

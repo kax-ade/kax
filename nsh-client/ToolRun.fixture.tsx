@@ -1,4 +1,4 @@
-import { mount, signal, Text, View } from "nsh";
+import { batch, mount, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { createKaxStore } from "./src/store";
 import { SessionColumn } from "./src/components/SessionColumn";
@@ -377,6 +377,13 @@ mount(() => {
       <Button testID="stop" onPress={() => push("turn_complete", {})}><Text>Stop</Text></Button>
       <Button testID="error" onPress={() => push("error", { message: "Late error" })}><Text>Error</Text></Button>
       <Button testID="long" onPress={() => push("tool_result", { id: "1", output: "line\n".repeat(14) + "last" })}><Text>Long</Text></Button>
+      <Button testID="history" onPress={() => batch(()=>{
+        for(let i=0;i<20;i++){
+          push("user_message",{text:"Question "+i});
+          push("assistant_text",{text:"Answer "+i});
+          push("turn_complete",{});
+        }
+      })}><Text>History</Text></Button>
       <Button testID="round" onPress={() => {
         push("user_message", { text: "Explain the change" });
         push("tool_call", { id: "3", name: "Bash", input: { command: "git log" } });

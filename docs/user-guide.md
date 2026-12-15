@@ -17,7 +17,8 @@ The history-dot rail and scrollbar space stay reserved across sessions, keeping 
 composer widths consistent whether a conversation is empty, short, or scrollable.
 History dots highlight every round currently visible in the chat viewport. A round stays highlighted
 when its agent response is visible even if its user message has scrolled out of view. Scrolling and
-resizing update the highlighted range together.
+resizing update the highlighted range together. In long chats the rail follows
+the newest visible round. Using the mouse wheel over the dots scrolls the chat.
 Long user messages initially show about 20 lines. Select **Show more** to read the full message
 or **Show less** to fold it again. Attachments remain visible either way.
 

@@ -31,6 +31,7 @@ import {
   emptyTranscriptState,
   reduceSessionEvent,
 } from "./src/transcript";
+import { railWheelDelta } from "./src/components/transcript/RoundNav";
 import { formatTurnTimestamp } from "./src/ui/tokens";
 import {
   capSessionReferences,
@@ -1000,6 +1001,45 @@ test("agent runs are hidden without hiding interactive chats or takeovers", () =
   ];
   expect(listedSessions(rows, false).map(s => s.sessionId)).toEqual(["owned", "chat"]);
   expect(listedSessions(rows, true).map(s => s.sessionId)).toEqual(["job", "legacy", "owned", "chat"]);
+});
+
+test("history rail keeps precise wheel deltas, converts lines and leaves pinch zoom alone",()=>{
+  expect(railWheelDelta(-3,"lines",false)).toBe(-48);
+  expect(railWheelDelta(1.5,"points",false)).toBe(1.5);
+  expect(railWheelDelta(12,"points",true)).toBe(0);
+});
+
+test("history rail centers the newest visible prompt and follows keyboard focus",async()=>{
+  const app=await open("./HistoryRail.fixture.tsx",{platform:"windows",width:440,height:440});
+  const mark=(n:number)=>app.layout("id:round-mark-"+n)!;
+  expect(mark(20).y+4).toBe(220);
+  expect(mark(19).width).toBe(8);
+  await app.keyboard.press("tab");
+  await app.wait(250);
+  // Native Tab starts at the first visible button in the clipped rail.
+  expect(mark(10).y+3).toBe(220);
+  await app.keyboard.press("enter");
+  expect(app.texts()).toContain("Selected 10");
+});
+
+test("history rail keeps the active end in view while scrolling a long transcript", async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1050,height:710});
+  const before=app.layout("id:transcript-list")!.x;
+  await app.press("id:history");
+  await app.scroll("id:transcript-list",100000);
+  await app.wait(260);
+  if(!app.texts().includes("Answer 19")) await app.scroll("id:transcript-list",100000);
+  await app.wait(260);
+  const rail=app.layout("id:round-nav-rail")!;
+  const newest=app.layout("id:round-mark-19")!;
+  expect(newest.width).toBe(8);
+  expect(newest.y+newest.height).toBeLessThan(rail.y+rail.height);
+  expect(app.layout("id:transcript-list")!.x).toBe(before);
+  await app.scroll("id:transcript-list",-100000);
+  await app.wait(260);
+  const first=app.layout("id:round-mark-0")!;
+  expect(first.width).toBe(8);
+  expect(first.y).toBeGreaterThan(rail.y);
 });
 
 test("history marks every visible round, including a reply with its question above the viewport", async () => {

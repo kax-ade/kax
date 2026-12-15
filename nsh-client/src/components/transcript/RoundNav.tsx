@@ -1,7 +1,12 @@
-import { reduceMotion, Scroll, Text, View } from "nsh";
+import { computed, createMotion, effect, inputModality, reduceMotion, signal, Text, View } from "nsh";
+import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import { Button, Tooltip } from "nsh/base";
 import { formatTurnTimestamp } from "../../ui/tokens";
 import type { TranscriptRound } from "../../transcript";
+
+export function railWheelDelta(y:number,mode:"points"|"lines",control:boolean) {
+  return control?0:y*(mode==="lines"?16:1);
+}
 
 /**
  * 28px (`w-7`) vertical dot rail down the left edge of the transcript pane
@@ -12,18 +17,54 @@ export function RoundNav(props: {
   rounds: () => TranscriptRound[];
   visibleRounds: () => ReadonlySet<number>;
   running: () => boolean;
+  chat:string|null;
   onSelectRound: (index: number) => void;
+  onWheel: (delta:number) => void;
 }) {
   const { rounds, visibleRounds, running, onSelectRound } = props;
+  const height=signal(0);
+  const focus=signal<string|null>(null);
+  const top=computed(()=>{
+    // Each 16px button has a 6px gap to the next, with 12px at both ends.
+    const count=rounds().length;
+    const overflow=count*22+18-height();
+    if(overflow<=0)return -overflow/2;
+    const key=focus();
+    const focused=key===null?-1:rounds().findIndex(r=>r.id===key);
+    const index=focused>=0?focused:Math.max(-1,...visibleRounds());
+    return index<0?-overflow:-Math.min(overflow,Math.max(0,20+index*22-height()/2));
+  });
+  const slide=createMotion();
+  let previous:number|undefined;
+  const ready=computed(()=>height()>0 && rounds().length>0);
+  effect(()=>{
+    props.chat;
+    previous=undefined;
+    focus.set(null);
+    slide.reset();
+  });
+  effect(()=>{
+    if(!ready()){previous=undefined;return;}
+    const next=top();
+    const from=previous;
+    previous=next;
+    if(from!==undefined && from!==next && !reduceMotion())
+      void slide.play({keyframes:{translateY:[from-next,0]},duration:200,easing:"easeOut"});
+    return ()=>slide.reset();
+  });
 
   return (
-    <View>
-      {rounds().length > 0 ? (
-        <View
-          testID="round-nav-rail"
-          class="w-7 h-full py-3 items-center justify-center"
-        >
-          <Scroll class="max-h-full w-full" contentClass="items-center gap-1.5 py-3">
+    <View testID="round-nav-rail" class="w-7 shrink-0 overflow-hidden"
+      accessibilityLabel={session.round.navAria}
+      onLayout={e=>height.set(e.bounds.size.height)}
+      onWheel={e=>{
+        const delta=railWheelDelta(e.delta.y,e.deltaMode,e.modifiers.control);
+        if(!delta)return;
+        focus.set(null);
+        props.onWheel(delta);
+      }}>
+          <View class="absolute inset-x-0 items-center gap-1.5 py-3"
+            style={{top:top(),transform:slide.transform}}>
             {rounds().map((round, idx) => {
               const isLast = idx === rounds().length - 1;
               const active = () => visibleRounds().has(round.index);
@@ -36,6 +77,9 @@ export function RoundNav(props: {
               };
 
               return (
+                <View class="w-full h-4 shrink-0"
+                  onFocusIn={()=>focus.set(inputModality()==="keyboard"?round.id:null)}
+                  onFocusOut={()=>{if(focus()===round.id)focus.set(null);}}>
                 <Button
                   testID={`round-dot-${round.index}`}
                   accessibilityLabel={round.label}
@@ -57,11 +101,10 @@ export function RoundNav(props: {
                 >
                   <View testID={`round-mark-${round.index}`} class={dotClass()} />
                 </Button>
+                </View>
               );
             })}
-          </Scroll>
-        </View>
-      ) : null}
+          </View>
     </View>
   );
 }
