@@ -1,5 +1,6 @@
 import { cleanup, computed, effect, signal, Text, untracked, View } from "nsh";
-import { Button, Input, Switch } from "nsh/base";
+import { Button, Switch } from "nsh/base";
+import { Input } from "../ui/Input";
 import { MachineProvider, MachineProviderVersionsField, type ProviderProfile, type ProviderProfileInput } from "../../../packages/protocol/src/binding";
 import { MachineProviderModelsDiscovered } from "../../../packages/protocol/src/events";
 import { providerCan } from "../../../packages/protocol/src/providers";

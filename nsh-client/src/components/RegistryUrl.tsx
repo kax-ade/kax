@@ -1,5 +1,5 @@
 import { cleanup, signal, Text, View } from "nsh";
-import { Input } from "nsh/base";
+import { Input } from "../ui/Input";
 import { parseRegistryUrl, type RegistryUrlRefusal } from "../../../packages/client/src/plugins/registryUrl";
 import { settings } from "../../../packages/client/src/i18n/catalogs/en/settings";
 import type { KaxStore } from "../store";

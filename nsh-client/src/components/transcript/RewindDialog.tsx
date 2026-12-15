@@ -1,5 +1,6 @@
 import { effect, keymap, Scroll, Text, View } from "nsh";
-import { Button, Dialog, Input } from "nsh/base";
+import { Button, Dialog } from "nsh/base";
+import { Input } from "../../ui/Input";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import type { KaxStore } from "../../store";
 import { MenuCheck } from "../../ui/icons";

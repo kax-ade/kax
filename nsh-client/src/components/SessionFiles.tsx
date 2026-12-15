@@ -1,5 +1,6 @@
 import { cleanup, computed, effect, keymap, Scroll, signal, Text, untracked, View, type ViewRef } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button } from "nsh/base";
+import { Input } from "../ui/Input";
 import { isUnderRoot, normalizePath } from "../../../packages/protocol/src/paths";
 import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
 import type { KaxStore } from "../store";

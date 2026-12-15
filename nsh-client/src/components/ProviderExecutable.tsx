@@ -1,5 +1,6 @@
 import { cleanup, computed, effect, signal, Text, untracked, View } from "nsh";
-import { Button, Input, Tooltip } from "nsh/base";
+import { Button, Tooltip } from "nsh/base";
+import { Input } from "../ui/Input";
 import { ProviderExecutable, PROVIDER_EXECUTABLE_METHODS } from "../../../packages/protocol/src/binding";
 import { PROVIDERS } from "../../../packages/protocol/src/providers";
 import { RECOMMENDED_CLI_VERSIONS, recommendsCliUpdate } from "../../../packages/client/src/components/machine/providerRecommendations";

@@ -1,5 +1,6 @@
 import { cleanup, effect, Text, untracked, View } from "nsh";
-import { Button, Dialog, Input } from "nsh/base";
+import { Button, Dialog } from "nsh/base";
+import { Input } from "../../ui/Input";
 import type { KaxStore } from "../../store";
 import { storageBytes, type StorageChoice } from "../../workspaceArchives";
 import { field, smallButton } from "./NewProjectPage";

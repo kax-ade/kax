@@ -1,5 +1,6 @@
 import { computed, effect, signal, Text, View } from "nsh";
-import { Button, Input, Tooltip } from "nsh/base";
+import { Button, Tooltip } from "nsh/base";
+import { Input } from "../ui/Input";
 import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
 import { subagentDurationMs } from "../../../packages/client/src/components/transcript/subagents";
 import { elapsedParts } from "../../../packages/client/src/components/transcript/elapsed";

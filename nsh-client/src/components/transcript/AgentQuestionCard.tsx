@@ -1,5 +1,6 @@
 import { computed, effect, Scroll, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button } from "nsh/base";
+import { Input } from "../../ui/Input";
 import { common } from "../../../../packages/client/src/i18n/catalogs/en/common";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import type { AgentQuestionView } from "../../../../packages/client/src/components/agentQuestions";

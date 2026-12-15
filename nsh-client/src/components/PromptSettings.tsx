@@ -1,5 +1,6 @@
 import { effect, signal, Text, View } from "nsh";
-import { Button, Input, Menu, MenuItem } from "nsh/base";
+import { Button, Menu, MenuItem } from "nsh/base";
+import { Input } from "../ui/Input";
 import { machine } from "../../../packages/client/src/i18n/catalogs/en/machine";
 import { PROVIDER_IDS, providerCan } from "../../../packages/protocol/src/providers";
 import type { Vendor } from "../../../packages/protocol/src/primitives";

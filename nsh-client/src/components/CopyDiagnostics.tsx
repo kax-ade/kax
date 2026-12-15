@@ -1,5 +1,6 @@
 import { cleanup, Clipboard, computed, platform, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button } from "nsh/base";
+import { Input } from "../ui/Input";
 import { buildDiagnostics } from "../../../packages/client/src/diagnostics/bundle";
 import { misc } from "../../../packages/client/src/i18n/catalogs/en/misc";
 import type { KaxStore } from "../store";

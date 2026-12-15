@@ -1,5 +1,6 @@
 import { cleanup, effect, signal, Text, untracked, View } from "nsh";
-import { Button, Input, Tooltip } from "nsh/base";
+import { Button, Tooltip } from "nsh/base";
+import { Input } from "../ui/Input";
 import { TOOLTIP_CLASS } from "../ui/tokens";
 import { MachineNodeResult, type MachineNodeResultMsg } from "../../../packages/protocol/src/node-runtime";
 import {

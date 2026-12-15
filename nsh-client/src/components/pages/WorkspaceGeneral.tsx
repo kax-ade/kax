@@ -1,5 +1,6 @@
 import { effect, signal, Text, untracked, View } from "nsh";
-import { Button, Input, Tooltip } from "nsh/base";
+import { Button, Tooltip } from "nsh/base";
+import { Input } from "../../ui/Input";
 import type { KaxStore } from "../../store";
 import { canManageWorkspace, discoveryLocked } from "../../workspaceTrust";
 import { field, smallButton } from "./NewProjectPage";

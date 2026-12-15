@@ -1,5 +1,6 @@
 import { cleanup, effect, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button } from "nsh/base";
+import { Input } from "../ui/Input";
 import { AccountPicture, Face } from "./AccountPicture";
 import { settings } from "../../../packages/client/src/i18n/catalogs/en/settings";
 import type { KaxStore } from "../store";

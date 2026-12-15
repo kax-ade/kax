@@ -1,5 +1,6 @@
 import { cleanup, effect, localeSettings, Scroll, Text, View, signal, untracked } from "nsh";
-import { Button, Dialog, Input } from "nsh/base";
+import { Button, Dialog } from "nsh/base";
+import { Input } from "../../ui/Input";
 import { resolveLocale } from "../../../../packages/client/src/i18n/locale";
 import { project as en } from "../../../../packages/client/src/i18n/catalogs/en/project";
 import { project as ja } from "../../../../packages/client/src/i18n/catalogs/ja/project";

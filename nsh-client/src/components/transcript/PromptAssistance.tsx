@@ -1,6 +1,7 @@
 import { effect, keymap, Scroll, signal, Text, View } from "nsh";
 import { keyLabel, shortcut } from "../../keybindings";
-import { Button, Input, Tooltip } from "nsh/base";
+import { Button, Tooltip } from "nsh/base";
+import { Input } from "../../ui/Input";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import type { KaxStore } from "../../store";
 import { Icon } from "../../ui/icons";

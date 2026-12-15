@@ -1,5 +1,6 @@
 import { cleanup, effect, Scroll, signal, Text, untracked, View } from "nsh";
-import { Button, Dialog, Input, Menu, MenuItem, Tooltip } from "nsh/base";
+import { Button, Dialog, Menu, MenuItem, Tooltip } from "nsh/base";
+import { Input } from "../../ui/Input";
 import { draftField, type KaxStore } from "../../store";
 import type { ProjectInfo } from "../../types";
 import { pathKey, projectEntries, projectKey, registeredProject } from "../../projects";

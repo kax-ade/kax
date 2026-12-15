@@ -1,6 +1,7 @@
 import { batch, computed, effect, keymap, Overlay, Scroll, signal, Text, View, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { findSlashQuery, matchSlashRows, replaceSlashRow, type SlashRow } from "../../../../packages/client/src/components/transcript/slashQuery";
-import { Button, Dialog, Input, Tooltip } from "nsh/base";
+import { Button, Dialog, Tooltip } from "nsh/base";
+import { Input } from "../../ui/Input";
 import { buildInitPrompt, initTargetFile, parseSlashInput } from "../../../../packages/client/src/components/transcript/slashCommands";
 import { visibleModelOptions } from "../../models";
 import { OccupiedNotice } from "./OccupiedNotice";

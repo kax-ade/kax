@@ -1,5 +1,6 @@
 import { cleanup, Clipboard, effect, signal, Text, untracked, View } from "nsh";
-import { Button, Input, Menu, MenuItem, Tooltip } from "nsh/base";
+import { Button, Menu, MenuItem, Tooltip } from "nsh/base";
+import { Input } from "../../ui/Input";
 import type { RedeemableRole } from "../../../../packages/protocol/src/relay";
 import { expiresInWords } from "../../../../packages/client/src/components/workspace/expiry";
 import { workspaceInviteLink, workspaceWebInviteLink } from "../../../../packages/client/src/relay/invite";

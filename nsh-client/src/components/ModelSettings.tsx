@@ -1,5 +1,6 @@
 import { cleanup, computed, effect, signal, Text, untracked, View } from "nsh";
-import { Button, Input, Menu, MenuItem, Tooltip } from "nsh/base";
+import { Button, Menu, MenuItem, Tooltip } from "nsh/base";
+import { Input } from "../ui/Input";
 import { MachineModel, MachineModelDefaultsField, MachineModelVersionsField, MachineModelHarvestField,
   type CustomModelInput } from "../../../packages/protocol/src/binding";
 import { z } from "../../../packages/protocol/src/zod";

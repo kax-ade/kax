@@ -1,6 +1,7 @@
 import { shortcut } from "../../keybindings";
 import { cleanup, computed, effect, keymap, Scroll, signal, Text, View, type InputRef, type ViewRef } from "nsh";
-import { Button, Input, Tooltip } from "nsh/base";
+import { Button, Tooltip } from "nsh/base";
+import { Input } from "../../ui/Input";
 import type { KaxStore } from "../../store";
 import type { SessionSummary } from "../../types";
 import { Icon } from "../../ui/icons";

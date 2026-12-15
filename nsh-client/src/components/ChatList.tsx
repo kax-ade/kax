@@ -1,5 +1,6 @@
 import { computed, effect, keymap, signal, Text, View, windowSize, type InputRef, type ViewRef } from "nsh";
-import { Button, Input, Menu, MenuItem, MenuSeparator, Tooltip } from "nsh/base";
+import { Button, Menu, MenuItem, MenuSeparator, Tooltip } from "nsh/base";
+import { Input } from "../ui/Input";
 import type { KaxStore } from "../store";
 import { activityTime, chatTitle, chatView, pinKey, sessionList, type ProjectGroup } from "../sessionView";
 import { redactEndpoint } from "../../../packages/protocol/src/redactEndpoint";

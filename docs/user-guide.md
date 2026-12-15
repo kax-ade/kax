@@ -1803,6 +1803,10 @@ site on its own.
 
 ### Links and file paths in the chat
 
+In NSH, right-click a reply or code block to copy selected text. With nothing selected,
+**Copy** takes the reply or just the code block you clicked. Text fields also offer
+**Paste** and **Select All**. Masked fields disable **Copy**.
+
 A web address in a reply opens in your browser. The link ends at the first space, Chinese
 character or Chinese punctuation mark, or `*`, so `**http://127.0.0.1:56885/**，方向键走` links only
 `http://127.0.0.1:56885/`. To link an address that contains Chinese, the agent must write it as

@@ -1442,6 +1442,39 @@ test("draft slash changes model without starting a chat and keeps session-only c
   expect(app.value("id:draft-prompt-input")).toBe("/diff");
 });
 
+test("content menu never copies a selected password",async()=>{
+  const app=await registrationForm("verify.old.invalid");
+  await app.type("id:join-password","secret");
+  await app.rightClick("id:join-password");
+  await app.chooseMenuItem("Select All");
+  await app.rightClick("id:join-password");
+  expect(app.menu()?.find(row=>row.label==="Copy")?.disabled).toBe(true);
+  await app.closeMenu();
+});
+
+test("content menu copy stays inside the requested fence",async()=>{
+  const app=await open("./Reply.fixture.tsx",{platform:"windows",width:1000,height:1200});
+  await app.rightClick("id:fence-text-1");
+  await app.chooseMenuItem("Copy");
+  await app.waitUntil(()=>app.clipboard()==="pwd\npwd");
+});
+
+test("content menu copies a selection and pastes into the new chat field",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:800,height:900});
+  const field="id:draft-prompt-input";
+  await app.paste(field,{text:"Keep this"});
+  await app.rightClick(field);
+  expect(app.menu()?.find(row=>row.label==="Copy")?.disabled).toBe(true);
+  await app.chooseMenuItem("Select All");
+  await app.rightClick(field);
+  await app.chooseMenuItem("Copy");
+  await app.waitUntil(()=>app.clipboard()==="Keep this");
+  await app.keyboard.press("end");
+  await app.rightClick(field);
+  await app.chooseMenuItem("Paste");
+  await app.waitUntil(()=>app.value(field)==="Keep thisKeep this");
+});
+
 test("draft controls fit the narrow column and select provider with model", async () => {
   const app = await open("./Controls.fixture.tsx", { platform: "windows", width: 430, height: 800 });
   const card = app.layout("id:draft-card")!;

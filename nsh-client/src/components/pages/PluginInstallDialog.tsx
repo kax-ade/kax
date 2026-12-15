@@ -1,5 +1,6 @@
 import { computed, Scroll, Text, View } from "nsh";
-import { Button, Dialog, Input } from "nsh/base";
+import { Button, Dialog } from "nsh/base";
+import { Input } from "../../ui/Input";
 import { workspace } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
 import { describeSource } from "../../../../packages/client/src/components/workspacePages/pluginInstallSources";
 import type { packageActions } from "../../pluginInstall";

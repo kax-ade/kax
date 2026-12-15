@@ -1,5 +1,6 @@
 import { cleanup, openUrl, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button } from "nsh/base";
+import { Input } from "../ui/Input";
 import { signin } from "../../../packages/client/src/i18n/catalogs/en/signin";
 import { legalUrlsFor } from "../../../packages/client/src/platform/legalUrls";
 import { isInsecureRelayUrl } from "../../../packages/client/src/relay/version";

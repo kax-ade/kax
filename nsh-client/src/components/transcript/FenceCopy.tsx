@@ -6,6 +6,7 @@ import { misc as ja } from "../../../../packages/client/src/i18n/catalogs/ja/mis
 import { misc as zh } from "../../../../packages/client/src/i18n/catalogs/zh-CN/misc";
 import type { KaxStore } from "../../store";
 import { Icon } from "../../ui/icons";
+import { textMenu } from "../../ui/Input";
 import { TOOLTIP_CLASS } from "../../ui/tokens";
 
 export function fenceClipboard(read:()=>string,write:(code:string)=>Promise<string>) {
@@ -64,6 +65,7 @@ function FenceCopy(props:{store:KaxStore;block:TextViewCodeBlock;index:number;st
         <Icon name={failed()?"warning":state()==="copied"?"check":state()==="copying"?"loader":"copy"} size={14} tone={failed()?"warn":"muted"}/>
       </Button>
     </View>
-    <TextView selectable codeBlockLanguageLabel={false} document={{blocks:[{...props.block,type:"codeBlock"}]}}/>
+    <TextView {...textMenu(()=>props.block.code)} testID={"fence-text-"+props.index}
+      selectable codeBlockLanguageLabel={false} document={{blocks:[{...props.block,type:"codeBlock"}]}}/>
   </View>;
 }

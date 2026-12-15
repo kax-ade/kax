@@ -1,5 +1,6 @@
 import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
-import { Button, Input, Menu, MenuItem, Switch, Tooltip } from "nsh/base";
+import { Button, Menu, MenuItem, Switch, Tooltip } from "nsh/base";
+import { Input } from "../../ui/Input";
 import { moveConfirmation, MoveFolderConfirm } from "./MoveFolderConfirm";
 import { MachineAccessMark, MachineAccessNotice } from "../MachineAccess";
 import { RemoteFolderPicker, type RemoteTarget } from "./RemoteFolderPicker";

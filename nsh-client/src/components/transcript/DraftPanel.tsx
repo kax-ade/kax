@@ -2,7 +2,8 @@ import { computed, effect, keymap, Overlay, Scroll, signal, Text, View, windowSi
 import { findSlashQuery, matchSlashRows, replaceSlashRow } from "../../../../packages/client/src/components/transcript/slashQuery";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import { providerLabel } from "../../ui/ProviderIcon";
-import { Button, Input, Menu, MenuItem, Tooltip } from "nsh/base";
+import { Button, Menu, MenuItem, Tooltip } from "nsh/base";
+import { Input } from "../../ui/Input";
 import { pickAttachmentsForSend } from "../../attachments";
 import { AttachmentChips } from "./AttachmentChips";
 import { ApprovalPicker } from "./ApprovalPicker";

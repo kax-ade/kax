@@ -1,6 +1,7 @@
 import { cleanup, effect, signal, Text, untracked, View } from "nsh";
 import { MachineNameResult } from "../../../packages/protocol/src/events";
-import { Button, Input } from "nsh/base";
+import { Button } from "nsh/base";
+import { Input } from "../ui/Input";
 import { renameBlock } from "../../../packages/client/src/components/machine/renameBlock";
 import { machine } from "../../../packages/client/src/i18n/catalogs/en/machine";
 import { connection } from "../../../packages/client/src/i18n/catalogs/en/connection";

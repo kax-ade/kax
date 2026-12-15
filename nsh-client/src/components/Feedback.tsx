@@ -1,5 +1,6 @@
 import { cleanup, Image, openUrl, Scroll, signal, Text, View } from "nsh";
-import { Button, Dialog, Input, Switch } from "nsh/base";
+import { Button, Dialog, Switch } from "nsh/base";
+import { Input } from "../ui/Input";
 import { FEEDBACK_TEXT_LIMIT, feedbackJson, feedbackText, type FeedbackPicture } from "../../../packages/client/src/diagnostics/feedbackReport";
 import { settings } from "../../../packages/client/src/i18n/catalogs/en/settings";
 import type { KaxStore } from "../store";

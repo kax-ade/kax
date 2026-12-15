@@ -1,5 +1,6 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Button, Dialog, Input } from "nsh/base";
+import { Button, Dialog } from "nsh/base";
+import { Input } from "../ui/Input";
 import { signin } from "../../../packages/client/src/i18n/catalogs/en/signin";
 import { formatUserCode, parsePhoneApprovalInput } from "../../../packages/client/src/relay/approval-input";
 import type { KaxStore } from "../store";

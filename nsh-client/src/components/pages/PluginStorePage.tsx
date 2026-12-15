@@ -1,7 +1,8 @@
 import { computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { workspace } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
 import { DEFAULT_INSTALLED_PLUGINS } from "../../../../packages/client/src/plugins/corePlugins";
-import { Button, Input, Menu, MenuItem, Tooltip } from "nsh/base";
+import { Button, Menu, MenuItem, Tooltip } from "nsh/base";
+import { Input } from "../../ui/Input";
 import type { KaxStore } from "../../store";
 import { packageActions } from "../../pluginInstall";
 import { PluginInstallDialog, PackageSources } from "./PluginInstallDialog";

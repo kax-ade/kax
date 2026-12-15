@@ -1,6 +1,7 @@
 import { cleanup, computed, signal, Text, View, windowSize, type ViewRef } from "nsh";
 import { Button, TextView } from "nsh/base";
 import { fenceRenderer } from "./FenceCopy";
+import { textMenu } from "../../ui/Input";
 import { allocateVideos, type MentionedVideo } from "../../../../packages/client/src/components/markdown/videoMentions";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import type { KaxStore } from "../../store";
@@ -48,15 +49,16 @@ export function ReplyMarkdown(props:{store:KaxStore;text:string;entry?:Transcrip
   const origin = chat?.origin;
   const renderImage = (image:{src:string;alt?:string}) => embeddedMedia(store,image);
   const options = {streaming:true};
+  const menu=textMenu(()=>TextView.plainText(TextView.parse(props.text,options)));
   const renderCode=fenceRenderer(store,JSON.stringify([origin,chat?.machineId,chat?.sessionId,props.entry?.id]));
   const link = (event:{url:string}) => store.openLinkInReference(event.url);
   const links=/https?:|\]\s*[(:[]|<file:/i.test(props.text);
   const fenced=!!props.entry && origin==="local" && /(?:`{3}|~{3})/.test(props.text);
   if (!links && !fenced && (!origin || !chat || !/\.(mp4|webm|ogv|mov|m4v)\b/i.test(props.text))) {
-    return <TextView markdown={props.text} options={options} selectable renderImage={renderImage}
+    return <TextView {...menu} markdown={props.text} options={options} selectable renderImage={renderImage}
       renderCodeBlock={renderCode} onLinkPress={link}/>;
   }
-  if (!origin || !chat) return <TextView document={linkPreviews(TextView.parse(props.text,options),false,store.activeCwd())}
+  if (!origin || !chat) return <TextView {...menu} document={linkPreviews(TextView.parse(props.text,options),false,store.activeCwd())}
     selectable renderImage={renderImage} renderCodeBlock={renderCode} onLinkPress={link}/>;
   const machine = chat.machineId;
   const context = store.pluginContext(origin);
@@ -129,7 +131,7 @@ export function ReplyMarkdown(props:{store:KaxStore;text:string;entry?:Transcrip
   const blocks=prepared.blocks.flatMap((block,i)=>block.type==="codeBlock" && fenced &&
     runnableReplyCommand(block.code,block.language??"") && complete(i,block.code)?
     [block,{type:"custom" as const,name:"reply-command",attributes:{index:String(i)}}]:[block]);
-  return <TextView document={{...prepared,blocks}} selectable renderCodeBlock={renderCode} onLinkPress={link}
+  return <TextView {...menu} document={{...prepared,blocks}} selectable renderCodeBlock={renderCode} onLinkPress={link}
     renderImage={renderImage} renderCustom={node=>node.name===VIDEO_BLOCK ? players(Number(node.attributes?.block)) :
       node.name==="reply-command"?(()=>{
         const index=Number(node.attributes?.index);
