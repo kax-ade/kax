@@ -42,6 +42,11 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
     store.modelSettingsKey(store.activeSession()?.origin ?? "local",store.activeSession()?.machineId ?? "local");
   const modelId = ()=>draft?store.draftModel():store.activeSession()?.pendingModel || store.activeSession()?.model || "default";
   const open = ()=>local() || (!draft && store.modelPickerOpen());
+  effect(()=>{
+    if (!draft || !store.draftMode() || !store.draftOnline() || !store.draftMachine()) return;
+    try { store.readModelProfiles(origin(),store.draftMachine(),true); }
+    catch { /* The CLI advertisement still works on older daemons. */ }
+  });
   const current = ()=>options()?.current ?? "default";
   const atDefault = ()=>!options()?.choice || options()?.choice==="default" || current()===options()?.defaultLevel;
   const levels = ()=>options()?.levels ?? [];
@@ -107,7 +112,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
       if (!e.open) return close();
       if (canFork()) fork.read();
       else {
-        try { store.readModelProfiles(origin(),machineId()); }
+        try { store.readModelProfiles(origin(),machineId(),draft); }
         catch { /* Without a profile read the menu still has the CLI advertisement. */ }
       }
       browsing.set(false);
@@ -150,14 +155,14 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
         <Icon name="chevronLeft" size={12}/><Text class="text-xs text-muted-foreground">{t.aria}</Text>
       </Button>
       <View class="flex-row items-start gap-1.5">
-        {draft || canFork()?<View class="w-9 pr-1 border-r border-border z-10" accessibilityLabel={session.transcript.providerAria}>
+        <View class="w-9 pr-1 border-r border-border z-10" accessibilityLabel={session.transcript.providerAria}>
           {vendors.map(v=><View>
             <ProviderChoice vendor={v} selected={listVendor()===v}
               reason={draft?store.draftVendorProblem(v):null}
               disabled={draft?store.spawning() || !!store.draftVendorProblem(v):v!==vendor() && !fork.canChoose(v)}
               onSelect={()=>other.set(v===vendor()?null:v)}/>
           </View>)}
-        </View>:null}
+        </View>
         <View class="flex-1 min-w-0">
           {!draft && !other() && canFork()?fork.profiles().map(p=><Button testID={"provider-profile-"+p.id}
             class="px-2 py-1 hover:bg-accent rounded selected:bg-accent" selected={p.id===store.activeSession()?.profileId}

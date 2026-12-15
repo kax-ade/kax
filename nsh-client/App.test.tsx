@@ -1331,6 +1331,53 @@ test("provider endpoint replies require the requested machine and latest read",(
   expect(store.endpointFor("relay","a","claude").served).toBeUndefined();
 });
 
+test("draft provider checks follow the requested machine, re-arm after settlement and allow older daemons",()=>{
+  const {store,relay,local,calls}=connectedStore();
+  store.spawnOrigin.set("relay");
+  store.spawnMachineId.set("a");
+  store.spawnVendor.set("claude");
+  const result=(state:string,requestId="provider-config",sourceMachineId="a")=>({
+    type:"machine.providers.result",requestId,sourceMachineId,
+    providers:[{vendor:"claude",profiles:[],...(state?{probe:{state,error:"Route refused"}}:{})}],
+  });
+  const read=(state:string)=>{
+    store.readModelProfiles("relay","a",true);
+    relay.emit(result(state));
+  };
+  read("unprobed");
+  expect(store.draftProviderProblem()).toBe("Testing…");
+  expect(calls).toEqual(["relay:probe:a"]);
+  local.emit(result("pass","probe-1"));
+  relay.emit(result("pass","probe-1","b"));
+  expect(store.draftProviderProblem()).toBe("Testing…");
+  relay.emit(result("unprobed","probe-1"));
+  read("unprobed");
+  expect(calls.length).toBe(1);
+  read("pass");
+  expect(store.draftProviderProblem()).toBeNull();
+  read("unprobed");
+  expect(calls.length).toBe(2);
+  relay.emit(result("fail","probe-2"));
+  expect(store.draftProviderProblem()).toContain("Route refused");
+  expect(store.draftVendorProblem("codex")).toBeNull();
+  read("unprobed");
+  store.readModelProfiles("relay","a");
+  relay.emit(result("pass"));
+  relay.emit(result("fail","probe-3"));
+  expect(store.draftProviderProblem()).toBeNull();
+  read("future-state");
+  expect(store.draftProviderProblem()).toBeNull();
+  read("");
+  expect(store.draftProviderProblem()).toBeNull();
+  store.shared.permissions.set({a:"read"});
+  read("unprobed");
+  expect(calls.length).toBe(3);
+  expect(store.draftProviderProblem()).toContain("write access");
+  store.readModelProfiles("relay","a");
+  relay.emit({type:"session.event",sessionId:"vcs",sourceMachineId:"a",requestId:"provider-config",event:{kind:"error"}});
+  expect(store.draftProviderProblem()).toBeNull();
+});
+
 test("provider settings show saved active endpoint models alongside the machine catalog",async()=>{
   const app=await open("./Providers.fixture.tsx",{platform:"windows",width:1050,height:780});
   const readOnly="Your access to this machine is read-only, so its settings cannot be changed here.";
@@ -5613,6 +5660,7 @@ function connectedStore(draftStorage?:Parameters<typeof createKaxStore>[2]) {
       renameSession(...args:unknown[]) {calls.push([origin,"name",...args].join(":"));return "name-"+calls.length;},
       recoveryId:()=>"operation-"+(rewinds.length+1),
       readProviders:()=>"provider-config",
+      probeProviders(machine:string) {calls.push(origin+":probe:"+machine);return "probe-"+calls.length;},
       switchProfile(id:string,profile:string) {calls.push(origin+":profile:"+id+":"+profile);},
       switchProvider(raw:string) {calls.push(origin+":switch");branches.push(JSON.parse(raw));},
       rewindSession(raw:string) { rewinds.push(JSON.parse(raw)); },

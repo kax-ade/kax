@@ -1501,6 +1501,13 @@ impl KaxClient {
         Ok(id)
     }
 
+    /// Resolve outstanding provider checks using the daemon's cached verdicts.
+    pub fn probe_providers(&self, machine_id: String) -> Result<String, String> {
+        let (id, cmd) = branch::probe_providers(machine_id);
+        self.active_transport()?.send(&cmd);
+        Ok(id)
+    }
+
     /// Read available profiles without probing or launching a CLI.
     pub fn read_providers(&self, machine_id: String) -> Result<String,String> {
         let (id,cmd) = branch::providers(machine_id);

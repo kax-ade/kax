@@ -91,6 +91,20 @@ pub fn providers(machine_id: String) -> (String, ClientCommand) {
     (id, ClientCommand::MachineProvidersReadCmd(cmd))
 }
 
+/// Draft preflight uses the daemon's cache, unlike a manual single-provider retest.
+pub fn probe_providers(machine_id: String) -> (String, ClientCommand) {
+    use kax_protocol::generated::MachineProvidersProbeCmd;
+    let id = uuid::Uuid::new_v4().to_string();
+    let cmd = MachineProvidersProbeCmd {
+        r#type: MachineProvidersProbeCmd::TYPE.into(),
+        request_id: Some(id.clone()),
+        machine_id,
+        force: None,
+        vendors: None,
+    };
+    (id, ClientCommand::MachineProvidersProbeCmd(cmd))
+}
+
 /// A live provider switch always follows the latest cut on its own machine.
 /// The caller persists the request ID before launch so a retry cannot fork twice.
 pub fn switch(raw: &str) -> Result<ClientCommand, String> {
@@ -186,6 +200,17 @@ pub fn recovered_input(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn draft_check_uses_machine_defaults_without_forcing_a_turn() {
+        let (id, cmd) = super::probe_providers("laptop".into());
+        let wire = serde_json::to_value(cmd).unwrap();
+        assert_eq!(wire["requestId"], id);
+        assert_eq!(wire["machineId"], "laptop");
+        assert_eq!(wire["type"], "machine.providers.probe");
+        assert!(wire.get("force").is_none());
+        assert!(wire.get("vendors").is_none());
+    }
+
     #[test]
     fn switch_can_only_launch_an_empty_continuation() {
         let mut args = serde_json::json!({"requestId":"r","machineId":"m","sourceSessionId":"s","cwd":"/repo","vendor":"claude"});

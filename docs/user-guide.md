@@ -2348,6 +2348,9 @@ to create a live fork draft; the real fork is deferred until its first prompt.
 In a new NSH draft, picking a model sets both the provider and model for that
 draft. Press Escape before picking to keep your previous selection. **Configure
 providers…** opens the selected machine’s provider settings.
+Providers marked **Testing…** are unavailable until their check finishes. If a
+check fails, the draft shows the provider’s reason so you can change the
+configuration or choose another provider.
 The list shows the current provider's models and
 keeps the current session model selected, including custom or proxied models. Models without
 effort levels keep the effort panel visible without a dial.

@@ -1746,6 +1746,14 @@ impl RelayFleetClient {
         Ok(id)
     }
 
+    /// Resolve outstanding provider checks on the draft's machine.
+    pub fn probe_providers(&self, machine_id: String) -> Result<String, String> {
+        let (pool, _) = self.pool()?;
+        let (id, cmd) = crate::branch::probe_providers(machine_id);
+        SessionTransport::send(pool.as_ref(), &cmd);
+        Ok(id)
+    }
+
     /// Read remote provider configuration without running a probe.
     pub fn read_providers(&self, machine_id: String) -> Result<String,String> {
         let (pool, _) = self.pool()?;

@@ -37,7 +37,9 @@ import { contextControlState } from "./contextControls";
 import { messageQueue } from "./messageQueue";
 import { mcpState } from "./mcp";
 import { vendorCanSetModel } from "../../packages/protocol/src/binding";
-import { terminalAvailability, vendorAvailability } from "../../packages/client/src/components/terminalAvailability";
+import { terminalAvailability } from "../../packages/client/src/components/terminalAvailability";
+import { vendorSelectable } from "../../packages/client/src/components/draft/vendorSelectable";
+import type { MachineProvider } from "../../packages/protocol/src/binding";
 import { PROVIDERS } from "../../packages/protocol/src/providers";
 import { agentTerminal } from "./agentTerminal";
 import { MentionState, Presence, Turn, WorktreeStatusEvent, type TurnMsg } from "../../packages/protocol/src/events";
@@ -441,27 +443,63 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   // Keep the last discovery visible during a refresh, but never pin it
   // indefinitely when a machine stops answering.
   const endpoints=signal(new Map<string,Partial<Record<VendorName,EndpointModels>>>());
-  const reads=new Map<string,{request:string;timer:ReturnType<typeof setTimeout>}>();
+  const providerRows=signal(new Map<string,MachineProvider[]>());
+  const reads=new Map<string,{request:string;timer:ReturnType<typeof setTimeout>;verify:boolean;machine:string}>();
+  const checked=new Map<string,string>();
+  const checking=new Map<string,{request:string;timer:ReturnType<typeof setTimeout>;machine:string;refresh:boolean}>();
+  function stopChecking(key:string) {
+    const pending=checking.get(key);
+    if (pending) clearTimeout(pending.timer);
+    checking.delete(key);
+  }
+  function verifyDraftProviders(origin:"local"|"relay",machine:string,rows:MachineProvider[],draftRead:boolean) {
+    const key=catalogKey(origin,machine);
+    const signature=rows.filter(row=>row.probe?.state==="unprobed").map(row=>row.vendor).sort().join(",");
+    if (!signature) {
+      checked.delete(key);
+      if (!rows.some(row=>row.probe?.state==="probing")) stopChecking(key);
+      return;
+    }
+    if (!draftRead || !draftMode() || spawnOrigin()!==origin || draftMachine()!==machine ||
+        checked.get(key)===signature || checking.has(key) || machineWriteBlock(origin,machine)) return;
+    try {
+      const request=(origin==="relay"?relayClient:localClient).probeProviders(machine);
+      checked.set(key,signature);
+      // Up to three sequential CLI turns, each with a 30-second daemon deadline.
+      const timer=setTimeout(()=>{
+        checking.delete(key);
+        checked.delete(key);
+      },120000);
+      checking.set(key,{request,timer,machine,refresh:false});
+    } catch { /* Retry on the next draft read. Older daemons omit probe entirely. */ }
+  }
   function finishProfiles(key:string) {
     const pending=reads.get(key);
     if (pending) clearTimeout(pending.timer);
     reads.delete(key);
   }
-  function readModelProfiles(origin:"local"|"relay",machine:string) {
+  function forgetProfiles(key:string) {
+    stopChecking(key);
+    checked.delete(key);
+    endpoints.update(prev=>{const next=new Map(prev);next.delete(key);return next;});
+    providerRows.update(prev=>{const next=new Map(prev);next.delete(key);return next;});
+  }
+  function readModelProfiles(origin:"local"|"relay",machine:string,verify=false) {
     const key=catalogKey(origin,machine);
+    const prior=reads.get(key);
+    verify ||= prior?.machine===machine && prior.verify;
     finishProfiles(key);
-    const forget=()=>endpoints.update(prev=>{const next=new Map(prev);next.delete(key);return next;});
     try {
       const request=(origin==="relay"?relayClient:localClient).readProviders(machine);
       const timer=setTimeout(()=>{
         if (reads.get(key)?.request!==request) return;
         reads.delete(key);
-        forget();
+        forgetProfiles(key);
       },15000);
-      reads.set(key,{request,timer});
+      reads.set(key,{request,timer,verify,machine});
       return request;
     } catch (error) {
-      forget();
+      forgetProfiles(key);
       throw error;
     }
   }
@@ -474,6 +512,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
   function clearCatalogs(origin:"local"|"relay") {
     for (const key of reads.keys()) if ((key==="local")===(origin==="local")) finishProfiles(key);
+    for (const key of checking.keys()) if ((key==="local")===(origin==="local")) stopChecking(key);
+    for (const key of checked.keys()) if ((key==="local")===(origin==="local")) checked.delete(key);
+    providerRows.update(prev=>new Map([...prev].filter(([k])=>(k==="local")!==(origin==="local"))));
     endpoints.update(prev=>new Map([...prev].filter(([k])=>(k==="local")!==(origin==="local"))));
     catalogs.update(prev => new Map([...prev].filter(([k]) => (k === "local") !== (origin === "local"))));
   }
@@ -1379,13 +1420,32 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (type !== "session.event") publishEvents();
     if (branch.receive(origin,msg)) return;
     if (rewind.receive(origin,msg)) return;
-    if (type==="machine.providers.result" && typeof msg.requestId==="string" && Array.isArray(msg.providers)) {
+    if ((type==="machine.providers.result" || machineError) && typeof msg.requestId==="string" &&
+        (origin==="local" || !!msg.sourceMachineId)) {
       const key=catalogKey(origin,String(msg.sourceMachineId));
-      if (reads.get(key)?.request===msg.requestId && (origin==="local" || !!msg.sourceMachineId)) {
-        finishProfiles(key);
+      const read=reads.get(key);
+      const reading=read?.request===msg.requestId;
+      const check=checking.get(key);
+      const probing=check?.request===msg.requestId;
+      if (reading) finishProfiles(key);
+      if (probing) stopChecking(key);
+      if (reading && !Array.isArray(msg.providers)) forgetProfiles(key);
+      if (probing && !Array.isArray(msg.providers)) checked.delete(key);
+      // A concurrent read may have changed routes. Never replace it with an
+      // older probe's profiles: reload after the daemon has filed its verdict.
+      if (probing && check.refresh && Array.isArray(msg.providers)) {
+        if (!reads.has(key)) {
+          try { readModelProfiles(origin,check.machine,true); }
+          catch { /* readModelProfiles already invalidated the snapshot. */ }
+        }
+      } else if ((reading || probing) && Array.isArray(msg.providers)) {
+        if (reading && check) check.refresh=true;
         const providers=msg.providers;
+        providerRows.update(prev=>new Map(prev).set(key,providers));
         const result=Object.fromEntries(modelVendors.map(v=>[v,activeEndpointModels(providers,v)]));
         endpoints.update(prev=>new Map(prev).set(key,result));
+        if (reading) verifyDraftProviders(origin,read.machine,providers,read.verify);
+        if (probing && !providers.some(row=>row.probe?.state==="unprobed")) checked.delete(key);
       }
     }
     if (providerFork.receive(origin,msg)) return;
@@ -2987,8 +3047,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   // A provider refusal blocks sending, but never the controls for correcting it.
   function draftVendorProblem(vendor:VendorName) {
     const machine=spawnOrigin()==="local"?daemonInfo():remoteMachines().find(m=>m.machineId===draftMachine());
-    const availability=vendorAvailability(machine?{...machine,capabilities:(machine.capabilities??[]) as VendorName[]}:undefined,vendor);
-    if(availability.available) return null;
+    const availability=vendorSelectable(machine?{...machine,capabilities:(machine.capabilities??[]) as VendorName[]}:undefined,
+      providerRows().get(catalogKey(spawnOrigin(),draftMachine())),vendor);
+    if(availability.selectable) return null;
+    if(availability.reason==="testing") return machineWriteBlock(spawnOrigin(),draftMachine()) ?? spawn.draft.vendorTesting;
+    if(availability.reason==="failed") return spawn.draft.vendorUnavailable.replace("{{vendor}}",PROVIDERS[vendor].label)+
+      ". "+(availability.detail??spawn.draft.vendorUnusable);
     const descriptor=vendor==="claude" || vendor==="codex"?PROVIDERS[vendor]:undefined;
     const label=descriptor?.label??vendor;
     const name=machineDisplayName(draftMachine(),spawnOrigin());
