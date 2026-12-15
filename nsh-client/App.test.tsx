@@ -1835,6 +1835,39 @@ test("project folder Browse ignores stale local results and Enter only stages th
   expect(app.layout("id:projects-submit")).not.toBeNull();
 });
 
+test("path picker expands directories in file mode and confirms only a focused file with Enter",async()=>{
+  const app=await open("./Picker.fixture.tsx",{platform:"windows",width:980,height:740});
+  await app.waitFor("id:open-dir-tools");
+  expect(app.layout("id:open-dir-.private")).toBeNull();
+  await app.press("id:open-dir-tools");
+  expect(app.enabled("id:select-file")).toBe(false);
+  expect(app.layout("id:select-file-node")).toBeNull();
+  await app.keyboard.press("enter");
+  await app.waitFor("id:select-file-node");
+  expect(app.layout("id:select-file-hello.ts")).not.toBeNull();
+  await app.keyboard.press("down");
+  expect(app.value("id:picker-path")).toBe("/home/tools/node");
+  await app.press("id:toggle-dir-tools");
+  expect(app.enabled("id:select-file")).toBe(false);
+  await app.press("id:toggle-dir-tools");
+  await app.waitFor("id:select-file-node");
+  await app.press("id:select-file-node");
+  await app.keyboard.press("enter");
+  await app.waitUntil(()=>app.texts().includes("/home/tools/node"));
+});
+
+test("path picker ignores a late listing after collapse and Space does not confirm a file",async()=>{
+  const app=await open("./Picker.fixture.tsx",{platform:"windows",width:980,height:740});
+  await app.waitFor("id:open-dir-tools");
+  await app.press("id:toggle-dir-tools");
+  await app.press("id:toggle-dir-tools");
+  await app.wait(250);
+  expect(app.layout("id:select-file-node")).toBeNull();
+  await app.press("id:select-file-hello.ts");
+  await app.keyboard.press("space");
+  expect(app.enabled("id:select-file")).toBe(true);
+});
+
 test("path picker preserves edits during a slow listing and requires explicit file confirmation", async()=>{
   const app=await open("./Picker.fixture.tsx",{platform:"windows",width:980,height:740});
   await app.waitFor("id:picker-path");

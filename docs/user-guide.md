@@ -1155,6 +1155,10 @@ Plugin Store to install the plugin and enable it on the machine you want to brow
 the plugin, desktop pickers for this machine use the operating system dialog; remote machines
 and browser clients keep KAX's simpler directory tree.
 
+In NSH’s remote picker, click a row to select it and the arrow beside a
+folder to expand it. Double-click or press **Enter** to confirm. When picking
+a file, Enter on a folder expands or collapses it instead.
+
 The Store shows local and registry plugins in one list, with each plugin appearing once.
 **Official** and **Installed** are tags and independent filters: combine either or both with one
 contribution-type filter, such as **Editor** or **Agent**. With those filters off and **All**
