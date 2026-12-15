@@ -10386,6 +10386,54 @@ test("workspace sidebar scopes same-path folders, counts and bulk review to the 
   expect(group().sessionCount).toBe(0);
 });
 
+test("checkout roots never fall back to a different machine's registered folder",()=>{
+  const {store}=connectedStore();
+  store.selectedSessionId.set(null);
+  store.machineFilter.set("all");
+  expect(store.activeOrigin()).toBe("local");
+  expect(store.activeCwd()).toBe("");
+  store.machineFilter.set("a");
+  expect(store.activeCwd()).toBe("/repo");
+});
+
+test("checkout roots follow the browsed registration across reordering until removal",async()=>{
+  const {store,local}=connectedStore();
+  store.selectedSessionId.set(null);
+  store.machineFilter.set("local");
+  local.emit({type:"daemon.info.result",machineId:"desk"});
+  const a={machineId:"local",projectId:"a",name:"A",path:"/a"};
+  const b={machineId:"local",projectId:"b",name:"B",path:"/b"};
+  const list=(...projects:typeof a[])=>local.emit({type:"project.list.result",projects});
+  list(a,b);
+  expect(store.activeCwd()).toBe("/a");
+  await store.loadDirectory("/b/src");
+  list(b,a);
+  expect(store.activeCwd()).toBe("/b/src");
+  list(a,b);
+  list(a);
+  expect(store.currentDir()).toBe("/a");
+});
+
+test("checkout roots discard stale directory and Git replies after the last project disappears",async()=>{
+  const {store,local}=connectedStore();
+  store.selectedSessionId.set(null);
+  store.machineFilter.set("local");
+  let release!:()=>void;
+  const delayed=new Promise<void>(resolve=>{release=resolve;});
+  Object.assign(local,{
+    listDir:async()=>{await delayed;return JSON.stringify({path:"/old",entries:[{name:"old",path:"/old/file"}]});},
+    vcsStatus:async()=>{await delayed;return JSON.stringify({root:"/old",available:true,files:[{path:"old",status:"modified"}]});},
+  });
+  local.emit({type:"project.list.result",projects:[{machineId:"local",projectId:"old",path:"/old",name:"Old"}]});
+  expect(store.currentDir()).toBe("/old");
+  local.emit({type:"project.list.result",projects:[]});
+  release();
+  await new Promise(resolve=>setTimeout(resolve,0));
+  expect(store.activeCwd()).toBe("");
+  expect(store.dirEntries()).toEqual([]);
+  expect(store.gitStatus().files).toEqual([]);
+});
+
 test("same-path machines keep late Git and mention suggestions with their original chat",async()=>{
   const {store,relay,summary}=connectedStore();
   store.remoteMachines.set([...store.remoteMachines(),{machineId:"b",name:"Beta",online:true,capabilities:[]}]);

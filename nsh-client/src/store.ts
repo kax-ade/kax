@@ -1288,15 +1288,16 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     return daemonInfo()?.machineId || "local";
   });
 
-  const activeCwd = computed<string>(() => {
-    return (
-      activeSession()?.cwd ||
-      currentDir() ||
-      projects()[0]?.path ||
-      projects()[0]?.repoRoot ||
-      ""
-    );
+  // The All view combines hosts and shared projects include a pathless root.
+  // A path is only usable on the connection that advertised the checkout.
+  const checkoutFolders = computed(()=>{
+    const origin=activeOrigin();
+    const id=activeMachineId();
+    return projects().filter(p=>p.origin===origin && (p.path || p.repoRoot) &&
+      (p.machineId===id || (origin==="local" && (!p.machineId || p.machineId==="local" || id==="local"))));
   });
+  const checkoutPath=()=>checkoutFolders()[0]?.path || checkoutFolders()[0]?.repoRoot || "";
+  const activeCwd = computed(()=>activeSession()?.cwd || currentDir() || checkoutPath());
 
   function machineDisplayName(machineId: string, origin?: "local" | "relay"): string {
     if (origin === "local" || (!origin && (machineId === "local" || machineId === daemonInfo()?.machineId))) {
@@ -1721,8 +1722,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
             const first = filteredSessions()[0];
             if (first) selectSession(first.sessionId);
           }
-          if (!currentDir() && list.length > 0 && !activeSession() && activeOrigin()==="local") {
-            const root = list[0].path || list[0].repoRoot || "";
+          if (!activeSession() && activeOrigin()==="local") {
+            resetCheckout();
+            const root = !currentDir() && checkoutPath();
             if (root) {
               void loadDirectory(root);
               refreshGitStatus(root);
@@ -4222,9 +4224,27 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   // Checkout paths are only meaningful on the connection that reported them.
   // Invalidate both pending and displayed data even on an account change that
   // leaves the same machine id, chat id and path selected.
+  // Keep the requested path independent of the reply and reset state. A
+  // roster reorder must not redirect a user browsing another checkout.
+  const requestedDir=signal("");
   const checkoutTarget=computed(()=>{
     const origin=activeOrigin();
-    return JSON.stringify([fileScope(origin),origin,activeMachineId(),chatKey(),activeSession()?.cwd]);
+    const sess=activeSession();
+    const requested=requestedDir() || checkoutPath();
+    let fallback:ProjectInfo|undefined;
+    if (!sess?.cwd && requested) {
+      const dir=pathKey(requested);
+      let longest=-1;
+      for (const p of checkoutFolders()) {
+        const root=pathKey(p.path || p.repoRoot || "");
+        if (root.length>longest && (dir===root || dir.startsWith(root+"/"))) {
+          longest=root.length;
+          fallback=p;
+        }
+      }
+    }
+    return JSON.stringify([fileScope(origin),origin,activeMachineId(),chatKey(),sess?.cwd,
+      fallback?.projectId ?? fallback?.id,fallback?.checkoutId,fallback?.path || fallback?.repoRoot]);
   });
   const checkoutOwner=computed(()=>{
     const origin=activeOrigin();
@@ -4278,8 +4298,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   ) {
     const origin = explicitOrigin ?? activeOrigin();
     const machineId = explicitMachineId ?? activeMachineId();
-    resetCheckout();
     if(origin!==activeOrigin() || machineId!==activeMachineId()) return;
+    if(path) requestedDir.set(path);
+    resetCheckout();
     const owner=checkoutOwner(), ticket=++dirTicket;
     const current=()=>ticket===dirTicket && owner===checkoutOwner();
     const canList =
