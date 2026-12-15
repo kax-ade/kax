@@ -4,7 +4,7 @@ import type { WorkspaceArchiveSettingsRequest, WorkspaceArchiveSettingsResponse,
   WorkspaceArchiveSummary, WorkspaceArchivesResponse } from "../../packages/protocol/src/relay";
 
 type Client = Pick<RelayFleetClient,"workspaceArchiveSettings"|"workspaceArchives"|"deleteArchive"|"relayUrl"|"relayUserId">;
-type ForkClient=Pick<RelayFleetClient,"archiveMachineKey"|"forkArchive">;
+type ForkClient=Pick<RelayFleetClient,"archiveMachineKey"|"forkArchive"|"viewArchive">;
 type Machine={machineId:string;name:string;online?:boolean};
 export type StorageChoice = "distributed"|"encrypted"|"raw";
 const MiB = 1024 * 1024;
@@ -37,6 +37,7 @@ export function workspaceArchives(client:Client & Partial<ForkClient>,id:string,
   let closed = false;
   const live = () => !closed && active() && !!url && !!user && client.relayUrl===url && client.relayUserId===user;
   const forking=signal<WorkspaceArchiveSummary|null>(null);
+  const viewing=signal<WorkspaceArchiveSummary|null>(null);
   const forkBusy=signal(false),forkError=signal(""),forked=signal("");
   const targetId=signal(""),cwd=signal("");
   const pinRevision=signal(0);
@@ -49,8 +50,21 @@ export function workspaceArchives(client:Client & Partial<ForkClient>,id:string,
   const eligible=(row:WorkspaceArchiveSummary)=>row.hasSealedChunks?targets().filter(m=>m.key):targets();
   const forkTargets=()=>forking()?eligible(forking()!):[];
   const selected=()=>forkTargets().find(m=>m.machineId===targetId());
-  const occupied=()=>!!forking() || forkBusy() || !!deleting() || !!confirmation() || saving() || loading();
-  const editable = () => live() && canEdit() && !!settings() && !saving() && !loading() && !deleting() && !forking() && !forkBusy();
+  const occupied=()=>!!viewing() || !!forking() || forkBusy() || !!deleting() || !!confirmation() || saving() || loading();
+  const editable = () => live() && canEdit() && !!settings() && !saving() && !loading() && !deleting() && !forking() && !forkBusy() && !viewing();
+  function view(row:WorkspaceArchiveSummary){
+    if(live() && !occupied() && inventory()?.archives.includes(row)) {
+      refreshPins();
+      viewing.set(row);
+    }
+  }
+  async function read(row:WorkspaceArchiveSummary,step:number,portable:boolean) {
+    if(!live() || !client.viewArchive || row!==viewing()) throw Error("Relay disconnected.");
+    const raw=await client.viewArchive(JSON.stringify({id:row.id,sessionId:row.sessionId,workspaceId:id,
+      machineId:row.machineId,step,portable}),url!,user!);
+    if(!live() || row!==viewing()) throw Error("Relay disconnected.");
+    return raw;
+  }
   function requestFork(row:WorkspaceArchiveSummary) {
     if(!live() || occupied() || !inventory()?.archives.includes(row)) return;
     const first=eligible(row)[0];
@@ -183,6 +197,7 @@ export function workspaceArchives(client:Client & Partial<ForkClient>,id:string,
   }
   return {settings, inventory, mode, quota, days, changed, loading, saving, failure, inventoryError, saved,
     owns,deleting,deleteBusy,deleteError,requestDelete,cancelDelete,confirmDelete,
+    viewing,view,read,
     live,occupied,forking,forkBusy,forkError,forked,targetId,cwd,eligible,forkTargets,selected,refreshPins,requestFork,cancelFork,confirmFork,
     confirmation, editable, current, rawBlocked, total, bytes, load, valid, save, close:()=>{closed=true;}};
 }

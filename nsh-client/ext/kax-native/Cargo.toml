@@ -13,6 +13,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 kax-protocol = { path = "../../../crates/kax-protocol" }
 kax-transport = { path = "../../../crates/kax-transport" }
 kax-archive = { path = "../../../crates/kax-archive" }
+kax-adapter = { path = "../../../crates/kax-adapter" }
 kax-crypto = { path = "../../../crates/kax-crypto" }
 kax-forwarder = { path = "../../../crates/kax-forwarder" }
 kaxd = { path = "../../../crates/kaxd" }

@@ -60,6 +60,14 @@ mount(() => {
       vendor:"codex",status:"partial",hasRawChunks:true,hasSealedChunks:false,chunkCount:1,
       totalBytes:512,updatedAt:1735689600})),totalBytes:1024,quotaBytes:archive.archiveQuotaBytes}),
     archiveMachineKey:(machine:string)=>machine==="other"?"saved-key":"",
+    viewArchive:async(raw:string)=>{
+      const request=JSON.parse(raw);
+      if(request.id!=="row-me" || request.workspaceId!=="studio") throw Error("Wrong archive");
+      return JSON.stringify({mode:"raw",more:false,events:[
+        {kind:"user_message",data:{text:"Where is the report?"}},
+        {kind:"assistant_text",data:{text:"The report is ready."}},
+      ]});
+    },
     forkArchive:async(raw:string,url:string,user:string)=>{
       const req=JSON.parse(raw);
       if(req.sessionId!=="chat-me" || req.workspaceId!=="studio" || url!=="https://workspace.invalid" || user!=="me")

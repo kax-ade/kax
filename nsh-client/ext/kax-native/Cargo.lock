@@ -1602,6 +1602,7 @@ name = "kax-native"
 version = "0.1.0"
 dependencies = [
  "image",
+ "kax-adapter",
  "kax-archive",
  "kax-crypto",
  "kax-forwarder",

@@ -2561,6 +2561,19 @@ test("workspace archive fork restricts mixed archives to pinned targets, and sto
   expect(calls).toBe(0);
 });
 
+test("workspace archive viewer shows the selected conversation with storage warnings and returns to the list",async()=>{
+  const app=await open("./Workspace.fixture.tsx",{platform:"windows",width:1020,height:1180});
+  await app.press("id:workspace-nav-archives");
+  await app.waitFor("id:view-archive-chat-me");
+  await app.press("id:view-archive-chat-me");
+  await app.waitUntil(()=>app.texts().includes("The report is ready."));
+  expect(app.texts()).toContain("Where is the report?");
+  expect(app.texts().some(t=>t.includes("Plaintext archive"))).toBe(true);
+  expect(app.texts().some(t=>t.includes("Partial archive"))).toBe(true);
+  await app.press("id:close-archive");
+  expect(app.texts()).not.toContain("Where is the report?");
+});
+
 test("workspace archive fork chooses a machine, trims the working folder and reports the new session",async()=>{
   const app=await open("./Workspace.fixture.tsx",{platform:"windows",width:1020,height:1180});
   await app.press("id:workspace-nav-archives");

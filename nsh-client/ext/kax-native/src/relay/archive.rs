@@ -9,6 +9,8 @@ use kax_protocol::generated::{
     FrameScope, KeyGrant,
 };
 use std::path::Path;
+mod reader;
+pub(super) use reader::view;
 
 pub(super) struct Identity {
     pins: FileMachineKeyPins,
@@ -47,6 +49,16 @@ impl Identity {
             .filter(|key| key == &req.target_key)
             .and_then(|key| convert_public_key(&key))
             .ok_or("Connect to the target machine to verify its key before forking.")?;
+        let key = self.keys(contents,relay).into_values().next()
+            .ok_or("No verified archive key for this account. Check the source machine and archive access.")?;
+        self.seal(&key, &target, req, new_id, user)
+    }
+
+    fn keys(
+        &self,
+        contents: &Contents,
+        relay: Option<&str>,
+    ) -> std::collections::BTreeMap<u64, String> {
         let source = contents
             .archive
             .machine_id
@@ -54,22 +66,64 @@ impl Identity {
             .and_then(|id| self.pin(id));
         // An owner wrap and a device grant can coexist. As in Tauri, choose
         // the earliest epoch for which this account can actually open a key.
-        let key=contents.unwraps.iter().filter_map(|wrap|{
-            let (epoch,sender,boxed,nonce,secret)=match wrap {
-                Wrap::ArchiveUnwrapGrant(w) if source.as_ref()==Some(&w.sender_public_key) ||
-                    relay==Some(w.sender_public_key.as_str()) =>
-                    (w.key_id,&w.sender_public_key,&w.boxed,&w.nonce,&self.device),
-                Wrap::ArchiveUnwrapOwner(w) if source.as_ref()==Some(&w.sender_public_key) =>
-                    (w.key_id,&w.sender_public_key,&w.boxed,&w.nonce,self.owner.as_ref()?),
-                _=>return None,
-            };
-            let opened=box_open(&Sealed{nonce:nonce.clone(),ciphertext:boxed.clone()},
-                &convert_public_key(sender)?,&convert_secret_key(secret).ok()?)?;
-            (kax_crypto::b64_decode(&opened).ok()?.len()==32).then_some((epoch,opened))
-        }).min_by(|a,b|a.0.total_cmp(&b.0)).ok_or("No verified archive key for this account. Check the source machine and archive access.")?.1;
+        contents
+            .unwraps
+            .iter()
+            .filter_map(|wrap| {
+                let (epoch, sender, boxed, nonce, secret) = match wrap {
+                    Wrap::ArchiveUnwrapGrant(w)
+                        if source.as_ref() == Some(&w.sender_public_key)
+                            || relay == Some(w.sender_public_key.as_str()) =>
+                    {
+                        (
+                            w.key_id,
+                            &w.sender_public_key,
+                            &w.boxed,
+                            &w.nonce,
+                            &self.device,
+                        )
+                    }
+                    Wrap::ArchiveUnwrapOwner(w)
+                        if source.as_ref() == Some(&w.sender_public_key) =>
+                    {
+                        (
+                            w.key_id,
+                            &w.sender_public_key,
+                            &w.boxed,
+                            &w.nonce,
+                            self.owner.as_ref()?,
+                        )
+                    }
+                    _ => return None,
+                };
+                let opened = box_open(
+                    &Sealed {
+                        nonce: nonce.clone(),
+                        ciphertext: boxed.clone(),
+                    },
+                    &convert_public_key(sender)?,
+                    &convert_secret_key(secret).ok()?,
+                )?;
+                (epoch >= 0.
+                    && epoch.fract() == 0.
+                    && epoch <= 9_007_199_254_740_991.
+                    && kax_crypto::b64_decode(&opened).ok()?.len() == 32)
+                    .then_some((epoch as u64, opened))
+            })
+            .collect()
+    }
+
+    fn seal(
+        &self,
+        key: &str,
+        target: &str,
+        req: &Fork,
+        new_id: &str,
+        user: &str,
+    ) -> Result<KeyGrant, String> {
         let sealed = box_seal(
-            &key,
-            &target,
+            key,
+            target,
             &convert_secret_key(&self.device).map_err(|_| "Invalid account key.")?,
         )
         .map_err(|_| "Could not seal archive key.")?;

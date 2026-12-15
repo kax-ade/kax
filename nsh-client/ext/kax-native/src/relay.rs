@@ -674,6 +674,13 @@ impl RelayFleetClient {
         archive::fork(this, &raw, &expected_url, &expected_user).await
     }
 
+    /// Read a bounded archive window, verifying and decrypting objects locally.
+    pub async fn view_archive(
+        this: Instance<Self>, raw: String, expected_url: String, expected_user: String,
+    ) -> Result<String, String> {
+        archive::view(this, &raw, &expected_url, &expected_user).await
+    }
+
     /// Read effective grants; a null report indicates the owner-only refusal.
     pub async fn machine_permissions(
         this: Instance<Self>, id: String, expected_url: String, expected_user: String,

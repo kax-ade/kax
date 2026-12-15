@@ -3468,6 +3468,11 @@ read, refresh it before choosing raw storage. NSH shows each archive’s storage
 status, size, chunk count and last update. On your own archives, choose **Delete**,
 check the session ID and confirm **Delete permanently** to remove the relay copy.
 
+Choose **View** to read the conversation. NSH first looks for a portable transcript.
+For Claude and Codex it can also read recent messages directly from archived chunks.
+Choose **Load earlier messages** to expand the window up to 32 MiB. The viewer
+is read-only and shows warnings for plaintext, mixed and partial archives.
+
 Choose **Fork** to request a new session from an archive. Pick a target machine
 and optionally enter a working directory on that machine. For encrypted or mixed
 archives, connect to the target first so Kax can verify its saved key. A successful

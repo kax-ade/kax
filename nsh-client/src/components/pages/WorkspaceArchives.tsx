@@ -6,6 +6,7 @@ import { Input } from "../../ui/Input";
 import type { KaxStore } from "../../store";
 import { storageBytes, type StorageChoice } from "../../workspaceArchives";
 import { field, smallButton } from "./NewProjectPage";
+import {ArchiveViewer} from "./ArchiveViewer";
 
 function updatedAt(seconds:number) {
   const date=new Date(seconds*1000);
@@ -17,7 +18,7 @@ export function WorkspaceArchives(props:{store:KaxStore}) {
   const t=session.forkSessionDialog;
   const name=(m:{name:string;online?:boolean})=>m.online===false?t.machineOffline.replace("{{name}}",()=>m.name):m.name;
   effect(()=>{
-    if(!policy.live()) policy.cancelFork();
+    if(!policy.live()) {policy.cancelFork();policy.viewing.set(null);}
     else if(policy.forking() && !policy.selected() && !policy.forkBusy()) policy.targetId.set(policy.forkTargets()[0]?.machineId??"");
   });
   cleanup(policy.close);
@@ -97,6 +98,10 @@ export function WorkspaceArchives(props:{store:KaxStore}) {
         </View>
         <Text class="text-xs text-muted-foreground">{storageBytes(row.totalBytes)+" · "+row.chunkCount+" chunks"+updatedAt(row.updatedAt)}</Text>
       </View>
+      <Button testID={"view-archive-"+row.sessionId} accessibilityLabel={"View archive "+row.sessionId}
+        class={smallButton} disabled={policy.occupied()} onPress={()=>policy.view(row)}>
+        <Text class="text-xs text-foreground">View</Text>
+      </Button>
       <View onMouseEnter={policy.refreshPins} onFocus={policy.refreshPins} tooltip={row.hasSealedChunks && !policy.eligible(row).length?<Tooltip class={TOOLTIP_CLASS}>
         <Text class="text-xs text-popover-foreground max-w-64">Connect to a target machine first so its signing key is pinned before forking an encrypted archive.</Text>
       </Tooltip>:undefined}>
@@ -109,6 +114,7 @@ export function WorkspaceArchives(props:{store:KaxStore}) {
         class={smallButton} disabled={policy.occupied()}
         onPress={()=>policy.requestDelete(row)}><Text class="text-xs text-destructive">Delete</Text></Button>:null}
     </View>)}
+    {policy.viewing() && policy.live()?<ArchiveViewer policy={policy}/>:null}
     {policy.forking() && policy.live()?<Dialog open class="m-auto max-w-[90%] w-[448px] p-5 gap-3 bg-background rounded-xl"
       backdropClass="bg-black/50" accessibilityLabel={t.title} onOpenChange={e=>{if(!e.open) policy.cancelFork();}}>
       <Text class="text-base text-foreground font-semibold">{t.title}</Text>
