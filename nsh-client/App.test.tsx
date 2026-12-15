@@ -1902,13 +1902,15 @@ test("draft model list leaves room for settings and scrolls to the last model in
   expect(app.texts()).toContain("Choice 29");
 });
 
-test("draft model list keeps keyboard focus when the machine refreshes its catalog",async()=>{
-  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:540,height:760});
+test("draft model list keeps focus and the typed prefix when the machine refreshes its catalog",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:540,height:760,clock:{}});
   await app.press("id:draft-model-btn");
   await app.press("id:effort-models");
   await app.keyboard.press("s");
   await app.keyboard.press("f6");
   await app.waitFor("id:draft-model-claude-latest");
+  // "so" keeps Sonnet, but "o" on its own would move to Opus.
+  await app.keyboard.press("o");
   await app.keyboard.press("enter");
   expect(app.layout("id:configure-providers")).toBeNull();
   expect(app.texts()).toContain("Sonnet");

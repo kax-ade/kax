@@ -510,16 +510,18 @@ function ModelRows(props:ModelRowsProps) {
     node?.focus();
     node?.reveal({vertical:"nearest",animated:false});
   }
-  let selection="";
+  // Rebinding keys when rows arrive must not start a new typeahead.
+  let selection="", search="", searchAt=0;
   effect(()=>{
-    if (!props.open || props.disabled) {selection="";return;}
+    if (!props.open || props.disabled) {selection="";search="";return;}
     const items = rows();
-    if (!items.length) {selection="";return;}
+    if (!items.length) {selection="";search="";return;}
     // A late catalog or endpoint reply may rebuild all the row nodes.
     // Preserve the highlighted option within this provider, without
     // pulling focus back from Configure providers.
     const target=JSON.stringify([props.origin,props.machineId,props.vendor,items[0].vendor,props.modelId]);
     const refresh=selection===target;
+    if (!refresh) search="";
     selection=target;
     const prior=untracked(active);
     const row=(refresh?items.find(item=>id(item)===prior):undefined) ?? items.find(selected) ?? items[0];
@@ -539,15 +541,14 @@ function ModelRows(props:ModelRowsProps) {
       const row = items[index()];
       if (row.longContextId && !row.longContextOnly) props.select(row,long?row.longContextId:row.id);
     };
-    let search = "", at = 0;
     const keys:Record<string,()=>void> = {
       up:()=>move(index()-1), down:()=>move(index()+1), home:()=>move(0), end:()=>move(-1),
       left:()=>context(false),right:()=>context(true),
     };
     for (const letter of "abcdefghijklmnopqrstuvwxyz0123456789") keys[letter]=()=>{
       const now = Date.now();
-      search = (now-at<700?search:"")+letter;
-      at = now;
+      search = (now-searchAt<700?search:"")+letter;
+      searchAt = now;
       const prefix = [...search].every(c=>c===letter)?letter:search;
       const start = index()+1;
       const match = [...items.slice(start),...items.slice(0,start)]
