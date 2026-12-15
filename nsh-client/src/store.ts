@@ -3571,6 +3571,13 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     return {root,key:draftMode()?draftProject()?.key:root && projectKey(root)};
   }
   type StudioTab=Extract<ReferenceTab,{kind:"studio"}>;
+  const spendingAvailable=computed(()=>{
+    const id="kax.gear-zero-assets";
+    const host=daemonInfo()?.machineId;
+    const row=host && machinePlugins()[host]?.find(p=>p.manifest.id===id);
+    return !!row && row.enabled && !row.blocked?.length && !row.question &&
+      !settingsStore.settings().disabledAppPlugins?.includes(id) && connectionState()==="connected";
+  });
   function studioTargets(host:string):StudioTab[] {
     const settings=settingsStore.settings();
     const id="kax.ui-studio";
@@ -4639,6 +4646,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     onPluginResult:(listener:MachineListener)=>{
       pluginListeners.add(listener);
       return ()=>{pluginListeners.delete(listener);};
+    },
+    spendingAvailable,
+    spendingSettings:(machine:string,action:string,server:string,value:string)=>{
+      if (!settingsOpen() || settingsSection()!=="account" || machine!==daemonInfo()?.machineId ||
+          !spendingAvailable()) throw Error("Local Settings are unavailable.");
+      return localClient.spendingSettings(machine,action,server,value);
     },
     localPluginInventory,
     catalog,

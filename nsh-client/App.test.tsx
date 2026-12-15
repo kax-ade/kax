@@ -7570,6 +7570,27 @@ test("reasoning effort picker resets stale levels and reports the model default"
   expect(app.texts().includes("High")).toBe(false);
 });
 
+test("automatic spending requires local approval for the selected account and environment",async()=>{
+  const app=await open("./Spending.fixture.tsx",{platform:"windows",width:860,height:800});
+  await app.waitUntil(()=>app.texts().includes("Alex: Off"));
+  await app.press("id:spending-review");
+  await app.waitFor("id:spending-approve");
+  expect(app.texts().join(" ")).toContain("Balance read: 300 coins");
+  await app.keyboard.press("escape");
+  expect(app.texts()).toContain("No changes");
+  await app.press("id:spending-environment");
+  await app.press("id:spending-server-1");
+  await app.waitUntil(()=>app.enabled("id:spending-review"));
+  await app.press("id:spending-review");
+  await app.waitFor("id:spending-approve");
+  await app.press("id:spending-approve");
+  await app.waitFor("id:spending-disable-49f71cbc-4364-450e-9bff-5880d596c68f");
+  expect(app.texts()).toContain("Confirmed https://zero-staging.alayalab.ai");
+  await app.press("id:spending-disable-49f71cbc-4364-450e-9bff-5880d596c68f");
+  await app.waitUntil(()=>app.texts().includes("Alex: Off"));
+  expect(app.texts()).toContain("Disabled https://zero-staging.alayalab.ai");
+});
+
 test("agent reply language can follow the host and switch independently of the app",async()=>{
   const app=await open("./Account.fixture.tsx",{platform:"windows",width:1100,height:900,locale:"en-US"});
   await app.press("id:settings-nav-appearance");

@@ -3957,6 +3957,12 @@ to 256 local purchase intents permanently, including successful purchases, acros
 environments. There is no cleanup UI; new purchases are refused if storage is full or unreadable.
 General plugin approval settings never skip purchase confirmation. Coin-balance purchases remain separate from library purchases. Finite generation allowances apply to chats and native builds; message funding and automatic spending use their own reviewed controls.
 
+On the local desktop, go to **Settings → Account → Gear Zero automatic spending**
+to inspect the selected environment. The machine owner can review the account,
+balance and environment before enabling spending without a total coin limit.
+The decision survives restarts for that login. Disabling it stops new spending;
+requests already accepted may still charge.
+
 ## Gear Zero generation allowances
 
 Open Asset Library from the target chat or project on the local macOS desktop and connect your existing Gear Zero account. The server must advertise asset generation and coin billing. For a chat, expand **Generation allowance**, set a finite total from 0 to 200 coins, and choose **Review allowance** or **Review +50 coins**. A native build can be selected from its project under **Generation budget**. The host confirmation names the native chat, account, environment, existing spending, pending holds and resulting remainder. This grants a local spending limit; it does not buy coins or submit a job. The default is zero.

@@ -2,6 +2,7 @@ import { cleanup, effect, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { Input } from "../ui/Input";
 import { AccountPicture, Face } from "./AccountPicture";
+import { AutomaticSpending } from "./AutomaticSpending";
 import { settings } from "../../../packages/client/src/i18n/catalogs/en/settings";
 import type { KaxStore } from "../store";
 import type { RelayAccountSummary } from "../types";
@@ -186,6 +187,7 @@ export function AccountSettings(props:{store:KaxStore}) {
   return <View class="gap-3">
     <LocalProfile store={store}/>
     {store.settings().remoteFeaturesExperiment?<ServerAccounts store={store}/>:null}
+    {store.spendingAvailable()?<AutomaticSpending store={store}/>:null}
   </View>;
 }
 

@@ -1135,6 +1135,13 @@ impl KaxClient {
         plugins::icons::package(client.as_ref(), false, machine_id, plugin_id, path).await
     }
 
+    /// Local owner Settings operations for Gear Zero.
+    pub fn spending_settings(&self, machine: String, action: String, environment: String, value: String) -> Result<String, String> {
+        let (id, cmd) = plugins::spending::command(machine, action, environment, value)?;
+        self.active_transport()?.send(&cmd);
+        Ok(id)
+    }
+
     /// Read the installed UI Studio editor document.
     pub async fn studio_document(this: Instance<Self>, machine_id: String) -> Option<String> {
         let client = this.with(|c| c.active_transport()).ok()?;
