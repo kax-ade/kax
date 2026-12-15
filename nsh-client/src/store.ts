@@ -4200,6 +4200,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     cycleTheme: settingsStore.cycleTheme,
     requestNotificationPermission: settingsStore.requestNotificationPermission,
     machinePlugins,
+    pluginIcon:(origin:"local"|"relay",machine:string,id:string,file:"icon.png"|"icon.svg")=>
+      (origin==="local"?localClient:relayClient).pluginIcon(machine,id,file),
     githubPreview:(origin:"local"|"relay",machine:string,id:string,href:string)=>
       (origin==="local"?localClient:relayClient).githubPreview(machine,id,href),
     pickPluginFile:()=>NativePlugins.pickArchive(),

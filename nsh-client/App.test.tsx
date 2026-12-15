@@ -3452,6 +3452,32 @@ test("coding-provider Codex restart requires confirmation and reports the result
   expect(app.texts()).toContain("Daemon refused");
 });
 
+test("plugin store reserves provider artwork for the matching built-in and falls back by contribution",async()=>{
+  const app=await open("./PluginInstall.fixture.tsx",{platform:"windows",width:1080,height:900});
+  await app.press("id:art");
+  expect(app.layout("id:provider-icon-codex")).not.toBeNull();
+  expect(app.layout("id:plugin-glyph-demo.paint-canvas")).not.toBeNull();
+  expect(app.layout("id:plugin-kind-demo.layout-editor")).not.toBeNull();
+});
+
+test("plugin store reserves package artwork for the selected host when switching from the catalog",async()=>{
+  const app=await open("./PluginInstall.fixture.tsx",{platform:"windows",width:1080,height:900});
+  await app.wait(60);
+  expect(app.layout("id:plugin-art-demo.paint")).not.toBeNull();
+  await app.press("id:assets");
+  expect(app.texts()).toContain("local:desk:demo.paint:icon.svg");
+  await app.press("id:plugin-machine");
+  await app.press("id:plugin-machine-worker");
+  await app.wait(420);
+  expect(app.texts()).toContain("relay:worker:demo.paint:icon.png");
+  expect(app.layout("id:plugin-art-demo.paint")).toBeNull();
+  expect(app.layout("id:plugin-kind-demo.paint-editor")).not.toBeNull();
+  await app.press("id:plugin-machine");
+  await app.press("id:plugin-machine-desk");
+  await app.wait(420);
+  expect(app.layout("id:plugin-art-demo.paint")).not.toBeNull();
+});
+
 test("plugin package binds pending permission answers even with no UI and keeps bundled themes local",async()=>{
   const app=await open("./PluginInstall.fixture.tsx",{platform:"windows",width:1080,height:900});
   await app.press("id:theme");

@@ -10,6 +10,7 @@ import { updatesFor } from "../../../../packages/client/src/plugins/pluginUpdate
 import { MachinePluginState as PluginRow } from "../../../../packages/protocol/src/plugins";
 import type { MachinePluginState } from "../../types";
 import { Icon } from "../../ui/icons";
+import { PluginIcon } from "../../ui/PluginIcon";
 import { MENU_ITEM_CLASS, MENU_POPUP_CLASS, TOOLTIP_CLASS, EYEBROW, PAGE_TITLE, SECTION_LABEL } from "../../ui/tokens";
 
 function formatBytes(bytes: number): string {
@@ -41,6 +42,8 @@ export function PluginStorePage(props: { store: KaxStore }) {
   const { store } = props;
   const t=workspace.pluginStore;
   const catalog=store.catalog;
+  const icons=new Map<string,string>();
+  const refreshIcons=signal(0);
   let base="";
   effect(()=>{
     const next=catalog.url();
@@ -124,7 +127,12 @@ export function PluginStorePage(props: { store: KaxStore }) {
           <Button
             testID="plugin-store-refresh-btn"
             class="px-2.5 py-1.5 rounded-md bg-card border border-border hover:bg-row-hover flex-row items-center gap-1.5"
-            onPress={() => {store.refreshPlugins();void catalog.check(true);}}
+            onPress={() => {
+              icons.clear();
+              refreshIcons.set(refreshIcons()+1);
+              store.refreshPlugins();
+              void catalog.check(true);
+            }}
           >
             <Icon name="refresh" size={13} tone="muted" />
             <Text class="text-foreground text-xs">Refresh</Text>
@@ -200,6 +208,8 @@ export function PluginStorePage(props: { store: KaxStore }) {
                   class="p-3.5 rounded-lg bg-card border border-border gap-1.5"
                 >
                   <View class="flex-row items-center justify-between gap-2">
+                    <PluginIcon manifest={plugin.manifest} store={store} file={plugin.iconFile} machine={machine()}
+                      cache={icons} refresh={refreshIcons}/>
                     <View class="flex-row items-center gap-2 flex-1">
                       <Text class="text-foreground text-sm font-semibold truncate">
                         {plugin.manifest.name || plugin.manifest.id}
@@ -270,7 +280,8 @@ export function PluginStorePage(props: { store: KaxStore }) {
               );
             })}
           {matches().map(entry=><View class="p-3 rounded-md border border-border flex-row items-start gap-3">
-            <Icon name="plug" size={16} tone="muted"/>
+            <PluginIcon manifest={{id:entry.id}} store={store} catalogVersion={entry.iconUrl?entry.latest.version:undefined}
+              cache={icons} refresh={refreshIcons}/>
             <View class="flex-1 gap-1">
               <View class="flex-row items-center gap-2 flex-wrap">
                 <Text class="text-sm text-foreground font-medium">{entry.displayName}</Text>

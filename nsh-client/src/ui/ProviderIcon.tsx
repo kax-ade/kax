@@ -14,7 +14,7 @@ export function providerLabel(vendor: string) {
 }
 
 // Codex uses the text colour as a mask; the two other marks carry their own colours.
-export function ProviderIcon(props: { vendor?: string; working?: boolean }) {
+export function ProviderIcon(props: { vendor?: string; working?: boolean; size?:number }) {
   const source = () => {
     switch (props.vendor) {
       case "claude": return claude;
@@ -24,15 +24,15 @@ export function ProviderIcon(props: { vendor?: string; working?: boolean }) {
     }
   };
   return (
-    <View class="w-3.5 h-3.5">
+    <View style={{width:props.size??14,height:props.size??14}}>
       {source() ? (
         <Image
           testID={`provider-icon-${props.vendor}`}
           src={source()!}
-          class={props.working && !reduceMotion() ? "w-3.5 h-3.5 animate-spin" : "w-3.5 h-3.5"}
+          class={props.working && !reduceMotion() ? "w-full h-full animate-spin" : "w-full h-full"}
           style={{ animationDuration: "4s", tintColor: props.vendor === "codex" ? token("muted-foreground") : undefined }}
         />
-      ) : <Icon name="bot" size={14} />}
+      ) : <Icon name="bot" size={props.size??14} />}
     </View>
   );
 }

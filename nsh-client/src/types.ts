@@ -97,6 +97,7 @@ export interface AppSettings {
 }
 
 export interface MachinePluginContribution {
+  provider?: {providerId:string};
   scope?: {min:string;max:string};
   methods?: {name:string;access:string}[];
   id?: string;
@@ -106,6 +107,7 @@ export interface MachinePluginContribution {
 }
 
 export interface MachinePluginManifest {
+  icon?: {glyph:string;tone:string};
   id: string;
   name: string;
   version: string;
@@ -115,6 +117,7 @@ export interface MachinePluginManifest {
 }
 
 export interface MachinePluginState {
+  iconFile?:"icon.png"|"icon.svg";
   installed?: {source:string};
   enabled: boolean;
   lifecycleState?: string;

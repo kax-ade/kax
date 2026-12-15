@@ -7,6 +7,7 @@ import { PluginStorePage } from "./src/components/pages/PluginStorePage";
 mount(()=>{
   const mode=signal("ok");
   const sent=signal("None");
+  const pixel="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
   const id="demo.paint", version="2.0.0", publishedAt="2026-12-15T00:00:00Z";
   const manifest={id,name:"Paint",version,engines:{kax:"*"},permissions:["network"],contributions:[]};
   const editor={...manifest,contributions:[{kind:"editor",entry:"frame/demo.paint.editor.html",title:"Paint",
@@ -15,6 +16,12 @@ mount(()=>{
     let receive:(s:string)=>void;
     return {
       onEvent(handler:typeof receive) {receive=handler;},
+      async pluginIcon(machine:string,plugin:string,path:string) {
+        sent.set([remote?"relay":"local",machine,plugin,path].join(":"));
+        if (remote) throw Error("unavailable");
+        await new Promise<void>(resolve=>setTimeout(resolve,300));
+        return pixel;
+      },
       pluginAction(machine:string,raw:string) {
         const data=JSON.parse(raw);
         if (mode()==="fail" && data.answering) throw Error("Permission reply refused");
@@ -38,7 +45,8 @@ mount(()=>{
   store.shared.permissions.set({worker:"write"});
   store.machinePlugins.set({desk:[],worker:[]});
   store.catalog.fetch=async()=>JSON.stringify({entries:[{id,displayName:"Paint",publisher:"demo",
-    latest:{version,engines:manifest.engines,publishedAt}}]});
+    iconUrl:"/registry/v1/plugins/demo.paint/icon",latest:{version,engines:manifest.engines,publishedAt}}]});
+  store.catalog.readIcon=async(_,plugin)=>plugin===id?pixel:null;
   Object.assign(store.catalog,{readVersion:async()=>{
     const m=mode();
     if (m==="slow") await new Promise<void>(resolve=>setTimeout(resolve,800));
@@ -49,6 +57,19 @@ mount(()=>{
   Object.assign(store,{pickPluginFile:async()=>"C:/packages/paint.tgz"});
   return <View class="flex-1 bg-background">
     <View class="flex-row gap-3">
+      <Button testID="assets" onPress={()=>{
+        const plugin={manifest:editor,enabled:true};
+        store.machinePlugins.set({desk:[{...plugin,iconFile:"icon.svg"}],worker:[{...plugin,iconFile:"icon.png"}]});
+      }}><Text>Images</Text></Button>
+      <Button testID="art" onPress={()=>{
+        const provider={kind:"agentProvider",provider:{providerId:"codex"}};
+        const icon={glyph:"canvas",tone:"violet"};
+        store.machinePlugins.set({desk:[
+          {manifest:{...manifest,icon,id:"kax.codex",name:"Codex",contributions:[provider]},enabled:true},
+          {manifest:{...manifest,icon,contributions:[provider]},enabled:true},
+          {manifest:{...editor,id:"demo.layout",name:"Layout"},enabled:true},
+        ]});
+      }}><Text>Art</Text></Button>
       <Button testID="switch" onPress={()=>{
         mode.set("switch");
         store.settings.set({...store.settings(),installedPlugins:[id]});

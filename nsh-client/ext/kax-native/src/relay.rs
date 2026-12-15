@@ -2126,6 +2126,17 @@ impl RelayFleetClient {
         Ok(())
     }
 
+    /// Read one package icon from the selected remote machine.
+    pub async fn plugin_icon(
+        this: Instance<Self>,
+        machine_id: String,
+        plugin_id: String,
+        path: String,
+    ) -> Option<String> {
+        let (client, _) = this.with(|c| c.pool()).ok()?;
+        crate::plugins::icons::package(client.as_ref(), true, machine_id, plugin_id, path).await
+    }
+
     /// Requests the plugin roster from a remote machine (`machine.plugins.read`).
     pub fn read_plugins(&self, machine_id: String) -> Result<(), String> {
         let (pool, _) = self.pool()?;

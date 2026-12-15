@@ -12,6 +12,7 @@ use nsh_core::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::resolve_state_dir;
+pub(crate) mod icons;
 use kax_protocol::generated::{
     ClientCommand, MachinePluginsInstallCmd, MachinePluginsSetEnabledCmd, PluginCall,
     PluginContextRef, PluginInstallRequest,
@@ -471,6 +472,11 @@ impl NativePlugins {
     /// Read the chosen registry's public catalog without credentials or redirects.
     pub async fn catalog(base: String) -> Result<String, String> {
         download_document(catalog_url(&base)?).await
+    }
+
+    /// Fetch only the configured registry's icon route, without credentials.
+    pub async fn catalog_icon(base: String, plugin_id: String) -> Option<String> {
+        icons::catalog(&base, &plugin_id).await
     }
 
     /// Read a specific release from the selected registry before confirmation.

@@ -13,6 +13,7 @@ export function createCatalog(settings:()=>AppSettings,update:(patch:Partial<App
     url, loading,
     snapshot:()=>snapshot()?.registryUrl===url()?snapshot():undefined,
     fetch:(base:string)=>NativePlugins.catalog(base),
+    readIcon:(base:string,id:string)=>NativePlugins.catalogIcon(base,id),
     readVersion:(base:string,id:string,version:string)=>NativePlugins.catalogVersion(base,id,version),
     async check(force=false) {
       const base=url();

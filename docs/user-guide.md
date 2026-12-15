@@ -1129,6 +1129,11 @@ plugin only on that machine. **Uninstall** removes a non-bundled plugin from
 this client's installed list across machines; it leaves the package on disk.
 Choose **Install** to offer it again. App-only switches are saved in this client.
 
+NSH shows built-in provider logos and named plugin icons directly. For other
+plugins it loads a PNG or simple SVG from the selected machine or the catalog.
+If the image is unavailable or unsupported, the card shows the plugin type
+or a puzzle piece.
+
 **Remote File Manager** adds list and grid browsing to file and folder pickers, and a **Files**
 button in the chat header opens a right-panel tab at that chat's working directory. Use the
 Plugin Store to install the plugin and enable it on the machine you want to browse. Without

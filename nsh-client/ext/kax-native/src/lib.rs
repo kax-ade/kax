@@ -1119,6 +1119,17 @@ impl KaxClient {
         Ok(())
     }
 
+    /// Read an installed package's icon through this machine's binary channel.
+    pub async fn plugin_icon(
+        this: Instance<Self>,
+        machine_id: String,
+        plugin_id: String,
+        path: String,
+    ) -> Option<String> {
+        let client = this.with(|c| c.active_transport()).ok()?;
+        plugins::icons::package(client.as_ref(), false, machine_id, plugin_id, path).await
+    }
+
     /// Requests the loaded plugin roster for `machine_id` (`machine.plugins.read`).
     pub fn read_plugins(&self, machine_id: String) -> Result<(), String> {
         let client = self.active_transport()?;
