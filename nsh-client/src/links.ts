@@ -1,3 +1,20 @@
+import { parseFileLinkUrl, parseFileRef } from "../../packages/client/src/components/transcript/filePaths";
+import { mediaPath } from "./videoMentions";
+
+// Markdown is untrusted prose. Unlike a structured tool argument, a link
+// must qualify as a local file before it can trigger a read.
+export function markdownFile(url:string,cwd:string) {
+  const raw=parseFileLinkUrl(url);
+  const target=raw && parseFileRef(raw);
+  const path=target && mediaPath(target.path,cwd);
+  return raw && target && path ? {raw,target,path} : undefined;
+}
+
+export function markdownTarget(url:string,cwd:string) {
+  const file=markdownFile(url,cwd);
+  return file && {path:file.path,line:file.target.line};
+}
+
 /**
  * Parses file references from Markdown links (`file:///...#L42`, `src/foo.ts:18`)
  * and tool-call JSON payloads so clicking them opens the file directly in the

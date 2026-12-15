@@ -28,6 +28,7 @@ mount(()=>{
   return <View class="flex-1 p-8 bg-background">
     <ReplyMarkdown store={store} text="See [the pull request](https://github.com/team/project/pull/42?tab=x#details) for the changes."/>
     <ReplyMarkdown store={store} text="[https://example.org](https://github.com/team/project/issues/1)"/>
+    <ReplyMarkdown store={store} text="[**README.md**](docs/actual.ts#L42) and [demo.ts](src/demo.ts)"/>
     <Button testID="load" onPress={load}><Text>Load GitHub</Text></Button>
     <View class="mt-64">{calls().map(url=><Text class="text-xs text-muted-foreground">{url}</Text>)}</View>
   </View>;

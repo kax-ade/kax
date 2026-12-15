@@ -20,7 +20,7 @@ import {
   approvalNotificationId,
   parseApprovalNotificationSessionId,
 } from "./src/desktop";
-import { extractToolFileTarget, parseFileTarget } from "./src/links";
+import { extractToolFileTarget, markdownTarget, parseFileTarget } from "./src/links";
 import { DEFAULT_SETTINGS, nextThemePreference, normalizeSettings } from "./src/settings";
 import { engineControl } from "./src/engine";
 import { fileTarget } from "./src/components/pages/RemoteFolderPicker";
@@ -3812,6 +3812,31 @@ test("split preview offers all-chat search without a chat and opens files on the
     await app.waitUntil(()=>app.texts().includes((source==="local"?"local:local":"remote:west")+":/repo/code.ts"));
     expect(app.layout("id:reference-placeholder-pane")).toBeNull();
   }
+});
+
+test("chat link preview resolves line references but refuses foreign file hosts and unrelated schemes",()=>{
+  expect(markdownTarget("src/demo.ts#L12","/repo")).toEqual({path:"/repo/src/demo.ts",line:12});
+  expect(markdownTarget("file:///D:/repo/My%20Notes.md#L9","/repo")).toEqual({path:"D:/repo/My Notes.md",line:9});
+  expect(markdownTarget("demo.ts","")).toBeUndefined();
+  expect(markdownTarget("../demo.ts","/repo/src")?.path).toBe("/repo/demo.ts");
+  expect(markdownTarget("file:///notes.md","")?.path).toBe("/notes.md");
+  for (const href of ["file://other/share/code.ts","//host/path.ts","custom:open.ts","../../bad.ts","~/bad.ts","file:///etc/passwd"]) {
+    expect(markdownTarget(href,"/repo")).toBeUndefined();
+  }
+});
+
+test("chat link preview opens approved local links at the requested line only",()=>{
+  const {store}=connectedStore();
+  store.openLinkInReference("file://remote/share/wrong.ts");
+  store.openLinkInReference("file:///docs/actual.ts#L42");
+  const files=store.referenceState().tabs.filter(t=>t.kind==="file");
+  expect(files.map(t=>[t.path,t.targetLine])).toEqual([["/docs/actual.ts",42]]);
+});
+
+test("chat link preview reveals a misleading file label but preserves an honest filename",async()=>{
+  const app=await open("./LinkPreview.fixture.tsx",{platform:"windows",width:720,height:600});
+  expect(app.texts().some(t=>t.includes("(docs/actual.ts#L42)"))).toBe(true);
+  expect(app.texts().some(t=>t.includes("(src/demo.ts)"))).toBe(false);
 });
 
 test("chat link preview waits for hover and sends only the canonical target to its own machine",async()=>{

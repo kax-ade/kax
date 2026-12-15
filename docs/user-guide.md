@@ -1808,6 +1808,10 @@ character or Chinese punctuation mark, or `*`, so `**http://127.0.0.1:56885/**�
 `http://127.0.0.1:56885/`. To link an address that contains Chinese, the agent must write it as
 `<https://…>` or `[label](https://…)`.
 
+If a Markdown link names a different file from the one it opens, NSH shows the destination
+beside the label. For example, `[README.md](docs/actual.ts#L42)` appears as
+**README.md (docs/actual.ts#L42)**. A matching filename can still stand in for its full path.
+
 A file path in a reply is underlined once the session's machine confirms the file exists. A
 relative path is looked up first in the chat's working folder, then in the project's folders. A
 candidate that climbs above the filesystem root is skipped. Paths written right against Chinese

@@ -53,7 +53,7 @@ import {
   RelayAccounts,
   RelayFleetClient,
 } from "kax-native";
-import { parseFileTarget } from "./links";
+import { markdownTarget, parseFileTarget } from "./links";
 import { fileChecks } from "./fileChecks";
 import { createSettingsStore } from "./settings";
 import { createCatalog } from "./catalog";
@@ -3169,7 +3169,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       void openUrl(rawUrl.trim());
       return;
     }
-    const target = parseFileTarget(rawUrl, activeCwd());
+    const target = markdownTarget(rawUrl, activeCwd());
     if (!target) return;
     void openFileInReference(target.path, target.line);
   }

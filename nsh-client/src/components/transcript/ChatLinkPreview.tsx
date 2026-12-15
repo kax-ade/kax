@@ -3,6 +3,8 @@ import {Button, Tooltip, type TextViewBlock, type TextViewDocument, type TextVie
 import {NativePlugins} from "kax-native";
 import {session} from "../../../../packages/client/src/i18n/catalogs/en/session";
 import {concealedDestination} from "../../../../packages/client/src/components/markdown/concealedDestination";
+import {concealsFileTarget} from "../../../../packages/client/src/components/transcript/filePaths";
+import {markdownFile} from "../../links";
 import type {KaxStore} from "../../store";
 import {Icon} from "../../ui/icons";
 
@@ -18,7 +20,7 @@ export function previewAvailable(store:KaxStore,machine:string) {
 }
 
 // Convert only plain link labels. Leave linked images and formatted labels native.
-export function linkPreviews(doc:TextViewDocument,sessionBound:boolean) {
+export function linkPreviews(doc:TextViewDocument,sessionBound:boolean,cwd?:string) {
   function flatten(nodes:TextViewInline[]):string {
     return nodes.map(n=>"content" in n && n.content ? flatten(n.content) : n.type==="code"?n.code:
       n.type==="image"?n.alt:"text" in n?n.text:"").join("");
@@ -26,7 +28,14 @@ export function linkPreviews(doc:TextViewDocument,sessionBound:boolean) {
   function inline(nodes:TextViewInline[]) {
     nodes.forEach((node,i)=>{
       if (node.type==="link") {
-        if (!/^https?:/i.test(node.url)) return;
+        if (!/^https?:/i.test(node.url)) {
+          // Document previews open only web links; file links are inert there.
+          const file=cwd!==undefined && markdownFile(node.url,cwd);
+          if (file && concealsFileTarget(flatten(node.content),file.raw,file.target)) {
+            node.content.push({type:"text",text:" ("+file.raw+")"});
+          }
+          return;
+        }
         const actual=concealedDestination(flatten(node.content),node.url);
         if (actual) {
           node.content.push({type:"text",text:" ("+actual+")"});

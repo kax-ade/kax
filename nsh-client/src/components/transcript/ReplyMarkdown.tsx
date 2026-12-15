@@ -50,13 +50,13 @@ export function ReplyMarkdown(props:{store:KaxStore;text:string;entry?:Transcrip
   const options = {streaming:true};
   const renderCode=fenceRenderer(store,JSON.stringify([origin,chat?.machineId,chat?.sessionId,props.entry?.id]));
   const link = (event:{url:string}) => store.openLinkInReference(event.url);
-  const links=/https?:/i.test(props.text);
+  const links=/https?:|\]\s*[(\[:]|<file:/i.test(props.text);
   const fenced=!!props.entry && origin==="local" && /(?:`{3}|~{3})/.test(props.text);
   if (!links && !fenced && (!origin || !chat || !/\.(mp4|webm|ogv|mov|m4v)\b/i.test(props.text))) {
     return <TextView markdown={props.text} options={options} selectable renderImage={renderImage}
       renderCodeBlock={renderCode} onLinkPress={link}/>;
   }
-  if (!origin || !chat) return <TextView document={linkPreviews(TextView.parse(props.text,options),false)}
+  if (!origin || !chat) return <TextView document={linkPreviews(TextView.parse(props.text,options),false,store.activeCwd())}
     selectable renderImage={renderImage} renderCodeBlock={renderCode} onLinkPress={link}/>;
   const machine = chat.machineId;
   const context = store.pluginContext(origin);
@@ -117,7 +117,7 @@ export function ReplyMarkdown(props:{store:KaxStore;text:string;entry?:Transcrip
       {overflow}
     </View>;
   }
-  const prepared=links?linkPreviews(document,true):document;
+  const prepared=links?linkPreviews(document,true,chat.cwd || store.activeCwd()):document;
   // CommonMark also makes a block from an unfinished fence at EOF. Probe
   // with a trailing paragraph: a closed block's code must not absorb it.
   function complete(index:number,code:string) {
