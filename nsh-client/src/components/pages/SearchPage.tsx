@@ -7,7 +7,6 @@ import type { SessionSummary } from "../../types";
 import { Icon } from "../../ui/icons";
 import { EYEBROW, formatRelativeTime, TOOLTIP_CLASS } from "../../ui/tokens";
 import { basenameOf } from "../../workspace";
-import { sessionDisplayTitle } from "../ChatList";
 import { historySearch } from "../../historySearch";
 import { search } from "../../../../packages/client/src/i18n/catalogs/en/search";
 import { computeFacets, groupBySession } from "../../../../packages/client/src/search/results";
@@ -235,7 +234,7 @@ export function SearchPage(props: { store: KaxStore }) {
       if (parsed.status === "approval" && (!tr || tr.approvals.length === 0)) continue;
       if (parsed.status === "archived" && !store.isSessionArchived(s)) continue;
 
-      const title = sessionDisplayTitle(s);
+      const title = store.sessionTitle(s);
       const hayHeader = `${title} ${s.cwd} ${s.vendor} ${machineLabel}`.toLowerCase();
       const matchedEntry =
         tr?.entries.find((e) =>
@@ -491,7 +490,7 @@ export function SearchPage(props: { store: KaxStore }) {
               >
                 <View class="flex-row items-center justify-between gap-2">
                   <Text class="text-foreground text-xs font-semibold truncate flex-1">
-                    {sessionDisplayTitle(session)}
+                    {store.sessionTitle(session)}
                   </Text>
                   <View class="flex-row items-center gap-2">
                     <Text class="text-muted-foreground text-[11px]">{session.vendor}</Text>

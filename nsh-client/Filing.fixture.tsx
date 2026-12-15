@@ -64,6 +64,10 @@ mount(()=>{
     <View class="w-[300px]"><Sidebar store={store}/></View>
     {store.activeWorkspacePage()==="archived"?<ArchivedPage store={store}/>:null}
     </View>
+    <Button testID="blank-chat" onPress={()=>{
+      receive(JSON.stringify({type:"session.list.result",sessions:rows.map(r=>({...r,name:"",title:""}))}));
+      receive(JSON.stringify({type:"session.event",sessionId:"test-0",seq:2,event:{kind:"user_message",data:{text:"Review\n  the release notes"}}}));
+    }}><Text>Blank names</Text></Button>
     <Button testID="seed-archive" onPress={()=>{
       receive(JSON.stringify({type:"session.list.result",sessions:rows.map(row=>({...row,done:true}))}));
       store.openWorkspacePage("archived");

@@ -2,7 +2,7 @@ import { cleanup, computed, effect, inputModality, keymap, signal, Text, View, w
 import { Button, HoverCard, Menu, MenuItem, MenuSeparator, Tooltip } from "nsh/base";
 import { Input } from "../ui/Input";
 import type { KaxStore } from "../store";
-import { activityTime, chatTitle, chatView, localBinding, pinKey, sessionList, type ProjectGroup } from "../sessionView";
+import { activityTime, chatView, localBinding, pinKey, sessionList, type ProjectGroup } from "../sessionView";
 import { redactEndpoint } from "../../../packages/protocol/src/redactEndpoint";
 import { formatInstant, spawnSourceLine } from "../../../packages/client/src/components/sessionProvenanceText";
 import { badgeLabel } from "../../../packages/client/src/components/transcript/mentions";
@@ -22,10 +22,6 @@ import {
 import { basenameOf } from "../workspace";
 import { AddThisMachine } from "./AddThisMachine";
 import { PinnedPluginBand } from "./PluginFiles";
-
-export function sessionDisplayTitle(session: SessionSummary): string {
-  return chatTitle(session);
-}
 
 function sourceText(key:string, params?:Record<string,unknown>) {
   const [,section,field] = key.split(".");
@@ -106,20 +102,20 @@ export function SessionRow(props: {
   const relTime = () => last() > 0 ? formatRelativeTime(new Date(last()).toISOString()) : "";
   const rowLabel = () => sourceText("session.chatList."+(badge() ? "openSessionMentionsAria_"+plural()
     : session.done ? "openDoneSessionAria" : "openSessionAria"),
-    {title:sessionDisplayTitle(session),count:mentions(),status,when:relTime()});
+    {title:store.sessionTitle(session),count:mentions(),status,when:relTime()});
   const menuOpen = signal(false);
   const draft = signal<string|null>(null);
   let editor:InputRef|undefined;
   let opener:ViewRef|undefined;
   function rename() {
     if (store.filing.reason(session,true)) return;
-    draft.set(sessionDisplayTitle(session));
+    draft.set(session.name ?? "");
   }
   function finish(save:boolean,keyboard:boolean) {
     const value=draft()?.trim();
     if (draft()===null) return;
     draft.set(null);
-    if (save && value && value!==sessionDisplayTitle(session)) store.renameSession(session,value);
+    if (save && value && value!==session.name) store.renameSession(session,value);
     if (keyboard) opener?.focus();
   }
   const editing=computed(()=>draft()!==null);
@@ -189,7 +185,7 @@ export function SessionRow(props: {
         {pinned()?<Icon name="pin" size={12} tone="muted"/>:null}
         <Input testID={"rename-input-"+session.sessionId} ref={node=>{editor=node;}}
         class="flex-1 h-7 rounded-md px-2 text-xs bg-accent text-foreground border border-primary"
-        value={draft() ?? ""} accessibilityLabel={catalog.chatList.renameSessionAria.replace("{{title}}",sessionDisplayTitle(session))}
+        value={draft() ?? ""} accessibilityLabel={catalog.chatList.renameSessionAria.replace("{{title}}",()=>store.sessionTitle(session))}
         onChange={e=>draft.set(e.value)} onSubmit={()=>finish(true,true)} onBlur={()=>finish(true,false)}/>
       </View>
         : <>
@@ -212,8 +208,8 @@ export function SessionRow(props: {
         {pinned()?<Icon name="pin" size={12} tone="muted"/>:null}
         <Text class="text-foreground text-xs font-normal flex-1 truncate">
           {showFolder && session.cwd
-            ? `${sessionDisplayTitle(session)} · ${basenameOf(session.cwd)}`
-            : sessionDisplayTitle(session)}
+            ? `${store.sessionTitle(session)} · ${basenameOf(session.cwd)}`
+            : store.sessionTitle(session)}
         </Text>
         {badge() ? (
           <View testID={"session-mentions-"+session.sessionId} class="shrink-0 px-1.5 rounded-full bg-primary"
@@ -233,7 +229,7 @@ export function SessionRow(props: {
         <Icon name={pinned() ? "pinOff" : "pin"} size={12} />
       </Button> : null}
       <Button {...actionHover} testID={`session-archive-${session.sessionId}`} class={`${actionClass} right-[30px]`}
-        accessibilityLabel={(archived?catalog.chatList.unarchiveSessionAria:catalog.chatList.archiveSessionAria).replace("{{title}}",()=>sessionDisplayTitle(session))}
+        accessibilityLabel={(archived?catalog.chatList.unarchiveSessionAria:catalog.chatList.archiveSessionAria).replace("{{title}}",()=>store.sessionTitle(session))}
         accessibilityState={{disabled:!!blocked()}} accessibilityDescription={blocked()??undefined}
         tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{blocked() || archiveLabel}</Text></Tooltip>}
         onPress={archive}>
@@ -304,9 +300,9 @@ export function SessionRow(props: {
     </View>}>
       <View testID={"session-card-"+session.sessionId} selectable class="gap-1.5"
         focusable ref={node=>{details=node;}} onFocusIn={card.focus} onFocusOut={card.blur}
-        accessibilityLabel={catalog.chatList.sessionCardAria.replace("{{title}}",()=>sessionDisplayTitle(session))}>
+        accessibilityLabel={catalog.chatList.sessionCardAria.replace("{{title}}",()=>store.sessionTitle(session))}>
         <View class="flex-row items-start gap-2">
-          <Text class="text-sm font-medium flex-1 max-h-[60px] overflow-hidden text-popover-foreground">{sessionDisplayTitle(session)}</Text>
+          <Text class="text-sm font-medium flex-1 max-h-[60px] overflow-hidden text-popover-foreground">{store.sessionTitle(session)}</Text>
           <Text class="text-muted-foreground text-[11px]">{relTime()}</Text>
         </View>
         <View class="flex-row items-center gap-2">

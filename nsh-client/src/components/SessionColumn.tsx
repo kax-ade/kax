@@ -8,7 +8,6 @@ import { terminalAvailability } from "../../../packages/client/src/components/te
 import { spawn } from "../../../packages/client/src/i18n/catalogs/en/spawn";
 import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
 import { BranchDialog } from "./transcript/BranchDialog";
-import { chatTitle } from "../sessionView";
 import { RewindDialog } from "./transcript/RewindDialog";
 import { ProviderConfirmation, ProviderDraft } from "./transcript/ProviderFork";
 import type { TranscriptEntry } from "../types";
@@ -463,8 +462,12 @@ export function SessionColumn(props: { store: KaxStore }) {
   const measuredPaneWidth = signal<number>(0);
   const header = signal<ViewRef|null>(null);
   const paneHeight = signal(720);
-  const titleDraft = signal<string>("");
-  const titleFocused = signal<boolean>(false);
+  const titleEdit=signal<{initial:string;value:string;owner:string}|null>(null);
+  const displayTitle=computed(()=>{
+    const sess=store.activeSession();
+    return sess?store.sessionTitle(sess):"";
+  });
+  const titleDraft=()=>titleEdit()?.value ?? displayTitle();
   let transcriptListRef: ListRef | undefined;
   let wheel:{delta:number}|undefined;
   effect(()=>{
@@ -488,25 +491,21 @@ export function SessionColumn(props: { store: KaxStore }) {
     } finally {if(wheel===pending)wheel=undefined;}
   }
 
-  // Keep inline title input synchronized with active session unless user is editing it.
-  effect(() => {
-    const sess = store.activeSession();
-    const display = sess ? chatTitle(sess) : "";
-    if (!titleFocused()) {
-      titleDraft.set(display);
-    }
+  // Focus alone must not freeze a placeholder while the replay is arriving.
+  effect(()=>{
+    const edit=titleEdit();
+    if (!edit) return;
+    if (edit.owner!==store.chatKey() || store.draftMode() ||
+        (edit.initial!==displayTitle() && edit.value.trim()===edit.initial.trim())) titleEdit.set(null);
   });
 
   function commitTitleRename() {
-    const next = titleDraft().trim();
-    titleFocused.set(false);
+    const edit=titleEdit();
+    titleEdit.set(null);
     const sess = store.activeSession();
-    if (!sess) return;
-    const current = chatTitle(sess);
-    if (!next || next === current) {
-      titleDraft.set(current);
-      return;
-    }
+    if (!sess || !edit || edit.owner!==store.chatKey()) return;
+    const next=edit.value.trim();
+    if (!next || next===edit.initial.trim() || next===displayTitle()) return;
     store.renameSession(sess, next);
   }
 
@@ -597,8 +596,7 @@ export function SessionColumn(props: { store: KaxStore }) {
             class="shrink px-1.5 py-0.5 rounded-md bg-transparent hover:bg-accent focus:bg-accent text-foreground text-base font-semibold tracking-tight"
             value={titleDraft()}
             disabled={!!store.filing.reason(store.activeSession()!,true)}
-            onFocus={() => titleFocused.set(true)}
-            onChange={(e) => titleDraft.set(e.value)}
+            onChange={e=>titleEdit.set({initial:titleEdit()?.initial ?? displayTitle(),value:e.value,owner:store.chatKey()})}
             onBlur={() => commitTitleRename()}
             onSubmit={() => commitTitleRename()}
           />

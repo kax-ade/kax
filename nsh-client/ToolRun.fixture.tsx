@@ -82,6 +82,7 @@ mount(() => {
     setLoopStatus(id:string,status:string) {if (id==="fixture") reportLoop(status);},
     sendInput(_id:string,text:string) {store.workspaceNotice.set(text);return "sent";},
     onEvent(fn:typeof emit) {emit = fn;},
+    renameSession(_id:string,name:string){childLog.set("renamed:"+name);return "rename";},
     rebindModel(_id:string,model:string) {store.workspaceNotice.set("Confirmed: "+model);},
     grantRole(_id:string,user:string,role:string) {store.workspaceNotice.set("Requested "+role+" for "+user);},
     contextControl(sessionId:string,action:string) {
@@ -139,6 +140,11 @@ mount(() => {
         push("tool_call",{id:"gen",name:"image_generation",input:{}});
         push("tool_result",{toolCallId:"gen",output:"out.png"});
       }}><Text>Images</Text></Button>
+      <Button testID="late-title" onPress={()=>{
+        store.connectionState.set("connected");
+        emit(JSON.stringify({type:"project.list.result",projects:[{projectId:"repo",machineId:"local",name:"Repo",path:"/repo"}]}));
+        setTimeout(()=>push("user_message",{text:"Delayed prompt"}),400);
+      }}><Text>Title</Text></Button>
       <Button testID="later-text" onPress={()=>setTimeout(()=>push("assistant_text",{text:"More details"}),1500)}>
         <Text>Later</Text>
       </Button>

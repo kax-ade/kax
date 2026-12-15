@@ -6,11 +6,11 @@ import { basenameOf } from "./workspace";
 import { sameRelay } from "../../packages/client/src/daemon/enrolment";
 import { isCodexInternalContext } from "../../packages/client/src/components/codex-title";
 
-export function chatTitle(s:SessionSummary) {
+export function chatTitle(s:SessionSummary, fallback?:()=>string) {
   const name=s.name?.trim();
   const title=s.title?.trim();
   const control=s.vendor==="codex" && title && isCodexInternalContext(title);
-  return (control && name===title ? "" : name) || (control ? "" : title) || s.sessionId.slice(0,12);
+  return (control && name===title ? "" : name) || (control ? "" : title) || fallback?.() || s.sessionId.slice(0,12);
 }
 
 // Match selectBoundLocalMachineId. The loopback stamp may predate enrolment.

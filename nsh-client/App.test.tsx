@@ -6272,6 +6272,22 @@ function connectedStore(draftStorage?:Parameters<typeof createKaxStore>[2]) {
   return {store, calls, local, relay, summary, roster, branches, recipients,efforts,languages,rewinds,assistance};
 }
 
+test("sidebar fallback titles use the first human prompt from the same machine",async()=>{
+  const {store,relay}=connectedStore();
+  const row=store.sessions()[0];
+  expect(store.sessionTitle(row)).toBe("Untitled session");
+  const control="<codex_internal_context>metadata</codex_internal_context>";
+  [control, "   Check\n the    logs  ", "Later prompt"].forEach((text,index)=>
+    relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",seq:index+1,event:{kind:"user_message",data:{text}}}));
+  await new Promise(resolve=>setTimeout(resolve,80));
+  expect(store.sessionTitle(row)).toBe("Check the logs");
+  expect(store.sessionTitle({...row,title:control,name:control})).toBe("Check the logs");
+  expect(store.sessionTitle({...row,title:"Derived"})).toBe("Derived");
+  expect(store.sessionTitle({...row,title:"Derived",name:"Custom"})).toBe("Custom");
+  expect(store.sessionTitle({...row,machineId:"b"})).toBe("Untitled session");
+  expect(store.sessionTitle({...row,origin:"local"})).toBe("Untitled session");
+});
+
 test("checkout filing follows nested folder claims without crossing a workspace or machine",async()=>{
   const {store,relay,summary}=connectedStore();
   const createdAt="2026-12-01T00:00:00Z";
@@ -7397,6 +7413,30 @@ test("archived page hover action restores the last chat and shows the empty hint
   }
   expect(app.texts().join(" ")).toContain("Nothing archived yet.");
   expect(app.texts().join(" ").includes("Sending a message in it")).toBe(false);
+});
+
+test("sidebar fallback titles do not pin a placeholder when a prompt arrives mid-focus",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1050,height:920,clock:{}});
+  await app.press("id:late-title");
+  await app.type("id:active-session-title"," ");
+  expect(app.value("id:active-session-title")?.trim()).toBe("Untitled session");
+  await app.wait(600);
+  expect(app.value("id:active-session-title")).toBe("Delayed prompt");
+  await app.type("id:composer-input","note");
+  await app.wait(100);
+  expect(app.value("id:active-session-title")).toBe("Delayed prompt");
+  expect(app.texts().some(text=>text.startsWith("renamed:"))).toBe(false);
+});
+
+test("sidebar fallback titles keep the generated prompt out of the rename field",async()=>{
+  const app=await open("./Filing.fixture.tsx",{platform:"windows",width:970,height:820});
+  await app.press("id:blank-chat");
+  await app.waitFor("text:Review the release notes");
+  expect(app.texts()).toContain("Untitled session");
+  await app.hover("id:session-row-test-0");
+  await app.press("id:session-menu-test-0");
+  await app.press("id:rename-session-test-0");
+  expect(app.value("id:rename-input-test-0")).toBe("");
 });
 
 test("sidebar actions rename in place, cancel without saving, and keep named chats out of bulk review",async()=>{

@@ -1,4 +1,5 @@
 import { LocalDaemon } from "kax-native";
+import { codexTitleText } from "../../packages/client/src/components/codex-title";
 import { extractToolFileTarget } from "./links";
 import { mirrorMetadata } from "../../packages/client/src/components/transcript/mirrorMetadata";
 import { SUMMARY_ANSWER_LIMIT, SUMMARY_PROMPT_LIMIT, summaryText } from "../../packages/client/src/components/transcript/rounds";
@@ -47,7 +48,17 @@ export interface ToolResultDetail {
   durationMs?: number;
 }
 
+// Match session-list.ts without walking the replay again on every stream update.
+// The vendor may be unknown until the roster arrives.
+function promptTitle(raw?:string) {
+  const text=raw?.replace(/\s+/g," ").trim();
+  if (!text) return;
+  return text.length>64?text.slice(0,63)+"…":text;
+}
+
 export interface SessionTranscriptState {
+  firstPrompt?:string;
+  firstCodexPrompt?:string;
   loop?: LoopRow;
   mcp?: McpStatus;
   reports?: Map<string,WireEvent>;
@@ -255,9 +266,14 @@ export function reduceSessionEvent(
   let outputs = prev.outputs;
   let toolResults = prev.toolResults;
   let activity = prev.activity;
+  let {firstPrompt,firstCodexPrompt}=prev;
 
   switch (kind) {
     case "user_message": {
+      if (typeof data.text==="string") {
+        firstPrompt ||= promptTitle(data.text);
+        firstCodexPrompt ||= promptTitle(codexTitleText(data.text));
+      }
       const text = extractText(data);
       const attachments=attachmentsOf(data);
       if (text || attachments) {
@@ -632,6 +648,7 @@ export function reduceSessionEvent(
   }
 
   return {
+    firstPrompt,firstCodexPrompt,
     history: { event: wire, previous: prev.history },
     inboxPlan: typeof data.subagentId==="string"?prev.inboxPlan:
       kind==="user_message" || kind==="binding_changed"?undefined:

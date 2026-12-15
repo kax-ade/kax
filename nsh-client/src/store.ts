@@ -15,7 +15,7 @@ import { engineControl } from "./engine";
 import { machineEnrollment } from "./enrol";
 import { sessionFiling } from "./filing";
 import { promptAssistance } from "./assistance";
-import { activityTime, boundLocalMachine } from "./sessionView";
+import { activityTime, boundLocalMachine, chatTitle } from "./sessionView";
 import { providerForkState } from "./providerFork";
 import { activeEndpointModels, UNKNOWN_ENDPOINT, type EndpointModels } from "../../packages/client/src/components/machine/modelEntries";
 import { vendors as modelVendors } from "./providerFork";
@@ -565,6 +565,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   // or unsent attachment must never cross that boundary.
   const transcriptKey = (s: Pick<SessionSummary,"origin"|"machineId"|"sessionId">) =>
     JSON.stringify([s.origin === "relay" ? namespace("relay") : s.origin, s.machineId, s.sessionId]);
+  const sessionTitle=(s:SessionSummary)=>chatTitle(s,()=>{
+    const history=transcriptCache()[transcriptKey(s)];
+    return (s.vendor==="codex"?history?.firstCodexPrompt:history?.firstPrompt) ?? session.sessionList.untitled;
+  });
   const chatKey = () => {
     const sess = activeSession();
     return sess ? transcriptKey(sess) : JSON.stringify([namespace("relay"), null, selectedSessionId()]);
@@ -4790,7 +4794,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     catalog,
     loadedPluginCount,
     refreshPlugins,
-    transcripts,
+    transcripts,sessionTitle,chatKey,
     composerDraft,
     focusChat,
     personMatches,
