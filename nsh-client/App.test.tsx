@@ -1694,6 +1694,37 @@ test("draft model families group proxy IDs after native rows and reveal the sent
   expect(app.texts()).toContain("Gateway");
 });
 
+test("model picker shows the running 1M model using its base name",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1100,height:950});
+  await app.press("id:stop");
+  await app.press("id:running-long");
+  expect(app.texts()).toContain("Base · 1M");
+  await app.press("id:composer-model-btn");
+  await app.press("id:effort-models");
+  expect(app.layout("id:composer-model-base-1m")).not.toBeNull();
+  expect(app.layout("id:composer-model-base[1m]")).toBeNull();
+  expect(app.accessibility("id:composer-model-base")?.selected).toBe(true);
+});
+
+test("model picker follows the app language through provider, model and effort selection",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:540,height:840});
+  await app.press("id:zh");
+  await app.press("id:fresh-draft");
+  expect(app.texts()).toContain("模型");
+  expect(app.texts()).toContain("请选择供应商。");
+  await app.press("id:draft-model-btn");
+  expect(app.texts()).toContain("配置供应商…");
+  await app.press("id:provider-codex");
+  expect(app.texts()).toContain("默认");
+  await app.press("id:draft-model-codex-example");
+  await app.press("id:draft-model-btn");
+  expect(app.texts()).toContain("模型默认：中");
+  await app.keyboard.press("end");
+  expect(app.texts()).toContain("极致");
+  await app.press("id:effort-reset");
+  expect(app.texts()).toContain("模型默认：中");
+});
+
 test("fresh draft opens providers first and needs a model choice before sending",async()=>{
   const app=await open("./Controls.fixture.tsx",{platform:"windows",width:540,height:840});
   await app.press("id:fresh-draft");

@@ -44,6 +44,7 @@ mount(() => {
           store.openNewChatDraft("C:/work/kax","local");
         }}><Text>Fresh draft</Text></Button>
         <View class="flex-row gap-2">
+          <Button testID="zh" onPress={()=>store.settings.update(s=>({...s,locale:"zh-CN"}))}><Text>中文</Text></Button>
           <Button testID="large-catalog" onPress={()=>store.catalogs.set(new Map([["local",
             Array.from({length:30},(_,i)=>({vendor:"claude" as const,id:"choice-"+i,label:"Choice "+i,description:"Model "+i})),
           ]]))}><Text>More</Text></Button>

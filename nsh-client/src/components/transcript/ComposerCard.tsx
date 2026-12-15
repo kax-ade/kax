@@ -4,6 +4,8 @@ import { Button, Dialog, Tooltip } from "nsh/base";
 import { Input } from "../../ui/Input";
 import { buildInitPrompt, initTargetFile, parseSlashInput } from "../../../../packages/client/src/components/transcript/slashCommands";
 import { visibleModelOptions } from "../../models";
+import { contextRows } from "../../../../packages/client/src/components/modelIdentity";
+import { modelOptionFor } from "../../../../packages/client/src/components/modelOptions";
 import { OccupiedNotice } from "./OccupiedNotice";
 import { CleanupThreatHint } from "./CleanupThreatHint";
 import { ContextMeter, LongConversationHint } from "./ContextMeter";
@@ -19,7 +21,7 @@ import { FONT_MONO } from "../../fonts";
 import type { KaxStore } from "../../store";
 import { ApprovalPicker } from "./ApprovalPicker";
 import { Icon } from "../../ui/icons";
-import { ModelEffortPicker } from "./ModelEffortPicker";
+import { ModelEffortPicker, pickerCatalog } from "./ModelEffortPicker";
 import { MessageCoins } from "./MessageCoins";
 import { providerLabel } from "../../ui/ProviderIcon";
 import {
@@ -350,9 +352,13 @@ export function ComposerCard(props: { store: KaxStore }) {
     return chat?.pendingModel || (!chat?.model || (chat.model==="default" && chat.state!=="dead")
       ? recorded().model || chat?.model || "default" : chat.model);
   };
+  const modelRows = computed(()=>contextRows(store.activeVendorModels()));
   const modelLabel = () => {
     const model = selectedModel();
-    return store.activeVendorModels().find(m => m.id === model)?.label || (model === "default" ? "Default" : model);
+    const row=modelOptionFor(modelRows(),model);
+    if (row?.longContextId===model) return pickerCatalog(store).session.transcript.longContextPill.replace("{{model}}",()=>row.label);
+    if (model==="default" && (!row?.label || row.label==="Default")) return pickerCatalog(store).spawn.effort.levels.default;
+    return row?.label || model;
   };
 
   return (
@@ -455,7 +461,7 @@ export function ComposerCard(props: { store: KaxStore }) {
               <ApprovalPicker store={store}/>
               <View class="flex-1"/>
               {store.activeTranscriptDisplay().usage ? <ContextMeter store={store} narrow={()=>true}/> : null}
-              <ModelEffortPicker store={store} label={modelLabel()} rows={store.activeVendorModels()}/>
+              <ModelEffortPicker store={store} model={selectedModel()} label={modelLabel()} rows={store.activeVendorModels()}/>
             </View>
           </> : <>
           {store.coins.key()?<MessageCoins store={store}/>:null}
@@ -513,7 +519,7 @@ export function ComposerCard(props: { store: KaxStore }) {
                   <ApprovalPicker store={store}/>
                   <View class="flex-1" />
                   {/* Model picker pill (`ComposerModelPicker`) */}
-                  <ModelEffortPicker store={store} label={modelLabel()} working={isRunning()} rows={store.activeVendorModels()}/>
+                  <ModelEffortPicker store={store} model={selectedModel()} label={modelLabel()} working={isRunning()} rows={store.activeVendorModels()}/>
                 </>
               ) : null}
             </View>

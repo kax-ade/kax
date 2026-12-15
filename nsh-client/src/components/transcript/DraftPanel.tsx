@@ -12,7 +12,7 @@ import { FONT_MONO } from "../../fonts";
 import type { KaxStore } from "../../store";
 import type { VendorName } from "../../types";
 import { Icon, MenuCheck } from "../../ui/icons";
-import { ModelEffortPicker } from "./ModelEffortPicker";
+import { ModelEffortPicker, pickerCatalog } from "./ModelEffortPicker";
 import {
   COMPOSER_CARD,
   COMPOSER_ICON_BTN,
@@ -56,11 +56,11 @@ export function DraftPanel(props: { store: KaxStore }) {
     return rows.some(m => m.id === "default") ? rows : [{ id: "default", label: "Default", vendor }, ...rows];
   };
   const chosenLabel = () => {
-    if (!store.draftHasProvider()) return session.transcript.modelPlaceholder;
+    if (!store.draftHasProvider()) return pickerCatalog(store).session.transcript.modelPlaceholder;
     const model=store.draftModel();
     const row=modelOptionFor(store.draftCommandModels(),model);
-    if (!row) return "Default";
-    return row.longContextId===model?session.transcript.longContextPill.replace("{{model}}",()=>row.label):row.label;
+    if (!row || (row.id==="default" && row.label==="Default")) return pickerCatalog(store).spawn.effort.levels.default;
+    return row.longContextId===model?pickerCatalog(store).session.transcript.longContextPill.replace("{{model}}",()=>row.label):row.label;
   };
   const alternatives = store.recentFolders;
   const anchor=signal<ViewRef|null>(null);
@@ -299,7 +299,9 @@ export function DraftPanel(props: { store: KaxStore }) {
         {attachError() ? (
           <Text class="text-destructive text-xs text-center">{attachError()}</Text>
         ) : !store.draftBlock() && store.draftProviderProblem() ? (
-          <Text testID="draft-provider-refusal" role="alert" class="text-xs text-muted-foreground">{store.draftProviderProblem()}</Text>
+          <Text testID="draft-provider-refusal" role="alert" class="text-xs text-muted-foreground">
+            {store.draftHasProvider()?store.draftProviderProblem():pickerCatalog(store).spawn.draft.reasonProvider}
+          </Text>
         ) : store.draftError() || store.draftBlock() || store.spawning() ? (
           <Text testID="draft-status" class="text-muted-foreground text-xs text-center">
             {store.draftError() || store.draftBlock() || "Starting chat…"}

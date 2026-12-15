@@ -249,6 +249,15 @@ mount(() => {
         ]}));
       }}><Text>Models</Text></Button>
       {store.draftMode()?<Text>{"Draft provider: "+store.spawnVendor()}</Text>:null}
+      <Button testID="running-long" onPress={()=>{
+        store.connectionState.set("connected");
+        store.settings.update(s=>({...s,locale:"ja"}));
+        push("status",{phase:"session_metadata",model:"base[1m]"});
+        emit(roster.replace('"state":"alive"','"state":"alive","tracked":true,"model":"default"'));
+        emit(JSON.stringify({type:"machine.models.result",models:[
+          {id:"base",label:"Base",vendor:"codex"},{id:"base[1m]",label:"base[1m]",vendor:"codex"},
+        ]}));
+      }}><Text>Live 1M</Text></Button>
       <Button testID="long-model" onPress={()=>{
         store.connectionState.set("connected");
         emit(roster.replace('"state":"alive"','"state":"alive","tracked":true,"model":"base"'));

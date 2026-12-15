@@ -1,4 +1,4 @@
-import { Animated, batch, cleanup, colorScheme, computed, createMotion, effect, inputModality, keymap, LayoutAnimation, reduceMotion, Scroll, signal, Text, token, untracked, View, windowSize, type ViewRef } from "nsh";
+import { Animated, batch, cleanup, colorScheme, computed, createMotion, effect, inputModality, keymap, localeSettings, LayoutAnimation, reduceMotion, Scroll, signal, Text, token, untracked, View, windowSize, type ViewRef } from "nsh";
 import { Button, Popover, Tooltip } from "nsh/base";
 import { effortLabel } from "../../../../packages/client/src/components/effort";
 import { contextRows, nameModel, splitModifier } from "../../../../packages/client/src/components/modelIdentity";
@@ -8,6 +8,13 @@ import { visibleModelOptions } from "../../models";
 import { machine } from "../../../../packages/client/src/i18n/catalogs/en/machine";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import { spawn } from "../../../../packages/client/src/i18n/catalogs/en/spawn";
+import { resolveLocale } from "../../../../packages/client/src/i18n/locale";
+import { machine as machineJa } from "../../../../packages/client/src/i18n/catalogs/ja/machine";
+import { session as sessionJa } from "../../../../packages/client/src/i18n/catalogs/ja/session";
+import { spawn as spawnJa } from "../../../../packages/client/src/i18n/catalogs/ja/spawn";
+import { machine as machineZh } from "../../../../packages/client/src/i18n/catalogs/zh-CN/machine";
+import { session as sessionZh } from "../../../../packages/client/src/i18n/catalogs/zh-CN/session";
+import { spawn as spawnZh } from "../../../../packages/client/src/i18n/catalogs/zh-CN/spawn";
 import type { KaxStore } from "../../store";
 import type { MachineModel, VendorName } from "../../types";
 import { vendors } from "../../providerFork";
@@ -15,12 +22,21 @@ import { Icon, MenuCheck } from "../../ui/icons";
 import { ProviderIcon, providerLabel } from "../../ui/ProviderIcon";
 import { COMPOSER_PILL, MENU_ITEM_CLASS, TOOLTIP_CLASS } from "../../ui/tokens";
 
-const t = spawn.effort;
-const label = (level:string)=>effortLabel(level,key=>t.levels[key.slice("spawn.effort.levels.".length) as keyof typeof t.levels]);
+const catalogs={
+  en:{machine,session,spawn},
+  ja:{machine:machineJa,session:sessionJa,spawn:spawnJa},
+  "zh-CN":{machine:machineZh,session:sessionZh,spawn:spawnZh},
+};
+export function pickerCatalog(store:KaxStore) {
+  return catalogs[resolveLocale(store.settings().locale,localeSettings().languages)];
+}
 
-export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:string;
+export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;model?:string;label:string;
   rows:MachineModel[];working?:boolean}) {
   const store = props.store;
+  const copy=()=>pickerCatalog(store);
+  const t=()=>copy().spawn.effort;
+  const label=(level:string)=>effortLabel(level,key=>t().levels[key.slice("spawn.effort.levels.".length) as keyof typeof spawn.effort.levels]);
   const draft = !!props.draft;
   const prefix = draft?"draft-model":"composer-model";
   const local = signal(false);
@@ -47,13 +63,13 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   const present = computed(()=>!!options()?.levels.length || (options()?.choice ?? "default")!=="default");
   const modelDisabled = ()=>draft?store.spawning():store.modelPickerDisabled();
   const why=()=>draft?undefined:store.modelPickerReason();
-  const hint=()=>why() ?? (options()?.offered===false?t.notOffered:undefined);
+  const hint=()=>why() ?? (options()?.offered===false?t().notOffered:undefined);
   const locked = ()=>draft?store.spawning() || !!store.draftBlock():!!store.composerBlock();
   const vendor = ()=>draft?store.spawnVendor():store.activeSession()?.vendor || "claude";
   const origin=()=>draft?store.spawnOrigin():store.activeSession()?.origin??"local";
   const machineId = ()=>draft?store.modelSettingsKey(store.spawnOrigin(),store.spawnMachineId()):
     store.modelSettingsKey(store.activeSession()?.origin ?? "local",store.activeSession()?.machineId ?? "local");
-  const modelId = ()=>draft?store.draftModel():store.activeSession()?.pendingModel || store.activeSession()?.model || "default";
+  const modelId = ()=>draft?store.draftModel():props.model || store.activeSession()?.pendingModel || store.activeSession()?.model || "default";
   const open = ()=>local() || (!draft && store.modelPickerOpen());
   // /model opens through the store, bypassing the trigger. Refresh once per
   // opening from either path, without subscribing to the response itself.
@@ -127,8 +143,8 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   });
   const disabled = ()=>!canFork() && modelDisabled() && (!present() || locked());
   const detail = ()=>{
-    if (atDefault()) return options()?.defaultLevel?t.modelDefault.replace("{{level}}",label(current())):t.defaultDetail;
-    return Object.hasOwn(t.details,current())?t.details[current() as keyof typeof t.details]:t.unknownDetail;
+    if (atDefault()) return options()?.defaultLevel?t().modelDefault.replace("{{level}}",label(current())):t().defaultDetail;
+    return Object.hasOwn(t().details,current())?t().details[current() as keyof typeof spawn.effort.details]:t().unknownDetail;
   };
   function close() {
     local.set(false);
@@ -194,7 +210,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
     }}
     popupStyle={{maxWidth:Math.max(0,windowSize().width-16)}}
     popupClass="w-[300px] p-1.5 rounded-lg bg-popover border border-border shadow-md"
-    trigger={<Button ref={node=>trigger.set(node)} testID={prefix+"-btn"} disabled={disabled()} accessibilityLabel={session.transcript.modelAria}
+    trigger={<Button ref={node=>trigger.set(node)} testID={prefix+"-btn"} disabled={disabled()} accessibilityLabel={copy().session.transcript.modelAria}
       tooltip={hint()?<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{hint()}</Text></Tooltip>:undefined}
       class={COMPOSER_PILL+" shrink min-w-0"}>
       <ProviderIcon vendor={unchosen()?undefined:vendor()} working={props.working}/>
@@ -216,11 +232,11 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
       <View class="flex-row justify-end">
         <Button testID="effort-reset" class="flex-row items-center gap-1 px-2 py-1 rounded hover:bg-accent disabled:opacity-40"
           disabled={locked() || atDefault()} onPress={()=>choose(options()?.defaultLevel ?? "default")}>
-          <Icon name="rotateCcw" size={12}/><Text class="text-muted-foreground text-[11px]">{t.reset}</Text>
+          <Icon name="rotateCcw" size={12}/><Text class="text-muted-foreground text-[11px]">{t().reset}</Text>
         </Button>
       </View>
       <View class="flex-row items-center justify-center gap-1.5">
-        <EffortLabel level={current()}/>
+        <EffortLabel level={current()} text={label(current())}/>
         {current()===options()?.defaultLevel?<Text class="text-[10px] text-muted-foreground">{"("+label("default").toLocaleLowerCase()+")"}</Text>:null}
       </View>
       <Button testID="effort-models" ref={node=>modelButton.set(node)} class="flex-row justify-center items-center rounded hover:bg-accent p-1 gap-1"
@@ -229,16 +245,16 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
         <Icon name="chevronRight" size={12} tone="muted"/>
       </Button>
       <Text class="text-center text-[11px] min-h-8 text-muted-foreground">{detail()}</Text>
-      {showSlider()?<EffortDial levels={levels()} stops={keyStops()} current={current()} disabled={locked()} choose={choose}
+      {showSlider()?<EffortDial aria={t().aria} text={label(current())} levels={levels()} stops={keyStops()} current={current()} disabled={locked()} choose={choose}
         setDial={node=>dial.set(node)} focus={value=>dialFocused.set(value)}/>:null}
-      {options()?.offered===false?<Text class="text-center text-xs text-muted-foreground">{t.notOffered}</Text>:null}
+      {options()?.offered===false?<Text class="text-center text-xs text-muted-foreground">{t().notOffered}</Text>:null}
     </View>:<Scroll style={{maxHeight:Math.max(0,menuHeight()-14)}}>
       <Button testID="models-back" class={MENU_ITEM_CLASS} onPress={()=>browsing.set(false)}>
-        <Icon name="chevronLeft" size={12}/><Text class="text-xs text-muted-foreground">{t.aria}</Text>
+        <Icon name="chevronLeft" size={12}/><Text class="text-xs text-muted-foreground">{t().aria}</Text>
       </Button>
       {listDisabled() && why()?<Text class="px-2 py-1 text-xs text-muted-foreground">{why()}</Text>:null}
       <View class="flex-row items-start gap-1.5">
-        <View class="w-9 pr-1 z-10" accessibilityLabel={session.transcript.providerAria}>
+        <View class="w-9 pr-1 z-10" accessibilityLabel={copy().session.transcript.providerAria}>
           <View class="absolute right-0 inset-y-0 w-px bg-border pointer-events-none"/>
           {vendors.map(v=><View>
             <ProviderChoice vendor={v} selected={listVendor()===v}
@@ -261,7 +277,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
         <Button ref={node=>{configure=node;}} testID="configure-providers" class={MENU_ITEM_CLASS+" mt-1"} onPress={()=>{
         close();
         store.openMachineSettings(machineId(),"providers",origin());
-      }}><Text class="text-xs text-muted-foreground">{spawn.draft.configureProviders}</Text></Button></View>:null}
+      }}><Text class="text-xs text-muted-foreground">{copy().spawn.draft.configureProviders}</Text></Button></View>:null}
     </Scroll>}
     </View>
   </Popover>;
@@ -293,7 +309,7 @@ function UltraEdge(){
   </View>;
 }
 
-function EffortLabel(props:{level:string}) {
+function EffortLabel(props:{level:string;text:string}) {
   const pop=createMotion();
   const sweep=createMotion();
   const width=signal(0);
@@ -319,12 +335,12 @@ function EffortLabel(props:{level:string}) {
     colorScheme()==="dark" && props.level==="ultra"?"#f5c5ea":
     colorScheme()==="dark" && props.level==="max"?"#d8ccff":token("primary-ink");
   return <View style={pop.style} onLayout={e=>width.set(e.bounds.size.width)}>
-    <Text class="text-center text-xl font-medium" style={{color:ink()}}>{label(props.level)}</Text>
+    <Text class="text-center text-xl font-medium" style={{color:ink()}}>{props.text}</Text>
     {highlight() && width()>0?<View testID="effort-highlight" class="absolute inset-0 overflow-hidden pointer-events-none"
       accessibilityElementsHidden style={{opacity:0.85*glow(),transform:[{translateX:offset()}],
         maskImage:"linear-gradient(100deg, transparent 14%, white 50%, transparent 86%)"}}>
       <View style={{transform:[{translateX:counter()}]}}>
-        <Text class="text-center text-xl font-medium text-white">{label(props.level)}</Text>
+        <Text class="text-center text-xl font-medium text-white">{props.text}</Text>
       </View>
     </View>:null}
   </View>;
@@ -342,7 +358,7 @@ function Spark(props:{index:number;count:number;reach:number;end:string}) {
 }
 
 const sparkCount=new Map([["medium",4],["high",8],["xhigh",14],["max",21],["ultra",32]]);
-function EffortDial(props:{levels:readonly string[];stops:readonly string[];current:string;disabled:boolean;choose:(level:string)=>void;
+function EffortDial(props:{aria:string;text:string;levels:readonly string[];stops:readonly string[];current:string;disabled:boolean;choose:(level:string)=>void;
   setDial:(node:ViewRef|undefined)=>void;focus:(value:boolean)=>void}) {
   let node:ViewRef|undefined;
   cleanup(()=>{props.focus(false);props.setDial(undefined);});
@@ -376,8 +392,8 @@ function EffortDial(props:{levels:readonly string[];stops:readonly string[];curr
   }
   return <View class="my-3 h-7 justify-center rounded-full bg-muted focus-visible:ring-1 focus-visible:ring-primary" testID="effort-slider"
     onLayout={e=>width.set(e.bounds.size.width)} role="adjustable" focusable={!props.disabled}
-    accessibilityLabel={t.aria} accessibilityState={{disabled:props.disabled}}
-    accessibilityValue={{min:0,max:props.stops.length-1,now:Math.max(0,stop()),text:label(props.current)}}
+    accessibilityLabel={props.aria} accessibilityState={{disabled:props.disabled}}
+    accessibilityValue={{min:0,max:props.stops.length-1,now:Math.max(0,stop()),text:props.text}}
     accessibilityActions={[{name:"increment"},{name:"decrement"}]}
     onAccessibilityAction={e=>{
       const index=Math.max(0,stop()+(e.actionName==="increment"?1:-1));
@@ -436,10 +452,9 @@ function ProviderChoice(props:{vendor:VendorName;profile?:{name:string;id:string
 type Row = Pick<MachineModel,"vendor"|"id"|"label"|"description"|"resolvedModel"> & {
   longContextId?:string;longContextOnly?:boolean;heading?:string;divider?:boolean;
 };
-const families=machine.providers.models;
-const headings={claude:families.familyClaude,codex:families.familyCodex,gemini:families.familyGemini,other:families.familyOther};
-
 function menuRows(models:MachineModel[],props:ModelRowsProps):Row[] {
+  const families=pickerCatalog(props.store).machine.providers.models;
+  const headings={claude:families.familyClaude,codex:families.familyCodex,gemini:families.familyGemini,other:families.familyOther};
   return [...new Set(models.map(m=>m.vendor))].flatMap<Row>((v,providerIndex)=>{
     const rows=models.filter(m=>m.vendor===v);
     const vendor=vendors.find(item=>item===v);
@@ -450,19 +465,19 @@ function menuRows(models:MachineModel[],props:ModelRowsProps):Row[] {
     const groups=groupModelOptions(visible,vendor);
     return groups.flatMap((group,groupIndex)=>group.options.map((option,index)=>({
       ...option,vendor,
+      label:option.id==="default" && option.label==="Default"?pickerCatalog(props.store).spawn.effort.levels.default:option.label,
       divider:index===0 && (providerIndex>0 || groupIndex>0),
       heading:groups.length>1 && !index?headings[group.family??"other"]:undefined,
     })));
   });
 }
 
-function modelAside(row:Row,long:boolean,endpoint:EndpointModels) {
+function modelAside(row:Row,long:boolean,endpoint:EndpointModels,text:ReturnType<typeof pickerCatalog>["session"]["transcript"]) {
   const sent=long && row.longContextId?row.longContextId:row.id;
   const alias=splitModifier(sent).base;
   if (sent==="default") return;
   const vendor=vendors.find(v=>v===row.vendor);
   const naming=vendor?nameModel(vendor,sent,endpoint.served,row.resolvedModel):undefined;
-  const text=session.transcript;
   const note=naming?.confirmed ? (naming.confirmed===sent?text.modelIdListed:text.modelIdListedAs)
     :naming?.unlisted?text.modelIdUnlisted:undefined;
   if (!note && alias===row.label) return;
@@ -477,8 +492,9 @@ type ModelRowsProps={rows:MachineModel[];prefix:string;draft:boolean;open:boolea
   store:KaxStore;origin:"local"|"relay";machineId:string;fork:boolean;vendor:string;modelId:string;select:(row:Row,id:string)=>void};
 function ModelRows(props:ModelRowsProps) {
   const rows = computed(()=>menuRows(props.rows,props));
+  const transcript=()=>pickerCatalog(props.store).session.transcript;
   const aside=(row:Row)=>modelAside(row,selected(row) && props.modelId===row.longContextId,
-    props.store.endpointFor(props.origin,props.machineId,row.vendor as VendorName));
+    props.store.endpointFor(props.origin,props.machineId,row.vendor as VendorName),transcript());
   const id = (row:Row)=>props.prefix+"-"+(props.draft?row.vendor+"-":"")+row.id;
   const selected = (row:Row)=>props.vendor===row.vendor && (props.modelId===row.id || props.modelId===row.longContextId);
   const active = signal("");
@@ -526,7 +542,7 @@ function ModelRows(props:ModelRowsProps) {
     return keymap.bind(keys,{when:"notEditing",forFocus:true});
   });
   // Leave room for Back, padding and Configure providers, as in effort-panel.css.
-  return <Scroll style={{maxHeight:Math.min(360,Math.max(0,props.available-96))}} role="listbox" accessibilityLabel={session.transcript.modelPlaceholder}>
+  return <Scroll style={{maxHeight:Math.min(360,Math.max(0,props.available-96))}} role="listbox" accessibilityLabel={transcript().modelPlaceholder}>
     {rows().map(row=><View class={row.divider?"mt-1 pt-1 border-t border-border":""}>
       {row.heading?<Text class="text-muted-foreground text-xs px-2 py-1">{row.heading}</Text>:null}
       <View class="flex-row items-center">
@@ -550,11 +566,11 @@ function ModelRows(props:ModelRowsProps) {
         {selected(row)?<MenuCheck selected/>:null}
       </Button>
       {row.longContextOnly?<View class="px-2" tooltip={<Tooltip class={TOOLTIP_CLASS}>
-        <Text class="text-popover-foreground text-xs">{session.transcript.longContextOnly}</Text>
+        <Text class="text-popover-foreground text-xs">{transcript().longContextOnly}</Text>
       </Tooltip>}><Text class="text-primary-ink text-xs">1M</Text></View>:
         row.longContextId?<Button testID={id(row)+"-1m"} focusable={false} class="px-2 py-1 rounded hover:bg-accent"
           disabled={props.disabled} selected={selected(row) && props.modelId===row.longContextId}
-          accessibilityLabel={session.transcript.longContextFor.replace("{{model}}",row.label)}
+          accessibilityLabel={transcript().longContextFor.replace("{{model}}",()=>row.label)}
           onPress={()=>props.select(row,selected(row) && props.modelId===row.longContextId?row.id:row.longContextId!)}>
           <Text class={selected(row) && props.modelId===row.longContextId?"text-primary-ink text-xs":"text-muted-foreground text-xs"}>1M</Text>
         </Button>:null}
