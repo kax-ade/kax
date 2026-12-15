@@ -51,6 +51,24 @@ test("Files reports an ended subagent instead of waiting for it to reconnect",as
   await app.waitFor("id:entry-main.ts");
   await app.press("id:ended");
   expect(app.texts()).toContain("The chat this tab belonged to has ended.");
+  await app.press("id:register");
+  await app.press("id:files-reopen");
+  await app.waitFor("id:entry-main.ts");
+  await app.press("id:switch");
+  expect(app.enabled("id:files-refresh")).toBe(true);
+});
+
+test("a missing chat keeps the tab and explains a refused reopen until the folder is registered",async()=>{
+  const app=await open("./SessionFiles.fixture.tsx",{platform:"windows",width:1200,height:720});
+  await app.press("id:enable");
+  await app.press("id:open-files-btn");
+  await app.waitFor("id:entry-main.ts");
+  await app.press("id:missing");
+  await app.press("id:files-reopen");
+  expect(app.texts()).toContain("Could not open the plugin. Please try again.");
+  await app.press("id:register");
+  await app.press("id:files-reopen");
+  await app.waitFor("id:entry-main.ts");
 });
 
 test("Store Files cancels the folder chooser and rechecks eligibility",async()=>{

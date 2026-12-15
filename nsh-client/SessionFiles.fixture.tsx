@@ -80,6 +80,8 @@ mount(()=>{
       <Button testID="shop" onPress={shop}><Text>Store</Text></Button>
       <Button testID="team" onPress={team}><Text>Team</Text></Button>
       <Button testID="forget" onPress={()=>store.localProjects.set([])}><Text>Forget</Text></Button>
+      <Button testID="register" onPress={()=>store.localProjects.set([{name:"Example",origin:"local",projectId:"repo",path:"/repo"}])}><Text>Register</Text></Button>
+      <Button testID="missing" onPress={()=>events.local(JSON.stringify({type:"session.list.result",sessions:[]}))}><Text>Missing</Text></Button>
       <Button testID="switch" onPress={()=>store.selectSession("another")}><Text>Switch</Text></Button>
       <Button testID="offline" onPress={()=>store.remoteMachines.update(rows=>rows.map(m=>({...m,online:!m.online})))}><Text>Offline</Text></Button>
       <Button testID="disable-east" onPress={()=>store.machinePlugins.update(rows=>({...rows,east:[]}))}><Text>Disable East</Text></Button>

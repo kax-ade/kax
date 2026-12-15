@@ -60,10 +60,21 @@ function FilesPlaceholder(props:Props) {
       .replace("{{machine}}",()=>store.machineDisplayName(host(),props.tab.origin));
   };
   const showStore=()=>reason()==="disabled" || reason()==="not-installed";
+  const reopenFailed=signal(false);
+  effect(()=>{props.tab.id;reason();reopenFailed.set(false);});
+  const canReopen=()=>store.canReopenFiles(props.tab) && (reason()==="session-unknown" || reason()==="session-ended") &&
+    (store.filesEditor(host())?.scope?.min ?? "project")==="project";
   return <View class="flex-1 items-center justify-center p-6 gap-3">
     <Text role={state().kind==="waiting"?"text":"alert"} accessibilityLiveRegion={state().kind==="waiting"?"polite":"assertive"}
       class="text-sm text-muted-foreground">{message()}</Text>
+    {canReopen() && reopenFailed()?<Text class="text-sm text-destructive" role="alert">
+      {catalog().pluginSidebar.openFailed}
+    </Text>:null}
     <View class="flex-row gap-2 flex-wrap">
+      {canReopen()?<Button testID="files-reopen" class="max-w-full rounded-md px-3 py-1.5 border border-border hover:bg-row-hover"
+        onPress={()=>{if (canReopen()) reopenFailed.set(!store.reopenProjectFiles(props.tab));}}>
+        <Text class="text-sm text-foreground">{copy().reopenForProject.replace("{{directory}}",()=>props.tab.root)}</Text>
+      </Button>:null}
       {showStore()?<Button testID="files-store" class="rounded-md px-3 py-1.5 border border-border hover:bg-row-hover"
         onPress={()=>{if (showStore()) store.showFilesStore(host());}}>
         <Text class="text-sm text-foreground">{copy().openStore}</Text>

@@ -2910,6 +2910,10 @@ open the current chat's working directory on that machine as a chat tab.
 While the machine is offline, Files waits and resumes when it reconnects.
 If the plugin is turned off, choose **Open Plugin Store** in the tab to
 manage it on that machine.
+If the chat ends or disappears, **Reopen for** followed by its directory
+opens that directory as a project tab. The folder must still be within a
+registered checkout on the same machine. If reopening fails, you can retry
+from the original tab.
 
 Open **Edit project** from **Projects**, the project's **⋯** menu, or its hover card. The settings
 dialog leaves your current page open. **General** holds the project's name and delete action. For
