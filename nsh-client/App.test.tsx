@@ -1031,7 +1031,7 @@ test("history rail keeps the active end in view while scrolling a long transcrip
   if(!app.texts().includes("Answer 19")) await app.scroll("id:transcript-list",100000);
   await app.wait(260);
   const rail=app.layout("id:round-nav-rail")!;
-  const newest=app.layout("id:round-mark-19")!;
+  const newest=app.layout("id:round-mark-20")!;
   expect(newest.width).toBe(8);
   expect(newest.y+newest.height).toBeLessThan(rail.y+rail.height);
   expect(app.layout("id:transcript-list")!.x).toBe(before);
@@ -1042,16 +1042,41 @@ test("history rail keeps the active end in view while scrolling a long transcrip
   expect(first.y).toBeGreaterThan(rail.y);
 });
 
+test("history summary stops calling an intermediate progress note the final answer once a tool starts",()=>{
+  let state=emptyTranscriptState();
+  const send=(kind:string,data:Record<string,unknown>)=>{
+    state=reduceSessionEvent(state,{type:"session.event",sessionId:"a",seq:state.lastSeq+1,event:{kind,data}});
+  };
+  send("user_message",{text:"Check"});
+  send("assistant_text",{text:"Looking into it"});
+  send("tool_call",{id:"cmd",name:"Bash",input:{command:"git status"}});
+  const answer=()=>buildTranscriptDisplay(state,new WeakSet()).rounds[0].answer;
+  expect(answer()).toBeUndefined();
+  send("assistant_text",{text:"**Clean**"});
+  expect(answer()).toBe("Clean");
+});
+
+test("history shows the opening reply without inventing its missing prompt",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1050,height:940});
+  await app.press("id:finish");
+  await app.hover("id:round-dot-0");
+  await app.wait(550);
+  expect(app.texts()).toContain("No prompt loaded");
+  expect(app.accessibility("id:round-dot-0")?.name).toBe("Jump to this prompt");
+  await app.press("id:round");
+  expect(app.accessibility("id:round-dot-1")?.name).toBe("Jump to: Explain the change");
+});
+
 test("history marks every visible round, including a reply with its question above the viewport", async () => {
   const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 1050, height: 940 });
   await app.press("id:round");
   await app.press("id:round");
-  const sizes = () => [0, 1].map(i => app.layout("id:round-mark-" + i)?.width);
+  const sizes = () => [1, 2].map(i => app.layout("id:round-mark-" + i)?.width);
   expect(sizes()).toEqual([8, 8]);
   await app.press("id:essay");
   await app.scroll("id:transcript-list", 1050);
   expect(sizes()).toEqual([6, 6]);
-  expect(app.layout("id:round-mark-2")?.width).toBe(8);
+  expect(app.layout("id:round-mark-3")?.width).toBe(8);
 });
 
 test("response header sticks to the transcript while scrolling a long answer", async () => {
@@ -1266,7 +1291,7 @@ test("response header folds the work while retaining the answer", async () => {
   await app.press("id:error");
   expect(app.texts()).toContain("Late error");
   expect(app.texts()).toContain("One change");
-  await app.hover("id:round-dot-0");
+  await app.hover("id:round-dot-1");
   await app.wait(550);
   expect(app.texts()).toContain("Final answer");
   expect(app.texts().filter(text => text === "One change").length).toBe(2);

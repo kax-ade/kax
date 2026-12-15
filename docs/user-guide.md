@@ -1660,6 +1660,8 @@ progress**. It works for Claude and Codex alike, and is per device.
 
 The history rail shows one dot per prompt, including a session with only one round, with a minimum
 gap between the dots and the chat. A transcript loaded mid-reply also has a dot for its opening work.
+When the original question is missing, the preview says **No prompt loaded**.
+For a dated prompt, the preview includes the elapsed time if the end time is known.
 Space for the rail stays reserved while history loads, keeping the chat and composer width stable.
 Opening a session shows its newest rounds and their final replies first, then fills in the
 older history dots. The rail includes rounds outside the initial replay window, even when a single

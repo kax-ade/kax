@@ -1,6 +1,7 @@
 import { LocalDaemon } from "kax-native";
 import { extractToolFileTarget } from "./links";
 import { mirrorMetadata } from "../../packages/client/src/components/transcript/mirrorMetadata";
+import { SUMMARY_ANSWER_LIMIT, SUMMARY_PROMPT_LIMIT, summaryText } from "../../packages/client/src/components/transcript/rounds";
 import { imagesOfParts, type TurnImage } from "../../packages/client/src/components/transcript/turnImages";
 import { MentionRef } from "../../packages/protocol/src/mentions";
 import { mcpStatusOf, type McpStatus } from "../../packages/client/src/components/transcript/mcp";
@@ -76,6 +77,7 @@ export interface TranscriptRound {
   prompt?: string;
   answer?: string;
   ts: string;
+  endedAt?:string;
   hasError: boolean;
 }
 
@@ -704,7 +706,8 @@ function projectTools(state: SessionTranscriptState, roundEnds: string[], events
   if (!state.history) return state;
   let round = -1;
   for (const { event, ts } of events) {
-    if (event.kind === "user_message" && extractText((event.data ?? {}) as Record<string, unknown>)) {
+    const data=(event.data ?? {}) as Record<string, unknown>;
+    if (event.kind === "user_message" && (extractText(data) || attachmentsOf(data))) {
       round++;
       continue;
     }
@@ -849,6 +852,8 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
 
   for (const entry of projection.entries) {
     if (entry.kind === "tool_call") {
+      // Speech before the last tool call is progress, not a final reply.
+      if(rounds.length) delete rounds[rounds.length-1].answer;
       pendingTools.push(entry);
       continue;
     }
@@ -878,8 +883,9 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
         id: entry.id,
         index: roundIdx,
         label: entry.text.trim().slice(0, 60) || `Round ${roundIdx + 1}`,
-        prompt: entry.text.trim().slice(0, 360),
+        prompt: summaryText(entry.text,SUMMARY_PROMPT_LIMIT),
         ts: entry.ts,
+        endedAt:roundEnds[roundIdx],
         hasError: false,
       });
       roundDisplayIndices.push(items.length);
@@ -888,7 +894,7 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
     }
 
     if (entry.kind === "assistant" && rounds.length > 0 && entry.text.trim()) {
-      rounds[rounds.length - 1].answer = entry.text.trim().slice(0, 600);
+      rounds[rounds.length - 1].answer = summaryText(entry.text,SUMMARY_ANSWER_LIMIT);
     }
     if (entry.kind === "error" && rounds.length > 0) {
       rounds[rounds.length - 1].hasError = true;
@@ -931,18 +937,30 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
     const images=imagesOfParts(parts);
     if (images.length) visible.push(gallery(anchor,images));
   }
-  if (anchor) appendSummary(visible, anchor,!rounds.length && roundOpen);
+  if (anchor) {
+    appendSummary(visible, anchor,!rounds.length && roundOpen);
+    const last=visible.findLast(row=>row.kind==="tool_run" ||
+      (row.kind==="entry" && row.entry.kind==="assistant" && row.entry.text.trim()));
+    indices.push(visible.findIndex(row=>row.kind==="response"));
+    for(const round of rounds){
+      round.index++;
+      if(!round.prompt) round.label=`Round ${round.index+1}`;
+    }
+    rounds.unshift({id:anchor.id,index:0,label:"",prompt:"",ts:"",
+      answer:last?.kind==="entry"?summaryText(last.entry.text,SUMMARY_ANSWER_LIMIT):undefined,
+      hasError:visible.some(row=>row.kind==="entry" && row.entry.kind==="error")});
+  }
   for (const [i, start] of roundDisplayIndices.entries()) {
     const prompt = items[start];
     if (prompt.kind !== "entry") continue;
     indices.push(visible.length);
-    visible.push(prompt);
+    visible.push(anchor?{...prompt,roundIndex:i+1}:prompt);
     const end = roundDisplayIndices[i + 1] ?? items.length;
     const divider = items[end - 1]?.kind === "time_divider";
     const body = items.slice(start + 1, end - Number(divider));
     const tail = body.at(-1);
     if (tail) {
-      const active = i === rounds.length - 1 && roundOpen;
+      const active = i === roundDisplayIndices.length - 1 && roundOpen;
       const open = active || expanded.has(prompt.entry);
       // Errors and unmatched results stay visible even if they arrive after
       // the answer. A closing thought shouldn't displace the answer either.
@@ -952,7 +970,7 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
         (row.kind === "entry" && (row.entry.kind === "error" || row.entry.kind === "tool_result"));
       visible.push({
         kind: "response", id: `response-${prompt.id}`, anchor: prompt.entry, end: roundEnds[i],
-        latest: i === rounds.length - 1, collapsible: !active && body.some(row => !keep(row)), expanded: open,
+        latest: i === roundDisplayIndices.length - 1, collapsible: !active && body.some(row => !keep(row)), expanded: open,
       });
       for (const row of body) {
         if (open || keep(row)) visible.push(row);

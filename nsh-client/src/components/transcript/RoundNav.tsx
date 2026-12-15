@@ -2,10 +2,23 @@ import { computed, createMotion, effect, inputModality, reduceMotion, signal, Te
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import { Button, Tooltip } from "nsh/base";
 import { formatTurnTimestamp } from "../../ui/tokens";
+import { elapsedMs, elapsedParts } from "../../../../packages/client/src/components/transcript/elapsed";
 import type { TranscriptRound } from "../../transcript";
 
 export function railWheelDelta(y:number,mode:"points"|"lines",control:boolean) {
   return control?0:y*(mode==="lines"?16:1);
+}
+
+function roundWhen(round:TranscriptRound,running:boolean) {
+  const when=formatTurnTimestamp(round.ts);
+  const span=running || round.ts===round.endedAt?undefined:elapsedMs(round.ts,round.endedAt);
+  if(!when || span===undefined)return when;
+  const p=elapsedParts(span);
+  const format=p.unit==="hours"?session.round.durationHours:
+    p.unit==="minutes"?session.round.durationMinutes:session.round.durationSeconds;
+  const duration=format.replace("{{count}}",String(p.seconds)).replace("{{seconds}}",String(p.seconds))
+    .replace("{{minutes}}",String(p.minutes)).replace("{{hours}}",String(p.hours));
+  return when+" · "+duration;
 }
 
 /**
@@ -82,18 +95,18 @@ export function RoundNav(props: {
                   onFocusOut={()=>{if(focus()===round.id)focus.set(null);}}>
                 <Button
                   testID={`round-dot-${round.index}`}
-                  accessibilityLabel={round.label}
+                  accessibilityLabel={round.prompt?session.round.jumpTo.replace("{{prompt}}",()=>round.prompt!):session.round.jumpToUntitled}
                   tooltip={<Tooltip placement="right" class="w-80 px-3 py-2 gap-1.5 rounded-md bg-popover border border-border shadow-md">
-                    {round.ts ? <Text class="text-xs text-muted-foreground">{formatTurnTimestamp(round.ts)}</Text> : null}
+                    {round.ts ? <Text class="text-xs text-muted-foreground">{roundWhen(round,isLast && running())}</Text> : null}
                     <View>
-                      <Text class="text-[11px] text-muted-foreground font-medium">Question</Text>
-                      <Text class="text-popover-foreground text-xs leading-4 max-h-12 overflow-hidden">{round.prompt || round.label}</Text>
+                      <Text class="text-[11px] text-muted-foreground font-medium">{session.round.summaryQuestion}</Text>
+                      <Text class="text-popover-foreground text-xs leading-4 max-h-12 overflow-hidden">{round.prompt || session.round.summaryUntitled}</Text>
                     </View>
                     <View>
-                      <Text class="text-[11px] text-muted-foreground font-medium">Final answer</Text>
+                      <Text class="text-[11px] text-muted-foreground font-medium">{session.round.summaryAnswer}</Text>
                       {round.answer ? (
                         <Text class="text-popover-foreground text-xs leading-4 max-h-20 overflow-hidden">{round.answer}</Text>
-                      ) : <Text class="text-muted-foreground text-xs italic">{isLast && running() ? "Still working…" : "No final answer"}</Text>}
+                      ) : <Text class="text-muted-foreground text-xs italic">{isLast && running() ? session.round.summaryRunning : session.round.summaryNoAnswer}</Text>}
                     </View>
                   </Tooltip>}
                   class="group w-full h-4 rounded-sm items-center justify-center"
