@@ -40,20 +40,47 @@ export function olderRounds(index:Preview[],live:Display) {
   // sent "continue" beyond the index must not consume an old prompt.
   if(anchor.kind==="user"){
     let start=-1,best=0;
-    const limit=Math.min(live.roundDisplayIndices.length,32);
-    for(let i=index.length-1;i>=0;i--){
-      let n=0;
-      while(n<limit && i+n<index.length){
-        const item=live.items[live.roundDisplayIndices[n]];
-        if(item?.kind!=="entry" || item.entry.kind!=="user")break;
-        const {row,prompt}=index[i+n];
-        if(!row.prompt || (row.prompt.ts!==item.entry.ts &&
-            !(row.prompt.event.data as {_historyUndated?:boolean})?._historyUndated))break;
-        if(row.truncated && prompt?!item.entry.text.startsWith(prompt):item.entry.text!==prompt)break;
-        n++;
+    const limit=Math.min(live.roundDisplayIndices.length,index.length);
+    const undated=(p:Preview)=>!!(p.row.prompt?.event.data as {_historyUndated?:boolean}|undefined)?._historyUndated;
+    const matches=(i:number,n:number)=>{
+      const item=live.items[live.roundDisplayIndices[n]];
+      if(item?.kind!=="entry" || item.entry.kind!=="user")return false;
+      const {row,prompt}=index[i+n];
+      if(!row.prompt || (row.prompt.ts!==item.entry.ts &&
+          !(row.prompt.event.data as {_historyUndated?:boolean})?._historyUndated))return false;
+      return row.truncated && prompt?item.entry.text.startsWith(prompt):item.entry.text===prompt;
+    };
+    // Exact prompts admit a linear prefix search, including long runs of
+    // "continue" followed by a new live tail. Partial previews are wildcards:
+    // matching one does not imply two live prompts match each other.
+    const textOnly=index.every(undated);
+    if (!index.some(p=>p.row.truncated || (!textOnly && undated(p)))) {
+      const prefix=new Uint32Array(limit);
+      const same=(i:number,j:number)=>{
+        const a=live.items[live.roundDisplayIndices[i]],b=live.items[live.roundDisplayIndices[j]];
+        return a?.kind==="entry" && a.entry.kind==="user" && b?.kind==="entry" &&
+          b.entry.kind==="user" && (textOnly || a.entry.ts===b.entry.ts) && a.entry.text===b.entry.text;
+      };
+      for(let i=1,n=0;i<limit;i++){
+        while(n && !same(i,n))n=prefix[n-1];
+        if(same(i,n))n++;
+        prefix[i]=n;
       }
-      if(n>best){start=i;best=n;}
-      if(best===limit)break;
+      for(let i=0,n=0;i<index.length;i++){
+        while(n && !matches(i-n,n))n=prefix[n-1];
+        if(matches(i-n,n))n++;
+        if(n && n>=best){start=i+1-n;best=n;}
+        if(n===limit)n=prefix[n-1];
+      }
+    } else {
+      // Mixed-date and truncated previews need individual comparisons.
+      // Later ties replace earlier ones.
+      for(let i=0;i+best<=index.length && i<index.length;i++){
+        if(best && !matches(i,best-1))continue;
+        let n=0;
+        while(n<limit && i+n<index.length && matches(i,n))n++;
+        if(n && n>=best){start=i;best=n;}
+      }
     }
     if(start>=0)return index.slice(0,start);
   }

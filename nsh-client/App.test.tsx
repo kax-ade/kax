@@ -6226,6 +6226,42 @@ test("older round index binds pages to the active host, skips repeated replay an
   expect(store.activeTranscriptDisplay().rounds.map(r=>r.prompt)).toEqual(["Live"]);
 });
 
+test("older round index matches more than 32 identical prompts and keeps real older copies",async()=>{
+  const {store,relay}=connectedStore();
+  store.draftMode.set(false);
+  const ts="2026-10-23T08:12:00Z";
+  const frame=(seq:number)=>({seq,ts,event:{kind:"user_message",data:{text:"continue"}}});
+  for(let seq=1;seq<=40;seq++){
+    relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",...frame(seq)});
+  }
+  await new Promise(done=>setTimeout(done,10));
+  const rounds=Array.from({length:43},(_,i)=>{
+    const prompt=frame(i+100);
+    return {id:"round-"+i,head:prompt,prompt,tail:prompt,startedAt:ts,endedAt:ts,toolCalls:0,complete:true,truncated:false};
+  });
+  relay.emit({type:"session.rounds.result",sessionId:"chat",machineId:"a",sourceMachineId:"a",
+    requestId:"page-1",rounds,events:[],hasMore:false,count:rounds.length});
+  await new Promise(done=>setTimeout(done,10));
+  expect(store.activeTranscriptDisplay().rounds.length).toBe(43);
+  expect(store.activeTranscriptDisplay().items.filter(item=>item.kind==="history" && item.part==="prompt")
+    .map(item=>item.kind==="history" && item.preview.row.id)).toEqual(["round-0","round-1","round-2"]);
+  relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",...frame(41),ts:"2026-10-23T08:14:00Z"});
+  await new Promise(done=>setTimeout(done,30));
+  expect(store.activeTranscriptDisplay().rounds.length).toBe(44);
+  expect(store.activeTranscriptDisplay().rounds.at(-1)?.ts).toBe("2026-10-23T08:14:00Z");
+  store.roundHistory.reload();
+  // A shorter, partial index ends inside the live replay. Preserve the
+  // genuinely older prompt, even though the matching tail has no dates.
+  const undated=rounds.slice(0,4).map(row=>({...row,prompt:{...row.prompt,event:{
+    kind:"user_message",data:{text:row.id==="round-0"?"Earlier":"continue",_historyUndated:true},
+  }}}));
+  relay.emit({type:"session.rounds.result",sessionId:"chat",machineId:"a",sourceMachineId:"a",
+    requestId:"page-2",rounds:undated,events:[],hasMore:false,count:undated.length});
+  await new Promise(done=>setTimeout(done,10));
+  expect(store.activeTranscriptDisplay().rounds.length).toBe(42);
+  expect(store.activeTranscriptDisplay().rounds[0].prompt).toBe("Earlier");
+});
+
 test("older round index restarts from the newest page after a rewind and discards stale work",async()=>{
   const {store,relay}=connectedStore();
   store.draftMode.set(false);
