@@ -1,0 +1,46 @@
+import { expect, open, test } from "nsh/test";
+
+test("Store Files chooses only active project folders and keeps its checkout across chats until unregistered",async()=>{
+  const app=await open("./SessionFiles.fixture.tsx",{platform:"windows",width:1200,height:720});
+  await app.press("id:shop");
+  await app.press("id:plugin-open-files");
+  expect(app.texts()).toContain("/repo");
+  expect(app.texts()).toContain("/docs");
+  expect(app.texts()).not.toContain("/other");
+  await app.press("id:plugin-target-1");
+  await app.waitFor("id:entry-main.ts");
+  expect(app.texts()).toContain("local:local:/docs");
+  await app.press("id:info");
+  await app.press("id:switch");
+  await app.press("id:files-refresh");
+  await app.waitFor("id:entry-main.ts");
+  expect(app.texts()).toContain("local:local:/docs");
+  await app.press("id:forget");
+  expect(app.layout("id:entry-main.ts")).toBeNull();
+});
+
+test("Store Files cancels the folder chooser and rechecks eligibility",async()=>{
+  const app=await open("./SessionFiles.fixture.tsx",{platform:"windows",width:1100,height:720});
+  await app.press("id:shop");
+  await app.press("id:plugin-open-files");
+  await app.keyboard.press("escape");
+  expect(app.layout("id:plugin-target-0")).toBeNull();
+  expect(app.enabled("id:plugin-open-files")).toBe(true);
+  await app.keyboard.press("escape");
+  expect(app.layout("id:workspace-dialog-close")).toBeNull();
+  await app.press("id:block");
+  expect(app.layout("id:open-files-btn")).toBeNull();
+});
+
+test("a shared project's identical path on another machine opens on the selected host",async()=>{
+  const app=await open("./SessionFiles.fixture.tsx",{platform:"windows",width:1100,height:720});
+  await app.press("id:team");
+  await app.press("id:plugin-machine");
+  await app.press("id:plugin-machine-east");
+  await app.press("id:plugin-open-files");
+  await app.waitFor("id:entry-main.ts");
+  expect(app.texts()).toContain("relay:east:C:/Repo");
+  await app.press("id:entry-main.ts");
+  await app.keyboard.press("enter");
+  await app.waitUntil(()=>app.texts().includes("relay:east:C:/Repo/main.ts"));
+});

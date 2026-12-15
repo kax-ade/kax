@@ -30,7 +30,9 @@ export function WorkspaceDialogHost(props:{store:KaxStore}) {
     route()==="plugins"?workspace.page.pluginsTitle:workspace.page.settingsTitle;
   const close=store.closeWorkspaceDialog;
   effect(()=>{
-    if (!route() || route()==="search" || store.commandPaletteOpen() || store.settingsOpen() || store.machineSettingsTarget() ||
+    // Let the topmost native dialog handle Escape in the Store: its folder
+    // chooser and install confirmation must dismiss before their parent.
+    if (!route() || route()==="search" || route()==="plugins" || store.commandPaletteOpen() || store.settingsOpen() || store.machineSettingsTarget() ||
         store.projectDialog() || store.pluginsOpen()) return;
     return keymap.bind("escape",close,{when:"always",forFocus:true});
   });

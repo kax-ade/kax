@@ -13,7 +13,7 @@ const t=session.sessionHeader;
 
 export function SessionFiles(props:Props) {
   return <View class="flex-1">
-    {props.store.workspaceFiles()?.id===props.tab.id?<Browser store={props.store} tab={props.tab}/>:
+    {props.store.filesAvailable(props.tab)?<Browser store={props.store} tab={props.tab}/>:
       <Text class="text-sm text-muted-foreground p-4">{t.filesUnavailable}</Text>}
   </View>;
 }
@@ -53,7 +53,7 @@ function Browser(props:Props) {
   let version=0;
   let disposed=false;
   cleanup(()=>{disposed=true;version++;});
-  const active=()=>!disposed && store.workspaceFiles()?.id===tab.id && store.activeReferenceTab()?.id===tab.id;
+  const active=()=>!disposed && store.filesAvailable(tab) && store.activeReferenceTab()?.id===tab.id;
   async function list(next:string,refresh=false) {
     if (!active() || !inside(next)) return;
     const ticket=++version;

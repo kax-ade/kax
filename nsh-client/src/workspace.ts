@@ -108,7 +108,8 @@ export interface SubagentReferenceTab {
 }
 
 export type ReferenceTab =
-  | {kind:"files";id:string;title:string;scope:string;sessionId:string;machineId:string;origin:"local"|"relay";root:string;windows:boolean}
+  | ({kind:"files";id:string;title:string;scope:string;machineId:string;origin:"local"|"relay";root:string;windows:boolean}
+    & ({sessionId:string;projectKey?:never}|{projectKey:string;sessionId?:never}))
   | {kind:"task";id:string;title:string;taskId:string;sessionId:string;machineId:string;origin:"local"|"relay"}
   | {kind:"mcp";id:"mcp";title:string}
   | PlaceholderReferenceTab

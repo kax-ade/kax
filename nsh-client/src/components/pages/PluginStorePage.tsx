@@ -1,7 +1,8 @@
 import { computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { workspace } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
 import { DEFAULT_INSTALLED_PLUGINS } from "../../../../packages/client/src/plugins/corePlugins";
-import { Button, Menu, MenuItem, Tooltip } from "nsh/base";
+import { Button, Dialog, Menu, MenuItem, Tooltip } from "nsh/base";
+import { REMOTE_FILES_ID } from "../../../../packages/client/src/plugins/remoteFilesEditor";
 import { Input } from "../../ui/Input";
 import type { KaxStore } from "../../store";
 import { packageActions } from "../../pluginInstall";
@@ -61,6 +62,17 @@ export function PluginStorePage(props: { store: KaxStore }) {
   });
   const machineName = () => store.machineDisplayName(machine());
   const actions = packageActions(store,machine,local);
+  const chooser=signal("");
+  const targets=computed(()=>store.storeFileTargets(machine()));
+  const context=()=>JSON.stringify([machine(),store.pluginContext(machine()===local()?"local":"relay"),
+    store.selectedSessionId(),store.draftMode(),targets().map(tab=>tab.id)]);
+  effect(()=>{if (chooser() && (actions.switchingBlocked() || chooser()!==context())) chooser.set("");});
+  const openFiles=()=>{
+    if (actions.switchingBlocked()) return;
+    const choices=targets();
+    if (choices.length===1) store.openStoreFiles(machine(),choices[0].id);
+    else if (choices.length>1) chooser.set(context());
+  };
   const kind = signal("all");
   const installedOnly = signal(false);
   const officialOnly = signal(false);
@@ -158,6 +170,24 @@ export function PluginStorePage(props: { store: KaxStore }) {
         </View>
         <PackageSources actions={actions} local={machine()===local()}/>
         {actions.prompt()?<PluginInstallDialog actions={actions} name={machineName()}/>:null}
+        {chooser()?<Dialog open accessibilityLabel={workspace.pluginSidebar.chooseTarget} backdropClass="bg-black/50"
+          class="m-auto w-[440px] max-w-[92%] h-[360px] max-h-[90%] p-5 gap-3 rounded-xl shadow-lg bg-background"
+          onOpenChange={e=>{if (!e.open) chooser.set("");}}>
+          <Text class="text-base font-semibold text-foreground">{workspace.pluginSidebar.chooseTarget}</Text>
+          <Text class="text-sm text-muted-foreground">{store.filesEditor(machine())?.title}</Text>
+          <Scroll class="flex-1" contentClass="gap-1">
+            {targets().map((tab,i)=><Button testID={"plugin-target-"+i}
+              class="p-2 gap-1 rounded-md hover:bg-row-hover" onPress={()=>{
+                if (!actions.switchingBlocked() && chooser()===context()) store.openStoreFiles(machine(),tab.id);
+              }}>
+              <Text class="text-sm font-medium text-foreground">{machineName()}</Text>
+              <Text class="text-xs text-muted-foreground">{tab.root}</Text>
+            </Button>)}
+          </Scroll>
+          <Button class="self-end px-3 py-1.5 rounded-md hover:bg-row-hover" onPress={()=>chooser.set("")}>
+            <Text class="text-sm text-foreground">{workspace.pluginSidebar.cancel}</Text>
+          </Button>
+        </Dialog>:null}
         <View class="flex-row flex-wrap gap-1.5">
           {["all",...available()].map(k=>pill("kind-"+k,()=>k==="all"?t.filterAll:kinds[k]!,()=>activeKind()===k,()=>kind.set(k)))}
           {pill("installed",()=>t.installed+" · "+allIds().filter(id=>installed().has(id)).length,installedOnly,()=>installedOnly.set(!installedOnly()))}
@@ -258,6 +288,12 @@ export function PluginStorePage(props: { store: KaxStore }) {
                     {t.permissions+": "+(plugin.manifest.permissions?.join(", ") || t.permissionsNone)}
                   </Text>:null}
                   <View class="flex-row flex-wrap gap-2">
+                    {id===REMOTE_FILES_ID && store.filesEditor(machine())?<Button testID="plugin-open-files"
+                      accessibilityLabel={t.openAria.replace("{{plugin}}",()=>store.filesEditor(machine())?.title || plugin.manifest.name)}
+                      class="rounded-full px-3 h-7 justify-center bg-primary disabled:opacity-50"
+                      disabled={actions.switchingBlocked() || !targets().length} onPress={openFiles}>
+                      <Text class="text-xs text-primary-foreground">{t.open}</Text>
+                    </Button>:null}
                     {!bundled?<Button testID={(added()?"uninstall-":"install-")+id}
                       class="rounded-full px-3 h-7 justify-center bg-accent disabled:opacity-50"
                       disabled={actions.switchingBlocked() || (!added() && !actions.available(plugin))}
@@ -276,6 +312,9 @@ export function PluginStorePage(props: { store: KaxStore }) {
                     <Text class="text-xs text-primary-foreground">{t.catalogUpdate.replace("{{version}}",updates().get(plugin.manifest.id)?.to??"")}</Text>
                   </Button>:null}
                   </View>
+                  {id===REMOTE_FILES_ID && store.filesEditor(machine()) && !actions.switchingBlocked() && !targets().length?
+                    <Text class="text-xs text-muted-foreground">{store.searchOffline(machine()===local()?"local":"relay",machine())?
+                      t.refusedOffline:t.refusedNoProject.replace("{{plugin}}",()=>plugin.manifest.name)}</Text>:null}
                 </View>
               );
             })}

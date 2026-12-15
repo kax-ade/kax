@@ -2902,6 +2902,12 @@ the chat's working directory and keeps navigation inside it. Search filters
 the current folder. Double-click an entry or select it and press Enter to
 open it. Files open in a separate tab on the same machine.
 
+To keep browsing across chats, open **Plugins**, select the machine and choose
+**Open** on Remote File Manager. If the active project has several folders on
+that machine, choose one. This tab stays with the chosen folder when you
+switch chats. If there is no matching project checkout, the Store can still
+open the current chat's working directory on that machine as a chat tab.
+
 Open **Edit project** from **Projects**, the project's **⋯** menu, or its hover card. The settings
 dialog leaves your current page open. **General** holds the project's name and delete action. For
 shared projects it also shows the owner. The owner can transfer ownership to a workspace member;

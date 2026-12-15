@@ -4,9 +4,11 @@ import type { KaxClient, RelayFleetClient } from "kax-native";
 import { createKaxStore } from "./src/store";
 import { SessionColumn } from "./src/components/SessionColumn";
 import { ReferenceColumn } from "./src/components/ReferenceColumn";
+import { WorkspaceDialogHost } from "./src/components/pages/WorkspacePageHost";
 
 mount(()=>{
   const read=signal("");
+  const listed=signal("");
   const id="kax.remote-file-manager";
   const events:Record<string,(raw:string)=>void>={};
   let hold=false;
@@ -14,6 +16,7 @@ mount(()=>{
   const fake=(host:string)=>({
     onEvent(fn:(raw:string)=>void){events[host]=fn;},
     listDir:async(machine:string,path:string)=>{
+      listed.set(host+":"+machine+":"+path);
       if (path.endsWith("/private")) throw Error("Access denied");
       if (hold) {
         hold=false;
@@ -51,10 +54,34 @@ mount(()=>{
   function enable(blocked=false) {
     const machine=store.activeSession()!.machineId;
     store.machinePlugins.set({[machine]:[{enabled:true,blocked:blocked?["policy"]:[],manifest:{
-      id,name:"File Manager",version:"1",contributions:[{id:id+".editor",kind:"editor"}]}}]});
+      id,name:"File Manager",version:"1",contributions:[{id:id+".editor",kind:"editor",title:"Files",scope:{min:"project",max:"session"}}]}}]});
+  }
+  function shop() {
+    enable();
+    store.workspaceDialog.set("plugins");
+    store.localProjects.set([{origin:"local",projectId:"app",path:"/repo",name:"App"},
+      {origin:"local",projectId:"docs",parentProjectId:"app",path:"/docs",name:"Docs"},
+      {origin:"local",projectId:"unrelated",path:"/other",name:"Other"}]);
+  }
+  function team() {
+    select("relay");
+    const createdAt="2026-01-01";
+    store.remoteMachines.set(["west","east"].map(machineId=>({machineId,name:machineId,online:true,capabilities:[],pathStyle:"windows"})));
+    const checkouts=["west","east"].map(machineId=>({machineId,projectId:"app",daemonProjectId:"checkout",
+      path:"C:/Repo",checkoutId:machineId,createdAt}));
+    store.shared.workspaces.set([{workspaceId:"team",role:"owner",name:"Team",projects:[
+      {projectId:"app",workspaceId:"team",name:"App",checkouts,createdAt}]}]);
+    store.shared.selected.set("team");
+    shop();
+    store.machinePlugins.update(rows=>({...rows,east:rows.west}));
   }
   return <View class="flex-1 bg-background">
-    <View class="flex-row gap-4">
+    <View class="flex-row flex-wrap gap-4">
+      <Button testID="shop" onPress={shop}><Text>Store</Text></Button>
+      <Button testID="team" onPress={team}><Text>Team</Text></Button>
+      <Button testID="forget" onPress={()=>store.localProjects.set([])}><Text>Forget</Text></Button>
+      <Button testID="switch" onPress={()=>store.selectSession("another")}><Text>Switch</Text></Button>
+      <Text>{listed()}</Text>
       <Button testID="west" onPress={()=>select("relay")}><Text>West</Text></Button>
       <Button testID="enable" onPress={()=>enable()}><Text>Enable</Text></Button>
       <Button testID="block" onPress={()=>enable(true)}><Text>Block</Text></Button>
@@ -64,5 +91,6 @@ mount(()=>{
       <Text>{read()}</Text>
     </View>
     {store.hasReferenceColumn()?<ReferenceColumn store={store}/>:<SessionColumn store={store}/>}
+    <WorkspaceDialogHost store={store}/>
   </View>;
 });

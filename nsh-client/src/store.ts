@@ -64,7 +64,7 @@ import { createUpdates } from "./updates";
 import { createCatalog } from "./catalog";
 import { MachinePluginState as PluginRow } from "../../packages/protocol/src/plugins";
 import { DEFAULT_INSTALLED_PLUGINS } from "../../packages/client/src/plugins/corePlugins";
-import { REMOTE_FILES_ID, hasRemoteFilesEditor } from "../../packages/client/src/plugins/remoteFilesEditor";
+import { REMOTE_FILES_ID, REMOTE_FILES_EDITOR, hasRemoteFilesEditor } from "../../packages/client/src/plugins/remoteFilesEditor";
 import { usesWindowsPaths } from "../../packages/protocol/src/paths";
 import { cliEffortLevels, effortLevelsFor, effortOffered, effortToSend, isEffortWord, modelDefaultEffort } from "../../packages/client/src/components/effort";
 import { taskOutputReader } from "./taskOutput";
@@ -215,6 +215,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
   // Phase 6 plugins state
   const machinePlugins = signal<Record<string, MachinePluginState[]>>({});
+  const localHostGeneration=signal(0);
   function clearRelayPlugins() {
     const local = daemonInfo()?.machineId || "local";
     machinePlugins.update(rows => Object.hasOwn(rows,local) ? {[local]:rows[local]!} : {});
@@ -1455,6 +1456,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         if (origin === "local") {
           const previous = daemonInfo()?.machineId || "local";
           const next = typeof msg.machineId==="string" && msg.machineId || "local";
+          if (previous!=="local" && previous!==next) localHostGeneration.update(n=>n+1);
           if (previous!==next) machinePlugins.update(rows=>{
             const updated={...rows};
             delete updated[previous];
@@ -2155,20 +2157,21 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       draftMode.set(false);
       modelPickerOpen.set(false);
       if (prevId !== sessionId) {
-        const globalTab = referenceState().tabs.find(tab=>tab.kind==="mcp");
-        const foreground = activeReferenceTab()?.kind==="mcp";
+        const globals = referenceState().tabs.filter(tab=>tab.kind==="mcp" ||
+          (tab.kind==="files" && tab.projectKey!==undefined));
+        const foreground = globals.find(tab=>tab.id===referenceState().activeTabId);
         const swapped = switchSessionWorkspace(
           referenceMemory(),
-          globalTab ? closeReferenceTab(referenceState(),globalTab.id) : referenceState(),
+          globals.reduce((state,tab)=>closeReferenceTab(state,tab.id),referenceState()),
           prevId,
           sessionId,
           REFERENCE_CAP,
         );
         referenceMemory.set(swapped.nextMemory);
         const next = swapped.nextState;
-        referenceState.set(globalTab ? {
-          tabs:[...next.tabs,globalTab],
-          activeTabId:foreground ? globalTab.id : next.activeTabId ?? globalTab.id,
+        referenceState.set(globals.length ? {
+          tabs:[...next.tabs,...globals],
+          activeTabId:foreground?.id ?? next.activeTabId ?? globals[0].id,
         } : next);
         if (swapped.dropped.length > 0) {
           workspaceNotice.set(
@@ -3305,6 +3308,43 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     JSON.stringify([namespace(origin),shared.selected()]);
   const sameFileMachine=(tab:FileReferenceTab)=>tab.scope===fileScope(tab.origin) &&
     !machineOffline(tab.origin,tab.machineId);
+  function filesEditor(host:string) {
+    const settings=settingsStore.settings();
+    if (!settings.installedPlugins?.includes(REMOTE_FILES_ID) || settings.disabledAppPlugins?.includes(REMOTE_FILES_ID)) return;
+    const rows=machinePlugins()[host];
+    if (!Array.isArray(rows) || !hasRemoteFilesEditor(rows)) return;
+    return rows.find(p=>p.manifest.id===REMOTE_FILES_ID)?.manifest.contributions?.find(c=>
+      c.id===REMOTE_FILES_EDITOR && c.kind==="editor");
+  }
+  type FilesTab=Extract<ReferenceTab,{kind:"files"}>;
+  // Project tabs keep their own checkout when another chat takes focus. Validate
+  // against the full registry, not the sidebar's current machine filter.
+  const fileProjects=computed(()=>shared.selected()?projects():[...localProjects(),...relayProjects()]);
+  const fileGroups=computed(()=>projectEntries(fileProjects()));
+  function projectFiles(host:string,key:string):FilesTab[] {
+    const local=daemonInfo()?.machineId || "local";
+    const origin=host===local?"local":"relay";
+    const editor=filesEditor(host);
+    if (!editor || (editor.scope && editor.scope.min!=="project") ||
+        machineOffline(origin,host) || (shared.selected() && origin==="local")) return [];
+    const group=fileGroups().find(g=>g.key===key);
+    if (!group) return [];
+    const style=origin==="local"?daemonInfo()?.pathStyle:remoteMachines().find(m=>m.machineId===host)?.pathStyle;
+    const scope=fileScope(origin);
+    const machineId=origin==="local"?"local":host;
+    const seen=new Set<string>();
+    return group.folders.flatMap((folder):FilesTab[]=>{
+      const root=folder.path || folder.repoRoot;
+      if (!root?.trim() || (folder.origin??"local")!==origin ||
+          (origin==="relay" && folder.machineId!==host)) return [];
+      const windows=usesWindowsPaths(style==="windows" || style==="posix"?style:undefined,root);
+      const id="project-files:"+JSON.stringify([scope,origin,machineId,origin==="local"?localHostGeneration():null,key,root,windows]);
+      if (seen.has(id)) return [];
+      seen.add(id);
+      return [{kind:"files",id,title:editor.title || session.sessionHeader.files,
+        scope,projectKey:key,machineId,origin,root,windows}];
+    });
+  }
   const workspaceFiles=computed(()=>{
     const s=activeSession();
     if (!s?.origin || draftMode() || !s.cwd?.trim() || machineOffline(s.origin,s.machineId)) return;
@@ -3312,9 +3352,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const localId=daemonInfo()?.machineId || "local";
     const host=origin==="local"?localId:machineId;
     if (origin==="relay" && (host==="local" || host===localId)) return;
-    const settings=settingsStore.settings();
-    if (!settings.installedPlugins?.includes(REMOTE_FILES_ID) || settings.disabledAppPlugins?.includes(REMOTE_FILES_ID) ||
-        !hasRemoteFilesEditor(machinePlugins()[host])) return;
+    if (!filesEditor(host)) return;
     const style=origin==="local"?daemonInfo()?.pathStyle:remoteMachines().find(m=>m.machineId===machineId)?.pathStyle;
     const windows=usesWindowsPaths(style==="windows" || style==="posix"?style:undefined,root);
     // The roster key changes from "local" to the daemon id on discovery.
@@ -3326,6 +3364,32 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   function openWorkspaceFiles() {
     const target=workspaceFiles();
     if (target) referenceState.update(st=>openReferenceTab(st,target));
+  }
+  function filesAvailable(tab:FilesTab) {
+    const host=tab.origin==="local"?daemonInfo()?.machineId || "local":tab.machineId;
+    return tab.projectKey===undefined?workspaceFiles()?.id===tab.id:
+      projectFiles(host,tab.projectKey).some(t=>t.id===tab.id);
+  }
+  function storeFileTargets(host:string):FilesTab[] {
+    const chat=activeSession();
+    const root=chat && registeredProject(chat,fileProjects().filter(p=>p.sharedRoot || (p.origin??"local")===chat.origin));
+    const key=draftMode()?draftProject()?.key:root && projectKey(root);
+    const choices=key?projectFiles(host,key):[];
+    if (choices.length) return choices;
+    const fallback=workspaceFiles();
+    if (shared.selected() && (fallback?.origin!=="relay" || !root)) return [];
+    const machine=fallback?.origin==="local"?daemonInfo()?.machineId || "local":fallback?.machineId;
+    return fallback && host===machine?[fallback]:[];
+  }
+  function openStoreFiles(host:string,id:string) {
+    if (workspaceDialog()!=="plugins") return;
+    const target=storeFileTargets(host).find(t=>t.id===id);
+    if (!target) return;
+    batch(()=>{
+      workspaceDialog.set(null);
+      activeWorkspacePage.set(null);
+      referenceState.update(st=>openReferenceTab(st,target));
+    });
   }
   function setMarkdownMode(mode:"source"|"preview"|"sideBySide") {
     const tab=activeReferenceTab();
@@ -4429,7 +4493,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     permission, permissionTarget, decisionBlock, sentPrompts,
     question, questionIdentity, questionTarget, answerQuestion,
     openPreviewPlaceholder,
-    workspaceFiles,openWorkspaceFiles,
+    workspaceFiles,openWorkspaceFiles,filesAvailable,filesEditor,storeFileTargets,openStoreFiles,
     selectReferenceTab,
     closeTab,
     openLinkInReference,
