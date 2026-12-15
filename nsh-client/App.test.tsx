@@ -5941,6 +5941,29 @@ test("worktree header rejects a sibling machine, a stale selection, read-only ch
   expect(calls.length).toBe(2);
 });
 
+test("same sidebar row returns from a draft to the previous terminal or chat and keeps unsent text",async()=>{
+  const app=await open("./SessionViews.fixture.tsx",{platform:"windows",width:1300,height:800});
+  await app.press("id:term-demo");
+  await app.press("id:sidebar");
+  await app.press("id:view-terminal");
+  await app.waitFor("id:agent-terminal");
+  await app.press("id:session-row-fixture");
+  expect(app.layout("id:agent-terminal")).not.toBeNull();
+  expect(app.texts()).toContain("Attachments: 1");
+  await app.press("id:new-chat-btn");
+  await app.paste("id:draft-prompt-input",{text:"Hold this question"});
+  await app.press("id:session-row-fixture");
+  await app.waitFor("id:agent-terminal");
+  expect(app.layout("id:draft-prompt-input")).toBeNull();
+  await app.press("id:view-chat");
+  await app.press("id:new-chat-btn");
+  expect(app.value("id:draft-prompt-input")).toBe("Hold this question");
+  await app.press("id:session-row-fixture");
+  await app.waitFor("id:transcript-list");
+  expect(app.layout("id:agent-terminal")).toBeNull();
+  expect(app.texts()).toContain("Attachments: 3");
+});
+
 test("agent terminal mounts without a composer and detaches on return to chat",async()=>{
   const app=await open("./SessionViews.fixture.tsx",{platform:"windows",width:960,height:740});
   await app.press("id:term-demo");

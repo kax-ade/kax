@@ -2,14 +2,18 @@ import { mount, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { createKaxStore } from "./src/store";
 import { SessionColumn } from "./src/components/SessionColumn";
+import { Sidebar } from "./src/components/Sidebar";
 import { WorkspaceDialogHost } from "./src/components/pages/WorkspacePageHost";
 import type { KaxClient } from "kax-native";
 
 mount(() => {
   let emit!: (raw:string) => void;
   const state=signal("");
+  const sidebar=signal(false);
+  const attachments=signal(0);
   const store = createKaxStore({
     onEvent(fn:typeof emit) {emit=fn;},
+    attachSession(){attachments.update(n=>n+1);},
     setPermissionMode(_sessionId:string,mode:string) {
       emit(roster.replace('"lastSeq":0','"lastSeq":0,"permissionMode":"'+mode+'"'));
     },
@@ -48,6 +52,11 @@ mount(() => {
         emit(roster.replace('"lastSeq":0','"lastSeq":0,"mode":"pty","status":"running"'));
       }}><Text>PTY</Text></Button>
       <Text>{state()}</Text>
+      {sidebar()?<Text>{"Attachments: "+attachments()}</Text>:null}
+      <Button testID="sidebar" onPress={()=>{
+        emit(JSON.stringify({type:"project.list.result",projects:[{projectId:"alpha",name:"Alpha",path:"/repo"}]}));
+        sidebar.set(true);
+      }}><Text>Sidebar</Text></Button>
       <Button testID="diff-demo" onPress={()=>{
         store.connectionState.set("connected");
         emit(JSON.stringify({type:"project.list.result",projects:[{projectId:"alpha",name:"Alpha",path:"/repo",
@@ -72,7 +81,10 @@ mount(() => {
         emit(roster.replace('"codex"','"gemini"').replace('"lastSeq":0','"lastSeq":0,"permissionMode":"future"'));
       }}><Text>Mode</Text></Button>
     </View>
-    <SessionColumn store={store}/>
+    <View class="flex-1 flex-row">
+      {sidebar()?<View class="w-[300px]"><Sidebar store={store}/></View>:null}
+      <SessionColumn store={store}/>
+    </View>
     <WorkspaceDialogHost store={store}/>
   </View>;
 });
