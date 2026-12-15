@@ -2,22 +2,88 @@
 //! source order. Never guess when indexes are missing or duplicated.
 use serde_json::{Value, json};
 
+// A failed or yielded script can contain JSON too. Only strip the complete
+// success envelope; leave anything else to fail closed as combined output.
+fn emitted(text: &str) -> Option<&str> {
+    let mut lines = text.splitn(4, '\n');
+    if lines.next()?.trim_end_matches('\r') != "Script completed" {
+        return Some(text.trim());
+    }
+    let wall = lines
+        .next()?
+        .trim_end_matches('\r')
+        .strip_prefix("Wall time")?;
+    let seconds = wall
+        .strip_prefix(':')
+        .unwrap_or(wall)
+        .trim_start_matches(' ')
+        .strip_suffix(" seconds")?;
+    if seconds.is_empty()
+        || !seconds.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        || lines.next()?.trim_end_matches('\r') != "Output:"
+    {
+        return None;
+    }
+    Some(lines.next()?.trim())
+}
+
+// One text block can contain a whole JSON array or several adjacent JSON
+// records. Adjacent arrays are themselves individual command results.
+fn append_text(text: &str, records: &mut Vec<Value>, count: usize, single: bool) -> Option<()> {
+    let mut values = serde_json::Deserializer::from_str(emitted(text)?).into_iter::<Value>();
+    let first = values.next()?.ok()?;
+    let mut rest = values.peekable();
+    if single
+        && count > 1
+        && rest.peek().is_none()
+        && let Value::Array(array) = first
+    {
+        records.extend(array);
+    } else {
+        records.push(first);
+        for item in rest {
+            if records.len() >= count {
+                return None;
+            }
+            records.push(item.ok()?);
+        }
+    }
+    (records.len() <= count).then_some(())
+}
+
 pub fn decode(output: &str, count: usize, ordered: bool) -> Option<Vec<Value>> {
     if count == 0 || count > 20_000 {
         return None;
     }
     let mut records = Vec::new();
-    for item in serde_json::Deserializer::from_str(output).into_iter::<Value>() {
-        records.push(item.ok()?);
-        if records.len() > count {
-            return None;
+    // The bridge sends the original typed result, not its display preview.
+    match serde_json::from_str(output).ok()? {
+        Value::String(text) => append_text(&text, &mut records, count, true)?,
+        Value::Array(blocks) => {
+            // Only tagged content is a transport envelope. Raw arrays may
+            // contain strings, arrays or command objects with text fields.
+            if blocks.iter().any(|v| {
+                matches!(
+                    v["type"].as_str(),
+                    Some("text" | "image" | "image_url" | "input_image")
+                )
+            }) {
+                for block in &blocks {
+                    if block["type"] != "text" || records.len() >= count {
+                        return None;
+                    }
+                    append_text(
+                        block["text"].as_str()?,
+                        &mut records,
+                        count,
+                        blocks.len() == 1,
+                    )?;
+                }
+            } else {
+                records = blocks;
+            }
         }
-    }
-    if records.len() == 1 && count > 1 {
-        let Value::Array(values) = records.pop()? else {
-            return None;
-        };
-        records = values;
+        _ => return None,
     }
     if records.len() != count {
         return None;
@@ -57,17 +123,49 @@ mod tests {
 
     #[test]
     fn adjacent_arrays_are_individual_results() {
-        let items = decode(r#"[]["x","y"]"#, 2, true).unwrap();
+        let items = decode(&json!(r#"[]["x","y"]"#).to_string(), 2, true).unwrap();
         assert_eq!(items[0]["result"], json!([]));
         assert_eq!(items[1]["result"], json!(["x", "y"]));
-        assert!(decode(r#"{"i":7}{"status":"ok"}"#, 2, true).is_some());
+        assert!(decode(&json!(r#"{"i":7}{"status":"ok"}"#).to_string(), 2, true).is_some());
     }
 
     #[test]
     fn refuses_ambiguous_results_instead_of_assigning_them_to_the_wrong_command() {
         assert!(decode("[1,2]", 2, false).is_none());
         let row = r#"{"i":0,"status":"fulfilled","value":1}"#;
-        assert!(decode(&format!("{row}\n{row}"), 2, true).is_none());
-        assert!(decode(row, 2, true).is_none());
+        assert!(decode(&json!(format!("{row}\n{row}")).to_string(), 2, true).is_none());
+        assert!(decode(&json!(row).to_string(), 2, true).is_none());
+    }
+
+    #[test]
+    fn distinguishes_raw_values_from_separate_text_blocks() {
+        let raw = json!(["ok", "1", {"text":"plain","exit_code":0}]);
+        let rows = decode(&raw.to_string(), 3, true).unwrap();
+        for (index, row) in rows.iter().enumerate() {
+            assert_eq!(row["result"], raw[index]);
+        }
+        let a = json!({"type":"text","text":"[]"});
+        let b = json!({"type":"text","text":"[1,2]"});
+        let separate = decode(&json!([a, b]).to_string(), 2, true).unwrap();
+        assert_eq!(separate[0]["result"], json!([]));
+        assert_eq!(separate[1]["result"], json!([1, 2]));
+        assert!(decode(&json!([b,{"type":"image"}]).to_string(), 2, true).is_none());
+    }
+
+    #[test]
+    fn text_blocks_preserve_rejections_and_require_complete_indexes() {
+        let first = json!({"type":"text","text":"Script completed\nWall time 0.3 seconds\nOutput:\n{\"i\":1,\"status\":\"rejected\",\"reason\":\"denied\"}"});
+        let second =
+            json!({"type":"text","text":"{\"i\":0,\"status\":\"fulfilled\",\"value\":\"ok\"}"});
+        let rows = decode(&json!([first, second]).to_string(), 2, false).unwrap();
+        assert_eq!(rows[0], json!({"result":"ok","isError":false}));
+        assert_eq!(rows[1], json!({"result":"denied","isError":true}));
+        for invalid in [
+            first.clone(),
+            json!({"text":"{}"}),
+            json!({"text":"Script running with cell ID 1\n{}"}),
+        ] {
+            assert!(decode(&json!([first, invalid]).to_string(), 2, true).is_none());
+        }
     }
 }

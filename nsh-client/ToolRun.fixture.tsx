@@ -332,6 +332,17 @@ mount(() => {
         push("tool_result",{id:"1",output:"clean"});
       }}><Text>Plan</Text></Button>
       <Button testID="settle" onPress={()=>push("state_update",{state:"idle"})}><Text>Settle</Text></Button>
+      <View class="flex-row gap-1">
+      <Button testID="block-batch" onPress={() => {
+        push("user_message", {text:"Compare"});
+        push("tool_call", {toolCallId:"blocks",name:"exec",input:
+          "text(await tools.exec_command({cmd:'git branch'})); text(await tools.exec_command({cmd:'git tag'}))"});
+        push("tool_result", {toolCallId:"blocks",output:[1,0].map(i=>({
+          type:"text",text:"Script completed\r\nWall time: 0.2 seconds\r\nOutput:\r\n"+JSON.stringify({
+            i,status:"fulfilled",value:{output:i?"v2.1":"* topic",exit_code:0,chunk_id:String(i),wall_time_seconds:0.2},
+          }),
+        }))});
+      }}><Text>Blocks</Text></Button>
       <Button testID="batch" onPress={() => {
         push("user_message", { text: "Check branches" });
         push("tool_call", { toolCallId: "cell", name: "exec", input:
@@ -341,6 +352,7 @@ mount(() => {
           { i: 0, status: "fulfilled", value: { output: "* feature", exit_code: 0, chunk_id: "a", wall_time_seconds: 0.1 } },
         ]) });
       }}><Text>Batch</Text></Button>
+      </View>
       <Button testID="mentions" onPress={()=>{
         store.connectionState.set("connected");
         push("assistant_text",{text:"See clips/absent.mp4 and clips/a.mp4 twice: clips/a.mp4. Also `clips/b.mov` and [demo](clips/c.webm). Next clips/d.mp4\n\n~~~sh\nclips/skip.mp4\n~~~\n\nhttps://example.invalid/clip.mp4"});

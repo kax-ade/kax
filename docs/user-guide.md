@@ -2818,8 +2818,9 @@ or scroll back to the bottom to resume. Use the chat link below the log to
 return to the conversation.
 
 On a completed shell step, **Open command in the right panel** shows the command,
-full recorded output and exit code when available. If a batch returned only
-combined output, look on the first operation for that output.
+full recorded output and exit code when available. NSH matches numbered results
+to their commands even when they arrive out of order. When the results can't be
+matched reliably, look on the first operation for the combined output.
 
 If Claude is about to delete a resting conversation, **Keep a copy** saves
 the transcript in the owning machine’s vault. The warning clears when that

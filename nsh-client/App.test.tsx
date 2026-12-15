@@ -840,6 +840,16 @@ test("command preview labels a failed batch without blaming the first command", 
   expect(app.texts().includes("Exit code 1")).toBe(false);
 });
 
+test("command preview matches out-of-order Codex text blocks to the command index", async () => {
+  const app = await open("./ToolRun.fixture.tsx", { platform:"windows",width:1000,height:1000 });
+  await app.press("id:block-batch");
+  await app.press("id:tool-run-toggle-tc-3");
+  await app.press("id:command-preview-tc-3-1");
+  expect(app.texts()).toContain("$ git tag");
+  expect(app.texts()).toContain("v2.1");
+  expect(app.texts().some(line=>line.includes("* topic"))).toBe(false);
+});
+
 test("command preview opens only the requested completed operation from a Codex batch", async () => {
   const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 900, height: 900 });
   await app.press("id:batch");

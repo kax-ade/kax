@@ -1,6 +1,6 @@
 import { LocalDaemon } from "kax-native";
 import { codexExecOperations, commandMetadata } from "../../packages/client/src/components/transcript/codexCommands";
-import { codexExecCalls, codexExecOutput, mergeCodexPollResults, type ContainedToolResult } from "../../packages/client/src/components/transcript/codexExec";
+import { codexExecCalls, mergeCodexPollResults, type ContainedToolResult } from "../../packages/client/src/components/transcript/codexExec";
 import type { TranscriptEntry } from "./types";
 import type { ToolResultDetail } from "./transcript";
 
@@ -18,7 +18,7 @@ export function toolSteps(entry: TranscriptEntry, result?: ToolResultDetail) {
     .filter(op => op.name.replace(/^functions\./, "") !== "write_stdin");
   if (!operations.length) return single;
   const decoded: ContainedToolResult[] = result && calls.length > 1
-    ? JSON.parse(LocalDaemon.batchResults(codexExecOutput(result.text), calls.length,
+    ? JSON.parse(LocalDaemon.batchResults(JSON.stringify(result.raw ?? result.text), calls.length,
         calls.every((call, i) => call.outputIndex === i))) : [];
   const outcomes = mergeCodexPollResults(calls, decoded);
   const source = entry.disclosureKey ?? entry;
