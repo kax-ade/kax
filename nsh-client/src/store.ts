@@ -2048,6 +2048,46 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }
   }
 
+  function forgetMembership(account:RelayAccountSummary,deleted:boolean) {
+    const {accountId, relayUrl:url, userId}=account;
+    batch(()=>{
+      const scope = JSON.stringify([url,accountId]);
+      const matches = (key:string) => JSON.parse(key)[0] === scope;
+      transcriptCache.update(cache => Object.fromEntries(Object.entries(cache).filter(([key]) => !matches(key))));
+      for (const field of [composerDraft, composerFiles, composerAttachError, picked, sending,
+        draftFiles, draftAttachError, selectedView]) field.forget(matches);
+      recovery.forget(matches);
+      relayAccounts.update(rows=>rows.flatMap(a=>a.accountId!==accountId || a.userId!==userId || a.relayUrl!==url
+        ? [a] : deleted ? [] : [{...a,signedOut:true}]));
+      if (relayAccountId()!==accountId || relayUrl()!==url) return;
+      relayAccountId.set(null);
+      relayAccountLabel.set(null);
+      relayUrl.set(null);
+      relayError.set(null);
+    });
+  }
+
+  type DeletionResult={kind:"deleted"|"administrator"|"password-required"|"password-incorrect"|"signed-out"|"workspace-in-use";
+    cleanupFailed?:boolean;workspaces?:{id:string;name:string;reason?:string}[]};
+  async function deleteAccount(account: RelayAccountSummary,password:string):Promise<DeletionResult> {
+    const {accountId,relayUrl:url,userId}=account;
+    if (!password || relayBusy() || !relayAccounts().some(a=>a.accountId===accountId && a.userId===userId &&
+      a.relayUrl===url && !a.signedOut)) throw Error("The selected server changed.");
+    signingOut.set(true);
+    try {
+      const outcome:DeletionResult=JSON.parse(await relayClient.deleteAccount(accountId,url,userId,password));
+      if (outcome.kind!=="deleted") return outcome;
+      try {
+        if (relayAccountId()===accountId && relayUrl()===url) {
+          switchWorkspace("local");
+          await disconnectRelay();
+        }
+      } catch { outcome.cleanupFailed=true; }
+      try { forgetMembership(account,true); } catch { outcome.cleanupFailed=true; }
+      return outcome;
+    } finally { signingOut.set(false); }
+  }
+
   async function signOut(account: RelayAccountSummary) {
     const {accountId, relayUrl:url, userId} = account;
     const current = () => relayAccountId() === accountId && relayUrl() === url &&
@@ -2072,20 +2112,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         relayAccounts.set(accounts);
         if (accounts.some(row => row.accountId === accountId && !row.signedOut)) throw error;
       }
-      batch(() => {
-        const scope = JSON.stringify([url,accountId]);
-        const matches = (key:string) => JSON.parse(key)[0] === scope;
-        transcriptCache.update(cache => Object.fromEntries(Object.entries(cache).filter(([key]) => !matches(key))));
-        for (const field of [composerDraft, composerFiles, composerAttachError, picked, sending,
-          draftFiles, draftAttachError, selectedView]) field.forget(matches);
-        recovery.forget(matches);
-        relayAccounts.update(rows => rows.map(a => a.accountId === accountId ? {...a, signedOut:true} : a));
-        if (relayAccountId() !== accountId) return;
-        relayAccountId.set(null);
-        relayAccountLabel.set(null);
-        relayUrl.set(null);
-        relayError.set(null);
-      });
+      forgetMembership(account,false);
       return revoked;
     } finally {
       signingOut.set(false);
@@ -4276,6 +4303,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     connectRelay,
     disconnectRelay,
     signOut,
+    deleteAccount,
     refreshRelayMachines,
     selectSession,
     async browseRemote(machineId: string, path?: string,origin:"local"|"relay"="relay") {

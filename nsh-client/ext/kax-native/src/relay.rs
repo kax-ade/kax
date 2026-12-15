@@ -71,6 +71,7 @@ impl RelayAccounts {
         let dir = resolve_state_dir(state_dir.as_deref());
         let accounts: Vec<AccountSummary> = kaxd::paths::read_accounts(&dir)
             .into_iter()
+            .filter(|a| !a.deleted_at_relay)
             .map(|a| AccountSummary {
                 account_id: a.account_id,
                 display_name: a.display_name,
@@ -327,6 +328,16 @@ impl RelayFleetClient {
     ) -> Result<Option<String>, String> {
         drop(this);
         crate::avatar::picture(id,url,user,action).await
+    }
+
+    /// Confirm deletion with the reviewed membership, independent of the active server.
+    pub async fn delete_account(
+        this: Instance<Self>, id: String, url: String, user: String, password: String,
+    ) -> Result<String, String> {
+        drop(this);
+        kaxd::desktop_login::delete_account(
+            &resolve_state_dir(None), Arc::new(DaemonHttpTransport::new()), &id, &url, &user, password,
+        ).await
     }
 
     /// The host owns the picker, destination and all exported bytes.

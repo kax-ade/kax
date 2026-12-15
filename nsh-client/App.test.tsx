@@ -3085,6 +3085,33 @@ test("server menu signs out only the checked identity and reports an offline rev
   expect(app.texts()).toContain("Signed out on this device. The server could not confirm revocation.");
 });
 
+test("account deletion clears refused passwords, explains ownership blocks and removes only a confirmed membership",async()=>{
+  const app=await open("./Account.fixture.tsx",{platform:"windows",width:1050,height:1180});
+  await app.press("id:delete-account-one");
+  expect(app.enabled("id:account-erase-one")).toBe(false);
+  await app.type("id:account-password-one","cancel");
+  await app.press("id:account-delete-close-one");
+  await app.keyboard.press("enter");
+  expect(app.value("id:account-password-one")).toBe("");
+  await app.type("id:account-password-one","incorrect");
+  await app.press("id:account-erase-one");
+  await app.wait(60);
+  expect(app.value("id:account-password-one")).toBe("");
+  expect(app.texts()).toContain("That password is not right. Nothing was deleted.");
+  await app.type("id:account-password-one","blocked");
+  await app.press("id:account-erase-one");
+  await app.wait(60);
+  expect(app.texts()).toContain("Studio: other people use it and you are its only owner");
+  expect(app.layout("id:account-password-one")).toBeNull();
+  await app.press("id:account-delete-close-one");
+  await app.press("id:delete-account-one");
+  await app.type("id:account-password-one","confirmed");
+  await app.press("id:account-erase-one");
+  await app.wait(60);
+  expect(app.texts()).toContain("Your account on example.invalid was deleted.");
+  expect(app.layout("id:delete-account-one")).toBeNull();
+});
+
 test("account approvals reject foreign links and review the fingerprint before approving or denying",async()=>{
   const app=await open("./Account.fixture.tsx",{platform:"windows",width:1050,height:720});
   await app.press("id:signin-request-one");

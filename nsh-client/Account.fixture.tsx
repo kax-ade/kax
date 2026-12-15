@@ -12,6 +12,11 @@ mount(()=>{
   const hello=signal("");
   const store=createKaxStore({onEvent:()=>{},renameLocal:(name:string)=>hello.set(name)} as unknown as KaxClient,{
     onEvent:()=>{},
+    deleteAccount:async(id:string,url:string,user:string,password:string)=>{
+      if(id!=="one" || url!=="https://example.invalid" || user!=="me") throw Error("Wrong account");
+      return JSON.stringify(password==="confirmed"?{kind:"deleted"}:password==="blocked"?
+        {kind:"workspace-in-use",workspaces:[{id:"team",name:"Studio",reason:"sole owner"}]}:{kind:"password-incorrect"});
+    },
     rotateCode:async(id:string,url:string,user:string,key:string,resume:boolean)=>{
       if(id!=="one" || user!=="me" || url!=="https://example.invalid" || key!=="reviewed-root" || resume!==unsaved)
         throw Error("Wrong account");

@@ -12,7 +12,9 @@ use serde_json::{json, Value};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 mod approvals;
+mod deletion;
 pub use approvals::account_recovery;
+pub use deletion::delete_account;
 mod export;
 pub use export::AccountFile;
 mod rotation;

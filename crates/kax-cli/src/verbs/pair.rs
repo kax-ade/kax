@@ -670,6 +670,7 @@ pub async fn run_device_login(options: &DeviceLoginOptions) -> Result<DeviceLogi
                 secret_key,
                 display_name: config.display_name.clone(),
                 signed_out: false,
+                deleted_at_relay: false,
                 ..existing.unwrap_or_default()
             };
             // Appended, not replaced: signing in to a second account leaves the first on disk.

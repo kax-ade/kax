@@ -1993,6 +1993,9 @@ pub struct Account {
     /// `user.json` nothing ever deletes -- resurrecting the identity that was just signed out.
     #[serde(default)]
     pub signed_out: bool,
+    /// A retained key after confirmed relay deletion is not a sign-in suggestion.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted_at_relay: bool,
 }
 
 /// On-disk envelope for `accounts/<id>.json`. Keeps `secret_custody` strictly an on-disk storage
@@ -2147,7 +2150,14 @@ pub(crate) fn save_checked_account(
         &crate::credential_vault::OsSecretVault,
     )
     .map(|_| ())
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    // Never let an inaccessible pointer prevent saving the retired credential.
+    if account.deleted_at_relay
+        && read_active_account_id(config_dir).as_ref() == Some(&account.account_id)
+    {
+        clear_active_account_id(config_dir).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 fn append_account_locked(

@@ -7,6 +7,7 @@ import type { KaxStore } from "../store";
 import type { RelayAccountSummary } from "../types";
 import { JoinServer } from "./JoinServer";
 import { AccountExport } from "./AccountExports";
+import { DeleteAccount } from "./DeleteAccount";
 import { RotateCode } from "./RecoveryCode";
 import { ApproveSignIn, signedIn } from "./ApproveSignIn";
 import { signin } from "../../../packages/client/src/i18n/catalogs/en/signin";
@@ -149,11 +150,13 @@ function ServerAccounts(props:{store:KaxStore}) {
   const store=props.store;
   const joining=signal<string|null>(null);
   const approving=signal<RelayAccountSummary|null>(null);
+  const notice=signal("");
   effect(()=>{
     const account=approving();
     if (account && !signedIn(store,account)) approving.set(null);
   });
   return <>
+    {notice()?<Text role="alert" class={muted}>{notice()}</Text>:null}
     {store.relayAccounts().map(account=>
       <View class="p-3.5 rounded-md bg-card border border-border gap-3">
         <View class="flex-row items-center gap-3">
@@ -176,6 +179,7 @@ function ServerAccounts(props:{store:KaxStore}) {
         </View>:null}
         {account.signedOut?<Text class={muted}>{t.signedOut}</Text>:<Recovery store={store} account={account}/>}
         {!account.signedOut?<AccountExport store={store} account={account}/>:null}
+        {!account.signedOut && account.hasSecretKey?<DeleteAccount store={store} account={account} deleted={value=>notice.set(value)}/>:null}
       </View>
     )}
     {!store.relayAccounts().length?<Text class={muted}>No enrolled accounts</Text>:null}

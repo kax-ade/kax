@@ -10,7 +10,7 @@ use url::Url;
 
 mod enrolment;
 pub use enrolment::{
-    account_recovery, acknowledge, recover, rotate_code, sign_in_request, AccountFile,
+    account_recovery, acknowledge, delete_account, recover, rotate_code, sign_in_request, AccountFile,
 };
 pub mod registration;
 
@@ -428,6 +428,7 @@ impl Credentials<'_> {
         };
         enrolment::restore(http, &mut account, &grant.token, password).await?;
         account.signed_out = false;
+        account.deleted_at_relay = false;
         Ok(Approved {
             account,
             previous,

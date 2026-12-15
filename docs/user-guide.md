@@ -3563,6 +3563,9 @@ password. Clerk users choose **Open account in browser** from the desktop's dele
 or visit `/account` directly, sign in, and choose **Confirm with AlayaLab account** before
 deleting. Confirm with the same account; choosing another account leaves the original account
 signed in and refuses deletion.
+In NSH, select **Delete account...** under the server you intend to leave. If another member
+depends on a workspace you own, NSH lists the blocking workspaces. After deletion, NSH
+removes the membership from the account list and keeps its local decryption keys.
 The browser confirmation expires after five minutes. Deleting the KAX account does not delete
 your AlayaLab/Clerk account. Deleting removes, on that relay:
 

@@ -400,6 +400,7 @@ mod tests {
             refresh_token: None,
             relay_only: false,
             signed_out: false,
+            deleted_at_relay: false,
         }
     }
 
