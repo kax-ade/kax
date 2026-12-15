@@ -43,6 +43,7 @@ import { agentTerminal } from "./agentTerminal";
 import { MentionState, Presence, Turn, WorktreeStatusEvent, type TurnMsg } from "../../packages/protocol/src/events";
 import type { FileStatusEntry } from "../../packages/protocol/src/vcs";
 import type { MentionRef } from "../../packages/protocol/src/mentions";
+import { pendingFor } from "../../packages/client/src/components/transcript/mentions";
 import { resolveDraftMentions, type PickedUser } from "../../packages/client/src/components/transcript/mentionDraft";
 import { findMentionQuery, matchPeople, replaceMentionQuery } from "../../packages/client/src/components/transcript/mentionQuery";
 import { permissionBarState } from "../../packages/client/src/components/permissionBar";
@@ -475,6 +476,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     JSON.stringify([namespace(origin),origin==="local"?"local":machine,sessionId]);
   function viewersFor(s:SessionSummary) {
     return s.origin ? presenceBySession().get(presenceKey(s.origin,s.machineId,s.sessionId)) ?? [] : [];
+  }
+  function sessionMentions(s:SessionSummary) {
+    if (!s.origin || (s.origin==="local" ? connectionState() : relayState())!=="connected") return 0;
+    const user=s.origin==="local" ? "local-nsh" : relayClient.relayUserId;
+    const pending=mentions().get(presenceKey(s.origin,s.machineId,s.sessionId));
+    return user && pending && Object.hasOwn(pending,user) ? pendingFor(pending,user) : 0;
   }
   effect(()=>{
     const local = connectionState()==="connected";
@@ -4262,6 +4269,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     totalPendingApprovals,
     inbox,
     sessionWorking,
+    sessionMentions,
     providerWorking,
     activeViewers,
     viewerOverride:(id:string,version?:string)=>{

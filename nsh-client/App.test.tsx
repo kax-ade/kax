@@ -6118,6 +6118,18 @@ test("bulk done and the project sidebar resolve a local checkout only for a uniq
   expect(names()).toEqual(["a","b"]);
 });
 
+test("sidebar mentions count only this reader, cap at nine and clear after a reply",async()=>{
+  const app=await open("./Filing.fixture.tsx",{platform:"windows",width:970,height:820});
+  await app.press("id:ask-local");
+  expect(app.texts()).toContain("9+");
+  await app.hover("id:session-mentions-test-0");
+  await app.waitUntil(()=>app.texts().includes("12 unanswered mentions"));
+  const menu=app.layout("id:session-menu-test-0")!;
+  expect(app.layout("id:session-card-test-0")!.x).toBeGreaterThan(menu.x+menu.width);
+  await app.press("id:answer-local");
+  expect(app.layout("id:session-mentions-test-0")).toBeNull();
+});
+
 test("local sidebar shortcut opens the root of a multi-folder project directly",async()=>{
   const app=await open("./Filing.fixture.tsx",{platform:"windows",width:970,height:820});
   await app.press("id:session-row-test-0");
@@ -7523,6 +7535,27 @@ test("session profiles grant only to another current viewer and reject cross-mac
   relay.emit({...present,viewers:[me]});
   store.grantViewerRole(peer,"owner");
   expect(calls).toEqual(["relay:chat:peer:collaborator"]);
+});
+
+test("sidebar mentions follow each row's machine and relay account while a local draft is open",()=>{
+  const {store,relay,summary}=connectedStore();
+  store.remoteMachines.update(ms=>[...ms,{...ms[0],machineId:"b"}]);
+  store.openNewChatDraft("/local","local",undefined,"local");
+  const chat={...summary,origin:"relay" as const};
+  const event={type:"mention.state",sessionId:chat.sessionId,sourceMachineId:"a",pending:{peer:8,me:2}};
+  relay.emit(event);
+  relay.emit({...event,sourceMachineId:"b",pending:{me:4}});
+  expect(store.sessionMentions(chat)).toBe(2);
+  expect(store.sessionMentions({...chat,machineId:"b"})).toBe(4);
+  expect(store.sessionMentions({...chat,origin:"local"})).toBe(0);
+  relay.emit({...event,pending:{}});
+  expect(store.sessionMentions(chat)).toBe(0);
+  store.relayAccountId.set("different-account");
+  expect(store.sessionMentions({...chat,machineId:"b"})).toBe(0);
+  relay.emit({...event,sourceMachineId:"b",pending:{me:1}});
+  expect(store.sessionMentions({...chat,machineId:"b"})).toBe(1);
+  store.relayUrl.set("https://elsewhere.example");
+  expect(store.sessionMentions({...chat,machineId:"b"})).toBe(0);
 });
 
 test("session profiles drop removed mention counts and guard ambiguous relay grants", () => {

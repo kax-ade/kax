@@ -63,6 +63,12 @@ mount(()=>{
       store.openWorkspacePage("archived");
     }}><Text>File all</Text></Button>
     <Button testID="switch-team" onPress={()=>workspace()}><Text>Team view</Text></Button>
+    <Button testID="ask-local" onPress={()=>receive(JSON.stringify({
+      type:"mention.state",sessionId:"test-0",pending:{"local-nsh":12,peer:3},
+    }))}><Text>Ask</Text></Button>
+    <Button testID="answer-local" onPress={()=>receive(JSON.stringify({
+      type:"mention.state",sessionId:"test-0",pending:{peer:3},
+    }))}><Text>Answer</Text></Button>
     <Button testID="remote-only" onPress={()=>workspace(false)}><Text>Remote only</Text></Button>
     <Button testID="select-beta" onPress={()=>store.machineFilter.set("Beta")}><Text>Browse Beta</Text></Button>
     <Button testID="browse-beta" onPress={()=>{

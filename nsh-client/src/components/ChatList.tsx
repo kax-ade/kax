@@ -5,6 +5,7 @@ import type { KaxStore } from "../store";
 import { activityTime, chatTitle, chatView, localBinding, pinKey, sessionList, type ProjectGroup } from "../sessionView";
 import { redactEndpoint } from "../../../packages/protocol/src/redactEndpoint";
 import { formatInstant, spawnSourceLine } from "../../../packages/client/src/components/sessionProvenanceText";
+import { badgeLabel } from "../../../packages/client/src/components/transcript/mentions";
 import { session as catalog } from "../../../packages/client/src/i18n/catalogs/en/session";
 import { project } from "../../../packages/client/src/i18n/catalogs/en/project";
 import type { SessionSummary } from "../types";
@@ -63,20 +64,14 @@ function Provenance(props:{chat:SessionSummary; last:number}) {
   </View>;
 }
 
-function statusDotClass(session: SessionSummary, pendingApprovals: number): string {
-  if (pendingApprovals > 0) return "bg-warn";
-  const st = (session.state || session.status || "").toLowerCase();
-  if (st.includes("wait") || st.includes("approval")) return "bg-warn";
-  if (st.includes("run") || st.includes("busy") || st.includes("active") || st.includes("stream")) {
-    return "bg-ok";
-  }
-  if (st.includes("err") || st.includes("fail")) return "bg-destructive";
-  return "bg-muted-foreground/50";
-}
+// The anchor ends before the 24px menu button and 4px padding. Project
+// headings also have a 24px shortcut and a 4px gap. Clear the whole row.
+const CARD_GAP = 8;
+const SESSION_OFFSET = 24 + 4 + CARD_GAP;
+const PROJECT_OFFSET = 2 * (24 + 4) + CARD_GAP;
 
 /**
- * True single-line session row mirrored 1:1 from `packages/client/src/components/ChatList.tsx`:
- * `[status dot 8px] [title truncate flex-1] [mention/approval badge?] [relative time]`
+ * Session status and unanswered mentions are independent, as in Tauri.
  * Pin and Archive occupy the time slot on hover and remain accessible in the menu.
  */
 export function SessionRow(props: {
@@ -92,9 +87,16 @@ export function SessionRow(props: {
     !store.draftMode() &&
     store.activeWorkspacePage() === null &&
     store.selectedSessionId() === session.sessionId;
-  const pendingCount = () => store.transcripts()[session.sessionId]?.approvals.length ?? 0;
+  const mentions = () => store.sessionMentions(session);
+  const badge = () => badgeLabel(mentions());
+  const plural = () => mentions()===1 ? "one" : "other";
+  const status = session.state==="occupied" && session.status==="ended" ? "running" : session.status || session.state || "";
+  const dot = status==="running" ? "bg-ok" : status==="error" ? "bg-destructive" : "bg-muted-foreground";
   const last = computed(() => activityTime(store,session));
   const relTime = () => last() > 0 ? formatRelativeTime(new Date(last()).toISOString()) : "";
+  const rowLabel = () => sourceText("session.chatList."+(badge() ? "openSessionMentionsAria_"+plural()
+    : session.done ? "openDoneSessionAria" : "openSessionAria"),
+    {title:sessionDisplayTitle(session),count:mentions(),status,when:relTime()});
   const menuOpen = signal(false);
   const draft = signal<string|null>(null);
   let editor:InputRef|undefined;
@@ -129,6 +131,7 @@ export function SessionRow(props: {
   const blocked = () => store.filing.reason(session);
   const actionClass = "absolute pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto w-6 h-6 rounded-md items-center justify-center hover:bg-accent opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100";
   const machine = () => store.machineDisplayName(session.machineId, session.origin);
+  const cardBelow = () => windowSize().width < store.settings().sidebarWidth + 332;
 
   return (
     <View
@@ -145,12 +148,13 @@ export function SessionRow(props: {
         : <>
       <View role="button" focusable ref={node=>{opener=node; if(node) props.onReady?.(node);}}
         testID={`session-row-${session.sessionId}`}
+        accessibilityLabel={rowLabel()}
         class="flex-1 flex-row items-center gap-2 py-1.5 pl-2 pr-1"
         tooltip={
-          <Tooltip delay={0} placement={windowSize().width<store.settings().sidebarWidth+332?"bottom":"right"}
-            align="start" offset={8} disabled={menuOpen()}
+          <Tooltip delay={0} placement={cardBelow()?"bottom":"right"}
+            align="start" offset={cardBelow()?CARD_GAP:SESSION_OFFSET} disabled={menuOpen()}
             onOpenChange={event=>cardOpen.set(event.open)} class="w-64 rounded-md border border-border bg-popover shadow-md p-3 gap-1.5">
-            <View selectable class="gap-1.5">
+            <View testID={"session-card-"+session.sessionId} selectable class="gap-1.5">
               <View class="flex-row items-start gap-2">
                 <Text class="text-sm font-medium flex-1 max-h-[60px] overflow-hidden text-popover-foreground">{sessionDisplayTitle(session)}</Text>
                 <Text class="text-muted-foreground text-[11px]">{relTime()}</Text>
@@ -178,21 +182,23 @@ export function SessionRow(props: {
         onPress={e=>{if (e.clickCount===2) rename(); else store.selectSession(session.sessionId);}}
       >
         <View class="relative w-3.5 h-3.5 items-center justify-center">
-          <View testID={`session-status-${session.sessionId}`} class={`w-1.5 h-1.5 rounded-full group-hover:opacity-0 ${statusDotClass(session, pendingCount())}`} />
+          <View testID={`session-status-${session.sessionId}`} class={`w-1.5 h-1.5 rounded-full group-hover:opacity-0 ${dot}`} />
           <View testID={`session-provider-${session.sessionId}`} class="absolute inset-0 opacity-0 group-hover:opacity-100">
             <ProviderIcon vendor={session.vendor} working={store.sessionWorking(session)} />
           </View>
         </View>
+        {pinned()?<Icon name="pin" size={12} tone="muted"/>:null}
         <Text class="text-foreground text-xs font-normal flex-1 truncate">
           {showFolder && session.cwd
             ? `${sessionDisplayTitle(session)} · ${basenameOf(session.cwd)}`
             : sessionDisplayTitle(session)}
         </Text>
-        {pendingCount() > 0 ? (
-          <View class="px-1.5 py-0.5 rounded-full bg-warn/20">
-            <Text class="text-warn text-[10px] font-semibold">
-              {`${pendingCount()}`}
-            </Text>
+        {badge() ? (
+          <View testID={"session-mentions-"+session.sessionId} class="shrink-0 px-1.5 rounded-full bg-primary"
+            tooltip={<Tooltip disabled={menuOpen()} class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">
+              {sourceText("session.chatList.mentionBadgeTitle_"+plural(),{count:mentions()})}
+            </Text></Tooltip>}>
+            <Text class="text-primary-foreground text-[10px] leading-4 font-medium">{badge()}</Text>
           </View>
         ) : null}
         <Text testID={`session-time-${session.sessionId}`} class={`text-muted-foreground text-[11px] min-w-12 text-right group-hover:opacity-0 group-focus-within:opacity-0 ${menuOpen() ? "opacity-0" : ""}`}>{relTime()}</Text>
@@ -282,6 +288,7 @@ export function ChatList(props: { store: KaxStore }) {
   const list = computed(() => sessionList(store, batches()));
   const pinned = () => list().pinned;
   const groups = () => list().groups;
+  const projectBelow = () => windowSize().width < store.settings().sidebarWidth + 364;
   function showAll() {
     const views={...store.settings().machineSessionViews};
     for (const id of list().hiddenByWindow) views[id]={...chatView(store,id),window:"all"};
@@ -349,7 +356,8 @@ export function ChatList(props: { store: KaxStore }) {
                 <Button
                   testID={`project-header-${group.key}`}
                   tooltip={
-                    <Tooltip delay={0} placement="right" align="start" offset={8} class="w-72 rounded-md border border-border bg-popover shadow-md">
+                    <Tooltip delay={0} placement={projectBelow()?"bottom":"right"} align="start"
+                      offset={projectBelow()?CARD_GAP:PROJECT_OFFSET} class="w-72 rounded-md border border-border bg-popover shadow-md">
                       <View selectable class="gap-1.5 py-2 px-3">
                         <View class="flex-row items-center gap-2">
                           <Icon name="folder" size={14} />
