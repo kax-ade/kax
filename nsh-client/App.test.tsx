@@ -7575,6 +7575,62 @@ test("reasoning effort picker resets stale levels and reports the model default"
   expect(app.texts().includes("High")).toBe(false);
 });
 
+const blenderFixture=()=>open("./Blender.fixture.tsx",{platform:"windows",width:980,height:1100});
+const dismissBlender="id:dismiss-save-01234567-89ab-4def-8123-012345678903";
+test("Blender evidence on empty chat: dismissal requires approval, observer loses evidence",async()=>{
+  const app=await blenderFixture();
+  await app.waitFor(dismissBlender);
+  await app.press(dismissBlender);
+  await app.keyboard.press("escape");
+  expect(app.texts()).toContain("No changes");
+  await app.press(dismissBlender);
+  await app.press("id:allow-save-action");
+  await app.waitFor("text:blender.editor.dismissSave");
+  await app.press("id:observe");
+  expect(app.texts().includes("Oak · Blender save 1")).toBe(false);
+});
+
+test("Blender review rechecks the inspected receipt before closing",async()=>{
+  const app=await blenderFixture();
+  await app.waitFor(dismissBlender);
+  await app.press("id:inspected-save");
+  await app.press("id:change");
+  await app.press("id:close-save");
+  await app.press("id:allow-save-action");
+  await app.waitFor("text:The receipt changed. Inspect its current outcome before closing.");
+  expect(app.texts()).toContain("No changes");
+  await app.press("id:switch");
+  expect(app.texts().includes("Oak · Blender save 1")).toBe(false);
+});
+
+test("Blender review and put-back independently confirm the inspected bytes and binding",async()=>{
+  const app=await blenderFixture();
+  await app.waitFor(dismissBlender);
+  await app.press("id:review-document");
+  await app.waitFor("id:allow-save-action");
+  expect(app.texts()).toContain("No changes");
+  await app.press("id:allow-save-action");
+  await app.waitFor("id:put-back");
+  const report="id:report-01234567-89ab-4def-8123-012345678903";
+  await app.press(report);
+  await app.press(report);
+  await app.press("id:put-back");
+  await app.waitFor("id:allow-save-action");
+  expect(app.texts()).toContain("Exported");
+  await app.press("id:allow-save-action");
+  await app.waitFor("text:Bound");
+});
+
+test("Blender review sends the inspected outcome only on approval",async()=>{
+  const app=await blenderFixture();
+  await app.waitFor(dismissBlender);
+  await app.press("id:inspected-save");
+  await app.press("id:close-save");
+  expect(app.texts()).toContain("No changes");
+  await app.press("id:allow-save-action");
+  await app.waitFor("text:blender.editor.closeSave");
+});
+
 test("message coins cancel restores the exact draft for an ordinary send",async()=>{
   const app=await open("./MessageCoins.fixture.tsx",{platform:"windows",width:860,height:800});
   await app.press("id:message-coins");

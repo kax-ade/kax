@@ -3597,6 +3597,19 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     ordinary:(s,text)=>!sending() && writeSession(s,()=>dispatchInput(s,text)),
   });
   pluginListeners.add(coins.receive);
+  const blenderTarget=computed(()=>{
+    const chat=activeSession(),id="kax.3d-previewer";
+    if(!chat || draftMode() || activeWorkspacePage() || shared.selected() || chat.origin!=="local" ||
+       !chat.cwd || chat.machineId!==daemonInfo()?.machineId || writeBlock(chat) || providerFork.draft()) return "";
+    const available=machinePlugins()[chat.machineId];
+    function version(pluginId:string){
+      const plugin=available?.find(row=>row.manifest.id===pluginId);
+      return plugin?.enabled && !plugin.question && !plugin.blocked?.length &&
+        !settingsStore.settings().disabledAppPlugins?.includes(pluginId)?plugin.manifest.version:"";
+    }
+    const studio=version(id);
+    return studio?JSON.stringify([localHostGeneration(),chat.machineId,chat.sessionId,chat.cwd,studio,version("kax.game-design")]):"";
+  });
   function studioTargets(host:string):StudioTab[] {
     const settings=settingsStore.settings();
     const id="kax.ui-studio";
@@ -4667,6 +4680,21 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       return ()=>{pluginListeners.delete(listener);};
     },
     spendingAvailable,
+    blenderTarget,
+    blenderCall:(key:string,method:string,params:unknown)=>{
+      const chat=activeSession();
+      if(!key || !chat || key!==blenderTarget()) throw Error("The original Blender chat or its permission changed.");
+      return localClient.blenderSaves(chat.machineId,chat.sessionId,chat.cwd,method,JSON.stringify(params));
+    },
+    cancelBlenderExport:(key:string)=>{
+      const [host,machine,session,root,studio]=JSON.parse(key);
+      const plugin=machinePlugins()[machine]?.find(row=>row.manifest.id==="kax.3d-previewer");
+      const chat=localSessions().find(row=>row.machineId===machine && row.sessionId===session && row.cwd===root);
+      if(host===localHostGeneration() && machine===daemonInfo()?.machineId && !writeBlock(chat) &&
+         plugin?.enabled && plugin.manifest.version===studio && !plugin.question && !plugin.blocked?.length &&
+         !settingsStore.settings().disabledAppPlugins?.includes(plugin.manifest.id))
+        localClient.blenderSaves(machine,session,root,"blender.cancel","{}");
+    },
     coins,
     spendingSettings:(machine:string,action:string,server:string,value:string)=>{
       if (!settingsOpen() || settingsSection()!=="account" || machine!==daemonInfo()?.machineId ||

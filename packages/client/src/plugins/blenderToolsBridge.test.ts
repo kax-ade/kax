@@ -59,6 +59,23 @@ async function putBackFixture() {
  return {id,expectedGameId:'g',expectedThingsVersion:'c'.repeat(64),review};
 }
 it('retained editor open/export/forget and put-back require separate host confirmations',()=>{setup();for(const method of ['blender.editor.open','blender.editor.export','blender.editor.forget','blender.putBack'])expect(methods.get(method)).toMatchObject({requiresWrite:true,effect:'confirm'});expect(methods.get('blender.editor.history')).toMatchObject({requiresWrite:true,effect:'read'});expect(methods.has('blender.bindIntent')).toBe(false);});
+it("refuses a self-consistent download that differs from the reviewed bytes",async()=>{
+ const input=await putBackFixture(),base=call.getMockImplementation()!;
+ input.review.resultSha256="a".repeat(64);
+ call.mockImplementation(async(...args)=>{
+   const reply=await base(...args);
+   if(args[1]==="blender.history")reply.value.receipts[0].sha256=input.review.resultSha256;
+   return reply;
+ });
+ await expect(methods.get("blender.putBack")!.handler(input,identity,context)).rejects.toThrow("integrity");
+ expect(call.mock.calls.some(c=>c[1].startsWith("catalogue."))).toBe(false);
+});
+it("retains the imported path without replacing a model on lost verification",async()=>{
+ const input=await putBackFixture(),base=call.getMockImplementation()!;
+ call.mockImplementation(async(...args)=>args[1]==="blender.imported"?{ok:false,error:{message:"ack lost"}}:base(...args));
+ await expect(methods.get("blender.putBack")!.handler(input,identity,context)).resolves.toMatchObject({ok:true,value:{bound:false,path:"assets/imported/result.glb"}});
+ expect(call.mock.calls.some(c=>c[1]==="model.replace")).toBe(false);
+});
 it('put-back persists its complete intent before import and binds native receipt anchors',async()=>{
  const input=await putBackFixture();await expect(methods.get('blender.putBack')!.handler(input,identity,context)).resolves.toMatchObject({ok:true,value:{bound:true}});
  const order=call.mock.calls.map(c=>c[1]);expect(order.indexOf('blender.bindIntent')).toBeLessThan(order.indexOf('catalogue.import.begin'));expect(order.indexOf('model.replace')).toBeGreaterThan(order.indexOf('blender.imported'));

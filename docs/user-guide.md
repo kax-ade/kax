@@ -934,9 +934,13 @@ Project-only or older editors keep unbound evidence in the studio until you expl
 **Bind save cards to this exact chat** from an authorized game chat. A project-only window cannot
 choose a chat on your behalf.
 
+In NSH, these cards appear below the transcript in a writable local chat with 3D Asset Studio
+enabled. Use **Show 40 earlier saves** for older observations. Switching chats closes any
+pending confirmation. Export and put-back also require Game Design on that machine.
+
 In a chat, **Review current retained document** separately confirms an export. Check and remember
 your Blender program in the studio first. The card distinguishes the observed save digest from
-the current document and the digest captured for review: Kax does not archive historical
+the current document and the digest captured for review. Each new card retains a private
 `.blend` byte snapshot with its exact size and SHA-256, so review exports the selected save even
 after the live document moves on. Cards written by older daemons may have no snapshot; they remain
 readable and dismissible, while an older card without bytes is refused rather than exported under a

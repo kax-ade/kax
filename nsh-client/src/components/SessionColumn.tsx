@@ -44,6 +44,7 @@ import { DragSpacer, WindowControls } from "./chrome/WindowControls";
 import { SummaryCard } from "./summary/SummaryCard";
 import { petInstalled,petShown,togglePet } from "./DesktopPet";
 import { ComposerCard } from "./transcript/ComposerCard";
+import { BlenderSaveCards } from "./transcript/BlenderSaveCards";
 import { KeyboardLease } from "./KeyboardLease";
 import { DraftPanel } from "./transcript/DraftPanel";
 import { RoundNav } from "./transcript/RoundNav";
@@ -820,6 +821,7 @@ export function SessionColumn(props: { store: KaxStore }) {
                 class="flex-1"
                 contentClass="py-3 gap-1"
                 each={store.activeTranscriptDisplay().items}
+                {...(store.blenderTarget()?{footer:<BlenderSaveCards store={store}/>}:{})}
                 keyExtractor={(item) => item.id}
                 initialScrollAtEnd
                 onViewableItemsChange={(e) => {
