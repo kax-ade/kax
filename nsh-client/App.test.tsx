@@ -947,6 +947,27 @@ test("Codex commands in one batch open independently with their own output", asy
   expect(app.texts()).toContain("* feature");
 });
 
+test("a successful stored helper only disappears when every command and result survives",()=>{
+  let state=emptyTranscriptState();
+  function push(kind:string,data:Record<string,unknown>) {
+    state=reduceSessionEvent(state,{type:"session.event",sessionId:"s",seq:state.lastSeq+1,event:{kind,data}});
+  }
+  push("tool_call",{toolCallId:"cell",name:"exec",input:{input:'await eval(load("commands"))("git status","git diff")'}});
+  for (const [command,output] of [["git diff","patch"],["git status","modified"]]) {
+    const toolCallId="exec-"+output;
+    push("tool_call",{toolCallId,name:"commandExecution",input:{command}});
+    push("tool_result",{toolCallId,output,exitCode:0,isError:false});
+  }
+  const pending=state;
+  const calls=()=>buildTranscriptDisplay(state).items.flatMap(r=>r.kind==="tool_run"?r.calls.map(c=>c.toolName):[]);
+  const output="Script completed\nWall time: 0.2 seconds\nOutput:\nmodified\npatch";
+  push("tool_result",{toolCallId:"cell",output:output+"\nextra",isError:false});
+  expect(calls()).toEqual(["exec","commandExecution","commandExecution"]);
+  state=pending;
+  push("tool_result",{toolCallId:"cell",output,isError:false});
+  expect(calls()).toEqual(["commandExecution","commandExecution"]);
+});
+
 test("tool steps replace pending Codex wrappers and keep reused ids separate", () => {
   let state = emptyTranscriptState();
   function push(kind: string, data: Record<string, unknown>) {

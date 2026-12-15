@@ -319,6 +319,11 @@ impl LocalDaemon {
         Some(folder.path().to_string_lossy().into_owned())
     }
 
+    /// Check whether adjacent native rows already display a stored helper's entire result.
+    pub fn repeated_helper(rows: String) -> bool {
+        tool_batch::repeated_helper(&rows).is_some()
+    }
+
     /// Match a code-mode batch to its emitted results without running transcript code.
     pub fn batch_results(output: String, count: u32, ordered: bool) -> String {
         tool_batch::decode(&output, count as usize, ordered)

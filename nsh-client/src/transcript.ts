@@ -1,3 +1,4 @@
+import { LocalDaemon } from "kax-native";
 import { extractToolFileTarget } from "./links";
 import { mirrorMetadata } from "../../packages/client/src/components/transcript/mirrorMetadata";
 import { imagesOfParts, type TurnImage } from "../../packages/client/src/components/transcript/turnImages";
@@ -658,6 +659,44 @@ export function reduceSessionEvent(
   };
 }
 
+// Only offer Rust uninterrupted pairs that actually made it through the
+// shared projection. Cache completed cells across streaming display updates.
+const helperCache=new WeakMap<WireEvent,{frames:WireEvent[];repeated:boolean}>();
+function repeatedHelpers(events:WireEvent[],entries:TranscriptEntry[],results:Record<string,ToolResultDetail>) {
+  const visible=new Map(entries.filter(e=>e.kind==="tool_call").map(e=>[e.seq,e.toolCallId]));
+  const hidden=new Set<number>();
+  let start=-1;
+  for (let i=0;i<events.length;i++) {
+    const frame=events[i];
+    const {kind,data}=frame.event;
+    const name=(data as {name?:string}|undefined)?.name;
+    if (kind==="tool_call" && (name==="exec" || name==="functions.exec") && visible.has(frame.seq)) {
+      start=i;
+      continue;
+    }
+    if (start<0) continue;
+    const at=i-start;
+    if (at<=128 && (at%2===1 ? kind==="tool_call" && name==="commandExecution" && visible.has(frame.seq)
+      : kind==="tool_result")) continue;
+    if (at>=3 && at<=129 && at%2===1 && kind==="tool_result") {
+      let cached=helperCache.get(frame);
+      if (!cached || cached.frames.length!==at+1 || !cached.frames.every((f,n)=>f===events[start+n])) {
+        const frames=events.slice(start,i+1);
+        cached={frames,repeated:LocalDaemon.repeatedHelper(JSON.stringify(frames.map(f=>f.event.data)))};
+        helperCache.set(frame,cached);
+      }
+      if (cached.repeated && cached.frames.every((f,n)=>{
+        if (f.event.kind!=="tool_result") return true;
+        const id=visible.get(events[n===at?start:start+n-1].seq);
+        const displayed=id?results[id]:undefined;
+        return displayed && !displayed.isError && displayed.raw===(f.event.data as {output:unknown}).output;
+      })) hidden.add(events[start].seq);
+    }
+    start=-1;
+  }
+  return hidden;
+}
+
 // Use the same wire-to-tool projection as the Tauri client. A single displayed
 // call can span several wire events (native commands, polls, and task results).
 // Keep the native prompt/markdown rows and their stable disclosure identities.
@@ -715,7 +754,8 @@ function projectTools(state: SessionTranscriptState, roundEnds: string[], events
     }
   }
   entries.sort((a, b) => a.seq - b.seq);
-  return { entries, toolResults };
+  const repeated=repeatedHelpers(events,entries,toolResults);
+  return {entries:repeated.size?entries.filter(e=>!repeated.has(e.seq)):entries,toolResults};
 }
 
 /**

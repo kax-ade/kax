@@ -117,9 +117,106 @@ pub fn decode(output: &str, count: usize, ordered: bool) -> Option<Vec<Value>> {
     matched.into_iter().collect()
 }
 
+/// A stored JS helper is opaque. Only fold a literal invocation whose entire
+/// argument list and output can be read back from successful native rows.
+/// Never resolve the stored function or evaluate any transcript text.
+pub fn repeated_helper(raw: &str) -> Option<()> {
+    if raw.len() > 2_000_000 {
+        return None;
+    }
+    let rows: Vec<Value> = serde_json::from_str(raw).ok()?;
+    let (call, rest) = rows.split_first()?;
+    let (result, pairs) = rest.split_last()?;
+    let source = call["input"]["input"]
+        .as_str()?
+        .trim()
+        .trim_end_matches(';');
+    let (name, args) = source
+        .strip_prefix("await eval(load(\"")?
+        .split_once("\"))(")?;
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return None;
+    }
+    let commands: Vec<String> =
+        serde_json::from_str(&format!("[{}]", args.strip_suffix(')')?)).ok()?;
+    let output = result["output"].as_str()?;
+    let attachments = |row: &Value| match row.get("attachments") {
+        None | Some(Value::Null) => false,
+        Some(Value::Array(files)) => !files.is_empty(),
+        _ => true,
+    };
+    if commands.is_empty()
+        || commands.len() > 64
+        || pairs.len() != commands.len() * 2
+        || output.lines().next() != Some("Script completed")
+        || result["isError"] != false
+        || result.get("exitCode").is_some_and(|code| code != 0)
+        || attachments(result)
+        || call["toolCallId"].as_str()? != result["toolCallId"].as_str()?
+    {
+        return None;
+    }
+    let mut expected = std::collections::HashMap::new();
+    let mut ids = std::collections::HashSet::from([call["toolCallId"].as_str()?]);
+    for pair in pairs.chunks_exact(2) {
+        let (cmd, res) = (&pair[0], &pair[1]);
+        let id = cmd["toolCallId"].as_str()?;
+        if cmd["name"] != "commandExecution"
+            || !id.starts_with("exec-")
+            || !ids.insert(id)
+            || res["toolCallId"] != id
+            || res["exitCode"] != 0
+            || res["isError"] != false
+            || attachments(res)
+            || expected
+                .insert(cmd["input"]["command"].as_str()?, res["output"].as_str()?)
+                .is_some()
+        {
+            return None;
+        }
+    }
+    // Promise.all emits in argument order, not the order in the rollout.
+    let mut body = emitted(output)?;
+    for command in commands {
+        let part = expected.remove(command.as_str())?.trim();
+        if !part.is_empty() {
+            let rest = body.strip_prefix(part)?;
+            if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+                return None;
+            }
+            body = rest.trim_start();
+        }
+    }
+    body.is_empty().then_some(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keep_the_only_record_of_a_failed_or_ambiguous_helper() {
+        let rows = json!([
+            {"toolCallId":"cell","input":{"input":r#"await eval(load("batch"))("git status")"#}},
+            {"toolCallId":"exec-a","name":"commandExecution","input":{"command":"git status"}},
+            {"toolCallId":"exec-a","exitCode":0,"isError":false,"output":"clean\n"},
+            {"toolCallId":"cell","isError":false,"output":"Script completed\nWall time: 1 seconds\nOutput:\nclean"}
+        ]);
+        assert!(repeated_helper(&rows.to_string()).is_some());
+        for (i, key, value) in [
+            (1, "input", json!({"command":"other"})),
+            (2, "exitCode", json!(1)),
+            (2, "toolCallId", json!("exec-b")),
+            (3, "isError", json!(true)),
+            (3, "exitCode", json!(1)),
+            (3, "attachments", json!([{}])),
+            (3, "output", json!("Script running with cell ID 123\nclean")),
+        ] {
+            let mut changed = rows.clone();
+            changed[i][key] = value;
+            assert!(repeated_helper(&changed.to_string()).is_none(), "{key}");
+        }
+    }
 
     #[test]
     fn adjacent_arrays_are_individual_results() {
