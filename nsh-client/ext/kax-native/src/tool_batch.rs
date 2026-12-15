@@ -117,16 +117,36 @@ pub fn decode(output: &str, count: usize, ordered: bool) -> Option<Vec<Value>> {
     matched.into_iter().collect()
 }
 
-// Only accept a literal argument. JSON handles escapes in double quotes;
-// single quotes deliberately support only unescaped text.
+// Read literal arguments only. Never interpolate a template or guess at
+// unknown escapes. JSON handles the double-quoted subset, including Unicode.
 fn literal(source: &str) -> Option<(String, &str)> {
     let source = source.trim_start();
-    if let Some(rest) = source.strip_prefix('\'') {
-        let (value, rest) = rest.split_once('\'')?;
-        if value.contains(['\\', '\n', '\r']) {
-            return None;
+    let mut chars = source.chars();
+    let quote = chars.next()?;
+    if matches!(quote, '\'' | '`') {
+        let mut value = String::new();
+        while let Some(ch) = chars.next() {
+            value.push(match ch {
+                c if c == quote => return Some((value, chars.as_str())),
+                '$' if quote == '`' && chars.as_str().starts_with('{') => return None,
+                '\r' | '\n' if quote != '`' => return None,
+                '\r' => {
+                    if chars.as_str().starts_with('\n') {
+                        chars.next();
+                    }
+                    '\n'
+                }
+                '\\' => match chars.next()? {
+                    c @ ('\\' | '\'' | '"' | '`') => c,
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    _ => return None,
+                },
+                c => c,
+            });
         }
-        return Some((value.to_owned(), rest));
+        return None;
     }
     let mut strings = serde_json::Deserializer::from_str(source).into_iter::<String>();
     let value = strings.next()?.ok()?;
@@ -255,6 +275,8 @@ mod tests {
         for (source, fold) in [
             ("await eval(load('batch'))('git status');", true),
             ("await eval(load('batch'))('git status', );", true),
+            ("await eval(load('batch'))(`git status`)", true),
+            ("await eval(load('batch'))(`git ${'status'}`)", false),
             (
                 "// @exec: {\"a\":\"\u{2028}other()//\"}\nawait eval(load('batch'))('git status')",
                 false,
@@ -286,8 +308,28 @@ mod tests {
 
     #[test]
     fn quoted_helper_arguments_are_bounded() {
-        for arg in ["'a\\nb'", "'a\nb'", "'a\\'b'"] {
+        for arg in [
+            "'a\nb'",
+            "'a\rb'",
+            "'a\\qb'",
+            "`a${x}`",
+            r#"`\\${x}`"#,
+            "`a\\",
+            "`a\\`",
+        ] {
             assert!(literal(arg).is_none());
+        }
+        for (source, value) in [
+            (r#"'git log --format=\'%h\''"#, "git log --format='%h'"),
+            ("'a\\nb'", "a\nb"),
+            ("`a\r\nb`", "a\nb"),
+            ("`a\rb`", "a\nb"),
+            ("`a\\rb`", "a\rb"),
+            ("'a${x}'", "a${x}"),
+            (r#"`echo \`a\``"#, "echo `a`"),
+            (r#"`dir C:\\repo`"#, r#"dir C:\repo"#),
+        ] {
+            assert_eq!(literal(source), Some((value.to_owned(), "")));
         }
         for count in [64, 65] {
             let args = vec!["'cmd'"; count].join(",");
