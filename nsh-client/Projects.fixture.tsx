@@ -96,7 +96,7 @@ mount(() => {
       browseRemote: async (id,path) => path ? {path,parent:"/"+id,entries:path === "/"+id ? [{name:"code",path:path+"/code",isDir:true}] : []} :
         {home:"/"+id,roots:[{name:"Home",path:"/"+id}]},
       previewFolder: async path => {
-        if (path==="C:/Repo/src") return "C:/Repo";
+        if (path==="C:/Repo/src" || path==="C:/Linked") return "C:/Repo";
         if (path === "C:/Rejected") throw Error("Access denied");
         if (path === "C:/Delayed") await new Promise<void>(resolve=>{complete=resolve;});
         return path;
@@ -110,7 +110,7 @@ mount(() => {
           managed.importableFolders.set(detected.filter(f => !projects().some(p => p.path === f.path)));
           return folder;
         }
-        const root = action.path==="C:/Repo/src" ? "C:/Repo" : action.path;
+        const root = action.path==="C:/Repo/src" || action.path==="C:/Repo/test" ? "C:/Repo" : action.path;
         const name = root.split("/").pop()!;
         requests.update(rows=>[...rows,name]);
         if (name === "Delayed") actions.update(prev=>[...prev,"registered:Delayed"]);
@@ -124,7 +124,8 @@ mount(() => {
         }
         const project = { projectId: name, name, machineId:"m", path: root, parentProjectId: action.parent };
         projects.update(ps => [...ps.filter(p => p.projectId !== name), project]);
-        managed.importableFolders.set(detected.filter(f => !projects().some(p => p.path === f.path)));
+        if (action.path!=="C:/Repo/src" || store.activeWorkspacePage()!=="importProjects")
+          managed.importableFolders.set(detected.filter(f => !projects().some(p => p.path === f.path)));
         if (withdraw) managed.importableFolders.set([]);
         return project;
       },
@@ -165,6 +166,13 @@ mount(() => {
     <Button testID="replace-host" onPress={()=>store.daemonInfo.set({machineId:store.daemonInfo()?.machineId==="m"?"replacement":"m"})}><Text>Replace host</Text></Button>
     <Button testID="enroll" onPress={()=>store.daemonInfo.set({machineId:"m",bindings:[{machineId:"a",relayUrl:"https://relay.example"}]})}><Text>Enroll</Text></Button>
     <Button testID="import" onPress={()=>store.openWorkspacePage("importProjects")}><Text>Import</Text></Button>
+    {manage()?<View class="flex-row">{["src","test","linked","nested"].map(first=>
+      <Button testID={"repo-folders-"+first} onPress={()=>managed.importableFolders.set(
+        (first==="src"?["src","test"]:["test",first==="test"?"src":first]).map(name=>({
+          name,path:name==="linked"?"C:/Linked":"C:/Repo/"+name,sessionCount:1,lastActiveAt:"",
+        })))}>
+        <Text>{first+" first"}</Text>
+      </Button>)}</View>:null}
     <Button testID="discover" onPress={()=>managed.importableFolders.update(rows=>[
       ...rows.map(row=>({...row,path:row.path.toLowerCase()})),
       {name:"Gamma",path:"C:/work/Gamma",sessionCount:1,lastActiveAt:""}

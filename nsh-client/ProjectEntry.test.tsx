@@ -1,5 +1,22 @@
 import { expect, open, test } from "nsh/test";
 
+for (const first of ["src","test","linked","nested"]) test("import handles refresh and clears results across machines: "+first,async()=>{
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1100,height:980});
+  await app.press("id:manage");
+  await app.press("id:repo-folders-"+first);
+  await app.press("id:import");
+  await app.press("id:import-all");
+  await app.press("id:import-selected");
+  await app.waitUntil(()=>app.texts().some(t=>t.startsWith("Imported folders:")));
+  expect(app.texts()).toContain("Added 1 project.");
+  expect(app.texts()).toContain("Imported folders: 1");
+  expect(app.texts().some(t=>t.includes("Not added:"))).toBe(first==="nested");
+  await app.press("id:replace-host");
+  expect(app.texts().some(t=>t.includes("Not added:"))).toBe(false);
+  expect(app.texts()).not.toContain("Added 1 project.");
+  expect(app.texts()).not.toContain("Imported folders: 1");
+});
+
 test("choosing a different folder replaces the typed candidate before registration",async()=>{
   const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1100,height:980});
   await app.press("id:manage");

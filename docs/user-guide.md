@@ -2854,7 +2854,8 @@ in that no project holds, labelled and filtered as in the setup. None is ticked 
 the ones you want, or **Select all**, then **Import selected folders**, which stays at the bottom of
 the page. **Select all** includes folders discovered later on that machine. You can
 untick individual folders to exclude them. NSH shows why some folders cannot be registered and keeps failed imports
-selected so you can retry them. Switching workspaces stops the batch after the current
+selected so you can retry them. Two selected folders that resolve to the
+same project count once in the result. Switching workspaces stops the batch after the current
 folder. Turning Auto register on here
 registers nothing until you leave the page, so you can switch it on and off without losing your
 ticks. A worktree is counted under its repository. A folder that is already in a project stays where

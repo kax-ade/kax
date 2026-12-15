@@ -358,6 +358,8 @@ export function LocalImport(props: {store: KaxStore;setup?:boolean;locked?:()=>b
   const selectAll = signal<boolean|undefined>(undefined);
   const overrides = signal(new Map<string,boolean>());
   const machineKey=()=>store.daemonInfo()?.machineId;
+  const error = signal("");
+  const added = signal(0);
   let owner=machineKey();
   effect(()=>{
     const machine=machineKey();
@@ -365,9 +367,10 @@ export function LocalImport(props: {store: KaxStore;setup?:boolean;locked?:()=>b
     owner=machine;
     selectAll.set(undefined);
     overrides.set(new Map());
+    error.set("");
+    added.set(0);
   });
   const busy = store.importing;
-  const error = signal("");
   const labels = settingsLabels.quickSetup;
   const auto = () => store.settings().autoRegisterFolders;
   const hint = () => props.setup
@@ -391,7 +394,6 @@ export function LocalImport(props: {store: KaxStore;setup?:boolean;locked?:()=>b
   const setTick=(id:string,value:boolean)=>overrides.update(prev=>new Map(prev).set(id,value));
   const chosen = () => paths().filter(ticked);
   const all = () => paths().length > 0 && chosen().length === paths().length;
-  const added = signal(0);
   const cautions = new Map([["missing",labels.cautionMissing],["temp",labels.cautionTemp],
     ["install",labels.cautionInstall],["system",labels.cautionSystem],["scratch",labels.cautionScratch]]);
   const refusals = new Map([["home",labels.refusedHome],["contains-home",labels.refusedContainsHome],
@@ -411,25 +413,43 @@ export function LocalImport(props: {store: KaxStore;setup?:boolean;locked?:()=>b
     error.set("");
     try {
       added.set(0);
+      const registered=new Map<string,string>();
       for (const path of chosen()) {
         await store.awaitVetting();
         if (!current()) return;
         const id = key(path);
+        let withdrawn=false;
         try {
-          const allowed = () => current() && !store.vetting() && paths().some(p => key(p) === id);
+          const allowed = () => {
+            withdrawn=!store.vetting() && !paths().some(p => key(p) === id);
+            return current() && !store.vetting() && !withdrawn;
+          };
           if (!allowed()) throw new Error("This folder is no longer available to import.");
-          await store.changeProject({path},allowed);
+          const result=await store.changeProject({path},allowed);
           if (!current()) return;
           setTick(id,false);
-          added.update(n=>n+1);
+          const root=pathKey(result.path || result.repoRoot || path);
+          registered.set(result.projectId || result.id || root,root);
+          added.set(registered.size);
         } catch (e) {
           if (!current()) return;
+          // Only a daemon-confirmed root can identify an already covered
+          // checkout. Nested repos and linked worktrees defeat prefix tests.
+          if (withdrawn && registered.size && !store.refusedFolders().some(f=>key(f.path)===id)) {
+            const root=await store.previewFolder(path).catch(()=>"");
+            if (!current()) return;
+            if (root && [...registered.values()].includes(pathKey(root)) &&
+                !store.vetting() && !store.refusedFolders().some(f=>key(f.path)===id)) {
+              setTick(id,false);
+              continue;
+            }
+          }
           const failure = workspaceLabels.home.importFailed.replace("{{message}}",()=>e instanceof Error ? e.message : String(e))
             .replace("{{path}}",()=>path);
           error.update(prev=>prev ? prev+"\n"+failure : failure);
         }
       }
-    } catch (err) { error.set(String(err)); }
+    } catch (err) { if (current()) error.set(String(err)); }
     finally { busy.set(false); }
   }
   const action = () => <Button testID="import-selected" class={smallButton+" self-center border border-divider"}
