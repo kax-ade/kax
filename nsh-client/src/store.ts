@@ -71,7 +71,7 @@ import { MachinePluginState as PluginRow } from "../../packages/protocol/src/plu
 import { DEFAULT_INSTALLED_PLUGINS } from "../../packages/client/src/plugins/corePlugins";
 import { REMOTE_FILES_ID, REMOTE_FILES_EDITOR, hasRemoteFilesEditor } from "../../packages/client/src/plugins/remoteFilesEditor";
 import { pluginPinKey } from "../../packages/client/src/store/pins";
-import { isUnderRoot, usesWindowsPaths } from "../../packages/protocol/src/paths";
+import { isUnderRoot, normalizePath, usesWindowsPaths } from "../../packages/protocol/src/paths";
 import { cliEffortLevels, effortLevelsFor, effortOffered, effortToSend, isEffortWord, modelDefaultEffort } from "../../packages/client/src/components/effort";
 import { taskOutputReader } from "./taskOutput";
 import { rememberSectionFold } from "../../packages/client/src/components/summary/summaryModel";
@@ -4342,6 +4342,32 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const s=activeSession();
     return s?.origin ? JSON.stringify([s.origin==="local"?fileScope("local"):null,transcriptKey(s)]) : undefined;
   }
+  const evidenceTarget=computed(()=>{
+    const tab=activeReferenceTab(),chat=activeSession();
+    if(tab?.kind!=="image" || !tab.path || !chat?.origin || tab.owner!==imageOwner() ||
+       !/^data:image\/(png|jpeg|webp);base64,/.test(tab.url) || tab.origin!==chat.origin ||
+       !chat.cwd || draftMode() || activeWorkspacePage() || providerFork.draft() || composerBlock() ||
+       !registeredProject(chat,fileProjects().filter(p=>(p.origin??"local")===chat.origin)))return "";
+    const root=normalizePath(chat.cwd),path=normalizePath(tab.path);
+    if(path===root || !isUnderRoot(root,path))return "";
+    return JSON.stringify([tab.id,tab.owner,chat.machineId,chat.sessionId,chat.cwd,path.slice(root.replace(/\/$/,"").length+1),
+      shared.selected(),chat.origin==="local"?localHostGeneration():namespace("relay")]);
+  });
+  function evidenceEmpty(){
+    return !composerDraft() && !composerFiles().length && !picked().length && !sending();
+  }
+  async function stageEvidence(key:string,file:PendingAttachment,body:string,valid:()=>boolean){
+    const chat=activeSession();
+    if(!chat?.origin || !key)throw Error("Open the original chat before staging evidence.");
+    return attachFiles(chat.origin,chat.machineId,chat.cwd,[file],body,
+      ()=>valid() && key===evidenceTarget() && evidenceEmpty());
+  }
+  function insertEvidence(key:string,text:string){
+    if(!key || key!==evidenceTarget() || !evidenceEmpty())return false;
+    composerDraft.set(text);
+    focusChat.update(n=>n+1);
+    return true;
+  }
   // A workspace or cwd change does not change the reader. Switching accounts
   // or replacing the local endpoint does, including for background chats.
   for (const origin of ["local","relay"] as const) {
@@ -4400,6 +4426,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   });
   return {
     readChatImage,imageOwner,openImage,
+    evidenceTarget,evidenceEmpty,stageEvidence,insertEvidence,
     replies,
     checkFile:probes.check,
     ownsFileMachine,registerFileFolder,

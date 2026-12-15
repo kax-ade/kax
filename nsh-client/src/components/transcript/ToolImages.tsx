@@ -10,6 +10,7 @@ import { mediaPath } from "../../videoMentions";
 import type { ImageReferenceTab } from "../../workspace";
 import { Icon } from "../../ui/icons";
 import { FileActions } from "./FileActions";
+import { ImageEvidence } from "./ImageEvidence";
 import { ChatGif, gifSource } from "./ChatGif";
 import { extensionOf, formatSize, missingKey } from "../../../../packages/client/src/components/chatImages/attachmentLabels";
 import { baseName } from "../../../../packages/client/src/components/transcript/turnImages";
@@ -99,7 +100,7 @@ function ZoomPicture(props:{url:string;name:string;id:string;actual:boolean;togg
   </View>;
 }
 
-export function ImagePane(props:{tab:ImageReferenceTab}) {
+export function ImagePane(props:{tab:ImageReferenceTab;store:KaxStore}) {
   const actual=signal(false);
   const broken=signal(false);
   const toggle=()=>actual.update(v=>!v);
@@ -109,6 +110,7 @@ export function ImagePane(props:{tab:ImageReferenceTab}) {
       <View class="flex-1" tooltip={<Tooltip><Text class="text-xs text-popover-foreground">{label()}</Text></Tooltip>}>
         <Text class="text-xs text-muted-foreground truncate">{label()}</Text>
       </View>
+      {!broken() && props.store.evidenceTarget()?<ImageEvidence store={props.store} tab={props.tab}/>:null}
       <Button testID="image-pane-zoom" class={action} disabled={broken()} onPress={toggle}>
         <Text class="text-xs text-foreground">{actual()?labels.fitToWindow:labels.actualSize}</Text>
       </Button>

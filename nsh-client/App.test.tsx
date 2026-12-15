@@ -7204,6 +7204,55 @@ test("image pane opens the selected lightbox image, toggles zoom and closes",asy
   expect(app.layout("id:workspace-reference-column")).toBeNull();
 });
 
+test("image evidence review shows provenance and cancels before staging",async()=>{
+  const app=await open("./Evidence.fixture.tsx",{platform:"windows",width:900,height:880});
+  await app.press("id:image-comment");
+  await app.type("id:evidence-request","Check the tile.");
+  await app.press("id:evidence-next");
+  await app.waitFor("text:Stage for review");
+  expect(app.texts().some(t=>t.includes("Check the tile.") && t.includes("art/tile.png") && t.includes("sha256"))).toBe(true);
+  await app.keyboard.press("escape");
+  expect(app.texts()).toContain("Empty composer");
+  expect(app.texts()).toContain("Uploads 0 · Sends 0");
+});
+
+function imageDelivery(){
+  const {store,relay,calls}=connectedStore();
+  store.draftMode.set(false);
+  store.openImage(store.imageOwner(),"Tile","data:image/png;base64,Zm9v","/repo/tile.png");
+  const key=store.evidenceTarget();
+  expect(!!key).toBe(true);
+  const file={id:"1",name:"tile.png",payload:"Zm9v",bytes:3};
+  return {store,relay,calls,key,stage:()=>store.stageEvidence(key,file,"Check tile",()=>true)};
+}
+
+test("image evidence stages once then inserts the reviewed unsent draft only into the original empty chat",async()=>{
+  const {store,key,stage,calls}=imageDelivery();
+  const text=await stage();
+  expect(store.composerDraft()).toBe("");
+  expect(text).toBe("Check tile\n\n/repo/.kax/attachments/test-tile.png");
+  expect(store.insertEvidence(key,text)).toBe(true);
+  expect(store.insertEvidence(key,"Overwrite")).toBe(false);
+  expect(store.composerDraft()).toBe(text);
+  expect(calls.filter(row=>row.startsWith("relay:"))).toEqual(["relay:a:/repo:tile.png:Zm9v"]);
+});
+
+test("image evidence rejects lost write access and intervening drafts during staging",async()=>{
+  for(const revoke of [false,true]){
+    const {store,key,stage,relay}=imageDelivery();
+    relay.uploadAttachment=async()=>{
+      if(revoke)store.shared.permissions.set({a:"read"});
+      else store.composerDraft.set("Existing work");
+      return "/repo/image.png";
+    };
+    let rejected=false;
+    try{await stage();}catch{rejected=true;}
+    expect(rejected).toBe(true);
+    expect(store.insertEvidence(key,"Overwrite")).toBe(false);
+    expect(store.composerDraft()).toBe(revoke?"":"Existing work");
+  }
+});
+
 test("image pane opens the authorized file from the tile with its resolved path",async()=>{
   const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1040,height:1050});
   await app.press("id:images");

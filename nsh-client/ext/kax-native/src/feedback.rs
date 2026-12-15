@@ -6,7 +6,11 @@ const MAX_BYTES: usize = 5 * 1024 * 1024;
 const MAX_PIXELS: u64 = 16_000_000;
 
 fn decode(bytes: &[u8]) -> Result<DynamicImage, String> {
-    if bytes.len() > MAX_BYTES || bytes.is_empty() {
+    decode_bounded(bytes, MAX_BYTES, u32::MAX)
+}
+
+fn decode_bounded(bytes: &[u8], max_file: usize, axis: u32) -> Result<DynamicImage, String> {
+    if bytes.len() > max_file || bytes.is_empty() {
         return Err("Invalid file size".into());
     }
     let mut reader = ImageReader::new(Cursor::new(bytes))
@@ -24,7 +28,7 @@ fn decode(bytes: &[u8]) -> Result<DynamicImage, String> {
     let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
     let (w, h) = decoder.dimensions();
     let pixels = u64::from(w) * u64::from(h);
-    if pixels == 0 || pixels > MAX_PIXELS {
+    if pixels == 0 || pixels > MAX_PIXELS || w.max(h) > axis {
         return Err("Invalid dimensions".into());
     }
     let orientation = decoder.orientation().map_err(|e| e.to_string())?;
@@ -36,7 +40,11 @@ fn decode(bytes: &[u8]) -> Result<DynamicImage, String> {
 
 fn png(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
     let image = decode(bytes)?;
-    let mut bytes = vec![0; MAX_BYTES];
+    encode_pixels(&image, MAX_BYTES)
+}
+
+fn encode_pixels(image: &DynamicImage, limit: usize) -> Result<(Vec<u8>, u32, u32), String> {
+    let mut bytes = vec![0; limit];
     let mut output = Cursor::new(bytes.as_mut_slice());
     image
         .write_with_encoder(image::codecs::png::PngEncoder::new(&mut output))
@@ -44,6 +52,29 @@ fn png(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
     let len = output.position() as usize;
     bytes.truncate(len);
     Ok((bytes, image.width(), image.height()))
+}
+
+/// Review and stage a single immutable PNG, never a path read after approval.
+pub fn image_evidence(payload: &str) -> Result<String, String> {
+    let original = super::chat_attachment_bytes(payload)?;
+    let mut image = decode_bounded(&original, super::MAX_CHAT_IMAGE, 8192)?;
+    let mut edge = 2048;
+    let (png, width, height) = loop {
+        if image.width().max(image.height()) > edge {
+            image = image.thumbnail(edge, edge);
+        }
+        match encode_pixels(&image, 4 * 1024 * 1024) {
+            Ok(result) => break result,
+            Err(_) if edge > 512 => edge /= 2,
+            Err(error) => return Err(error),
+        }
+    };
+    Ok(serde_json::json!({
+        "width":width,"height":height,"byteLength":png.len(),
+        "revision":kax_crypto::sha256_hex(&original),
+        "sha256":kax_crypto::sha256_hex(&png),
+        "payload":super::base64_encode(&png),
+    }).to_string())
 }
 
 pub fn read_picture(path: &std::path::Path) -> Result<Vec<u8>, String> {
@@ -84,6 +115,23 @@ pub fn prepare(path: &std::path::Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn evidence_stages_the_reviewed_png_with_its_own_digest() {
+        let mut file = Cursor::new(Vec::new());
+        DynamicImage::new_rgb8(2400, 1200)
+            .write_to(&mut file, ImageFormat::Jpeg)
+            .unwrap();
+        let input = file.into_inner();
+        let output = image_evidence(&crate::base64_encode(&input)).unwrap();
+        let record: serde_json::Value = serde_json::from_str(&output).unwrap();
+        let png = crate::chat_attachment_bytes(record["payload"].as_str().unwrap()).unwrap();
+        assert_eq!(record["revision"], kax_crypto::sha256_hex(&input));
+        assert_eq!(record["sha256"], kax_crypto::sha256_hex(&png));
+        assert_eq!(record["width"], 2048);
+        assert_eq!(record["height"], 1024);
+        assert_eq!(image::guess_format(&png).unwrap(), ImageFormat::Png);
+        assert!(image_evidence("YWJj").is_err());
+    }
     #[test]
     fn account_picture_crops_before_scaling_and_rejects_invalid_bytes() {
         let image = image::RgbaImage::from_fn(6, 2, |x, _| {

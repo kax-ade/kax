@@ -1844,6 +1844,13 @@ Click the picture in the tab to switch between **Actual size** and **Fit to wind
 The tab keeps the version you saw, even if the agent replaces the file. Image tabs
 are not restored after you quit the app.
 
+In NSH, open a PNG, JPEG or WebP file from a writable chat in a registered
+folder and choose **Comment** in its image tab. Write your request and review
+the image and destination. **Stage for review** saves a PNG under
+`.kax/attachments`. Cancelling after that can leave the PNG on disk.
+**Prepare unsent draft** places the reviewed text and path in the empty
+composer of the original chat. You can edit the draft before pressing Send.
+
 An image stored on the machine is read from that machine with your own access. If your role on a
 shared machine does not let you read that file, you see "No permission to read this image" in its
 place. If the file is not there, the tile shows the full path it looked for. An image hosted on a

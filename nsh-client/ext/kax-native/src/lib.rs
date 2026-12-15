@@ -267,6 +267,12 @@ impl LocalDaemon {
             .await.map_err(|_| "Frame encoding failed".to_owned())?
     }
 
+    /// Decode and seal the displayed pixels for chat evidence review.
+    pub async fn image_evidence(payload: String) -> Result<String, String> {
+        tokio::task::spawn_blocking(move || feedback::image_evidence(&payload))
+            .await.map_err(|_| "Image preparation failed".to_owned())?
+    }
+
     /// Export retained bytes only to a file chosen in the local Save As dialog.
     pub async fn save_chat_attachment(name: String, payload: String) -> Result<(), String> {
         let bytes = chat_attachment_bytes(&payload)?;
