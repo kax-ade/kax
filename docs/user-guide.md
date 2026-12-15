@@ -2658,6 +2658,11 @@ In an NSH chat, the `/` command and `@` people menus follow the input when you r
 Use the arrow keys to highlight a command or person, Tab or Enter to choose, and Escape to
 dismiss the menu without interrupting a running turn.
 
+In **New chat**, type `/` to see commands for the current machine, folder and provider.
+Sending `/model` with a model ID updates the draft without starting a chat. A timed
+`/loop` starts after the new chat opens. Remove attachments first. Commands that
+need an existing chat, such as `/diff`, stay in the draft with an explanation.
+
 Where the agent offers `/model`, type it to open the picker or add a model ID
 to request the same change. A resting session uses the selection on resume.
 

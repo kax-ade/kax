@@ -1,5 +1,6 @@
 import { batch, computed, effect, localeSettings, openUrl, signal, untracked } from "nsh";
 import { setupActions } from "./locale";
+import { visibleModelOptions } from "./models";
 import { replyLanguageForMessage } from "../../packages/client/src/store/replyLanguage";
 import { askParentBlock, askParentDraft, subagentControls } from "../../packages/client/src/components/subagentActions";
 import { attachmentReference, foldAttachmentPaths, type PendingAttachment } from "./attachments";
@@ -17,6 +18,8 @@ import { activeEndpointModels, UNKNOWN_ENDPOINT, type EndpointModels } from "../
 import { vendors as modelVendors } from "./providerFork";
 import { spawn } from "../../packages/client/src/i18n/catalogs/en/spawn";
 import { session } from "../../packages/client/src/i18n/catalogs/en/session";
+import { KAX_COMMANDS, parseSlashInput, type SlashIntent } from "../../packages/client/src/components/transcript/slashCommands";
+import { CommandsListResult, type SlashCommand } from "../../packages/protocol/src/events";
 import { recentChips } from "../../packages/client/src/components/draft/recentChips";
 import { isControllable, isTerminal, type LoopRow } from "../../packages/client/src/components/transcript/automation";
 import { projectEntries, registeredProject, projectKey, pathKey, sharedFolders, type ProjectEntry } from "./projects";
@@ -524,6 +527,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const recovery = draftRecovery(draftKey,draftStorage);
   const {text:draftText,model:draftModel,vendor:spawnVendor,permission:draftPermissionMode,choice:draftChoice}=recovery;
   type Spawn = {
+    first?:Extract<SlashIntent,{kind:"loop"|"loopStatus"}>;
     location?: DraftLocationReceipt;
     effort?: string;
     origin: "relay" | "local";
@@ -756,6 +760,34 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const draftProject = computed(() => draftGroups().find(p => p.key === draftProjectKey()) ?? null);
   const draftFolder = computed(() => draftProject()?.folders.find(p =>
     !!spawnCwd() && pathKey(p.path || p.repoRoot || "") === pathKey(spawnCwd())));
+  const fallback:SlashCommand[]=KAX_COMMANDS.map(name=>({name,source:"kax"}));
+  const commandScope=computed(()=>draftMode() && draftOnline() && draftFolder() ?
+    JSON.stringify([draftKey(),draftMachine(),spawnVendor(),spawnCwd(),draftFolder()?.checkoutId]) : "");
+  const commandList=signal<{scope:string;commands:SlashCommand[]}|null>(null);
+  const draftCommands=computed(()=>commandList()?.scope===commandScope() ? commandList()!.commands : fallback);
+  const draftCommandModels=computed(()=>{
+    const vendor=spawnVendor();
+    const machine=draftMachine();
+    const models=machineModels().filter(m=>m.vendor===vendor);
+    if(!models.some(m=>m.id==="default")) models.unshift({id:"default",label:"Default",vendor});
+    return visibleModelOptions(models,vendor,settingsStore.settings(),machine,draftModel(),false,
+      endpointFor(spawnOrigin(),machine,vendor).served);
+  });
+  const canShareDraft=()=>!!shared.selected() && settingsStore.settings().remoteFeaturesExperiment;
+  let commandRequest:{id:string;scope:string}|undefined;
+  effect(()=>{
+    const scope=commandScope();
+    commandRequest=undefined;
+    commandList.set(null);
+    if(!scope) return;
+    try {
+      const client=spawnOrigin()==="relay"?relayClient:localClient;
+      const id=client.listCommands(draftMachine(),spawnVendor(),spawnCwd());
+      commandRequest={id,scope};
+      const timer=setTimeout(()=>{if(commandRequest?.id===id) commandRequest=undefined;},15000);
+      return ()=>clearTimeout(timer);
+    } catch { /* An older engine can still use the built-in commands. */ }
+  });
   function chooseDraftLocation(entry: ProjectEntry | null, path = "") {
     if (spawning()) return;
     batch(() => {
@@ -1265,6 +1297,17 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (origin==="local" && (type==="machine.providers.result" || type==="machine.node.result" ||
         type==="machine.environment.result" || type==="machine.environment.fix.result" || machineError))
       for (const receive of setupListeners) receive(origin,msg);
+    if (type==="commands.list.result") {
+      if (!commandRequest || commandRequest.scope!==commandScope() || origin!==spawnOrigin() ||
+          (origin==="relay" && msg.sourceMachineId!==draftMachine()) || msg.requestId!==commandRequest.id ||
+          msg.vendor!==spawnVendor() || msg.cwd!==spawnCwd()) return;
+      const answer=CommandsListResult.safeParse(msg);
+      if(answer.success) {
+        commandList.set({scope:commandRequest.scope,commands:answer.data.commands});
+        commandRequest=undefined;
+      }
+      return;
+    }
     if (type==="machine.computerUse.result" || machineError) {
       for (const receive of computerListeners) receive(origin,msg);
       if (type==="machine.computerUse.result") return;
@@ -1667,7 +1710,11 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
             if (origin === "relay") relayClient.attachSession(sid, 0);
             else localClient.attachSession(sid, 0);
             if (queued.effort) pinEffort(created,queued.effort);
-            if (queued.text) dispatchInput(created, queued.text);
+            const client=origin==="relay"?relayClient:localClient;
+            if (queued.first?.kind==="loopStatus") client.setLoopStatus(sid,queued.first.status);
+            else if (queued.first?.kind==="loop" && queued.first.schedule.mode==="interval") {
+              client.setLoop(sid,queued.first.prompt,queued.first.schedule.everySeconds);
+            } else if (queued.text) dispatchInput(created, queued.text);
           } catch (err) {
             finishSpawn(err instanceof Error ? err.message : String(err));
             break;
@@ -2509,6 +2556,33 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       ? draftModel() : null;
     const permMode = draftPermissionMode();
     const job: Spawn = { machine, origin, key: draftKey(), text: (initialPrompt ?? draftText()).trim() };
+    const intent=parseSlashInput(job.text,draftCommands());
+    if(intent) {
+      const t=session.commands;
+      const name=job.text.slice(1).split(/\s/)[0];
+      const problem=(message:string)=>draftError.set(message.replaceAll("{{name}}",()=>name));
+      if(intent.kind==="model") {
+        if(!draftCommandModels().some(m=>m.id===intent.id)) return problem(t.unavailable);
+        draftModel.set(intent.id);
+        draftText.set("");
+        draftError.set(null);
+        return;
+      }
+      if(intent.kind==="surface" && intent.surface==="share" && canShareDraft()) {
+        draftError.set(null);
+        draftText.set("");
+        openWorkspacePage("workspaceSettings",false,"machines");
+        return;
+      }
+      if(intent.kind==="openModelPicker" || intent.kind==="needsArgument") return problem(t.needsArgument);
+      if(intent.kind==="needsInterval") return problem(t.needsInterval);
+      if(intent.kind==="tooLong") return problem(t.tooLong.replace("{{limit}}",String(intent.limit)));
+      if(intent.kind==="unsupported") return problem(t.unsupported);
+      if(intent.kind!=="loopStatus" && !(intent.kind==="loop" && intent.schedule.mode==="interval")) return problem(t.refusedOnSend);
+      if(draftFiles().length) return problem(spawn.draft.attachWithCommand);
+      job.first=intent;
+      job.text="";
+    }
     job.effort = settingsStore.settings().effortByVendor[vendor];
     pending = job;
     spawnFailure.set(null);
@@ -3892,6 +3966,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     createProjectForDraft,
     finishDraftProject,
     draftOnline,
+    draftCommands,
+    draftCommandModels,
+    canShareDraft,
     draftMachine,
     draftFolder,
     chooseDraftLocation,

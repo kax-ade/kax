@@ -1390,6 +1390,58 @@ test("approval picker explains Full access and disables Plan only after switchin
   expect(app.texts()).toContain("Codex has no plan mode.");
 });
 
+test("draft slash pricing ignores the wrong machine and a previous provider",async()=>{
+  const {store,relay}=connectedStore();
+  const requests:string[]=[];
+  Object.assign(relay,{listCommands:(machine:string,vendor:string,cwd:string)=>{
+    requests.push(machine+":"+vendor+":"+cwd);
+    return "list-"+requests.length;
+  }});
+  store.openNewChatDraft("/repo","a",undefined,"relay");
+  const old=store.spawnVendor();
+  const vendor=old==="codex"?"claude":"codex";
+  store.spawnVendor.set(vendor);
+  await Promise.resolve();
+  expect(requests.at(-1)).toBe("a:"+vendor+":/repo");
+  const answer={type:"commands.list.result",sourceMachineId:"a",requestId:"list-"+requests.length,
+    vendor,cwd:"/repo",commands:[{name:"example",source:"vendor"}]};
+  relay.emit({...answer,sourceMachineId:"b"});
+  relay.emit({...answer,vendor:old});
+  expect(store.draftCommands().some(c=>c.name==="example")).toBe(false);
+  relay.emit(answer);
+  expect(store.draftCommands().map(c=>c.name)).toEqual(["example"]);
+  store.spawnVendor.set(old);
+  expect(store.draftCommands().some(c=>c.name==="example")).toBe(false);
+});
+
+test("draft slash passes a loop to the confirmed new session without sending a prompt",async()=>{
+  const {store,relay,summary,calls}=connectedStore();
+  Object.assign(relay,{setLoop:(id:string,prompt:string,seconds:number)=>calls.push([id,prompt,seconds].join(":"))});
+  store.openNewChatDraft("/repo","a",undefined,"relay");
+  store.draftText.set("/loop 5m check tests");
+  await store.spawnNewSession();
+  expect(calls).toEqual(["relay:spawn"]);
+  relay.emit({type:"session.lifecycle",change:"created",sourceMachineId:"a",requestId:"start",
+    sessionId:"new",summary:{...summary,sessionId:"new"}});
+  expect(calls).toContain("new:check tests:300");
+  expect(calls.some(c=>c.includes("input"))).toBe(false);
+});
+
+test("draft slash changes model without starting a chat and keeps session-only commands editable",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:720,height:820});
+  await app.paste("id:draft-prompt-input",{text:"/mod"});
+  await app.press("id:slash-cmd-model");
+  await app.press("id:slash-cmd-sonnet");
+  await app.press("id:spawn-submit-btn");
+  expect(app.value("id:draft-prompt-input")).toBe("");
+  expect(app.texts()).toContain("Sonnet");
+  await app.paste("id:draft-prompt-input",{text:"/diff"});
+  await app.keyboard.press("escape");
+  await app.press("id:spawn-submit-btn");
+  expect(app.texts()).toContain("/diff is not available here.");
+  expect(app.value("id:draft-prompt-input")).toBe("/diff");
+});
+
 test("draft controls fit the narrow column and select provider with model", async () => {
   const app = await open("./Controls.fixture.tsx", { platform: "windows", width: 430, height: 800 });
   const card = app.layout("id:draft-card")!;

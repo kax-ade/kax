@@ -1625,6 +1625,14 @@ impl RelayFleetClient {
         Ok(id)
     }
 
+    /// Discover a remote draft's commands on its selected machine.
+    pub fn list_commands(&self, machine_id: String, vendor: String, cwd: String) -> Result<String, String> {
+        let (pool, _) = self.pool()?;
+        let (id, cmd) = crate::draft_commands(machine_id, vendor, cwd)?;
+        SessionTransport::send(pool.as_ref(), &cmd);
+        Ok(id)
+    }
+
     /// Read remote provider configuration without running a probe.
     pub fn read_providers(&self, machine_id: String) -> Result<String,String> {
         let (pool, _) = self.pool()?;

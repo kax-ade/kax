@@ -1,4 +1,7 @@
-import { signal, Text, View } from "nsh";
+import { computed, effect, keymap, Overlay, Scroll, signal, Text, View, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
+import { findSlashQuery, matchSlashRows, replaceSlashRow } from "../../../../packages/client/src/components/transcript/slashQuery";
+import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
+import { providerLabel } from "../../ui/ProviderIcon";
 import { Button, Input, Menu, MenuItem, Tooltip } from "nsh/base";
 import { pickAttachmentsForSend } from "../../attachments";
 import { AttachmentChips } from "./AttachmentChips";
@@ -52,6 +55,52 @@ export function DraftPanel(props: { store: KaxStore }) {
   };
   const chosenLabel = () => models(store.spawnVendor()).find(m => m.id === store.draftModel())?.label || "Default";
   const alternatives = store.recentFolders;
+  const anchor=signal<ViewRef|null>(null);
+  const focused=signal(false);
+  const dismissed=signal(false);
+  const selected=signal(0);
+  const caret=signal<{text:string;pos:number}|null>(null);
+  const available=signal(288);
+  let input:InputRef|undefined;
+  let list:ScrollRef|undefined;
+  const slash=computed(()=>{
+    if(dismissed() || store.spawning()) return;
+    const text=store.draftText();
+    const cursor=caret();
+    const pos=cursor?.text===text?cursor.pos:text.length;
+    const run=findSlashQuery(text,pos);
+    if(!run) return;
+    const commands=store.draftCommands();
+    if(run.stage==="argument" && !commands.some(c=>c.name===run.command && c.source==="kax" && !c.refusal)) return;
+    return {text,pos,run,rows:matchSlashRows(run.query,commands,run,store.draftCommandModels())};
+  });
+  const rows=()=>slash()?.rows??[];
+  const highlighted=()=>Math.min(selected(),rows().length-1);
+  function choose(index:number) {
+    const current=slash();
+    const row=current?.rows[index];
+    if(!current || !row) return;
+    const edit=replaceSlashRow(current.text,current.run,current.pos,row);
+    selected.set(0);
+    list?.scrollTo({y:0});
+    store.draftText.set(edit.text);
+    caret.set({text:edit.text,pos:edit.caret});
+    input?.focus();
+    input?.setSelection(edit.caret);
+  }
+  effect(()=>{
+    if(!focused() || !rows().length) return;
+    const move=(step:number)=>{
+      const count=rows().length;
+      selected.set((highlighted()+step+count)%count);
+      list?.scrollTo({y:Math.max(0,highlighted()-Math.floor(available()/64))*32});
+    };
+    const options={when:"always" as const,forFocus:true};
+    const up=keymap.bind("up",()=>move(-1),options);
+    const down=keymap.bind("down",()=>move(1),options);
+    const tab=keymap.bind("tab",()=>choose(highlighted()),options);
+    return ()=>{up();down();tab();};
+  });
   const canSend = () =>
     !store.spawning() && !store.draftBlock() &&
     !!store.draftFolder() && (!!store.draftText().trim() || attachments().length > 0);
@@ -77,6 +126,7 @@ export function DraftPanel(props: { store: KaxStore }) {
   }
 
   function submitDraft(explicitText?: string) {
+    if(explicitText!==undefined && rows().length) return choose(highlighted());
     if (!canSend()) return;
     if (store.assistance.intercept()) return;
     const base = (explicitText ?? store.draftText()).trim();
@@ -98,6 +148,34 @@ export function DraftPanel(props: { store: KaxStore }) {
 
         {/* Single Unified COMPOSER_CARD (`composer-chrome.ts`) */}
         <View testID="draft-card" class={`w-full ${COMPOSER_CARD}`}>
+          <View ref={node=>anchor.set(node)} style={{pointerEvents:"none"}} class="absolute left-2 right-2 top-0 bottom-0"/>
+          {rows().length?<Overlay anchor={anchor()} placement="top" align="start" margin={8} offset={4}
+            onPosition={e=>available.set(Math.max(0,e.available.height))}
+            onPressOutside={()=>dismissed.set(true)} onCancel={()=>dismissed.set(true)}
+            style={{width:Math.min(320,Math.max(1,windowSize().width-16))}}>
+            <Scroll testID="slash-command-menu" role="listbox" accessibilityLabel={session.commands.pickerAria}
+              ref={node=>{list=node;}} style={{height:Math.min(288,available(),rows().length*32+10)}}
+              class="rounded-lg bg-popover border border-border shadow-lg" contentClass="p-1">
+              {rows().map((row,index)=>{
+                const name=row.kind==="argument"?row.value:row.command.name;
+                const t=session.commands;
+                const refused=row.kind==="command" && (!!row.command.refusal || row.command.source==="kax" &&
+                  !["model","loop"].includes(name) && !(name==="share" && store.canShareDraft()));
+                const description=row.kind==="argument"?row.label:row.command.refusal==="vendorLacksCapability"?
+                  t.refusal.vendorLacksCapability.replace("{{vendor}}",()=>providerLabel(store.spawnVendor())):
+                  row.command.refusal?t.unavailable:refused?t.refusedOnSend.replace("{{name}}",()=>name):
+                  row.command.source==="vendor"?row.command.description:Object.hasOwn(t.label,name)?t.label[name as keyof typeof t.label]:"";
+                return <Button testID={"slash-cmd-"+name} role="option" focusable={false}
+                  accessibilityState={{selected:highlighted()===index,disabled:refused}}
+                  accessibilityHint={refused?description:undefined}
+                  class={"px-2.5 h-8 rounded-sm flex-row items-center gap-2 "+(highlighted()===index?"bg-accent":"hover:bg-accent")}
+                  onPress={()=>choose(index)} onMouseEnter={()=>selected.set(index)}>
+                  <Text class="text-popover-foreground font-mono text-xs truncate max-w-[45%]">{(row.kind==="command"?"/":"")+name}</Text>
+                  <Text class={"text-xs flex-1 truncate "+(refused?"text-warn":"text-muted-foreground")}>{description??""}</Text>
+                </Button>;
+              })}
+            </Scroll>
+          </Overlay>:null}
           <AssistanceCard store={store} send={text=>void store.spawnNewSession(text)}/>
           <View class="flex-row flex-wrap items-center gap-1.5 px-2 pt-2">
             <View class="flex-row items-center max-w-[192px]">
@@ -160,13 +238,15 @@ export function DraftPanel(props: { store: KaxStore }) {
           <View class="px-3 pt-3 pb-1">
             <Input
               testID="draft-prompt-input" disabled={store.spawning()}
+              ref={node=>{input=node;}} onFocus={()=>focused.set(true)} onBlur={()=>focused.set(false)}
+              onSelectionChange={e=>caret.set({text:store.draftText(),pos:e.start})}
               class="w-full bg-transparent text-foreground text-sm"
               style={{ minHeight: 66, maxHeight: 192 }}
               multiline
               submitBehavior="submit"
               placeholder="Ask anything"
               value={store.draftText()}
-              onChange={(e) => store.draftText.set(e.value)}
+              onChange={e=>{dismissed.set(false);selected.set(0);list?.scrollTo({y:0});store.draftText.set(e.value);}}
               onSubmit={(e) => submitDraft(e.text)}
             />
           </View>

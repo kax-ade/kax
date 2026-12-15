@@ -1477,6 +1477,13 @@ impl KaxClient {
         Ok(id)
     }
 
+    /// Ask which commands this vendor offers before the first turn.
+    pub fn list_commands(&self, machine_id: String, vendor: String, cwd: String) -> Result<String, String> {
+        let (id, cmd) = draft_commands(machine_id, vendor, cwd)?;
+        self.active_transport()?.send(&cmd);
+        Ok(id)
+    }
+
     /// Read available profiles without probing or launching a CLI.
     pub fn read_providers(&self, machine_id: String) -> Result<String,String> {
         let (id,cmd) = branch::providers(machine_id);
@@ -1995,6 +2002,19 @@ fn header_discard_correlates_and_never_forces_or_deletes_the_branch() {
     assert!(worktree_action("tree".into(), "force").is_err());
 }
 
+fn draft_commands(machine_id: String, vendor: String, cwd: String) -> Result<(String, ClientCommand), String> {
+    use kax_protocol::generated::CommandsList;
+    let id = uuid::Uuid::new_v4().to_string();
+    let cmd = CommandsList {
+        r#type: CommandsList::TYPE.into(),
+        request_id: id.clone(),
+        machine_id,
+        vendor: parse_vendor(&vendor)?,
+        cwd,
+    };
+    Ok((id, ClientCommand::CommandsList(cmd)))
+}
+
 fn stat_command(machine_id: String, path: String) -> (String, ClientCommand) {
     use kax_protocol::generated::FsStatCmd;
     let id = format!("stat-{}", uuid::Uuid::new_v4());
@@ -2469,6 +2489,15 @@ pub(crate) fn assemble_read_response(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn draft_commands_address_the_requested_checkout() {
+        let (request, cmd) = super::draft_commands("west".into(), "codex".into(), "/repo".into()).unwrap();
+        assert_eq!(serde_json::to_value(cmd).unwrap(), serde_json::json!({
+            "type":"commands.list", "machineId":"west", "vendor":"codex", "cwd":"/repo", "requestId":request
+        }));
+        assert!(super::draft_commands("east".into(), "invalid".into(), "/repo".into()).is_err());
+    }
+
     #[test]
     fn retained_attachment_decoding_preserves_binary_and_rejects_corruption() {
         assert_eq!(super::chat_attachment_bytes("AP8=").unwrap(), [0, 255]);
