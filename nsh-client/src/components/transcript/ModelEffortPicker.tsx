@@ -25,6 +25,10 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   const prefix = draft?"draft-model":"composer-model";
   const local = signal(false);
   const browsing = signal(false);
+  let configure:ViewRef|undefined;
+  const returnToModel=signal<(()=>void)|undefined>(undefined);
+  const listFocus=signal(false);
+  const configureFocus=signal(false);
   const fork = store.providerFork;
   const other = signal<VendorName|null>(null);
   const canFork = ()=>!draft && fork.available();
@@ -44,6 +48,19 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
     store.modelSettingsKey(store.activeSession()?.origin ?? "local",store.activeSession()?.machineId ?? "local");
   const modelId = ()=>draft?store.draftModel():store.activeSession()?.pendingModel || store.activeSession()?.model || "default";
   const open = ()=>local() || (!draft && store.modelPickerOpen());
+  // Native traversal follows the animated provider rail before the settings
+  // action. Keep the list a single stop in both directions, as on desktop.
+  effect(()=>{
+    if(!browsing() || !open()){
+      listFocus.set(false);
+      configureFocus.set(false);
+      return;
+    }
+    if(!draft || listDisabled())return;
+    if(listFocus())return keymap.bind({tab:()=>configure?.focus()},{when:"notEditing",forFocus:true});
+    const restore=returnToModel();
+    if(configureFocus() && restore)return keymap.bind({"shift+tab":restore},{when:"notEditing",forFocus:true});
+  });
   effect(()=>{
     if (!draft || !store.draftMode() || !store.draftOnline() || !store.draftMachine()) return;
     try { store.readModelProfiles(origin(),store.draftMachine(),true); }
@@ -172,15 +189,17 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
             ):null}
           </View>)}
         </View>
-        <View class="flex-1 min-w-0">
+        <View class="flex-1 min-w-0" onFocusIn={()=>listFocus.set(true)} onFocusOut={()=>listFocus.set(false)}>
           <ModelRows rows={draft?props.rows.filter(row=>row.vendor===listVendor()):other()?fork.models(other()!):props.rows} prefix={prefix} draft={draft} open={open()} disabled={listDisabled()}
+            focused={listFocus()} setReturn={fn=>returnToModel.set(fn)}
             store={store} origin={origin()} machineId={machineId()} fork={!!other()} vendor={vendor()} modelId={modelId()} select={select}/>
         </View>
       </View>
-      {draft?<Button testID="configure-providers" class={MENU_ITEM_CLASS+" mt-1"} onPress={()=>{
+      {draft?<View onFocusIn={()=>configureFocus.set(true)} onFocusOut={()=>configureFocus.set(false)}>
+        <Button ref={node=>{configure=node;}} testID="configure-providers" class={MENU_ITEM_CLASS+" mt-1"} onPress={()=>{
         close();
         store.openMachineSettings(machineId(),"providers",origin());
-      }}><Text class="text-xs text-muted-foreground">{spawn.draft.configureProviders}</Text></Button>:null}
+      }}><Text class="text-xs text-muted-foreground">{spawn.draft.configureProviders}</Text></Button></View>:null}
     </View>}
     </View>
   </Popover>;
@@ -308,6 +327,7 @@ function modelAside(row:Row,long:boolean,endpoint:EndpointModels) {
 }
 
 type ModelRowsProps={rows:MachineModel[];prefix:string;draft:boolean;open:boolean;disabled:boolean;
+  focused:boolean;setReturn:(fn:(()=>void)|undefined)=>void;
   store:KaxStore;origin:"local"|"relay";machineId:string;fork:boolean;vendor:string;modelId:string;select:(row:Row,id:string)=>void};
 function ModelRows(props:ModelRowsProps) {
   const rows = computed(()=>menuRows(props.rows,props));
@@ -329,6 +349,14 @@ function ModelRows(props:ModelRowsProps) {
     if (!items.length) return;
     highlight(items.find(selected) ?? items[0]);
     const index = ()=>Math.max(0,items.findIndex(row=>id(row)===active()));
+    props.setReturn(()=>highlight(items[index()]));
+    cleanup(()=>props.setReturn(undefined));
+  });
+  effect(()=>{
+    if(!props.open || props.disabled || !props.focused)return;
+    const items=rows();
+    if(!items.length)return;
+    const index=()=>Math.max(0,items.findIndex(row=>id(row)===active()));
     const move = (n:number)=>highlight(items[(n+items.length)%items.length]);
     const context = (long:boolean)=>{
       const row = items[index()];
@@ -351,13 +379,14 @@ function ModelRows(props:ModelRowsProps) {
     };
     return keymap.bind(keys,{when:"notEditing",forFocus:true});
   });
-  return <Scroll class="max-h-[360px]">
+  return <Scroll class="max-h-[360px]" role="listbox" accessibilityLabel={session.transcript.modelPlaceholder}>
     {rows().map(row=><View class={row.divider?"mt-1 pt-1 border-t border-border":""}>
       {row.heading?<Text class="text-muted-foreground text-xs px-2 py-1">{row.heading}</Text>:null}
       <View class="flex-row items-center">
-      <Button testID={id(row)} ref={node=>{refs.set(id(row),node);}}
+      <Button testID={id(row)} ref={node=>{if(node)refs.set(id(row),node);else refs.delete(id(row));}}
+        role="option" accessibilityLabel={row.label||row.id} focusable={!props.disabled && active()===id(row)}
         class={MENU_ITEM_CLASS+" flex-1 min-w-0"+(active()===id(row)?" bg-accent":"")}
-        onMouseMove={()=>{if(active()!==id(row)) highlight(row);}}
+        onMouseMove={()=>{if(!props.disabled && active()!==id(row)) highlight(row);}}
         disabled={props.disabled} selected={selected(row)} onPress={()=>props.select(row,row.id)}>
         <View class="flex-1 min-w-0">
           <View class="flex-row items-center gap-2">
@@ -376,7 +405,7 @@ function ModelRows(props:ModelRowsProps) {
       {row.longContextOnly?<View class="px-2" tooltip={<Tooltip class={TOOLTIP_CLASS}>
         <Text class="text-popover-foreground text-xs">{session.transcript.longContextOnly}</Text>
       </Tooltip>}><Text class="text-primary-ink text-xs">1M</Text></View>:
-        row.longContextId?<Button testID={id(row)+"-1m"} class="px-2 py-1 rounded hover:bg-accent"
+        row.longContextId?<Button testID={id(row)+"-1m"} focusable={false} class="px-2 py-1 rounded hover:bg-accent"
           disabled={props.disabled} selected={selected(row) && props.modelId===row.longContextId}
           accessibilityLabel={session.transcript.longContextFor.replace("{{model}}",row.label)}
           onPress={()=>props.select(row,selected(row) && props.modelId===row.longContextId?row.id:row.longContextId!)}>

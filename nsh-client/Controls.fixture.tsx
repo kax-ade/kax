@@ -36,6 +36,7 @@ mount(() => {
   };
   return (
     <View class="flex-1">
+      {store.machineSettingsTarget()?.section==="providers"?<Text>Opened provider settings</Text>:null}
       <View class="w-[308px]">
         <View class="flex-row gap-2">
           <Button testID="implicit" onPress={()=>store.catalogs.set(new Map([["local",[

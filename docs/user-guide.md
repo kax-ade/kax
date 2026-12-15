@@ -2618,7 +2618,11 @@ Choose **Add project** from the project menu to create one and return to the dra
 **Add folder…** in the folder menu registers a folder and selects it for the chat.
 Both actions keep the prompt you typed.
 
-In NSH, the model menu groups models by family when a provider offers more
+In NSH, use Up and Down or type a model name to highlight a model. Press Enter
+to select it. In a new chat, Tab moves from the model list to **Configure
+providers** and Shift+Tab returns to the highlighted model.
+
+The model menu groups models by family when a provider offers more
 than one family. Hover over an ID beside a model name to see the exact value
 the chat sends and, when available, the model the provider resolved it to.
 If the active profile has a saved model list, the tooltip also says whether

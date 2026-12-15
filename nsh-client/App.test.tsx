@@ -1639,6 +1639,30 @@ test("draft effort dial distinguishes implicit default from clicking its first o
   expect(app.texts()).toContain("Max");
 });
 
+test("draft model list uses one Tab stop including models with a 1M chip",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:540,height:760});
+  await app.press("id:draft-model-btn");
+  await app.press("id:effort-models");
+  await app.keyboard.press("s");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("right");
+  await app.keyboard.press("enter");
+  expect(app.texts()).toContain("Opened provider settings");
+});
+
+test("draft model list Shift Tab returns to the highlighted model",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:540,height:760});
+  await app.press("id:draft-model-btn");
+  await app.press("id:effort-models");
+  await app.keyboard.press("s");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("shift+tab");
+  await app.keyboard.press("enter");
+  expect(app.layout("id:effort-models")).toBeNull();
+  expect(app.layout("id:configure-providers")).toBeNull();
+  expect(app.texts()).toContain("Sonnet");
+});
+
 test("draft model typeahead and context keys choose only advertised 1M variants",async()=>{
   const app = await open("./Controls.fixture.tsx",{platform:"windows",width:430,height:800});
   await app.press("id:draft-model-btn");
@@ -8329,6 +8353,18 @@ test("MCP status tab follows the active chat without being restored after closin
   store.closeTab("mcp");
   store.selectSession("chat");
   expect(store.referenceState().tabs.length).toBe(0);
+});
+
+test("live model list leaves all model options with one Tab",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:900,height:720});
+  await app.press("id:models");
+  await app.press("id:composer-model-btn");
+  await app.press("id:effort-models");
+  await app.keyboard.press("home");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("enter");
+  expect(app.layout("id:model-rebind-confirm")).toBeNull();
+  expect(app.layout("id:composer-model-btn")).not.toBeNull();
 });
 
 test("model changes share a cancellable restart prompt for the picker and slash command", async () => {
