@@ -593,7 +593,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   type Spawn = {
     first?:Extract<SlashIntent,{kind:"loop"|"loopStatus"}>;
     location?: DraftLocationReceipt;
-    effort?: string;
+    effort?: {vendor:VendorName;level:string};
     origin: "relay" | "local";
     machine: string;
     key: string;
@@ -1816,7 +1816,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
           try {
             if (origin === "relay") relayClient.attachSession(sid, 0);
             else localClient.attachSession(sid, 0);
-            if (queued.effort) pinEffort(created,queued.effort);
+            if (queued.effort && !queued.first && queued.effort.vendor===created.vendor)
+              rememberEffort(created,queued.effort.vendor,queued.effort.level);
             const client=origin==="relay"?relayClient:localClient;
             if (queued.first?.kind==="loopStatus") client.setLoopStatus(sid,queued.first.status);
             else if (queued.first?.kind==="loop" && queued.first.schedule.mode==="interval") {
@@ -2744,7 +2745,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       job.first=intent;
       job.text="";
     }
-    job.effort = settingsStore.settings().effortByVendor[vendor];
+    const level=recovery.effort();
+    if (level) job.effort={vendor,level};
     pending = job;
     spawnFailure.set(null);
     spawning.set(true);
@@ -3127,7 +3129,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const id = draft?draftModel():chat?.model ?? "default";
     const model = models.find(m=>m.id===id || m.id===id.replace(/\[1m\]$/i,""));
     const levels = effortLevelsFor(vendor,model,cliEffortLevels(models)).filter(isEffortWord);
-    const choice = (!draft && chat ? chatEfforts().get(transcriptKey(chat)):undefined)
+    const choice = (draft ? recovery.effort() : chat ? chatEfforts().get(transcriptKey(chat)):undefined)
       ?? settingsStore.settings().effortByVendor[vendor];
     const defaultLevel = modelDefaultEffort(model);
     const current = !choice || choice==="default"?defaultLevel ?? "default":choice;
@@ -3139,10 +3141,14 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const options = effortOptions(chat,draft);
     if (!options || (draft?spawning() || draftBlock():!chat || writeBlock(chat)) ||
         (level!=="default" && !options.levels.includes(level))) return;
+    if (draft) recovery.effort.set(level);
+    else if (chat) rememberEffort(chat,options.vendor,level);
+  }
+  function rememberEffort(chat:SessionSummary,vendor:VendorName,level:string) {
     const prefs = {...settingsStore.settings().effortByVendor};
-    if (level==="default") delete prefs[options.vendor];
-    else prefs[options.vendor] = level;
-    if (!draft && chat) pinEffort(chat,level);
+    if (level==="default") delete prefs[vendor];
+    else prefs[vendor] = level;
+    pinEffort(chat,level);
     settingsStore.update({effortByVendor:prefs});
   }
 

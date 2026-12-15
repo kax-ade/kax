@@ -4,6 +4,7 @@ import {
   loadDrafts, persistableDrafts, putDraft, type DraftChat,
 } from "../../packages/client/src/store/drafts";
 import type { PermissionModeName, VendorName } from "./types";
+import { isEffortWord } from "../../packages/client/src/components/effort";
 
 export type DraftStorage = Pick<typeof Storage,"getItem"|"setItem">;
 const key = "kax.drafts.v1";
@@ -74,6 +75,10 @@ export function draftRecovery(scope:()=>string, storage?:DraftStorage) {
   }
   const text = Object.assign(()=>current()?.text ?? "",{set:(text:string)=>patch({text})});
   const model = Object.assign(()=>current()?.model ?? "default",{set:(model:string)=>patch({model})});
+  const effort = Object.assign(()=>{
+    const saved=current()?.effort;
+    return isEffortWord(saved)?saved:undefined;
+  },{set:(effort:string)=>patch({effort})});
   const unsupported = () => {
     const value=current()?.vendor;
     return value!==undefined && value!=="claude" && value!=="codex" && value!=="gemini";
@@ -84,7 +89,7 @@ export function draftRecovery(scope:()=>string, storage?:DraftStorage) {
       case "gemini": return "gemini";
       default: return "claude";
     }
-  },{set:(vendor:VendorName)=>patch({vendor})});
+  },{set:(next:VendorName)=>patch(!unsupported() && next===vendor()?{vendor:next}:{vendor:next,effort:undefined})});
   const permission = Object.assign(():PermissionModeName=>{
     const mode=current()?.permissionMode;
     switch (mode) {
@@ -102,7 +107,7 @@ export function draftRecovery(scope:()=>string, storage?:DraftStorage) {
   function choose(projectKey:string|null,path:string) {
     patch({projectKey:projectKey ?? undefined,path:path || undefined,locationCleared:path ? undefined : true});
   }
-  return {text,model,vendor,unsupported,permission,choice,choose,clear,forget,error,ready,flush:()=>writes,
+  return {text,model,vendor,effort,unsupported,permission,choice,choose,clear,forget,error,ready,flush:()=>writes,
     exists:()=>current()!==undefined,
     overflow:()=>draftIsDurable(current()) && draftTextOverflows(text())};
 }

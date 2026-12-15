@@ -2667,9 +2667,10 @@ Choose **Make changes** to request a revision or **Approve and start** to send t
 task and approved plan to the working agent.
 
 In NSH, open the model button in a draft or chat to adjust **Reasoning effort** for
-the next message. Use the level buttons or arrow keys. **Reset to default** uses
+the next message. Drag the dial or use the arrow keys. **Reset to default** uses
 the model's reported default, or the agent's setting if none is reported. A chat
-keeps its choice; new chats start with the last choice for their provider.
+keeps its choice. A draft keeps its own choice on that machine until the chat
+starts, when it becomes the preference for new chats with that provider.
 If a model doesn't support a saved level, the picker warns you and the message
 uses the model's default instead.
 
