@@ -8171,6 +8171,35 @@ test("provider switch preserves a late target but never sends or navigates in an
   expect(f.draft()).toBeNull();
 });
 
+test("provider switch ignores foreign profiles and cannot change the connection on a model-only chat",()=>{
+  const {store,roster,relay,calls}=connectedStore();
+  store.draftMode.set(false);
+  roster({vendor:"gemini",tracked:true});
+  const profiles=store.providerFork;
+  profiles.read();
+  const result={type:"machine.providers.result",requestId:"provider-config",
+    providers:[{vendor:"gemini",profiles:[{id:"api",name:"API",hasToken:true}]}]};
+  relay.emit({...result,sourceMachineId:"b"});
+  expect(profiles.profiles()).toEqual([]);
+  relay.emit({...result,sourceMachineId:"a"});
+  expect(profiles.profiles().map(p=>p.id)).toEqual(["api"]);
+  profiles.profile("api");
+  expect(calls).toEqual([]);
+});
+
+test("provider switch keeps the current profile visible but disabled on a model-only chat",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1100,height:950});
+  await app.press("id:stop");
+  await app.press("id:gemini-profile");
+  await app.press("id:composer-model-btn");
+  await app.press("id:effort-models");
+  await app.waitFor("id:provider-profile-google");
+  expect(app.accessibility("id:provider-profile-google")?.selected).toBe(true);
+  expect(app.enabled("id:provider-profile-google")).toBe(false);
+  expect(app.layout("id:provider-profile-proxy")).toBeNull();
+  expect(app.enabled("id:composer-model-flash")).toBe(true);
+});
+
 test("provider switch opens configured profiles from a cold /model request",async()=>{
   const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1100,height:950});
   await app.press("id:profiles");

@@ -77,7 +77,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   effect(()=>{
     if (!open()) return;
     untracked(()=>{
-      if (canFork()) fork.read();
+      if (!draft) fork.read();
       else {
         try { store.readModelProfiles(origin(),machineId(),draft); }
         catch { /* Without a profile read the menu still has the CLI advertisement. */ }
@@ -262,8 +262,8 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
               reason={draft?store.draftVendorProblem(v):null}
               disabled={draft?store.spawning() || !!store.draftVendorProblem(v):v!==vendor() && !fork.canChoose(v)}
               onSelect={()=>other.set(!unchosen() && v===vendor()?null:v)}/>
-            {!draft && v===vendor() && canFork()?fork.profiles().map(p=>
-              <ProviderChoice vendor={v} profile={p} disabled={false} reason={null}
+            {!draft && v===vendor()?fork.profiles().map(p=>
+              <ProviderChoice vendor={v} profile={p} disabled={!canFork()} reason={null}
                 selected={p.id===store.activeSession()?.profileId} onSelect={()=>fork.profile(p.id)}/>
             ):null}
           </View>)}

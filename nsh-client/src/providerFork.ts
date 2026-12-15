@@ -44,8 +44,12 @@ export function providerForkState(host:{
     ?.filter(p=>p.hasToken || p.baseUrl?.trim()) ?? []);
   function read() {
     config.set(null);
-    if (!available()) return;
-    try {reading={key:key(),request:host.read(source()!)};} catch {reading=undefined;}
+    reading=undefined;
+    const s=source();
+    // A model-only chat still shows the machine's configured profiles.
+    // Listing them is independent of permission to switch to one.
+    if (!s?.origin || !host.allowed(s,false)) return;
+    try {reading={key:key(),request:host.read(s)};} catch {reading=undefined;}
   }
   function profile(id:string) {
     if (available() && source()?.profileId!==id && profiles().some(p=>p.id===id)) host.profile(source()!,id);

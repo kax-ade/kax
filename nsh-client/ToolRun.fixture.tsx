@@ -46,7 +46,8 @@ mount(() => {
     recoveryId:()=>"fixture-rewind",
     readProviders:()=>{
       if (showProfiles) setTimeout(()=>emit(JSON.stringify({type:"machine.providers.result",requestId:"fixture-providers",
-        providers:[{vendor:"codex",profiles:[{id:"cli",name:"CLI"},{id:"proxy",name:"Proxy",hasToken:true}]}]})),5);
+        providers:[{vendor:"codex",profiles:[{id:"cli",name:"CLI"},{id:"proxy",name:"Proxy",hasToken:true}]},
+          {vendor:"gemini",profiles:[{id:"google",name:"Gemini Cloud",hasToken:true}]}]})),5);
       return "fixture-providers";
     },
     switchProfile(id:string,profile:string){childLog.set("profile:"+id+":"+profile);},
@@ -229,6 +230,12 @@ mount(() => {
         ]});
       }}><Text>MCP</Text></Button>
       <Button testID="profiles" onPress={()=>{showProfiles=true;}}><Text>Profiles</Text></Button>
+      <Button testID="gemini-profile" onPress={()=>{
+        showProfiles=true;
+        store.connectionState.set("connected");
+        emit(roster.replace('"vendor":"codex"','"vendor":"gemini","tracked":true,"profileId":"google"'));
+        emit(JSON.stringify({type:"machine.models.result",models:[{id:"flash",label:"Flash",vendor:"gemini"}]}));
+      }}><Text>Gemini</Text></Button>
       {childLog().startsWith("profile:")?<Text>{childLog()}</Text>:null}
       <Button testID="efforts" onPress={()=>{
         store.connectionState.set("connected");
