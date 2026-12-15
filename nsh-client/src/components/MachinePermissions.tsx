@@ -5,6 +5,7 @@ import type { MachinePermissionSetting, WorkspaceRole } from "../../../packages/
 import type { KaxStore } from "../store";
 import { MENU_ITEM_CLASS, MENU_POPUP_CLASS } from "../ui/tokens";
 import { Icon } from "../ui/icons";
+import { DirectoryProfile } from "./ViewerCard";
 
 const t = machine.permissions;
 const sharing = machine.sharing;
@@ -80,7 +81,7 @@ export function MachinePermissions(props:{store:KaxStore}) {
             <Text class="text-xs text-muted-foreground">{t.peopleLead}</Text>
             {report()!.users.length ? report()!.users.map(p=><View class="flex-row items-center gap-2 flex-wrap">
               <View class="flex-1 min-w-24">
-                <Text class="text-sm text-foreground">{p.displayName}</Text>
+                <DirectoryProfile store={props.store} userId={p.userId} name={p.displayName}/>
                 <Text class="text-xs text-muted-foreground">{p.workspaceRole?labels[p.workspaceRole]:t.notAMember}</Text>
               </View>
               {choice("grant-user-"+p.userId,t.personAria.replace("{{name}}",p.displayName),p.grant ?? "inherit",true,

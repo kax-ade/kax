@@ -171,6 +171,10 @@ mount(() => {
     <WorkspaceSettingsPage store={store}/>
     <MachineSettingsDialog store={store}/>
     <Text>{log()}</Text>
+    <Button testID="bao-online" onPress={()=>emit(JSON.stringify({type:"presence",sourceMachineId:"Desktop",
+      sessionId:"chat",viewers:[{userId:"Bao",name:"Bao Online",role:"observer",verified:true}]}))}>
+      <Text>Connect Bao</Text>
+    </Button>
     <Button testID="org-archive" onPress={()=>{withOrg=true;}}><Text>Org archive</Text></Button>
     <Button testID="local-name" onPress={()=>{
       store.connectionState.set("connected");

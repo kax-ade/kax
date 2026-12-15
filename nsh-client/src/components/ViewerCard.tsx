@@ -30,19 +30,19 @@ export function PresenceAvatars(props:{store:KaxStore}) {
   </View>;
 }
 
-function viewerAvatar(store:KaxStore,viewer:()=>PresenceViewer|undefined) {
+function viewerAvatar(store:KaxStore,viewer:()=>PresenceViewer|undefined,origin?:"relay") {
   const picture=signal("");
   effect(()=>{
     const person=viewer();
     if(!person){picture.set("");return;}
     const version=person.avatar;
-    const replacement=store.viewerOverride(person.userId,version);
+    const replacement=store.viewerOverride(person.userId,version,origin);
     picture.set(replacement??"");
     if (replacement!==undefined) return;
     if (!version) return;
     let live=true;
     cleanup(()=>{live=false;});
-    void store.viewerPicture(person.userId,version).then(data=>{if (live) picture.set(data);});
+    void store.viewerPicture(person.userId,version,origin).then(data=>{if (live) picture.set(data);});
   });
   return picture;
 }
@@ -77,12 +77,34 @@ export function MessageProfile(props:{store:KaxStore;userId:string;fallback:stri
     picture={picture()} label={props.label} online={online()} unknown={!known()}/>;
 }
 
-function ProfileDetails(props:{store:KaxStore;viewer:PresenceViewer;picture:string;label:string;
+export function DirectoryProfile(props:{store:KaxStore;userId:string;name:string;suffix?:string}) {
+  const name=()=>props.name.trim() || props.userId;
+  const label=()=>t.openCardAria.replace("{{name}}",name);
+  return <Popover placement="bottom" align="start" margin={8} offset={5}
+    popupClass="w-64 rounded-lg border border-border bg-popover p-3 gap-3 shadow-md"
+    trigger={<Button testID={"directory-profile-"+props.userId} accessibilityLabel={label()}
+      class="self-start max-w-full rounded hover:bg-row-hover">
+      <Text class="text-sm text-foreground truncate">{name()+(props.suffix??"")}</Text>
+    </Button>}>
+    <DirectoryDetails store={props.store} userId={props.userId} name={name()} label={label()}/>
+  </Popover>;
+}
+
+function DirectoryDetails(props:{store:KaxStore;userId:string;name:string;label:string}) {
+  const live=()=>props.store.relayPeople().online.has(props.userId)?
+    props.store.relayPeople().directory.get(props.userId):undefined;
+  const picture=viewerAvatar(props.store,live,"relay");
+  return <ProfileDetails store={props.store} origin="relay" label={props.label}
+    viewer={live()??{userId:props.userId,name:props.name}} fallback={props.name}
+    picture={picture()} online={!!live()}/>;
+}
+
+function ProfileDetails(props:{store:KaxStore;viewer:PresenceViewer;picture:string;label:string;origin?:"relay";
   online:boolean;unknown?:boolean;grant?:boolean;foreign?:boolean;fallback?:string}) {
   const name=()=>props.viewer.name.trim() || props.fallback || props.viewer.userId;
   const role=()=>props.online?roles.find(r=>r===props.viewer.role):undefined;
   const canGrant=()=>props.grant && props.store.canGrantViewerRole(props.viewer);
-  const owed=()=>props.unknown?0:props.store.viewerOwed(props.viewer.userId);
+  const owed=()=>props.unknown?0:props.store.viewerOwed(props.viewer.userId,props.origin);
   return <View testID="viewer-profile" class="gap-3" accessibilityLabel={props.label}>
       <View class="flex-row items-center gap-2.5">
         <Face id={props.viewer.userId} name={name()} picture={props.picture} size={36}/>
@@ -121,6 +143,6 @@ function ProfileDetails(props:{store:KaxStore;viewer:PresenceViewer;picture:stri
           <Text class="text-xs font-medium text-foreground">{(owed()===1?t.owedCount_one:t.owedCount_other).replace("{{count}}",String(owed()))}</Text>
         </View> : null}
       </View>}
-      {!props.foreign && props.viewer.userId===props.store.viewerId() ? <Text class="text-[11px] italic text-muted-foreground">{t.isYou}</Text> : null}
+      {!props.foreign && props.viewer.userId===props.store.viewerId(props.origin) ? <Text class="text-[11px] italic text-muted-foreground">{t.isYou}</Text> : null}
     </View>;
 }

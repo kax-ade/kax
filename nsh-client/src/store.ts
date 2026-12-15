@@ -1058,7 +1058,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const s = activeSession();
     return !s || draftMode() ? [] : viewersFor(s);
   });
-  const viewerId = () => activeSession()?.origin!=="relay" ? "local-nsh" :
+  const viewerId = (origin=activeSession()?.origin) => origin!=="relay" ? "local-nsh" :
     relayState()==="connected" ? relayClient.relayUserId : "";
   const avatarReads=new Map<string,Promise<string>>();
   const selfPicture=signal<{scope:string;user:string;picture:string;version?:string}|null>(null);
@@ -1086,7 +1086,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
           for (const key of avatarReads.keys()) {
             if (JSON.parse(key)[4]===account.userId) avatarReads.delete(key);
           }
-          const version=activeViewers().find(v=>v.userId===account.userId)?.avatar;
+          const version=relayPeople().directory.get(account.userId)?.avatar;
           selfPicture.set({scope:namespace("relay"),user:account.userId,picture:result,version});
         }
       } catch(e) {
@@ -1114,9 +1114,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (!editor.error()) void editor.run("read");
     return editor;
   }
-  async function viewerPicture(id:string,version:string){
+  async function viewerPicture(id:string,version:string,origin=activeSession()?.origin){
     const url=relayUrl(),user=relayClient.relayUserId,account=relayAccountId(),revision=relayRevision;
-    if (!url || !account || !user || !version || relayState()!=="connected" || activeSession()?.origin!=="relay") return "";
+    if (!url || !account || !user || !version || relayState()!=="connected" || origin!=="relay") return "";
     const key=JSON.stringify([revision,url,account,user,id,version]);
     let pending=avatarReads.get(key);
     if (!pending) {
@@ -1185,8 +1185,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     return {turn,visible,mine,observer,enabled,request,confirming,cancel,pending,error,
       confirm:()=>{if (confirming()) send("confirm");}};
   })();
-  const people = computed(()=>{
-    const origin = activeSession()?.origin;
+  function peopleFor(origin?:"local"|"relay") {
     const keyspace = origin ? namespace(origin) : undefined;
     const directory = new Map(keyspace ? knownPeople().get(keyspace) : undefined);
     const online = new Set<string>();
@@ -1197,9 +1196,14 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         directory.set(viewer.userId,viewer);
       }
     }
-    for (const viewer of activeViewers()) directory.set(viewer.userId,viewer);
+    if (origin===activeSession()?.origin) {
+      for (const viewer of activeViewers()) directory.set(viewer.userId,viewer);
+    }
     return {directory,online,relayUrl:origin==="relay" ? relayUrl() ?? relayClient.relayUrl ?? undefined : undefined};
-  });
+  }
+  // Settings describe the selected relay even if a local chat sits behind the dialog.
+  const relayPeople = computed(()=>peopleFor("relay"));
+  const people = computed(()=>activeSession()?.origin==="relay"?relayPeople():peopleFor(activeSession()?.origin));
   const draftMentions = computed(()=>resolveDraftMentions(composerDraft(),picked()));
   function personMatches(caret=composerDraft().length) {
     const text = composerDraft();
@@ -1230,8 +1234,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const present = new Set(draftMentions().map(m=>m.userId));
     if (selection.length!==present.size) picked.set(selection.filter(p=>present.has(p.userId)));
   });
-  function viewerOwed(user:string) {
-    const origin = activeSession()?.origin;
+  function viewerOwed(user:string,origin=activeSession()?.origin) {
     let count = 0;
     for (const [key,pending] of mentions()) {
       if (origin && JSON.parse(key)[0]===namespace(origin) && Object.hasOwn(pending,user)) count += pending[user];
@@ -4591,8 +4594,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     sessionMentions,
     providerWorking,
     activeViewers,
-    viewerOverride:(id:string,version?:string)=>{
-      if (activeSession()?.origin!=="relay" || viewerId()!==id) return undefined;
+    viewerOverride:(id:string,version?:string,origin=activeSession()?.origin)=>{
+      if (origin!=="relay" || viewerId(origin)!==id) return undefined;
       const own=selfPicture();
       return own && own.scope===namespace("relay") && own.user===id && own.version===version?own.picture:undefined;
     },
@@ -4600,6 +4603,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     viewerId,
     keyboard,
     people,
+    relayPeople,
     viewerOwed,
     canGrantViewerRole,
     grantViewerRole,

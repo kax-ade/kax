@@ -2838,7 +2838,9 @@ In NSH, type `@` and choose a person to address a message to them. The composer
 shows who will receive it before you send. The transcript marks messages held
 for a human reply. Click a mention to see the person’s profile or why the name
 cannot be resolved on this relay. In NSH, author and mention profiles show live
-access, verification and unanswered chats when available. To change a viewer’s
+access, verification and unanswered chats when available. You can also click a
+name in **Workspace Members** or **Machine Permissions** to see a read-only
+profile on the selected server, even without an open chat. To change a viewer’s
 role, open their profile from the chat header. Each chat in the sidebar shows your unanswered
 mentions. Counts above nine appear as **9+**; hover over the badge for the exact count.
 

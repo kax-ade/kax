@@ -3152,6 +3152,11 @@ test("workspace machines open the right permission editor and refresh the whole 
   expect(app.texts()).toContain("Desktop");
   await app.press("id:machine-permissions-Desktop");
   expect(app.texts()).toContain("Share this machine");
+  await app.press("id:directory-profile-Bao");
+  expect(app.texts()).toContain("Offline");
+  expect(app.layout("id:viewer-access")).toBeNull();
+  await app.keyboard.press("escape");
+  expect(app.layout("id:viewer-profile")).toBeNull();
   await app.press("id:grant-role-viewer");
   await app.press("id:grant-role-viewer-read");
   expect(app.texts()).toContain("Desktop:read:read");
@@ -5171,6 +5176,14 @@ test("workspace members distinguish missing permission reports and refresh after
   expect(app.texts().some(s=>s.includes("Desktop (read)"))).toBe(true);
   expect(app.texts().some(s=>s.includes("1 machine you don't own"))).toBe(true);
   expect(app.texts().some(s=>s.includes("1 machine couldn't be read"))).toBe(true);
+  await app.press("id:bao-online");
+  await app.press("id:directory-profile-Bao");
+  expect(app.texts()).toContain("Bao Online");
+  expect(app.texts()).toContain("Observer");
+  expect(app.texts()).toContain("relay-verified");
+  expect(app.layout("id:viewer-access")).toBeNull();
+  await app.keyboard.press("escape");
+  expect(app.layout("id:viewer-profile")).toBeNull();
   await app.press("id:member-role-Bao");
   await app.press("id:member-role-Bao-assign-viewer");
   expect(app.texts()).toContain("studio:Bao:viewer:existing");
@@ -8651,6 +8664,22 @@ test("session profiles immediately show my first upload without refetching peers
   expect(await store.viewerPicture("peer","v1")).toBe("1");
   await editor.run("remove");
   expect(store.viewerOverride("me",undefined)).toBe("");
+});
+
+test("workspace member profiles follow the relay account without a selected chat",async()=>{
+  const {store,relay}=connectedStore();
+  store.relayUrl.set("https://example.invalid");
+  store.relayAccountId.set("one");
+  relay.emit({type:"presence",sessionId:"chat",sourceMachineId:"a",viewers:[{name:"Sam",userId:"sam"}]});
+  store.selectedSessionId.set(null);
+  expect(store.people().directory.has("sam")).toBe(false);
+  expect(store.relayPeople().online.has("sam")).toBe(true);
+  expect(store.viewerId("relay")).toBe("me");
+  Object.assign(relay,{viewerPicture:async()=>"picture"});
+  expect(await store.viewerPicture("sam","v1")).toBe("");
+  expect(await store.viewerPicture("sam","v1","relay")).toBe("picture");
+  store.relayAccountId.set("two");
+  expect(store.relayPeople().directory.has("sam")).toBe(false);
 });
 
 test("session profiles discard delayed avatar responses on an account switch",async()=>{

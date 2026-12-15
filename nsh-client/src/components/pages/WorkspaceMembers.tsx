@@ -6,6 +6,7 @@ import type { KaxStore } from "../../store";
 import { MENU_ITEM_CLASS, MENU_POPUP_CLASS, TOOLTIP_CLASS } from "../../ui/tokens";
 import { Icon } from "../../ui/icons";
 import { field, smallButton } from "./NewProjectPage";
+import { DirectoryProfile } from "../ViewerCard";
 
 const t = workspace.members;
 const roles = workspace.roles;
@@ -59,7 +60,8 @@ export function WorkspaceMembers(props:{store:KaxStore}) {
     {list.rows()?.map(member=><View class="gap-2 py-2 border-b border-divider">
       <View class="flex-row items-center flex-wrap gap-2">
         <View class="flex-1 min-w-24">
-          <Text class="text-sm text-foreground">{member.displayName+(list.user===member.userId?" · "+t.you:"")}</Text>
+          <DirectoryProfile store={store} userId={member.userId} name={member.displayName}
+            suffix={list.user===member.userId?" · "+t.you:""}/>
           <Button class="self-start" tooltip={hint(member.createdAt)}>
             <Text class="text-[11px] text-muted-foreground">{t.joined.replace("{{date}}",member.createdAt.slice(0,10))}</Text>
           </Button>
