@@ -1,6 +1,7 @@
 import { batch, computed, effect, localeSettings, openUrl, signal, untracked } from "nsh";
 import { setupActions } from "./locale";
 import { messageCoinState } from "./messageCoins";
+import {syncHost,syncId,type SyncTab} from "./sync";
 import { visibleModelOptions } from "./models";
 import { replyLanguageForMessage } from "../../packages/client/src/store/replyLanguage";
 import { askParentBlock, askParentDraft, subagentControls } from "../../packages/client/src/components/subagentActions";
@@ -3610,9 +3611,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const studio=version(id);
     return studio?JSON.stringify([localHostGeneration(),chat.machineId,chat.sessionId,chat.cwd,studio,version("kax.game-design")]):"";
   });
-  function studioTargets(host:string):StudioTab[] {
+  function editorTargets(host:string,id:string):StudioTab[] {
     const settings=settingsStore.settings();
-    const id="kax.ui-studio";
     if (host==="local" && !daemonInfo()?.machineId) return [];
     const origin=host===daemonInfo()?.machineId?"local":"relay";
     const {key}=storeProject();
@@ -3633,6 +3633,26 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         id:"studio:"+JSON.stringify([fileScope(origin),binding,host,group.key,f.projectId,root,version])}];
     });
   }
+  const studioTargets=(host:string)=>editorTargets(host,"kax.ui-studio");
+  const syncTargets=computed<SyncTab[]>(()=>{
+    const host=daemonInfo()?.machineId;
+    if(!host || requiresRelayAuth() || shared.selected() || machineWriteBlock("local",host))return [];
+    return editorTargets(host,syncId).map(t=>({...t,kind:"sync",origin:"local",id:"sync:"+t.id,title:"Gear Zero Sync"}));
+  });
+  function openSync(tab:SyncTab){
+    if(!syncTargets().some(t=>t.id===tab.id && t.root===tab.root && t.machineId===tab.machineId))return;
+    batch(()=>{
+      workspaceDialog.set(null);
+      activeWorkspacePage.set(null);
+      referenceState.update(st=>openReferenceTab({...st,tabs:st.tabs.filter(row=>row.id!==tab.id)},{...tab}));
+    });
+  }
+  const sync=syncHost({
+    targets:syncTargets,open:openSync,
+    context:()=>JSON.stringify([fileScope("local"),localHostGeneration(),syncTargets()[0]?.version,syncTargets()[0]?.projectKey]),
+    send:(tab,instance,method,raw)=>localClient.syncAction(tab.machineId,tab.root,instance,method,raw),
+  });
+  pluginListeners.add(sync.receive);
   const studioCurrent=(tab:StudioTab)=>studioTargets(tab.machineId).some(t=>t.id===tab.id &&
     t.origin===tab.origin && t.root===tab.root && t.projectKey===tab.projectKey && t.version===tab.version);
   const studioName=(tab:StudioTab)=>machinePlugins()[tab.machineId]?.find(p=>p.manifest.id==="kax.ui-studio")?.manifest.name || "kax.ui-studio";
@@ -4859,6 +4879,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     workspaceFiles,openWorkspaceFiles,filesAvailable,filesEditor,storeFileTargets,openProjectFiles,showFilesStore,pluginStoreMachine,
     pinnedFiles,filesPinned,setFilesPinned,projectFilesEditor,
     studioTargets,studioCurrent,openStudio,studioChats,studioName,sendStudioTask,
+    syncTargets,sync,openSync,
+    syncDocument:(tab:SyncTab)=>sync.current(tab)?localClient.syncDocument(tab.machineId):Promise.resolve(null),
     studioInstanceId:()=>localClient.recoveryId(),
     studioDocument:(tab:StudioTab)=>studioCurrent(tab)
       ? (tab.origin==="local"?localClient:relayClient).studioDocument(tab.machineId):Promise.resolve(null),

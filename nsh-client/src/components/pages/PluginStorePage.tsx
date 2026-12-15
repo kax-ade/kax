@@ -278,6 +278,12 @@ export function PluginStorePage(props: { store: KaxStore }) {
                         onPress={()=>store.openStudio(tab)}>
                         <Text class="text-xs text-primary-foreground truncate">{studios().length>1?t.open+" · "+tab.root:t.open}</Text>
                       </Button>):null}
+                    {id==="kax.gear-zero-sync" && added() && enabled()?store.syncTargets().filter(tab=>tab.machineId===machine()).map(tab=>
+                      <Button testID={"open-sync-"+tab.root} disabled={actions.switchingBlocked()}
+                        class="rounded-full px-3 h-7 justify-center bg-primary disabled:opacity-50"
+                        onPress={()=>store.openSync(tab)}>
+                        <Text class="text-xs text-primary-foreground truncate">{store.syncTargets().length>1?t.open+" · "+tab.root:t.open}</Text>
+                      </Button>):null}
                     {id===REMOTE_FILES_ID && store.filesEditor(machine())?<Button testID="plugin-open-files"
                       accessibilityLabel={t.openAria.replace("{{plugin}}",()=>store.filesEditor(machine())?.title || plugin.manifest.name)}
                       class="rounded-full px-3 h-7 justify-center bg-primary disabled:opacity-50"

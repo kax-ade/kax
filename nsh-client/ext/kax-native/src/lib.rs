@@ -1168,6 +1168,19 @@ impl KaxClient {
         plugins::studio::document(client.as_ref(), false, machine_id).await
     }
 
+    /// Load the installed Sync editor from the local daemon.
+    pub async fn sync_document(this: Instance<Self>, machine: String) -> Option<String> {
+        let client = this.with(|c| c.active_transport()).ok()?;
+        plugins::sync::document(client.as_ref(), machine).await
+    }
+
+    /// Forward one validated Gear Zero Sync editor request.
+    pub fn sync_action(&self, machine: String, root: String, instance: String, method: String, raw: String) -> Result<String, String> {
+        let (id, cmd) = plugins::sync::command(machine, root, instance, method, raw)?;
+        self.active_transport()?.send(&cmd);
+        Ok(id)
+    }
+
     /// Ask the local UI Studio service for a read-only project operation.
     pub fn studio_read(&self, machine_id: String, root: String, method: String, payload: String) -> Result<String, String> {
         let (id, cmd) = plugins::studio::read(machine_id, root, method, payload)?;

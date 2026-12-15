@@ -109,6 +109,7 @@ export interface SubagentReferenceTab {
 
 export type ReferenceTab =
   | {kind:"studio";id:string;title:string;machineId:string;origin:"local"|"relay";root:string;projectKey:string;version:string}
+  | {kind:"sync";id:string;title:string;machineId:string;origin:"local";root:string;projectKey:string;version:string}
   | ({kind:"files";id:string;title:string;scope:string;machineId:string;origin:"local"|"relay";root:string;windows:boolean}
     & ({sessionId:string;projectKey?:never}|{projectKey:string;sessionId?:never}))
   | {kind:"task";id:string;title:string;taskId:string;sessionId:string;machineId:string;origin:"local"|"relay"}

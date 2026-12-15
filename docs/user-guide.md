@@ -3997,6 +3997,11 @@ A purse belongs to one server, account and selected chat, build or message scope
 
 ### Publish an uploaded game and review remix permission
 
+In NSH, open **Gear Zero Sync** from the Plugin Store for a registered local
+folder. You can close the editor while a sync runs. In the same project,
+choose **View result** on a completed download or **View sync** on a banner
+to return to that operation. Dismissing a notice leaves the files alone.
+
 Open **Gear Zero Arcade** from the Gear Zero Sync plugin's Store entry. Select the game folder within your current project and refresh. Connect your account and upload a private playable version in Sync first; Arcade displays the checked account, environment, game, uploaded version, public version and remix setting.
 
 Choose **Review public publication** to publish the current uploaded playable version. Kax asks for confirmation in its own dialog, naming the game, version, environment and account. Player notifications stay off. Uploading in Sync never starts this action automatically.

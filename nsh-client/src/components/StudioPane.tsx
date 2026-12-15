@@ -2,14 +2,16 @@ import { cleanup, effect, signal, Text, View, WebView, type WebViewRef } from "n
 import type { KaxStore } from "../store";
 import type { ReferenceTab } from "../workspace";
 import { StudioTask } from "./StudioTask";
+import {syncId,type SyncTab} from "../sync";
 
 type StudioTab=Extract<ReferenceTab,{kind:"studio"}>;
 const pluginId="kax.ui-studio";
 
 // Never interpolate a package document into the host markup. Only the
 // sandboxed child sees it, and only its first document receives a port.
-export function studioPage(source:string,tab:StudioTab,instanceId:string) {
-  const identity={pluginId,contributionId:pluginId+".editor",instanceId,machineId:tab.machineId,workspacePath:tab.root};
+export function studioPage(source:string,tab:StudioTab|SyncTab,instanceId:string) {
+  const id=tab.kind==="sync"?syncId:pluginId;
+  const identity={pluginId:id,contributionId:id+".editor",instanceId,machineId:tab.machineId,workspacePath:tab.root};
   const literal=(value:unknown)=>JSON.stringify(value).replaceAll("<","\\u003c");
   return `<!doctype html><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline' blob:;style-src 'unsafe-inline';img-src blob: data:;font-src data:;frame-src 'self' about:;base-uri 'none';form-action 'none'">
@@ -31,7 +33,7 @@ frame.onload=()=>{
   port.onmessage=event=>{
     const m=event.data;
     if(m?.type!=="kax-plugin-bridge.call" || Object.keys(identity).some(k=>identity[k]!==m[k]) || m.sessionId!=null) return;
-    let payload=m.method==="host.sendAgent"?m.params?.text:m.params?.payload;
+    let payload=identity.pluginId==="kax.gear-zero-sync"?m.params:m.method==="host.sendAgent"?m.params?.text:m.params?.payload;
     if(m.method==="host.sendAgent" && (typeof payload!=="string" || new TextEncoder().encode(payload).length>65536)) payload=null;
     window.nsh.postMessage(JSON.stringify({instanceId:identity.instanceId,nonce:m.nonce,ts:m.ts,method:m.method,payload}));
   };

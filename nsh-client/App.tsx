@@ -1,4 +1,4 @@
-import { computed, effect, mount, Storage, untracked, View, windowSize } from "nsh";
+import { cleanup, computed, effect, mount, Storage, untracked, View, windowSize } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { currentWindow, Window } from "nsh/desktop";
 import { CommandPalette } from "./src/components/CommandPalette";
@@ -18,6 +18,7 @@ import "./src/fonts";
 import { createKaxStore } from "./src/store";
 import { shouldStackReference } from "./src/workspace";
 import { RelayOfflineBar } from "./src/components/RelayOfflineBar";
+import { SyncNotices } from "./src/components/SyncPane";
 import { RelayAuthRequired } from "./src/components/RelayAuthRequired";
 import { EnginePanel } from "./src/components/EnginePanel";
 import { PaneBoundary } from "./src/components/PaneBoundary";
@@ -29,6 +30,7 @@ const RAIL_WIDTH = 60;
 
 export function KaxApp() {
   const store = createKaxStore(undefined,undefined,Storage);
+  cleanup(store.sync.watch());
   void store.inbox.load(Storage);
   let bootAttempted = false;
 
@@ -102,6 +104,7 @@ function Workspace(props:{store:ReturnType<typeof createKaxStore>}) {
   const workspaceArea = () => (
     <View class="flex-1 relative bg-background">
       <RelayOfflineBar store={store}/>
+      <SyncNotices store={store}/>
       {store.requiresRelayAuth() ? <RelayAuthRequired store={store}/> : store.activeWorkspacePage() !== null ? (
         <PaneBoundary label="this page" target={store.activeWorkspacePage} render={()=><WorkspacePageHost store={store}/>}/>
       ) : !store.hasReferenceColumn() ? (

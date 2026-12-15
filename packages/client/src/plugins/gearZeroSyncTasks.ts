@@ -1,5 +1,18 @@
-import type { Reply, State } from "@kax/gear-zero-sync-plugin/contract";
-import type { PluginIdentity } from "./pluginClient.js";
+// The monitor also runs in the native shell without a DOM or a bundled
+// plugin checkout. Only these fields of a Sync reply enter its state.
+interface PluginIdentity {
+  machineId: string; sessionId?: string; workspacePath?: string; contextId?: string;
+  pluginId: string; contributionId: string; instanceId?: string;
+}
+interface State {
+  projectId: string; operation?: string | null; action?: string; accountId?: string;
+  server: string; title: string; phase: string; serverJob?: string; serverStatus?: string | null;
+  error?: string; recoveryRequired?: boolean; localApplyStatus?: string | null;
+  localSyncResult?: { operationId: string; action: string; changes: { added: string[]; modified: string[]; deleted: string[] } } | null;
+}
+interface Reply {
+  state?: State; path?: string; server?: string; accountId?: string; id?: string; connected?: boolean; active?: boolean;
+}
 
 export type SyncNotice = { key: string; identity: PluginIdentity; project: string; flow?: "upload" | "download"; operation?: string; accountId?: string; server?: string; title: string; message: string; messageValues?: number[]; expiresAt?: number };
 let notices: SyncNotice[] = [];

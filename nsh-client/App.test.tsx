@@ -1368,6 +1368,38 @@ test("Studio chat selection needs a separate one-time approval and supports deni
   }
 });
 
+test("Gear Zero Sync follows a background download and reopens the exact operation",async()=>{
+  const app=await open("./Sync.fixture.tsx",{platform:"windows",width:900,height:600});
+  await app.press("id:start");
+  await app.waitFor("id:sync-toast");
+  expect(app.texts()).toContain("Gear Zero Sync · Pond: Download complete: 1 added, 1 modified, 0 deleted");
+  await app.press("id:sync-show");
+  await app.waitUntil(()=>!app.layout("id:sync-toast"));
+  await app.press("id:reopen");
+  await app.waitFor("text:games/pond · download · job");
+});
+
+test("Gear Zero Sync removes notices on disable, folder removal or dismissal",async()=>{
+  for(const action of ["disable","unregister","sync-dismiss"]){
+    const app=await open("./Sync.fixture.tsx",{platform:"windows",width:900,height:600});
+    await app.press("id:start");
+    await app.waitFor("id:sync-toast");
+    await app.press("id:"+action);
+    expect(app.layout("id:sync-toast")).toBeNull();
+  }
+});
+
+test("Gear Zero Sync cannot reopen a download as a different account",async()=>{
+  const app=await open("./Sync.fixture.tsx",{platform:"windows",width:900,height:600});
+  await app.press("id:start");
+  await app.waitFor("id:sync-toast");
+  await app.press("id:account");
+  await app.press("id:sync-show");
+  await app.waitUntil(()=>!app.layout("id:sync-toast"));
+  await app.press("id:reopen");
+  expect(app.texts()).toContain("Local workspace");
+});
+
 function studioStore(){
   const fixture=connectedStore();
   const {store}=fixture;
