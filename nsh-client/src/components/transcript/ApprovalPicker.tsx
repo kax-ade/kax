@@ -13,7 +13,7 @@ const t = session.permissions;
 export function ApprovalPicker(props:{store:KaxStore;draft?:boolean}) {
   const store = props.store;
   const id = props.draft ? "draft-permission" : "composer-permission";
-  const vendor = () => props.draft ? store.spawnVendor() : store.activeSession()?.vendor;
+  const vendor = () => props.draft ? (store.draftHasProvider()?store.spawnVendor():undefined) : store.activeSession()?.vendor;
   const mirror = () => !props.draft && store.activeSession()?.state==="occupied"
     ? store.activeTranscriptDisplay().recorded : undefined;
   const mode = () => mirror()?.permissionMode ?? store.activeSession()?.permissionMode;

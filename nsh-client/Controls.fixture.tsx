@@ -16,6 +16,7 @@ mount(() => {
   ]);
   store.connectionState.set("connected");
   store.openNewChatDraft("C:/work/kax","local");
+  store.spawnVendor.set("claude");
   store.catalogs.set(new Map([["local",[
     {vendor:"codex",id:"example",label:"Example",efforts:["low","medium","high","xhigh","max","ultra"],defaultEffort:"medium"},
     {vendor:"claude",id:"gateway/gpt-5",label:"Gateway",origin:"endpoint"},
@@ -38,6 +39,10 @@ mount(() => {
     <View class="flex-1">
       {store.machineSettingsTarget()?.section==="providers"?<Text>Opened provider settings</Text>:null}
       <View class="w-[308px]">
+        <Button testID="fresh-draft" onPress={()=>{
+          store.cancelDraft();
+          store.openNewChatDraft("C:/work/kax","local");
+        }}><Text>Fresh draft</Text></Button>
         <View class="flex-row gap-2">
           <Button testID="large-catalog" onPress={()=>store.catalogs.set(new Map([["local",
             Array.from({length:30},(_,i)=>({vendor:"claude" as const,id:"choice-"+i,label:"Choice "+i,description:"Model "+i})),

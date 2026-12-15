@@ -1,6 +1,7 @@
 import { computed, effect, keymap, Overlay, Scroll, signal, Text, View, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { findSlashQuery, matchSlashRows, replaceSlashRow } from "../../../../packages/client/src/components/transcript/slashQuery";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
+import { modelOptionFor } from "../../../../packages/client/src/components/modelOptions";
 import { providerLabel } from "../../ui/ProviderIcon";
 import { Button, Menu, MenuItem, Tooltip } from "nsh/base";
 import { Input } from "../../ui/Input";
@@ -54,7 +55,13 @@ export function DraftPanel(props: { store: KaxStore }) {
     const rows = store.machineModels().filter(m => m.vendor === vendor);
     return rows.some(m => m.id === "default") ? rows : [{ id: "default", label: "Default", vendor }, ...rows];
   };
-  const chosenLabel = () => models(store.spawnVendor()).find(m => m.id === store.draftModel())?.label || "Default";
+  const chosenLabel = () => {
+    if (!store.draftHasProvider()) return session.transcript.modelPlaceholder;
+    const model=store.draftModel();
+    const row=modelOptionFor(store.draftCommandModels(),model);
+    if (!row) return "Default";
+    return row.longContextId===model?session.transcript.longContextPill.replace("{{model}}",()=>row.label):row.label;
+  };
   const alternatives = store.recentFolders;
   const anchor=signal<ViewRef|null>(null);
   const focused=signal(false);

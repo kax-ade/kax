@@ -2645,7 +2645,10 @@ Choose **Add project** from the project menu to create one and return to the dra
 **Add folder…** in the folder menu registers a folder and selects it for the chat.
 Both actions keep the prompt you typed.
 
-In NSH, use Up and Down or type a model name to highlight a model. Press Enter
+In a fresh NSH draft, open **Model**, pick a provider and select one of its
+models to enable Send. Browsing a provider and closing the menu leaves the draft
+unchanged. Open the selected model again to adjust effort or switch models.
+Use Up and Down or type a model name to highlight a model. Press Enter
 to select it. In a new chat, Tab moves from the model list to **Configure
 providers** and Shift+Tab returns to the highlighted model.
 

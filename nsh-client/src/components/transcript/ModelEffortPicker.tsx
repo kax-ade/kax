@@ -38,8 +38,9 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   const fork = store.providerFork;
   const other = signal<VendorName|null>(null);
   const canFork = ()=>!draft && fork.available();
-  const listVendor=()=>other()??vendor();
-  const listDisabled = ()=>draft?store.spawning() || !!store.draftVendorProblem(listVendor() as VendorName):
+  const unchosen=()=>draft && !store.draftHasProvider();
+  const listVendor=()=>other()??(unchosen()?undefined:vendor());
+  const listDisabled = ()=>draft?store.spawning() || !listVendor() || !!store.draftVendorProblem(listVendor() as VendorName):
     other() ? !fork.canChoose(other()!) : modelDisabled();
   const options = computed(()=>store.effortOptions(store.activeSession(),draft));
   const mirrored = () => !draft && store.activeSession()?.state==="occupied";
@@ -131,7 +132,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
       return;
     }
     const chat = store.activeSession();
-    const target = JSON.stringify(draft?[store.spawnOrigin(),store.spawnMachineId(),vendor()]:
+    const target = JSON.stringify(draft?[store.spawnOrigin(),store.spawnMachineId(),unchosen()?null:vendor()]:
       [chat?.origin,chat?.machineId,chat?.sessionId,vendor()]);
     if ((owner && owner!==target) || disabled()) close();
     else owner = target;
@@ -163,6 +164,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
     if (draft) batch(()=>{
       store.spawnVendor.set(row.vendor as VendorName);
       store.draftModel.set(id);
+      if (store.draftError()===spawn.draft.reasonProvider) store.draftError.set(null);
     });
     else if (target) fork.prepare(target,id);
     else store.setSessionModel(id);
@@ -175,7 +177,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
         try { store.readModelProfiles(origin(),machineId(),draft); }
         catch { /* Without a profile read the menu still has the CLI advertisement. */ }
       }
-      browsing.set(false);
+      browsing.set(unchosen());
       if (draft || modelDisabled()) local.set(true);
       else store.openModelPicker();
     }}
@@ -188,7 +190,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
     trigger={<Button ref={node=>trigger.set(node)} testID={prefix+"-btn"} disabled={disabled()} accessibilityLabel={session.transcript.modelAria}
       tooltip={hint()?<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{hint()}</Text></Tooltip>:undefined}
       class={COMPOSER_PILL+" shrink min-w-0"}>
-      <ProviderIcon vendor={vendor()} working={props.working}/>
+      <ProviderIcon vendor={unchosen()?undefined:vendor()} working={props.working}/>
       <Text class="text-foreground text-xs shrink truncate max-w-[140px]">{props.label}</Text>
       {mirrored() || present()?<View class="shrink-0">
         {/* Size to the widest localized label without announcing the alternatives. */}
@@ -216,7 +218,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
       </View>
       <Button testID="effort-models" ref={node=>modelButton.set(node)} class="flex-row justify-center items-center rounded hover:bg-accent p-1 gap-1"
         onPress={()=>browsing.set(true)}>
-        <ProviderIcon vendor={vendor()}/><Text class="shrink truncate text-xs text-muted-foreground">{props.label}</Text>
+        <ProviderIcon vendor={unchosen()?undefined:vendor()}/><Text class="shrink truncate text-xs text-muted-foreground">{props.label}</Text>
         <Icon name="chevronRight" size={12} tone="muted"/>
       </Button>
       <Text class="text-center text-[11px] min-h-8 text-muted-foreground">{detail()}</Text>
@@ -234,7 +236,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
             <ProviderChoice vendor={v} selected={listVendor()===v}
               reason={draft?store.draftVendorProblem(v):null}
               disabled={draft?store.spawning() || !!store.draftVendorProblem(v):v!==vendor() && !fork.canChoose(v)}
-              onSelect={()=>other.set(v===vendor()?null:v)}/>
+              onSelect={()=>other.set(!unchosen() && v===vendor()?null:v)}/>
             {!draft && v===vendor() && canFork()?fork.profiles().map(p=>
               <ProviderChoice vendor={v} profile={p} disabled={false} reason={null}
                 selected={p.id===store.activeSession()?.profileId} onSelect={()=>fork.profile(p.id)}/>
@@ -244,7 +246,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
         <View class="flex-1 min-w-0" onFocusIn={()=>listFocus.set(true)} onFocusOut={()=>listFocus.set(false)}>
           <ModelRows rows={draft?props.rows.filter(row=>row.vendor===listVendor()):other()?fork.models(other()!):props.rows} prefix={prefix} draft={draft} open={open()} disabled={listDisabled()}
             available={menuHeight()} focused={listFocus()} setReturn={fn=>returnToModel.set(fn)}
-            store={store} origin={origin()} machineId={machineId()} fork={!!other()} vendor={vendor()} modelId={modelId()} select={select}/>
+            store={store} origin={origin()} machineId={machineId()} fork={!!other()} vendor={unchosen()?"":vendor()} modelId={modelId()} select={select}/>
         </View>
       </View>
       {draft?<View onFocusIn={()=>configureFocus.set(true)} onFocusOut={()=>configureFocus.set(false)}>

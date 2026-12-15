@@ -857,11 +857,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const draftFolder = computed(() => draftProject()?.folders.find(p =>
     !!spawnCwd() && pathKey(p.path || p.repoRoot || "") === pathKey(spawnCwd())));
   const fallback:SlashCommand[]=KAX_COMMANDS.map(name=>({name,source:"kax"}));
-  const commandScope=computed(()=>draftMode() && draftOnline() && draftFolder() ?
+  const commandScope=computed(()=>draftMode() && recovery.hasProvider() && draftOnline() && draftFolder() ?
     JSON.stringify([draftKey(),draftMachine(),spawnVendor(),spawnCwd(),draftFolder()?.checkoutId]) : "");
   const commandList=signal<{scope:string;commands:SlashCommand[]}|null>(null);
   const draftCommands=computed(()=>commandList()?.scope===commandScope() ? commandList()!.commands : fallback);
   const draftCommandModels=computed(()=>{
+    if (!recovery.hasProvider()) return [];
     const vendor=spawnVendor();
     const machine=draftMachine();
     const models=machineModels().filter(m=>m.vendor===vendor);
@@ -2742,6 +2743,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
   async function spawnNewSession(initialPrompt?: string) {
     if (pending) return;
+    if (!recovery.hasProvider()) {
+      draftError.set(draftBlock() ?? spawn.draft.reasonProvider);
+      return;
+    }
     const machine = draftMachine();
     const origin = spawnOrigin();
     const cwd = spawnCwd().trim();
@@ -3096,7 +3101,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const detail=availability.detail??`KAX found no usable ${descriptor?.executable.command??vendor} executable on it: install ${label} there, or point ${descriptor?.executable.envVar??"the path variable"} at the executable.`;
     return `${name} cannot run ${label}, so this spawn would be refused. ${detail}`;
   }
-  const draftProviderProblem=computed(()=>draftVendorProblem(spawnVendor()));
+  const draftProviderProblem=computed(()=>recovery.hasProvider()?draftVendorProblem(spawnVendor()):spawn.draft.reasonProvider);
   const assistance=promptAssistance({
     key:t=>JSON.stringify([t.origin,t.machineId,namespace(t.origin)]),
     online:t=>!machineOffline(t.origin,t.machineId),
@@ -3157,6 +3162,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     chatEfforts.update(prev=>new Map(prev).set(transcriptKey(chat),effort));
   }
   function effortOptions(chat:SessionSummary|null,draft:boolean) {
+    if (draft && !recovery.hasProvider()) return null;
     const vendor = draft?spawnVendor():chat?.vendor;
     if (vendor!=="claude" && vendor!=="codex" && vendor!=="gemini") return null;
     const models = draft?machineModels().filter(m=>m.vendor===vendor):
@@ -4803,6 +4809,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     providerFork,
     draftBlock,
     draftProviderProblem,
+    draftHasProvider:recovery.hasProvider,
     draftVendorProblem,
     spawning,
     draftError,

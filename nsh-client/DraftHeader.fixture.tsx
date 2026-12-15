@@ -18,6 +18,7 @@ mount(()=>{
   store.connectionState.set("connected");
   emit(JSON.stringify({type:"project.list.result",projects:[{projectId:"demo",machineId:"local",name:"Example",path:"/repo"}]}));
   store.openNewChatDraft("/repo","local");
+  store.spawnVendor.set("claude");
   store.draftText.set("Update the notes");
   return <Window id="draft" defaultSize={{width:1120,height:820}}><View class="flex-1 flex-row bg-background">
     <View class="w-[280px]"><Sidebar store={store}/></View>

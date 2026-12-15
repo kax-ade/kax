@@ -1670,6 +1670,29 @@ test("draft model families group proxy IDs after native rows and reveal the sent
   expect(app.texts()).toContain("Gateway");
 });
 
+test("fresh draft opens providers first and needs a model choice before sending",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:540,height:840});
+  await app.press("id:fresh-draft");
+  await app.type("id:draft-prompt-input","Hello");
+  expect(app.enabled("id:spawn-submit-btn")).toBe(false);
+  expect(app.texts()).toContain("Choose a provider.");
+  await app.press("id:draft-model-btn");
+  expect(app.layout("id:effort-models")).toBeNull();
+  expect(app.layout("id:draft-model-claude-sonnet")).toBeNull();
+  await app.press("id:provider-codex");
+  await app.keyboard.press("escape");
+  expect(app.enabled("id:spawn-submit-btn")).toBe(false);
+  await app.press("id:draft-model-btn");
+  expect(app.layout("id:draft-model-codex-example")).toBeNull();
+  await app.press("id:provider-codex");
+  await app.press("id:draft-model-codex-example");
+  expect(app.enabled("id:spawn-submit-btn")).toBe(true);
+  await app.press("id:draft-model-btn");
+  expect(app.texts()).toContain("The model's default: Medium");
+  await app.keyboard.press("end");
+  expect(app.texts()).toContain("Ultra");
+});
+
 test("draft provider rail expands over models, browses without changing the draft, then commits a pair",async()=>{
   const app=await open("./Controls.fixture.tsx",{platform:"windows",width:540,height:760});
   await app.press("id:draft-model-btn");
@@ -1834,7 +1857,7 @@ test("draft model typeahead and context keys choose only advertised 1M variants"
   expect(app.texts()).toContain("Opus");
   await app.keyboard.press("s");
   await app.keyboard.press("right");
-  expect(app.texts()).toContain("Sonnet (1M context)");
+  expect(app.texts()).toContain("Sonnet · 1M");
   await app.press("id:draft-model-btn");
   await app.press("id:effort-models");
   await app.keyboard.press("left");
@@ -1842,12 +1865,12 @@ test("draft model typeahead and context keys choose only advertised 1M variants"
   await app.press("id:draft-model-btn");
   await app.press("id:effort-models");
   await app.press("id:draft-model-claude-sonnet-1m");
-  expect(app.texts()).toContain("Sonnet (1M context)");
+  expect(app.texts()).toContain("Sonnet · 1M");
   await app.press("id:draft-model-btn");
   await app.press("id:effort-models");
   await app.keyboard.press("o");
   await app.keyboard.press("enter");
-  expect(app.texts()).toContain("Opus (1M context)");
+  expect(app.texts()).toContain("Opus · 1M");
 });
 
 test("approval picker keeps a newer daemon's unknown approval mode visible",async()=>{
@@ -1888,6 +1911,9 @@ test("draft slash pricing ignores the wrong machine and a previous provider",asy
     return "list-"+requests.length;
   }});
   store.openNewChatDraft("/repo","a",undefined,"relay");
+  await Promise.resolve();
+  expect(requests.length).toBe(0);
+  expect(store.draftCommandModels()).toEqual([]);
   const old=store.spawnVendor();
   const vendor=old==="codex"?"claude":"codex";
   store.spawnVendor.set(vendor);
@@ -1908,6 +1934,7 @@ test("draft slash passes a loop to the confirmed new session without sending a p
   const {store,relay,summary,calls}=connectedStore();
   Object.assign(relay,{setLoop:(id:string,prompt:string,seconds:number)=>calls.push([id,prompt,seconds].join(":"))});
   store.openNewChatDraft("/repo","a",undefined,"relay");
+  store.spawnVendor.set("claude");
   store.draftText.set("/loop 5m check tests");
   await store.spawnNewSession();
   expect(calls).toEqual(["relay:spawn"]);
@@ -9527,6 +9554,7 @@ test("draft header rejects another machine's refusal and clears on retry without
   store.openNewChatDraft("/local","local");
   store.draftText.set("Private notes");
   store.openNewChatDraft("/repo","a");
+  store.spawnVendor.set("claude");
   store.draftText.set("Summarize");
   await store.spawnNewSession();
   const refuse=(sourceMachineId:string)=>relay.emit({type:"session.event",requestId:"start",sessionId:"failed",
@@ -9547,6 +9575,7 @@ test("draft header rejects another machine's refusal and clears on retry without
 test("draft header discard during a pending start never sends the prompt on a late acknowledgement",async()=>{
   const {store,relay,summary,calls}=connectedStore();
   store.openNewChatDraft("/repo","a");
+  store.spawnVendor.set("claude");
   store.draftText.set("Discard this");
   await store.spawnNewSession();
   store.cancelDraft();
@@ -9601,6 +9630,7 @@ test("reopening a project draft while starting keeps the first prompt tied to a 
     {projectId:"beta",machineId:"a",name:"Beta",path:"/extra"},
   ]});
   store.openNewChatDraft("/repo","a");
+  store.spawnVendor.set("claude");
   store.draftText.set("first");
   await store.spawnNewSession();
   store.openNewChatDraft("/extra","a");
@@ -9612,9 +9642,25 @@ test("reopening a project draft while starting keeps the first prompt tied to a 
   expect(calls.join()).toBe("relay:spawn,relay:attach,relay:first");
 });
 
+test("first prompt cannot dispatch or upload to an implicit provider",async()=>{
+  const {store,calls,relay}=connectedStore();
+  store.openNewChatDraft("/repo","a");
+  Object.assign(relay,{uploadAttachment:async()=>{calls.push("uploaded");return "/file";}});
+  store.draftFiles.set([{id:"x",name:"image.png",bytes:3,payload:"AP+A"}]);
+  store.draftText.set("review");
+  await store.spawnNewSession("/model default");
+  expect(store.draftError()).toBe("Choose a provider.");
+  await store.spawnNewSession();
+  expect(calls).toEqual([]);
+  expect(store.draftError()).toBe("Choose a provider.");
+  expect(store.draftText()).toBe("review");
+  expect(store.draftFiles().length).toBe(1);
+});
+
 test("first prompt waits for the selected machine, attaches on relay before roster, and only spawns once", async () => {
   const {store, calls, relay, summary} = connectedStore();
   store.openNewChatDraft("/repo","a");
+  store.spawnVendor.set("claude");
   store.draftText.set("first");
   await store.spawnNewSession();
   await store.spawnNewSession();
@@ -9630,6 +9676,7 @@ test("first prompt waits for the selected machine, attaches on relay before rost
 test("failed first prompt keeps the text and staged attachments, and disconnect cancels a pending spawn", async () => {
   const {store, relay, calls, summary} = connectedStore();
   store.openNewChatDraft("/repo", "a");
+  store.spawnVendor.set("claude");
   store.draftFiles.set([{id:"f",payload:"AA==",name:"file",bytes:1}]);
   store.draftText.set("first");
   await store.spawnNewSession();
@@ -9669,6 +9716,7 @@ test("explicit local draft wins over a remote filter and switching workspaces ca
   store.openNewChatDraft("/local", "local");
   expect(store.draftBlock()).toBeNull();
   store.openNewChatDraft("/repo","a");
+  store.spawnVendor.set("claude");
   store.draftText.set("remote");
   await store.spawnNewSession();
   store.shared.selected.set("another");
@@ -9710,6 +9758,7 @@ test("refusals are tied to a machine, session and message; retry leaves newer te
 test("a rejected first prompt stays available on the created chat", async () => {
   const {store, relay, summary} = connectedStore();
   store.openNewChatDraft("/repo","a");
+  store.spawnVendor.set("claude");
   await store.spawnNewSession("review @file");
   relay.emit({type:"session.lifecycle",change:"created",sourceMachineId:"a",requestId:"start",sessionId:"new",summary:{...summary,sessionId:"new"}});
   relay.emit({type:"session.event",sessionId:"new",sourceMachineId:"a",requestId:"input-3",event:{kind:"error",data:{message:"Busy"}}});
@@ -9922,6 +9971,7 @@ test("draft location remembers only successful starts across reload and ignores 
   ];
   relay.emit({type:"project.list.result",sourceMachineId:"a",projects});
   store.openNewChatDraft("/extra","a");
+  store.spawnVendor.set("claude");
   await store.spawnNewSession("hello");
   expect(store.settings().lastChatLocations).toEqual({});
   relay.emit({type:"session.lifecycle",change:"created",sourceMachineId:"a",requestId:"start",sessionId:"new",
@@ -9996,6 +10046,7 @@ function sharedDraft(registered = true) {
   const starts:Record<string,unknown>[]=[];
   Object.assign(relay,{spawnSession(raw:string) {starts.push(JSON.parse(raw));return "start";}});
   store.openNewChatDraft("/repo","b");
+  store.spawnVendor.set("claude");
   store.draftText.set("hello");
   return {...state,starts,replace:()=>roster("replacement")};
 }
@@ -10128,6 +10179,10 @@ test("draft provider availability shows the local executable refusal without loc
   await app.press("id:draft-model-btn");
   await app.press("id:effort-models");
   expect(app.enabled("id:provider-claude")).toBe(false);
+  await app.hover("id:provider-claude");
+  await app.waitUntil(()=>app.layout("id:provider-claude")!.width>120);
+  await app.hover("id:models-back");
+  await app.waitUntil(()=>app.layout("id:provider-claude")!.width<40);
   await app.press("id:provider-codex");
   await app.press("id:draft-model-codex-example");
   expect(app.texts().join(" ")).not.toContain("No usable claude.exe at this path");
@@ -10158,6 +10213,7 @@ test("draft target uses the local child folder's registration rather than its pr
     {machineId:"local",projectId:"child",parentProjectId:"main",name:"Child",path:"/second"},
   ]);
   store.openNewChatDraft("/second","local");
+  store.spawnVendor.set("claude");
   const starts:Record<string,unknown>[]=[];
   Object.assign(local,{spawnSession(raw:string) {starts.push(JSON.parse(raw));return "start";}});
   await store.spawnNewSession("hello");
@@ -10221,6 +10277,7 @@ test("an explicit folder from another machine cannot start a chat even after a r
     {projectId:"beta",machineId:"b",name:"Beta",path:"/other"},
   ]});
   store.openNewChatDraft("/other","a");
+  store.spawnVendor.set("claude");
   expect(store.spawnCwd()).toBe("");
   await store.spawnNewSession("wrong host");
   store.openNewChatDraft("/repo","a");
@@ -10261,6 +10318,7 @@ test("draft Add folder returns to the same project and selects the confirmed reg
 test("a draft uploads binary attachments only at send time, on the selected host, before spawning", async () => {
   const {store, calls, relay, summary} = connectedStore();
   store.openNewChatDraft("/repo","a");
+  store.spawnVendor.set("claude");
   store.draftText.set("read it");
   store.draftFiles.set([{id:"x",name:"image.png",bytes:3,payload:"AP+A"}]);
   expect(calls.length).toBe(0);
@@ -10299,6 +10357,7 @@ test("video reference shows the source and file-only notice and removes only the
 test("video reference in a new draft also recognizes a MIME-only clip",async()=>{
   const {store,calls,relay,summary}=connectedStore();
   store.openNewChatDraft("/repo","a");
+  store.spawnVendor.set("claude");
   store.draftFiles.set([{id:"v",name:"clip",type:"video/mp4",bytes:1,payload:"QQ=="}]);
   expect(calls.length).toBe(0);
   await store.spawnNewSession();
@@ -10309,6 +10368,7 @@ test("video reference in a new draft also recognizes a MIME-only clip",async()=>
 test("a refused attachment write retains the prompt and files and never spawns", async () => {
   const {store, relay, calls} = connectedStore();
   store.openNewChatDraft("/repo","a");
+  store.spawnVendor.set("claude");
   relay.uploadAttachment = async () => { throw new Error("Disk full"); };
   store.draftText.set("read it");
   store.draftFiles.set([{id:"x",name:"image.png",bytes:3,payload:"AP+A"}]);

@@ -238,7 +238,7 @@ export function ComposerCard(props: { store: KaxStore }) {
           const key=store.composerDraft.key();
           batch(()=>{
             store.openNewChatDraft(chat.cwd,chat.machineId,undefined,chat.origin);
-            if (store.spawnVendor()!==vendor) {
+            if (!store.draftHasProvider() || store.spawnVendor()!==vendor) {
               store.spawnVendor.set(vendor);
               store.draftModel.set("default");
             }

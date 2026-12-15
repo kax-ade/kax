@@ -41,6 +41,7 @@ mount(()=>{
   receive(JSON.stringify({type:"project.list.result",projects:[{projectId:"demo",machineId:"local",name:"Example",path:"/repo"}]}));
   receive(JSON.stringify({type:"session.list.result",sessions:[{sessionId:"chat",machineId:"local",cwd:"/repo",state:"dead",vendor:"codex",lastSeq:0}]}));
   store.openNewChatDraft("/repo","local");
+  store.spawnVendor.set("claude");
   store.draftText.set("Update the notes");
   return <View class="flex-1 bg-background p-3 gap-3">
     <View class="flex-row gap-2">
