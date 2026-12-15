@@ -2369,6 +2369,8 @@ model list, or use the list's back arrow to return. Access mode sits at the left
 model selection at the right. The provider icon and model name form one button in the popup.
 Its narrow left rail shows provider icons. Hover or keyboard focus widens only that provider's
 cell to reveal its name. The model list scrolls independently, keeping the provider icons fixed.
+The list shortens when you resize the window so you can still reach the back arrow and
+provider settings.
 In NSH, saved connections appear below the current provider. Hover or focus
 a connection for its name. Choosing it switches the existing chat in place.
 Selecting another provider browses that provider's models. Picking a model opens the confirmation

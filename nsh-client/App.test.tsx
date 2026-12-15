@@ -1781,6 +1781,24 @@ test("draft effort dial distinguishes implicit default from clicking its first o
   expect(app.texts()).toContain("Max");
 });
 
+test("draft model list leaves room for settings and scrolls to the last model in a short window",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:540,height:510});
+  await app.press("id:large-catalog");
+  await app.press("id:draft-model-btn");
+  await app.press("id:effort-models");
+  await app.setViewport(430,380);
+  const rail=app.layout("id:provider-claude")!;
+  const settings=app.layout("id:configure-providers")!;
+  expect(settings.y+settings.height).toBeLessThan(380);
+  expect(app.layout("id:models-back")!.y).toBeGreaterThan(0);
+  await app.keyboard.press("end");
+  const last=app.layout("id:draft-model-claude-choice-29")!;
+  expect(last.y+last.height).toBeLessThan(settings.y+1);
+  expect(app.layout("id:provider-claude")!.y).toBe(rail.y);
+  await app.press("id:draft-model-claude-choice-29");
+  expect(app.texts()).toContain("Choice 29");
+});
+
 test("draft model list uses one Tab stop including models with a 1M chip",async()=>{
   const app=await open("./Controls.fixture.tsx",{platform:"windows",width:540,height:760});
   await app.press("id:draft-model-btn");

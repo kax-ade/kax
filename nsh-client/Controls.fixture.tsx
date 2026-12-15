@@ -39,6 +39,9 @@ mount(() => {
       {store.machineSettingsTarget()?.section==="providers"?<Text>Opened provider settings</Text>:null}
       <View class="w-[308px]">
         <View class="flex-row gap-2">
+          <Button testID="large-catalog" onPress={()=>store.catalogs.set(new Map([["local",
+            Array.from({length:30},(_,i)=>({vendor:"claude" as const,id:"choice-"+i,label:"Choice "+i,description:"Model "+i})),
+          ]]))}><Text>More</Text></Button>
           <Button testID="implicit" onPress={()=>store.catalogs.set(new Map([["local",[
             {vendor:"claude",id:"default",label:"Default",efforts:["low","medium","high"]},
             {vendor:"claude",id:"single",label:"Single",efforts:["max"]},

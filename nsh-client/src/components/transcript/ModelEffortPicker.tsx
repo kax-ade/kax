@@ -1,4 +1,4 @@
-import { batch, cleanup, colorScheme, computed, createMotion, effect, inputModality, keymap, LayoutAnimation, reduceMotion, Scroll, signal, Text, token, View, type ViewRef } from "nsh";
+import { batch, cleanup, colorScheme, computed, createMotion, effect, inputModality, keymap, LayoutAnimation, reduceMotion, Scroll, signal, Text, token, View, windowSize, type ViewRef } from "nsh";
 import { Button, Popover, Tooltip } from "nsh/base";
 import { effortLabel } from "../../../../packages/client/src/components/effort";
 import { contextRows, nameModel, splitModifier } from "../../../../packages/client/src/components/modelIdentity";
@@ -25,6 +25,12 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   const prefix = draft?"draft-model":"composer-model";
   const local = signal(false);
   const browsing = signal(false);
+  const available=signal(456);
+  const trigger=signal<ViewRef|undefined>(undefined);
+  const room=signal(456);
+  const side=signal<"top"|"bottom">("top");
+  const placement=signal("");
+  const menuHeight=()=>Math.max(0,Math.min(available(),room()));
   let configure:ViewRef|undefined;
   const returnToModel=signal<(()=>void)|undefined>(undefined);
   const listFocus=signal(false);
@@ -48,6 +54,25 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
     store.modelSettingsKey(store.activeSession()?.origin ?? "local",store.activeSession()?.machineId ?? "local");
   const modelId = ()=>draft?store.draftModel():store.activeSession()?.pendingModel || store.activeSession()?.model || "default";
   const open = ()=>local() || (!draft && store.modelPickerOpen());
+  // Desktop overlay surfaces may extend outside the root view. Constrain
+  // the list to the larger side of the trigger inside the window as well.
+  effect(()=>{
+    if(!open())return;
+    placement();
+    const size=windowSize();
+    const button=trigger();
+    if(!button)return;
+    let current=true;
+    void button.measure().catch(()=>null).then(pos=>{
+      if(!current || !pos)return;
+      const above=Math.min(size.height,Math.max(0,pos.pagePosition.y));
+      const below=Math.min(size.height,Math.max(0,size.height-pos.pagePosition.y-pos.bounds.size.height));
+      const top=above>=below || above>=472;
+      side.set(top?"top":"bottom");
+      room.set((top?above:below)-16);
+    });
+    return ()=>{current=false;};
+  });
   // Native traversal follows the animated provider rail before the settings
   // action. Keep the list a single stop in both directions, as on desktop.
   effect(()=>{
@@ -142,7 +167,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
     else if (target) fork.prepare(target,id);
     else store.setSessionModel(id);
   }
-  return <Popover placement="top" align="end" offset={8} margin={8} open={open()}
+  return <Popover placement={side()} align="end" offset={8} margin={8} open={open()}
     onOpenChange={e=>{
       if (!e.open) return close();
       if (canFork()) fork.read();
@@ -154,8 +179,13 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
       if (draft || modelDisabled()) local.set(true);
       else store.openModelPicker();
     }}
+    onPosition={e=>{
+      available.set(e.available.height);
+      placement.set(JSON.stringify([e.placement,e.bounds,e.available.height]));
+    }}
+    popupStyle={{maxWidth:Math.max(0,windowSize().width-16)}}
     popupClass="w-[300px] p-1.5 rounded-lg bg-popover border border-border shadow-md"
-    trigger={<Button testID={prefix+"-btn"} disabled={disabled()} accessibilityLabel={session.transcript.modelAria}
+    trigger={<Button ref={node=>trigger.set(node)} testID={prefix+"-btn"} disabled={disabled()} accessibilityLabel={session.transcript.modelAria}
       tooltip={hint()?<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{hint()}</Text></Tooltip>:undefined}
       class={COMPOSER_PILL+" shrink min-w-0"}>
       <ProviderIcon vendor={vendor()} working={props.working}/>
@@ -193,7 +223,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
       {showSlider()?<EffortDial levels={levels()} stops={keyStops()} current={current()} disabled={locked()} choose={choose}
         setDial={node=>dial.set(node)} focus={value=>dialFocused.set(value)}/>:null}
       {options()?.offered===false?<Text class="text-center text-xs text-muted-foreground">{t.notOffered}</Text>:null}
-    </View>:<View>
+    </View>:<Scroll style={{maxHeight:Math.max(0,menuHeight()-14)}}>
       <Button testID="models-back" class={MENU_ITEM_CLASS} onPress={()=>browsing.set(false)}>
         <Icon name="chevronLeft" size={12}/><Text class="text-xs text-muted-foreground">{t.aria}</Text>
       </Button>
@@ -213,7 +243,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
         </View>
         <View class="flex-1 min-w-0" onFocusIn={()=>listFocus.set(true)} onFocusOut={()=>listFocus.set(false)}>
           <ModelRows rows={draft?props.rows.filter(row=>row.vendor===listVendor()):other()?fork.models(other()!):props.rows} prefix={prefix} draft={draft} open={open()} disabled={listDisabled()}
-            focused={listFocus()} setReturn={fn=>returnToModel.set(fn)}
+            available={menuHeight()} focused={listFocus()} setReturn={fn=>returnToModel.set(fn)}
             store={store} origin={origin()} machineId={machineId()} fork={!!other()} vendor={vendor()} modelId={modelId()} select={select}/>
         </View>
       </View>
@@ -222,7 +252,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
         close();
         store.openMachineSettings(machineId(),"providers",origin());
       }}><Text class="text-xs text-muted-foreground">{spawn.draft.configureProviders}</Text></Button></View>:null}
-    </View>}
+    </Scroll>}
     </View>
   </Popover>;
 }
@@ -412,7 +442,7 @@ function modelAside(row:Row,long:boolean,endpoint:EndpointModels) {
 }
 
 type ModelRowsProps={rows:MachineModel[];prefix:string;draft:boolean;open:boolean;disabled:boolean;
-  focused:boolean;setReturn:(fn:(()=>void)|undefined)=>void;
+  available:number;focused:boolean;setReturn:(fn:(()=>void)|undefined)=>void;
   store:KaxStore;origin:"local"|"relay";machineId:string;fork:boolean;vendor:string;modelId:string;select:(row:Row,id:string)=>void};
 function ModelRows(props:ModelRowsProps) {
   const rows = computed(()=>menuRows(props.rows,props));
@@ -464,7 +494,8 @@ function ModelRows(props:ModelRowsProps) {
     };
     return keymap.bind(keys,{when:"notEditing",forFocus:true});
   });
-  return <Scroll class="max-h-[360px]" role="listbox" accessibilityLabel={session.transcript.modelPlaceholder}>
+  // Leave room for Back, padding and Configure providers, as in effort-panel.css.
+  return <Scroll style={{maxHeight:Math.min(360,Math.max(0,props.available-96))}} role="listbox" accessibilityLabel={session.transcript.modelPlaceholder}>
     {rows().map(row=><View class={row.divider?"mt-1 pt-1 border-t border-border":""}>
       {row.heading?<Text class="text-muted-foreground text-xs px-2 py-1">{row.heading}</Text>:null}
       <View class="flex-row items-center">
