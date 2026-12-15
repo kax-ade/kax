@@ -3973,6 +3973,35 @@ test("chat link preview opens approved local links at the requested line only",(
   expect(files.map(t=>[t.path,t.targetLine])).toEqual([["/docs/actual.ts",42]]);
 });
 
+test("reply file link limits concurrent probes and discards abandoned requests",async()=>{
+  const calls:string[]=[];
+  const files=fileChecks((_origin,_machine,path)=>{calls.push(path);return path;});
+  let active=true;
+  const results=Array.from({length:20},(_,i)=>files.check("local","me","m","/"+i,()=>active));
+  expect(calls.length).toBeLessThan(20);
+  active=false;
+  const sent=calls.slice();
+  for(const path of sent) files.receive("local",{type:"fs.stat.result",requestId:path,machineId:"m",path,stat:{size:1,isDir:false}});
+  expect(calls).toEqual(sent);
+  expect((await Promise.all(results)).filter(Boolean).length).toBe(sent.length);
+});
+
+test("reply file link opens on the verified machine and keeps the remote toolbar available on hover",async()=>{
+  const app=await open("./LinkPreview.fixture.tsx",{platform:"windows",width:720,height:640});
+  await app.wait(150);
+  const link="id:reply-file-src/confirmed.ts:42";
+  expect(app.layout("id:reply-file-src/missing.ts")).toBeNull();
+  await app.hover(link);
+  await app.wait(250);
+  expect(app.enabled("id:file-reveal-src/confirmed.ts:42")).toBe(false);
+  await app.hover("id:file-copy-src/confirmed.ts:42");
+  await app.wait(250);
+  await app.press("id:file-copy-src/confirmed.ts:42");
+  await app.waitUntil(()=>app.clipboard()==="/repo/src/confirmed.ts");
+  await app.press("id:file-kax-src/confirmed.ts:42");
+  expect(app.texts()).toContain("relay:m:/repo/src/confirmed.ts:42");
+});
+
 test("chat link preview reveals a misleading file label but preserves an honest filename",async()=>{
   const app=await open("./LinkPreview.fixture.tsx",{platform:"windows",width:720,height:600});
   expect(app.texts().some(t=>t.includes("(docs/actual.ts#L42)"))).toBe(true);

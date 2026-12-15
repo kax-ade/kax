@@ -25,11 +25,14 @@ mount(()=>{
   const load=()=>store.machinePlugins.set({m:[{enabled:true,manifest:{id:"kax.github",name:"GitHub",version:"1",
     contributions:[{kind:"service",id:"kax.github.service",methods:[{name:"linkPreview",access:"read"}]}]}}]});
   store.openLinkInReference=url=>{calls.update(prev=>[...prev,"open:"+url]);};
+  store.checkFile=async(origin,_context,machine,path)=>origin==="relay" && machine==="m" && path==="/repo/src/confirmed.ts";
+  store.openFileInReference=async(path,line,origin,machine)=>{calls.update(prev=>[...prev,[origin,machine,path,line].join(":")]);};
   return <View class="flex-1 p-8 bg-background">
     <ReplyMarkdown store={store} text="See [the pull request](https://github.com/team/project/pull/42?tab=x#details) for the changes."/>
     <ReplyMarkdown store={store} text="[https://example.org](https://github.com/team/project/issues/1)"/>
     <ReplyMarkdown store={store} text="[**README.md**](docs/actual.ts#L42) and [demo.ts](src/demo.ts)"/>
     <Button testID="load" onPress={load}><Text>Load GitHub</Text></Button>
+    <ReplyMarkdown store={store} text="See src/confirmed.ts:42 and src/missing.ts."/>
     <View class="mt-64">{calls().map(url=><Text class="text-xs text-muted-foreground">{url}</Text>)}</View>
   </View>;
 });

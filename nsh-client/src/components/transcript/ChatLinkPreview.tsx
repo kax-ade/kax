@@ -3,7 +3,8 @@ import {Button, Tooltip, type TextViewBlock, type TextViewDocument, type TextVie
 import {NativePlugins} from "kax-native";
 import {session} from "../../../../packages/client/src/i18n/catalogs/en/session";
 import {concealedDestination} from "../../../../packages/client/src/components/markdown/concealedDestination";
-import {concealsFileTarget} from "../../../../packages/client/src/components/transcript/filePaths";
+import {concealsFileTarget,parseFileRef,segmentPaths,type FileRef} from "../../../../packages/client/src/components/transcript/filePaths";
+import {FILE_LINK} from "./ReplyFile";
 import {markdownFile} from "../../links";
 import type {KaxStore} from "../../store";
 import {Icon} from "../../ui/icons";
@@ -26,6 +27,10 @@ export function linkPreviews(doc:TextViewDocument,sessionBound:boolean,cwd?:stri
       n.type==="image"?n.alt:"text" in n?n.text:"").join("");
   }
   function inline(nodes:TextViewInline[]) {
+    const fileNode=(label:string,ref:FileRef,code=false):TextViewInline=>({
+      type:"custom",name:FILE_LINK,text:label,
+      attributes:{path:ref.path,line:ref.line?String(ref.line):"",code:code?"1":"0"}
+    });
     nodes.forEach((node,i)=>{
       if (node.type==="link") {
         if (!/^https?:/i.test(node.url)) {
@@ -33,6 +38,9 @@ export function linkPreviews(doc:TextViewDocument,sessionBound:boolean,cwd?:stri
           const file=cwd!==undefined && markdownFile(node.url,cwd);
           if (file && concealsFileTarget(flatten(node.content),file.raw,file.target)) {
             node.content.push({type:"text",text:" ("+file.raw+")"});
+          }
+          if(sessionBound && file && node.content.every(n=>n.type==="text" || n.type==="code")) {
+            nodes[i]=fileNode(flatten(node.content),file.target);
           }
           return;
         }
@@ -45,8 +53,20 @@ export function linkPreviews(doc:TextViewDocument,sessionBound:boolean,cwd?:stri
         if (!sessionBound || node.content.length!==1 || label?.type!=="text" || !label.text) return;
         const url=NativePlugins.githubTarget(node.url);
         if (url) nodes[i]={type:"custom",name:LINK,text:label.text,attributes:{url,href:node.url}};
+      } else if (sessionBound && node.type==="code") {
+        const file=parseFileRef(node.code);
+        if(file) nodes[i]=fileNode(node.code,file,true);
       } else if ("content" in node && node.content) inline(node.content);
     });
+    if(sessionBound) {
+      for(let i=nodes.length-1;i>=0;i--) {
+        const node=nodes[i]!;
+        if(node.type!=="text") continue;
+        const parts=segmentPaths(node.text);
+        if(parts.some(part=>part.kind==="path")) nodes.splice(i,1,...parts.map((p):TextViewInline=>
+          p.kind==="path"?fileNode(p.text,p.ref):{type:"text",text:p.text}));
+      }
+    }
   }
   function visit(node:TextViewBlock) {
     if (node.type==="paragraph" || node.type==="heading") inline(node.content);

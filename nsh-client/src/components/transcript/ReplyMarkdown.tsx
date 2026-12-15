@@ -2,6 +2,8 @@ import { cleanup, computed, signal, Text, View, windowSize, type ViewRef } from 
 import { Button, TextView } from "nsh/base";
 import { fenceRenderer } from "./FenceCopy";
 import { textMenu } from "../../ui/Input";
+import { FILE_LINK, ReplyFile } from "./ReplyFile";
+import { hasFilePath } from "../../../../packages/client/src/components/transcript/filePaths";
 import { allocateVideos, type MentionedVideo } from "../../../../packages/client/src/components/markdown/videoMentions";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import type { KaxStore } from "../../store";
@@ -52,7 +54,7 @@ export function ReplyMarkdown(props:{store:KaxStore;text:string;entry?:Transcrip
   const menu=textMenu(()=>TextView.plainText(TextView.parse(props.text,options)));
   const renderCode=fenceRenderer(store,JSON.stringify([origin,chat?.machineId,chat?.sessionId,props.entry?.id]));
   const link = (event:{url:string}) => store.openLinkInReference(event.url);
-  const links=/https?:|\]\s*[(:[]|<file:/i.test(props.text);
+  const links=/https?:|\]\s*[(:[]|<file:/i.test(props.text) || hasFilePath(props.text);
   const fenced=!!props.entry && origin==="local" && /(?:`{3}|~{3})/.test(props.text);
   if (!links && !fenced && (!origin || !chat || !/\.(mp4|webm|ogv|mov|m4v)\b/i.test(props.text))) {
     return <TextView {...menu} markdown={props.text} options={options} selectable renderImage={renderImage}
@@ -79,7 +81,7 @@ export function ReplyMarkdown(props:{store:KaxStore;text:string;entry?:Transcrip
   async function confirm(video:MentionedVideo) {
     for (const path of video.candidates) {
       if (!current()) return;
-      if (await store.checkFile(origin!,context,machine,path)) {
+      if (await store.checkFile(origin!,context,machine,path,current)) {
         if (current()) found.update(prev=>new Map(prev).set(video,path));
         return;
       }
@@ -139,6 +141,9 @@ export function ReplyMarkdown(props:{store:KaxStore;text:string;entry?:Transcrip
         return props.entry && block?.type==="codeBlock" && runnableReplyCommand(block.code,block.language??"")?
           <ReplyActions store={store} entry={props.entry} block={index} code={block.code}/>:null;
       })():
+      node.name===FILE_LINK?<ReplyFile store={store} label={node.text!} path={node.attributes!.path!}
+        line={Number(node.attributes!.line)||undefined} roots={[chat.cwd,...roots]} current={current}
+        code={node.attributes!.code==="1"} context={context} origin={origin} machine={machine}/>:
       node.name===LINK?<ChatLinkPreview store={store} url={node.attributes!.url!} href={node.attributes!.href!} label={node.text!}
         machine={machine} sessionId={chat.sessionId} origin={origin} context={context}/>:null}/>;
 }

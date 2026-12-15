@@ -1832,6 +1832,10 @@ Hover a path, or tab to it, and a small toolbar appears above it with four butto
 - **Open with default app** opens the file in the program your system uses for it.
 - **Copy path** copies the full path.
 
+In NSH replies, right-clicking a verified file name also opens this toolbar.
+On relay connections you can open the file in Kax or copy the path; the two
+actions that launch a local application are unavailable.
+
 Video tiles backed by a file also offer a file toolbar on hover. For images, use the right-click
 menu for file actions such as **Open in Explorer** when the original is on this computer.
 

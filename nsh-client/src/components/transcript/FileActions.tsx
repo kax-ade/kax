@@ -12,10 +12,10 @@ const t=session.transcript;
 const button="rounded h-6 w-6 items-center justify-center hover:bg-accent disabled:opacity-50";
 const tip=(message:string)=><Tooltip class={TOOLTIP_CLASS}><Text class="text-popover-foreground text-xs max-w-64">{message}</Text></Tooltip>;
 
-export function FileActions(props:{store:KaxStore;id:string;file:string}) {
+export function FileActions(props:{store:KaxStore;id:string;file:string;openInKax?:()=>void;hold?:(active:boolean)=>void;focus?:()=>void;blur?:()=>void}) {
   const store=props.store;
   const chat=store.activeSession();
-  const path=parseFileTarget(props.file,chat?.cwd)?.path;
+  const path=props.openInKax?props.file:parseFileTarget(props.file,chat?.cwd)?.path;
   if (!chat?.origin || !chat.machineId || !path) return null;
   const origin=chat.origin;
   let context=store.pluginContext(origin);
@@ -83,21 +83,29 @@ export function FileActions(props:{store:KaxStore;id:string;file:string}) {
       reset=setTimeout(()=>copied.set(false),1500);
     } catch {if (ticket===copyId) failure.set(t.fileActionCopyFailed);}
   }
-  return <View class={failure() || confirm() || busy()?"gap-1":"gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"}>
+  effect(()=>props.hold?.(busy() || confirm()));
+  cleanup(()=>props.hold?.(false));
+  effect(()=>{
+    if(failure()) props.focus?.();
+  });
+  return <View class={props.openInKax || failure() || confirm() || busy()?"gap-1":"gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"}>
     {current()?<View class="flex-row items-center rounded bg-background gap-0.5">
+      {props.openInKax?<View focusable role="button" onFocus={props.focus} onBlur={props.blur} class={button} testID={"file-kax-"+props.id}
+        accessibilityLabel={t.fileActionOpenInKax} tooltip={tip(t.fileActionOpenInKax)}
+        onPress={props.openInKax}><Icon name="fileCode" size={14}/></View>:null}
       {(["reveal","open"] as const).map(action=>{
         const label=action==="open"?t.fileActionOpenDefault:t.fileActionReveal;
         return <View tooltip={tip(reason() || label)}>
-          <Button class={button} testID={"file-"+action+"-"+props.id} disabled={!!reason() || busy()}
+          <View focusable role="button" onFocus={props.focus} onBlur={props.blur} class={button} testID={"file-"+action+"-"+props.id} disabled={!!reason() || busy()}
             accessibilityLabel={label} accessibilityHint={reason() || undefined} onPress={()=>send(action)}>
             <Icon name={action==="open"?"split":"folderOpen"} size={14}/>
-          </Button>
+          </View>
         </View>;
       })}
-      <Button class={button} testID={"file-copy-"+props.id} accessibilityLabel={t.fileActionCopyPath}
+      <View focusable role="button" onFocus={props.focus} onBlur={props.blur} class={button} testID={"file-copy-"+props.id} accessibilityLabel={t.fileActionCopyPath}
         tooltip={tip(copied()?t.fileActionCopied:t.fileActionCopyPath)} onPress={()=>void copy()}>
         <Icon name={copied()?"check":"copy"} size={14}/>
-      </Button>
+      </View>
     </View>:null}
     {current() && failure()?<Text role="alert" class="text-xs text-destructive bg-background max-w-32" tooltip={tip(failure())}>{failure()}</Text>:null}
     {confirm() && current() && !reason()?<Dialog open onOpenChange={e=>{if (!e.open) confirm.set(false);}}
