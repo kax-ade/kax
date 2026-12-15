@@ -1,4 +1,4 @@
-import { batch, cleanup, computed, createMotion, effect, inputModality, keymap, LayoutAnimation, reduceMotion, Scroll, signal, Text, View, type ViewRef } from "nsh";
+import { batch, cleanup, colorScheme, computed, createMotion, effect, inputModality, keymap, LayoutAnimation, reduceMotion, Scroll, signal, Text, token, View, type ViewRef } from "nsh";
 import { Button, Popover, Tooltip } from "nsh/base";
 import { effortLabel } from "../../../../packages/client/src/components/effort";
 import { contextRows, nameModel, splitModifier } from "../../../../packages/client/src/components/modelIdentity";
@@ -73,6 +73,20 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   // doesn't take up a separate stop on the visible track.
   const keyStops = ()=>options()?.defaultLevel ? levels() : ["default",...levels()];
   const showSlider = computed(()=>levels().length>0);
+  const dialFocused=signal(false);
+  const dial=signal<ViewRef|undefined>(undefined);
+  const modelButton=signal<ViewRef|undefined>(undefined);
+  effect(()=>{
+    if (!browsing() && open()) return;
+    dial.set(undefined);
+    modelButton.set(undefined);
+    dialFocused.set(false);
+  });
+  effect(()=>{
+    if (!open() || browsing()) return;
+    const adjustable=showSlider() && !locked();
+    (adjustable?dial():modelButton())?.focus();
+  });
   const disabled = ()=>!canFork() && modelDisabled() && (!present() || locked());
   const detail = ()=>{
     if (atDefault()) return options()?.defaultLevel?t.modelDefault.replace("{{level}}",label(current())):t.defaultDetail;
@@ -98,7 +112,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
     else owner = target;
   });
   effect(()=>{
-    if (!open() || browsing() || !levels().length || locked()) return;
+    if (!open() || browsing() || !dialFocused() || !levels().length || locked()) return;
     const move = (delta:number)=>{
       const items = keyStops();
       const at = items.indexOf(current());
@@ -146,8 +160,14 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
       class={COMPOSER_PILL+" shrink min-w-0"}>
       <ProviderIcon vendor={vendor()} working={props.working}/>
       <Text class="text-foreground text-xs shrink truncate max-w-[140px]">{props.label}</Text>
-      {mirrored()?<Text class="text-muted-foreground text-xs">{label(store.activeTranscriptDisplay().recorded.reasoningEffort ?? "default")}</Text>:
-        present()?<Text class="text-muted-foreground text-xs">{label(current())}</Text>:null}
+      {mirrored() || present()?<View class="shrink-0">
+        {/* Size to the widest localized label without announcing the alternatives. */}
+        <View class="h-0 overflow-hidden" accessibilityElementsHidden>
+          <Text class="text-xs">{["default",...levels()].map(label).join("\n")}</Text>
+        </View>
+        <Text class="text-muted-foreground text-xs">{label(mirrored()?
+          store.activeTranscriptDisplay().recorded.reasoningEffort ?? "default":current())}</Text>
+      </View>:null}
       <Icon name="chevronUp" size={12} tone="muted"/>
     </Button>}>
     {/* Keep the Popover's root mounted while its two views switch. */}
@@ -160,16 +180,17 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
         </Button>
       </View>
       <View class="flex-row items-center justify-center gap-1.5">
-        <Text class="text-center text-primary-ink text-xl font-medium">{label(current())}</Text>
+        <EffortLabel level={current()}/>
         {current()===options()?.defaultLevel?<Text class="text-[10px] text-muted-foreground">{"("+label("default").toLocaleLowerCase()+")"}</Text>:null}
       </View>
-      <Button testID="effort-models" class="flex-row justify-center items-center rounded hover:bg-accent p-1 gap-1"
+      <Button testID="effort-models" ref={node=>modelButton.set(node)} class="flex-row justify-center items-center rounded hover:bg-accent p-1 gap-1"
         onPress={()=>browsing.set(true)}>
         <ProviderIcon vendor={vendor()}/><Text class="shrink truncate text-xs text-muted-foreground">{props.label}</Text>
         <Icon name="chevronRight" size={12} tone="muted"/>
       </Button>
       <Text class="text-center text-[11px] min-h-8 text-muted-foreground">{detail()}</Text>
-      {showSlider()?<EffortDial levels={levels()} stops={keyStops()} current={current()} disabled={locked()} choose={choose}/>:null}
+      {showSlider()?<EffortDial levels={levels()} stops={keyStops()} current={current()} disabled={locked()} choose={choose}
+        setDial={node=>dial.set(node)} focus={value=>dialFocused.set(value)}/>:null}
       {options()?.offered===false?<Text class="text-center text-xs text-muted-foreground">{t.notOffered}</Text>:null}
     </View>:<View>
       <Button testID="models-back" class={MENU_ITEM_CLASS} onPress={()=>browsing.set(false)}>
@@ -205,6 +226,28 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   </Popover>;
 }
 
+// Match the Tauri effort panel's absolute scale: a provider whose highest
+// level is High still gets the normal accent, not Ultra's pink glow.
+const glowOf=(level:string)=>glows.get(level)??0;
+const glows=new Map([["low",0.05],["medium",0.2],["high",0.4],["xhigh",0.6],["max",0.8],["ultra",1]]);
+const violet="#b8a2ff",pink="#ef9fdc";
+
+function EffortLabel(props:{level:string}) {
+  const pop=createMotion();
+  effect(()=>{
+    const level=props.level;
+    if (!reduceMotion() && level) void pop.play({keyframes:{scale:[0.7,1],opacity:[0,1]},
+      duration:450,easing:[0.2,1.6,0.4,1]});
+    return ()=>pop.reset();
+  });
+  const ink=()=>props.level==="default"?token("foreground"):
+    colorScheme()==="dark" && props.level==="ultra"?"#f5c5ea":
+    colorScheme()==="dark" && props.level==="max"?"#d8ccff":token("primary-ink");
+  return <View style={pop.style}>
+    <Text class="text-center text-xl font-medium" style={{color:ink()}}>{label(props.level)}</Text>
+  </View>;
+}
+
 function Spark(props:{index:number;count:number;reach:number;end:string}) {
   const i=props.index;
   const motion=createMotion({enter:{
@@ -217,12 +260,29 @@ function Spark(props:{index:number;count:number;reach:number;end:string}) {
 }
 
 const sparkCount=new Map([["medium",4],["high",8],["xhigh",14],["max",21],["ultra",32]]);
-function EffortDial(props:{levels:readonly string[];stops:readonly string[];current:string;disabled:boolean;choose:(level:string)=>void}) {
+function EffortDial(props:{levels:readonly string[];stops:readonly string[];current:string;disabled:boolean;choose:(level:string)=>void;
+  setDial:(node:ViewRef|undefined)=>void;focus:(value:boolean)=>void}) {
+  let node:ViewRef|undefined;
+  cleanup(()=>{props.focus(false);props.setDial(undefined);});
   const at=()=>props.levels.indexOf(props.current);
   const stop=()=>props.stops.indexOf(props.current);
   const unset=()=>stop()<0;
-  const hot=()=>props.current==="max" || props.current==="ultra";
-  const end=()=>props.current==="ultra"?"#ff7140":hot()?"#ffac46":"#45c9ee";
+  const glow=()=>glowOf(props.current);
+  const hot=()=>glow()>=0.8;
+  const mid=()=>hot()?violet:token("primary");
+  const end=()=>props.current==="ultra"?pink:mid();
+  const pulse=createMotion(),ring=createMotion(),shine=createMotion();
+  effect(()=>{
+    if(reduceMotion() || unset())return;
+    const amount=glow();
+    if(amount)void pulse.play({keyframes:{scale:[1,1+0.08*amount,1]},duration:2600-1700*amount,
+      easing:"easeInOut",iterations:"infinite"});
+    if(hot())void ring.play({keyframes:{opacity:[0.8,0],scale:[0.7,1.6]},duration:1100,
+      easing:"easeOut",iterations:"infinite"});
+    void shine.play({keyframes:{translateX:[-96,width()]},duration:4200-3200*amount,
+      easing:"linear",iterations:"infinite"});
+    return ()=>{pulse.reset();ring.reset();shine.reset();};
+  });
   const width=signal(0);
   const track=()=>Math.max(1,width()-28);
   const position=()=>14+track()*Math.max(0,at())/Math.max(1,props.levels.length-1);
@@ -232,7 +292,7 @@ function EffortDial(props:{levels:readonly string[];stops:readonly string[];curr
       props.choose(props.levels[Math.round(share*(props.levels.length-1))]);
     }
   }
-  return <View class="my-3 h-7 justify-center rounded-full bg-border" testID="effort-slider"
+  return <View class="my-3 h-7 justify-center rounded-full bg-muted focus-visible:ring-1 focus-visible:ring-primary" testID="effort-slider"
     onLayout={e=>width.set(e.bounds.size.width)} role="adjustable" focusable={!props.disabled}
     accessibilityLabel={t.aria} accessibilityState={{disabled:props.disabled}}
     accessibilityValue={{min:0,max:props.stops.length-1,now:Math.max(0,stop()),text:label(props.current)}}
@@ -241,17 +301,21 @@ function EffortDial(props:{levels:readonly string[];stops:readonly string[];curr
       const index=Math.max(0,stop()+(e.actionName==="increment"?1:-1));
       if (!props.disabled && props.stops[index]) props.choose(props.stops[index]);
     }}
-    onTouchStart={e=>pick(e.locationX)} onTouchMove={e=>pick(e.locationX)}>
+    ref={ref=>{node=ref;props.setDial(ref);}} onFocusIn={()=>props.focus(true)} onFocusOut={()=>props.focus(false)}
+    onTouchStart={e=>{if(!props.disabled)node?.focus();pick(e.locationX);}} onTouchMove={e=>pick(e.locationX)}>
     {!reduceMotion() && sparkCount.has(props.current)?<View class="absolute inset-x-[14px] top-0 h-7 pointer-events-none">
       {Array.from({length:sparkCount.get(props.current)??0},(_,i)=>
         <Spark index={i} count={sparkCount.get(props.current)??1} reach={Math.max(10,position()-14)/track()} end={end()}/>)}
     </View>:null}
-    {!unset()?<View class="absolute left-0 h-7 rounded-full bg-primary pointer-events-none"
-      style={{width:position()+14,backgroundImage:"linear-gradient(90deg, #80eaff, "+end()+")"}}/>:null}
+    {!unset()?<View class="absolute left-0 h-7 rounded-full bg-primary overflow-hidden pointer-events-none"
+      style={{width:position()+14,backgroundImage:"linear-gradient(90deg, "+token("primary")+" 25%, "+mid()+" 70%, "+end()+")"}}>
+      {!reduceMotion()?<View class="absolute h-7 w-24" style={{transform:shine.transform,opacity:0.25+0.75*glow(),
+        backgroundImage:"linear-gradient(100deg, transparent 20%, #ffffffb3 45%, transparent 60%)"}}/>:null}
+    </View>:null}
     {!unset()?<View class="absolute size-[30px] rounded-full bg-white shadow-md pointer-events-none"
-      style={{left:position()-15}}>
-      <View class="absolute inset-0 rounded-full" style={{borderWidth:hot()?2:0,
-        borderColor:end(),animationName:hot() && !reduceMotion()?"ping":"none",animationDuration:960}}/>
+      style={{left:position()-15,transform:pulse.transform}}>
+      {hot() && !reduceMotion()?<View class="absolute -inset-1.5 rounded-full"
+        style={{...ring.style,borderWidth:2,borderColor:end()}}/>:null}
     </View>:null}
     <View class="absolute inset-x-[11px] top-[11px] h-1.5 flex-row justify-between pointer-events-none">
       {props.levels.map((level,i)=><View testID={"effort-stop-"+level}

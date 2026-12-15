@@ -1633,6 +1633,28 @@ test("draft provider rail expands over models, browses without changing the draf
   expect(app.enabled("id:effort-reset")).toBe(false);
 });
 
+test("draft effort dial keeps the composer still and only changes effort with dial focus",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:780,height:900});
+  await app.press("id:draft-model-btn");
+  await app.press("id:effort-models");
+  await app.press("id:provider-codex");
+  await app.press("id:draft-model-codex-example");
+  const start=app.layout("id:draft-model-btn")!;
+  await app.press("id:draft-model-btn");
+  await app.keyboard.press("right");
+  await app.keyboard.press("right");
+  expect(app.texts()).toContain("Extra high");
+  expect(app.layout("id:draft-model-btn")!.width).toBe(start.width);
+  await app.keyboard.press("home");
+  expect(app.texts()).toContain("Low");
+  expect(app.layout("id:draft-model-btn")!.width).toBe(start.width);
+  await app.keyboard.press("shift+tab");
+  await app.keyboard.press("end");
+  expect(app.texts()).toContain("Low");
+  await app.keyboard.press("enter");
+  expect(app.layout("id:models-back")).not.toBeNull();
+});
+
 test("draft effort dial keeps an explicitly tapped model default when switching models",async()=>{
   for(const pin of [false,true]) {
     const app=await open("./Controls.fixture.tsx",{platform:"windows",width:650,height:800});

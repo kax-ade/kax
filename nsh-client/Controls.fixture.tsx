@@ -17,7 +17,7 @@ mount(() => {
   store.connectionState.set("connected");
   store.openNewChatDraft("C:/work/kax","local");
   store.catalogs.set(new Map([["local",[
-    {vendor:"codex",id:"example",label:"Example",efforts:["low","medium","high","max","ultra"],defaultEffort:"medium"},
+    {vendor:"codex",id:"example",label:"Example",efforts:["low","medium","high","xhigh","max","ultra"],defaultEffort:"medium"},
     {vendor:"claude",id:"gateway/gpt-5",label:"Gateway",origin:"endpoint"},
     {vendor:"claude",id:"sonnet",label:"Sonnet",origin:"cli",resolvedModel:"claude-sonnet-4-5-20250929"},
     {vendor:"claude",id:"sonnet[1m]",label:"Sonnet (1M context)"},
