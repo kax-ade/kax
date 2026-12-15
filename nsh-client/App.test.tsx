@@ -870,7 +870,8 @@ test("edit tools show independent files and focus the selected patch in Review",
 });
 
 test("streaming tool runs grow, settle, and retain manual expansion", async () => {
-  const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 800, height: 500 });
+  // Leave room below the fixture's event controls for both command rows.
+  const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 800, height: 800 });
   expect(app.texts()).toContain("git status");
   await app.press("id:append");
   expect(app.texts()).toContain("git diff");
@@ -1696,6 +1697,28 @@ test("draft provider rail expands over models, browses without changing the draf
   expect(app.texts()).toContain("Ultra");
   await app.press("id:effort-reset");
   expect(app.enabled("id:effort-reset")).toBe(false);
+});
+
+test("draft effort dial reserves Ultra light for the effort view and respects reduced motion",async()=>{
+  for(const reducedMotion of [false,true]){
+    const app=await open("./Controls.fixture.tsx",{platform:"windows",width:540,height:760,reducedMotion});
+    await app.press("id:draft-model-btn");
+    await app.press("id:effort-models");
+    await app.press("id:provider-codex");
+    await app.press("id:draft-model-codex-example");
+    await app.press("id:draft-model-btn");
+    const width=app.layout("id:effort-slider")!.width;
+    expect(app.layout("id:effort-edge")).toBeNull();
+    await app.keyboard.press("end");
+    expect(app.layout("id:effort-edge")).not.toBeNull();
+    expect(!!app.layout("id:effort-orbit")).toBe(!reducedMotion);
+    expect(app.layout("id:effort-slider")!.width).toBe(width);
+    await app.press("id:effort-models");
+    expect(app.layout("id:effort-edge")).toBeNull();
+    await app.press("id:models-back");
+    await app.press("id:effort-reset");
+    expect(app.layout("id:effort-edge")).toBeNull();
+  }
 });
 
 test("draft effort dial keeps the composer still and only changes effort with dial focus",async()=>{
@@ -5947,6 +5970,11 @@ function connectedStore(draftStorage?:Parameters<typeof createKaxStore>[2]) {
   function fake(origin: string) {
     let receive: (raw: string) => void;
     return {
+      roundReads:[] as string[],
+      readRounds(machine:string,sessionId:string,round?:string,cursor?:string) {
+        this.roundReads.push([machine,sessionId,round,cursor].join("|"));
+        return "page-"+this.roundReads.length;
+      },
       relayUserId: "me",
       keyboardAction(...args:string[]){calls.push([origin,...args].join(":"));},
       agentTerminal(...args:string[]){calls.push([origin,...args].join(":"));},
@@ -6041,6 +6069,92 @@ function connectedStore(draftStorage?:Parameters<typeof createKaxStore>[2]) {
   store.selectedSessionId.set("chat");
   return {store, calls, local, relay, summary, roster, branches, recipients,efforts,languages,rewinds,assistance};
 }
+
+test("older round index binds pages to the active host, skips repeated replay and keeps tools out of live state",async()=>{
+  const {store,relay}=connectedStore();
+  store.draftMode.set(false);
+  const ts="2026-10-23T08:12:00Z";
+  const prompt={seq:1,ts,event:{kind:"user_message",data:{text:"Live"}}};
+  relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",...prompt});
+  const row=(id:string,title:string)=>{
+    const head={...prompt,event:{kind:"user_message",data:{text:title}}};
+    return {id,head,prompt:head,tail:head,startedAt:ts,endedAt:ts,toolCalls:0,complete:true,truncated:false};
+  };
+  const deliver=(requestId:string,sourceMachineId:string,rounds:object[],cursor?:string)=>relay.emit({
+    type:"session.rounds.result",sessionId:"chat",machineId:"a",sourceMachineId,requestId,rounds,
+    events:[],cursor,hasMore:!!cursor,count:3,
+  });
+  await new Promise(done=>setTimeout(done,10));
+  expect(relay.roundReads).toEqual(["a|chat||recent:"]);
+  deliver("page-1","b",[row("bad","Other host")]);
+  deliver("page-1","a",[row("middle","Middle"),row("live","Live")],"recent:next");
+  await new Promise(done=>setTimeout(done,10));
+  expect(relay.roundReads[1]).toBe("a|chat||recent:next");
+  deliver("page-2","a",[row("older","Live")]);
+  await new Promise(done=>setTimeout(done,10));
+  expect(store.activeTranscriptDisplay().rounds.map(r=>r.prompt)).toEqual(["Live","Middle","Live"]);
+  expect(store.activeTranscript().lastSeq).toBe(1);
+  const history=store.roundHistory;
+  const [old,middle]=history.index();
+  const read=history.expand(old);
+  const reply={type:"session.rounds.result",sessionId:"chat",machineId:"a",sourceMachineId:"a",requestId:"page-3",
+    roundId:"older",rounds:[],count:1,hasMore:false,
+    events:[{seq:782,ts,event:{kind:"permission_request",data:{requestId:"old",tool:"bash",command:"test"}}}]};
+  relay.emit({...reply,sourceMachineId:"b",error:"Wrong host"});
+  relay.emit(reply);
+  await read;
+  expect(history.details().get(old)?.error).toBe(undefined);
+  expect(store.activeApprovals().length).toBe(0);
+  expect(store.activeTranscript().lastSeq).toBe(1);
+  const cycle=history.expand(middle);
+  const page={...reply,roundId:"middle",requestId:"page-4"};
+  relay.emit({...page,hasMore:true,cursor:"forward:"});
+  await cycle;
+  expect(history.details().get(middle)?.error).toContain("did not advance");
+  const retry=history.expand(middle);
+  store.draftMode.set(true);
+  relay.emit({...page,requestId:"page-5"});
+  await retry;
+  expect(history.details().size).toBe(0);
+  expect(store.activeTranscriptDisplay().rounds.map(r=>r.prompt)).toEqual(["Live"]);
+});
+
+test("older round index restarts from the newest page after a rewind and discards stale work",async()=>{
+  const {store,relay}=connectedStore();
+  store.draftMode.set(false);
+  const tick=()=>new Promise(done=>setTimeout(done,10));
+  await tick();
+  const ts="2026-10-23T08:12:00Z";
+  const head={seq:10,ts,event:{kind:"user_message",data:{text:"Original"}}};
+  const row={id:"turn",head,prompt:head,tail:head,startedAt:ts,endedAt:ts,toolCalls:1,complete:true,truncated:false};
+  const page={type:"session.rounds.result",sessionId:"chat",machineId:"a",sourceMachineId:"a",rounds:[row],
+    events:[],hasMore:false,count:1};
+  relay.emit({...page,requestId:"page-1",hasMore:true,cursor:"recent:older"});
+  await tick();
+  const history=store.roundHistory;
+  const pending=history.expand(history.index()[0]);
+  relay.emit({...page,requestId:"page-2",rounds:[],error:"round index changed; reload the index"});
+  await tick();
+  expect(relay.roundReads[3]).toBe("a|chat||recent:");
+  relay.emit({...page,requestId:"page-4",rounds:[{...row,revision:"rewound"}]});
+  relay.emit({...page,requestId:"page-3",roundId:"turn",events:[head]});
+  await pending;
+  await tick();
+  expect(history.index()[0]?.row.revision).toBe("rewound");
+  expect(history.details().size).toBe(0);
+});
+
+test("older round index shows the answer, retries a failed read and pairs tools across pages",async()=>{
+  const app=await open("./RoundHistory.fixture.tsx",{platform:"windows",width:1000,height:840});
+  await app.waitFor("text:The working tree is clean.");
+  await app.press("id:history-toggle-old");
+  await app.waitFor("id:history-retry-old");
+  await app.press("id:history-retry-old");
+  await app.waitFor("text:nothing to commit");
+  expect(app.texts()).toContain("The working tree is clean.");
+  await app.press("id:history-toggle-old");
+  expect(app.texts()).not.toContain("nothing to commit");
+});
 
 test("workspace New chat targets a real machine before any folders exist and keeps the workspace after switching",async()=>{
   const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:980,height:700});
@@ -7756,7 +7870,9 @@ test("rewind freezes selected paths, sends nothing until requested and waits for
   r.toggle("safe");
   await r.apply();
   expect(rewinds[2]).toEqual(rewinds[1]);
+  const reads=relay.roundReads.length;
   relay.emit({...reply,action:"apply",outcome:"applied"});
+  expect(relay.roundReads.length).toBe(reads+1);
   expect(calls.length).toBe(0);
   r.edit("Changed");
   const stale=r.send();

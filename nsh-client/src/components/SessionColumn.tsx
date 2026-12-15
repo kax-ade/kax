@@ -48,6 +48,7 @@ import { BlenderSaveCards } from "./transcript/BlenderSaveCards";
 import { KeyboardLease } from "./KeyboardLease";
 import { DraftPanel } from "./transcript/DraftPanel";
 import { RoundNav } from "./transcript/RoundNav";
+import { HistoryRound } from "./transcript/HistoryRound";
 import { RunningPlan } from "./transcript/RunningPlan";
 import { ToolRunBlock } from "./transcript/ToolRun";
 
@@ -251,6 +252,7 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
       <View class="w-full max-w-[800px]">
         {(() => {
           const cur = item();
+          if(cur.kind==="history")return <HistoryRound store={store} preview={cur.preview}/>;
           if (cur.kind === "activity") return <RunningPlan store={store}/>;
           if (cur.kind === "waiting") return <WaitingAgents store={store} agents={cur.agents}/>;
           if (cur.kind === "tasks") return <BackgroundTasks store={store} tasks={cur.tasks}/>;

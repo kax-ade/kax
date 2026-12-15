@@ -51,7 +51,7 @@ export function RoundNav(props: {
   let previous:number|undefined;
   const ready=computed(()=>height()>0 && rounds().length>0);
   effect(()=>{
-    props.chat;
+    void props.chat; // Reset focus and motion when the conversation changes.
     previous=undefined;
     focus.set(null);
     slide.reset();

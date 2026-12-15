@@ -1461,6 +1461,19 @@ impl KaxClient {
         Ok(client_msg_id)
     }
 
+    /// Read a page of prior prompts, or one round's original events.
+    pub fn read_rounds(
+        &self,
+        machine_id: String,
+        session_id: String,
+        round_id: Option<String>,
+        cursor: Option<String>,
+    ) -> Result<String, String> {
+        let (id, command) = rounds_command(machine_id, session_id, round_id, cursor)?;
+        self.active_transport()?.send(&command);
+        Ok(id)
+    }
+
     /// Read a window from a background task. No offset starts at the tail.
     pub fn read_task_output(
         &self,
@@ -2116,6 +2129,28 @@ fn stat_command(machine_id: String, path: String) -> (String, ClientCommand) {
     (id, ClientCommand::FsStatCmd(command))
 }
 
+fn rounds_command(
+    machine_id: String,
+    session_id: String,
+    round_id: Option<String>,
+    cursor: Option<String>,
+) -> Result<(String, ClientCommand), String> {
+    use kax_protocol::generated::SessionRoundsCmd;
+    if machine_id.is_empty() || session_id.is_empty() || round_id.as_deref() == Some("") {
+        return Err("Missing conversation address".into());
+    }
+    let id = format!("rounds-{}", uuid::Uuid::new_v4());
+    let command = ClientCommand::SessionRoundsCmd(SessionRoundsCmd {
+        machine_id,
+        session_id,
+        round_id,
+        cursor,
+        request_id: id.clone(),
+        r#type: SessionRoundsCmd::TYPE.to_owned(),
+    });
+    Ok((id, command))
+}
+
 fn task_output_command(
     machine_id: String,
     session_id: String,
@@ -2665,6 +2700,23 @@ mod tests {
         for level in ["", "1high", "very high", "High"] {
             assert!(super::parse_effort(Some(level.into())).is_err());
         }
+    }
+
+    #[test]
+    fn round_reads_keep_the_machine_and_detail_cursor() {
+        let (id, cmd) = super::rounds_command(
+            "east".into(),
+            "chat".into(),
+            Some("old".into()),
+            Some("forward:page".into()),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(cmd).unwrap(),
+            serde_json::json!({"type":"session.rounds","machineId":"east","sessionId":"chat",
+                "roundId":"old","cursor":"forward:page","requestId":id})
+        );
+        assert!(super::rounds_command("".into(), "chat".into(), None, None).is_err());
     }
 
     #[test]

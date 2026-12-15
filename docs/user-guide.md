@@ -1663,6 +1663,9 @@ gap between the dots and the chat. A transcript loaded mid-reply also has a dot 
 When the original question is missing, the preview says **No prompt loaded**.
 For a dated prompt, the preview includes the elapsed time if the end time is known.
 Space for the rail stays reserved while history loads, keeping the chat and composer width stable.
+In NSH, open **Show the work** on an earlier round to load its original messages and tool
+results from the selected machine. If the read fails, choose **Retry**. Earlier rounds are
+read-only: old approval requests cannot authorize new work.
 Opening a session shows its newest rounds and their final replies first, then fills in the
 older history dots. The rail includes rounds outside the initial replay window, even when a single
 round contains thousands of tool calls. If the transcript changes while older rounds are loading,
@@ -2385,6 +2388,8 @@ Effort sets how much the agent thinks before answering, for Claude and Codex:
 the selected level appears above a dial with one stop per reported level. Click or drag the dial,
 or use the arrow keys, Home and End, to choose a level. The dial's light and animation grow with
 effort; reduced-motion settings turn the animation off. The reset arrow returns to **Default**.
+At **Ultra**, a light moves around the edge of the effort panel. With reduced motion,
+the border stays still.
 Clicking the dial at the model's default level explicitly selects that level.
 If you switch to another model from the same provider, that choice carries
 over when supported.

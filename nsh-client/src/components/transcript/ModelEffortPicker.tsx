@@ -173,6 +173,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
     {/* Keep the Popover's root mounted while its two views switch. */}
     <View>
     {!browsing()?<View class="px-2 py-1 gap-1">
+      {current()==="ultra"?<UltraEdge/>:null}
       <View class="flex-row justify-end">
         <Button testID="effort-reset" class="flex-row items-center gap-1 px-2 py-1 rounded hover:bg-accent disabled:opacity-40"
           disabled={locked() || atDefault()} onPress={()=>choose(options()?.defaultLevel ?? "default")}>
@@ -231,6 +232,26 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
 const glowOf=(level:string)=>glows.get(level)??0;
 const glows=new Map([["low",0.05],["medium",0.2],["high",0.4],["xhigh",0.6],["max",0.8],["ultra",1]]);
 const violet="#b8a2ff",pink="#ef9fdc";
+
+// Clip the rotating light behind an inset panel, leaving just its 1.5px
+// edge exposed. It follows the measured menu size without moving the dial.
+function UltraEdge(){
+  const orbit=createMotion();
+  const diameter=signal(0);
+  effect(()=>{
+    if(reduceMotion())return;
+    void orbit.play({keyframes:{rotate:[0,360]},duration:3200,easing:"linear",iterations:"infinite"});
+    return ()=>orbit.reset();
+  });
+  return <View testID="effort-edge" accessibilityElementsHidden
+    class="absolute -inset-1.5 rounded-[9px] overflow-hidden items-center justify-center pointer-events-none bg-primary/20"
+    onLayout={e=>diameter.set(Math.ceil(Math.hypot(e.bounds.size.width,e.bounds.size.height)))}>
+    <View testID={reduceMotion()?undefined:"effort-orbit"} class="absolute"
+      style={{width:diameter(),height:diameter(),transform:orbit.transform,
+        backgroundImage:"conic-gradient(transparent 0deg, transparent 150deg, "+token("primary")+" 260deg, #ede8ff 345deg, transparent 360deg)"}}/>
+    <View class="absolute inset-[1.5px] rounded-[7.5px] bg-popover"/>
+  </View>;
+}
 
 function EffortLabel(props:{level:string}) {
   const pop=createMotion();

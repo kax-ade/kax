@@ -1,6 +1,7 @@
 import { batch, computed, effect, localeSettings, openUrl, signal, untracked } from "nsh";
 import { setupActions } from "./locale";
 import { messageCoinState } from "./messageCoins";
+import { olderRounds, roundIndex, withEarlierRounds } from "./roundIndex";
 import {syncHost,syncId,type SyncTab} from "./sync";
 import { visibleModelOptions } from "./models";
 import { replyLanguageForMessage } from "../../packages/client/src/store/replyLanguage";
@@ -980,10 +981,19 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (!expandedRounds.delete(prompt)) expandedRounds.add(prompt);
     roundRevision.update(value => value + 1);
   }
-  const activeTranscriptDisplay = computed(() => {
+  const history=roundIndex(()=>{
+    const s=activeSession();
+    if(!s?.origin || draftMode() || activeWorkspacePage() || machineOffline(s.origin,s.machineId))return;
+    const folders=shared.selected()?projects():s.origin==="relay"?relayProjects():localProjects();
+    if(!registeredProject(s,folders))return;
+    return {key:JSON.stringify([transcriptKey(s),shared.selected(),s.origin==="local"?settingsStore.settings().daemonAddress:null]),
+      sessionId:s.sessionId,machineId:s.machineId,origin:s.origin};
+  },(s,round,cursor)=>(s.origin==="relay"?relayClient:localClient).readRounds(s.machineId,s.sessionId,round,cursor));
+  const liveDisplay = computed(() => {
     roundRevision();
     return buildTranscriptDisplay(activeTranscript(), expandedRounds, activeSession(),settingsStore.settings().stallMinutes);
   });
+  const activeTranscriptDisplay=computed(()=>withEarlierRounds(liveDisplay(),olderRounds(history.index(),liveDisplay())));
   // Resolve all visible delegation buttons in one pass when the roster changes.
   const delegationTargets=computed(()=>{
     const children=activeSessionSubagents();
@@ -1358,6 +1368,11 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }
 
     const type = typeof msg.type === "string" ? msg.type : "";
+    if(type==="session.rounds.result"){
+      publishEvents();
+      history.receive(origin,msg);
+      return;
+    }
     if (type.startsWith("reply.command.") || ((type==="shell.output" || type==="shell.snapshot") &&
         typeof msg.terminalId==="string" && msg.terminalId.startsWith("reply-"))) {
       if (origin==="local") replies.receive(msg);
@@ -1421,7 +1436,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (origin === "local" && worktrees.handle(msg)) return;
     if (type !== "session.event") publishEvents();
     if (branch.receive(origin,msg)) return;
-    if (rewind.receive(origin,msg)) return;
+    if (rewind.receive(origin,msg)) {
+      if(msg.type==="session.rewind.result" && msg.action==="apply" && msg.outcome==="applied")history.reload();
+      return;
+    }
     if ((type==="machine.providers.result" || machineError) && typeof msg.requestId==="string" &&
         (origin==="local" || !!msg.sourceMachineId)) {
       const key=catalogKey(origin,String(msg.sourceMachineId));
@@ -4554,6 +4572,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     toggleSummarySection,
     activeTranscript,
     activeTranscriptDisplay,
+    roundHistory:history,
     toggleRound,
     activeSummaryHasContent,
     activeApprovals,

@@ -1636,6 +1636,20 @@ impl RelayFleetClient {
         Ok(client_msg_id)
     }
 
+    /// Address history to the machine that owns the conversation.
+    pub fn read_rounds(
+        &self,
+        machine_id: String,
+        session_id: String,
+        round_id: Option<String>,
+        cursor: Option<String>,
+    ) -> Result<String, String> {
+        let (id, command) = crate::rounds_command(machine_id, session_id, round_id, cursor)?;
+        let (pool, _) = self.pool()?;
+        SessionTransport::send(pool.as_ref(), &command);
+        Ok(id)
+    }
+
     /// Read a window from a background task. No offset starts at the tail.
     pub fn read_task_output(
         &self,
