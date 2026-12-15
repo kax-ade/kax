@@ -167,6 +167,7 @@ mount(() => {
       <Text>Rename remotely</Text>
     </Button>
     <View class="flex-row flex-wrap gap-1">
+    <Button testID="zh-project" onPress={()=>store.settings.update(s=>({...s,locale:"zh-CN"}))}><Text>中文</Text></Button>
     <Button testID="withdraw" onPress={()=>{withdraw=true;complete?.();}}><Text>Withdraw</Text></Button>
     <Button testID="fail-next" onPress={()=>{failNext=true;}}><Text>Fail next</Text></Button>
     <Button testID="complete" onPress={()=>complete?.()}><Text>Complete</Text></Button>

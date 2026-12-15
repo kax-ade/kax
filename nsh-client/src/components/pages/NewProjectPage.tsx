@@ -1,20 +1,24 @@
-import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, localeSettings, Scroll, signal, Text, View } from "nsh";
 import { Button, Dialog, Menu, MenuItem, Switch, Tooltip } from "nsh/base";
 import { Input } from "../../ui/Input";
 import { moveConfirmation, MoveFolderConfirm } from "./MoveFolderConfirm";
 import { MachineAccessMark, MachineAccessNotice } from "../MachineAccess";
 import { RemoteFolderPicker, type RemoteTarget } from "./RemoteFolderPicker";
 import { draftField, type KaxStore } from "../../store";
-import { project as projectLabels } from "../../../../packages/client/src/i18n/catalogs/en/project";
-import { machine as machineLabels } from "../../../../packages/client/src/i18n/catalogs/en/machine";
+import { resolveLocale } from "../../../../packages/client/src/i18n/locale";
+import { project as projectJa } from "../../../../packages/client/src/i18n/catalogs/ja/project";
+import { project as projectZh } from "../../../../packages/client/src/i18n/catalogs/zh-CN/project";
+import { project as projectEn } from "../../../../packages/client/src/i18n/catalogs/en/project";
+
 import { basenameOf } from "../../workspace";
-import { settings as settingsLabels } from "../../../../packages/client/src/i18n/catalogs/en/settings";
-import { workspace as workspaceLabels } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
+import { workspace as workspaceEn } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
+import { workspace as workspaceJa } from "../../../../packages/client/src/i18n/catalogs/ja/workspace";
+import { workspace as workspaceZh } from "../../../../packages/client/src/i18n/catalogs/zh-CN/workspace";
 import { pathKey, projectKey, writable } from "../../projects";
 import { localFiling } from "../../localFiling";
 import { localBinding } from "../../sessionView";
 import { Icon } from "../../ui/icons";
-import { setupActions } from "../../locale";
+import { machineCatalog, settingsLabels, setupActions } from "../../locale";
 import { COMPOSER_CARD, MENU_ITEM_CLASS, MENU_POPUP_CLASS, SECTION_LABEL, TOOLTIP_CLASS } from "../../ui/tokens";
 
 export const smallButton = "h-8 px-3 rounded-md bg-accent hover:bg-row-selected justify-center disabled:opacity-40";
@@ -34,11 +38,24 @@ function nativeFolderPicker(store:KaxStore, remote?:RemoteTarget|null) {
   return remote===undefined || localBinding(store)===id;
 }
 
+const creation={
+  en:{project:projectEn,pages:workspaceEn,here:"this workspace",workspace:"Workspace",unavailable:"Unavailable",creating:"Creating…",close:"Close",
+    local:"Choose one or more local folders. Leave the name blank to use the first folder’s name.",placeholder:"Defaults to the first folder"},
+  ja:{project:projectJa,pages:workspaceJa,here:"このワークスペース",workspace:"ワークスペース",unavailable:"利用不可",creating:"作成中…",close:"閉じる",
+    local:"ローカルフォルダーを 1 つ以上選択してください。名前を空欄にすると、最初のフォルダー名が使われます。",placeholder:"既定では最初のフォルダー名"},
+  "zh-CN":{project:projectZh,pages:workspaceZh,here:"此工作区",workspace:"工作区",unavailable:"不可用",creating:"正在创建…",close:"关闭",
+    local:"选择一个或多个本地文件夹。名称留空时将使用第一个文件夹的名称。",placeholder:"默认使用第一个文件夹的名称"},
+};
+export function creationLabels(store:KaxStore) {
+  return creation[resolveLocale(store.settings().locale,localeSettings().languages)];
+}
+
 export function FolderAdder(props: {
   store: KaxStore; destination: string;
   value: string; change: (path: string) => void; add: (path: string) => void; busy: boolean; stage?: boolean; remote?: RemoteTarget | null;
   readOnly?:boolean;
 }) {
+  const copy=()=>creationLabels(props.store);
   const failed = signal(false);
   const picker = signal<{target:RemoteTarget;owner:string}|null>(null);
   const browsing=signal(false);
@@ -89,13 +106,13 @@ export function FolderAdder(props: {
   return <View class="gap-1">
     <View class="flex-row gap-2 items-center">
       <Input testID="project-path" class={field + " flex-1 font-mono"} placeholder="/absolute/path" value={props.value}
-        accessibilityLabel={projectLabels.panel.pathAria} disabled={props.readOnly ?? props.busy}
+        accessibilityLabel={copy().project.panel.pathAria} disabled={props.readOnly ?? props.busy}
         onChange={e => props.change(e.value)} onSubmit={() => { if (!props.busy && props.value.trim()) props.add(props.value.trim()); }} />
       <Button testID="project-browse" class={smallButton} disabled={props.busy || browsing()} onPress={() => void browse()}>
-        <Text class="text-xs text-foreground font-semibold">Browse…</Text>
+        <Text class="text-xs text-foreground font-semibold">{copy().project.panel.browseCta}</Text>
       </Button>
       <Button testID="stage-folder" class={smallButton} disabled={props.busy || !props.value.trim()} onPress={() => props.add(props.value.trim())}>
-        <Text class="text-xs text-foreground font-semibold">{props.stage ? "Add to list" : "Add folder"}</Text>
+        <Text class="text-xs text-foreground font-semibold">{props.stage ? copy().project.panel.stageCta : copy().project.panel.addFolderCta}</Text>
       </Button>
     </View>
     {picker() && !props.busy && picker()?.owner===scope() ?
@@ -105,15 +122,15 @@ export function FolderAdder(props: {
           picker.set(null);
         }}/> : null}
     {failed()?<Dialog open onOpenChange={e=>{if (!e.open) failed.set(false);}}
-      accessibilityLabel={projectLabels.pathPicker.nativeFailed} backdropClass="bg-black/50"
+      accessibilityLabel={copy().project.pathPicker.nativeFailed} backdropClass="bg-black/50"
       class="m-auto w-[448px] max-w-[90%] rounded-xl bg-background shadow-lg gap-2 p-5">
       <View class="flex-row items-center gap-2">
-        <Text class="flex-1 text-sm font-semibold text-foreground">{projectLabels.pathPicker.nativeFailed}</Text>
-        <Button accessibilityLabel="Close" class="rounded p-1 hover:bg-accent" onPress={()=>failed.set(false)}>
+        <Text class="flex-1 text-sm font-semibold text-foreground">{copy().project.pathPicker.nativeFailed}</Text>
+        <Button accessibilityLabel={copy().close} class="rounded p-1 hover:bg-accent" onPress={()=>failed.set(false)}>
           <Icon name="x" size={14}/>
         </Button>
       </View>
-      <Text class="text-sm text-muted-foreground">{projectLabels.pathPicker.nativeFailedDescription}</Text>
+      <Text class="text-sm text-muted-foreground">{copy().project.pathPicker.nativeFailedDescription}</Text>
     </Dialog>:null}
   </View>;
 }
@@ -122,12 +139,13 @@ export function ProjectMachine(props: {
   store: KaxStore; shared: boolean; machine?: {name:string;machineId:string}; disabled: boolean; choose: (id:string) => void;
   requireWrite?:boolean;
 }) {
+  const copy=()=>creationLabels(props.store);
   return <>
-          <Text class="text-xs text-foreground font-medium">Machine</Text>
+          <Text class="text-xs text-foreground font-medium">{copy().project.panel.machineLabel}</Text>
           <Menu placement="bottom" align="start" popupClass={MENU_POPUP_CLASS + " w-64"}
-            trigger={<Button testID="project-machine" accessibilityLabel={projectLabels.panel.machineAria}
+            trigger={<Button testID="project-machine" accessibilityLabel={copy().project.panel.machineAria}
               disabled={!props.shared || props.disabled} class={field + " flex-row items-center justify-between"}>
-              <Text class="text-xs text-foreground">{props.machine?.name ?? projectLabels.orgDialogs.machinePlaceholder}</Text>
+              <Text class="text-xs text-foreground">{props.machine?.name ?? copy().project.panel.machinePlaceholder}</Text>
               <Icon name="chevronDown" size={14} />
             </Button>}>
             {props.store.remoteMachines().filter(m => m.online).map(m => <MenuItem testID={"project-machine-" + m.machineId}
@@ -143,6 +161,8 @@ export function ProjectMachine(props: {
 
 export function NewProjectPage(props: {store: KaxStore}) {
   const {store} = props;
+  const copy=()=>creationLabels(store);
+  const panel=()=>copy().project.panel;
   const move = moveConfirmation();
   const draft = store.projectFromDraft();
   let mounted = true;
@@ -214,7 +234,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
   function stage(p: string,suggestion=false) {
     const row = pending(p);
     if (!row || busy() || !canStage()) return;
-    if (includes(p)) { error.set("Already in the list: " + p); return; }
+    if (includes(p)) { error.set(panel().alreadyListed.replace("{{path}}",()=>p)); return; }
     error.set("");
     staged.update(prev => [...prev, row]);
     if (!suggestion || pathKey(p) === pathKey(path().trim())) path.set("");
@@ -285,11 +305,11 @@ export function NewProjectPage(props: {store: KaxStore}) {
         let resolved:string|undefined;
         if (shared()) {
           if (!online().some(m=>m.machineId===row.machineId)) {
-            throw new Error(projectLabels.panel.machineGone.replace("{{machine}}",()=>row.name));
+            throw new Error(panel().machineGone.replace("{{machine}}",()=>row.name));
           }
           const target=workspace();
           if (target && !writable(target)) {
-            throw new Error(projectLabels.panel.noLongerWritable.replace("{{workspace}}",()=>target.name));
+            throw new Error(panel().noLongerWritable.replace("{{workspace}}",()=>target.name));
           }
           const completed = await store.shared.add(workspaceId(),rootId()!,row.machineId,row.path,holder => move.ask(row.path,holder));
           if (completed === false || !current()) return;
@@ -300,7 +320,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
         }
         if (resolved && pathKey(resolved)!==pathKey(row.path)) {
           const held=known.find(p=>p.path && pathKey(p.path)===pathKey(resolved));
-          const labels=machineLabels.folders;
+          const labels=machineCatalog(store.settings().locale).folders;
           const message=held?labels.belongsToRegistered:labels.registeredRoot;
           const values:Record<string,string>={path:row.path,root:resolved,name:held?.name?.trim()||basenameOf(resolved)};
           notices.update(rows=>[...rows,message.replace(/{{(path|root|name)}}/g,(_,key)=>values[key])]);
@@ -318,17 +338,17 @@ export function NewProjectPage(props: {store: KaxStore}) {
   }
   return <Scroll class="flex-1 bg-background" contentClass="grow justify-center items-center px-6 py-10 gap-5">
     <View class="w-full max-w-2xl items-center gap-1">
-      <Text class="text-2xl font-semibold tracking-tight text-foreground">New project</Text>
-      <Text class="text-sm text-center text-muted-foreground">{shared() ? "A project in " + (workspace()?.name ?? "this workspace") + ": a name, and the folders it is checked out in, on any machine." : "Choose one or more local folders. Leave the name blank to use the first folder’s name."}</Text>
+      <Text class="text-2xl font-semibold tracking-tight text-foreground">{panel().newTitle}</Text>
+      <Text class="text-sm text-center text-muted-foreground">{shared() ? panel().newLeadOrg.replace("{{workspace}}",()=>workspace()?.name ?? copy().here) : copy().local}</Text>
     </View>
-    <View class={COMPOSER_CARD + " w-full max-w-2xl gap-4 p-4"} role="group" accessibilityLabel={projectLabels.panel.newFormAria}>
+    <View class={COMPOSER_CARD + " w-full max-w-2xl gap-4 p-4"} role="group" accessibilityLabel={panel().newFormAria}>
       {(shared() || store.shared.workspaces().length) ? <View class="gap-1.5">
-        <Text class="text-xs text-foreground font-medium">Workspace</Text>
+        <Text class="text-xs text-foreground font-medium">{copy().workspace}</Text>
         <Menu placement="bottom" align="start" popupClass={MENU_POPUP_CLASS + " w-64"}
           trigger={<Button testID="project-workspace" disabled={!!draft || busy() || !!rootId() || !!staged().length || !!path()} class={field + " flex-row items-center justify-between disabled:opacity-50"}>
-            <Text class="text-xs text-foreground">{workspace()?.name || (shared() ? "Unavailable" : "Local")}</Text><Icon name="chevronDown" size={14}/>
+            <Text class="text-xs text-foreground">{workspace()?.name || (shared() ? copy().unavailable : copy().project.workspaceRail.localTitle)}</Text><Icon name="chevronDown" size={14}/>
           </Button>}>
-          <MenuItem class={MENU_ITEM_CLASS} onSelect={() => workspaceId.set("")}><Text class="text-xs text-popover-foreground">Local</Text></MenuItem>
+          <MenuItem class={MENU_ITEM_CLASS} onSelect={() => workspaceId.set("")}><Text class="text-xs text-popover-foreground">{copy().project.workspaceRail.localTitle}</Text></MenuItem>
           {store.shared.workspaces().filter(writable).map(w => <MenuItem class={MENU_ITEM_CLASS} onSelect={() => workspaceId.set(w.workspaceId)}>
             <Text class="text-xs text-popover-foreground">{w.name}</Text>
           </MenuItem>)}
@@ -336,34 +356,36 @@ export function NewProjectPage(props: {store: KaxStore}) {
       </View> : null}
       {store.shared.error() ? <Text class="text-xs text-destructive">{store.shared.error()}</Text> : null}
       <View class="gap-1.5">
-        <Text class="text-xs text-foreground font-medium">Name</Text>
-        <Input testID="new-project-name" autoFocus={shared()} accessibilityLabel="Project name" class={field}
+        <Text class="text-xs text-foreground font-medium">{panel().nameLabel}</Text>
+        <Input testID="new-project-name" autoFocus={shared()} accessibilityLabel={panel().nameAria} class={field}
           value={name()} disabled={busy() || !!rootId()} onSubmit={()=>void create()}
-          placeholder={shared() ? "Project name" : "Defaults to the first folder"} onChange={e => name.set(e.value)} />
+          placeholder={shared() ? undefined : copy().placeholder} onChange={e => name.set(e.value)} />
       </View>
       <View class="gap-2">
         <View class="flex-row items-center justify-between gap-2">
-          <Text class={SECTION_LABEL}>Folders</Text>
-          <Text class="text-muted-foreground text-xs">{shared() ? "Optional — add them now or later" : "One machine, as many folders as you like"}</Text>
+          <Text class={SECTION_LABEL}>{panel().foldersLabel}</Text>
+          <Text class="text-muted-foreground text-xs">{shared() ? panel().foldersHintOrg : panel().foldersHintLocal}</Text>
         </View>
-        {staged().length ? <View class="gap-1" accessibilityLabel={projectLabels.panel.stagedAria}>{staged().map((p,i) =>
+        {staged().length ? <View class="gap-1" accessibilityLabel={panel().stagedAria}>{staged().map((p,i) =>
           <View class="gap-1">
           <View class="h-8 rounded-md bg-accent flex-row items-center gap-2 px-2">
-            {added().includes(p.key) ? <View accessible accessibilityLabel={projectLabels.panel.addedAria}>
+            {added().includes(p.key) ? <View accessible accessibilityLabel={panel().addedAria}>
               <Icon name="check" size={14}/>
             </View> : <Icon name="folder" size={14}/>}
             <View class="flex-1 min-w-0" tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{p.path}</Text></Tooltip>}>
               <Text class="text-foreground text-xs truncate font-mono">{p.path}</Text>
             </View>
-            {shared() ? <Text class="text-xs text-muted-foreground">{p.name}</Text> : !i && !name().trim() ? <Text class="text-xs text-muted-foreground">names the project</Text> : null}
+            {shared() ? <Text class="text-xs text-muted-foreground">{p.name}</Text> : !i && !name().trim() ? <Text class="text-xs text-muted-foreground">{panel().rootFolder}</Text> : null}
             {!added().includes(p.key) ? <Button testID={"unstage-" + i} class="w-5 h-5 rounded items-center justify-center hover:bg-background"
-              tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{projectLabels.panel.unstageAria.replace("{{path}}",()=>p.path)}</Text></Tooltip>}
-              accessibilityLabel={projectLabels.panel.unstageAria.replace("{{path}}",()=>p.path)}
+              tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{panel().unstageAria.replace("{{path}}",()=>p.path)}</Text></Tooltip>}
+              accessibilityLabel={panel().unstageAria.replace("{{path}}",()=>p.path)}
               disabled={busy()} onPress={() => staged.update(rows => rows.filter(row => row !== p))}>
               <Icon name="x" size={14} />
             </Button> : null}
           </View>
-          {failure()?.folder===p ? <Text role="alert" class="text-xs text-destructive">{failure()?.message}</Text> : null}
+          {failure()?.folder===p && failure()?.message ? <Text role="alert" accessibilityLabel={panel().errorAria} class="text-xs text-destructive">
+            {panel().folderFailed.replace(/{{(path|message)}}/g,(_,key)=>key==="path"?p.path:failure()?.message??"")}
+          </Text> : null}
           </View>
         )}</View> : null}
         <View class="gap-1.5">
@@ -371,13 +393,13 @@ export function NewProjectPage(props: {store: KaxStore}) {
             requireWrite={!chosen() && !!path()} />
           {shared() && !machine() && (chosen() || !online().length) ?
             <Text class={"text-xs "+(path().trim() || chosen()?"text-destructive":"text-muted-foreground")}>{chosen() ?
-            projectLabels.panel.machineGone.replace("{{machine}}",()=>lastMachine()?.machineId===chosen() ?
+            panel().machineGone.replace("{{machine}}",()=>lastMachine()?.machineId===chosen() ?
               lastMachine()!.name:store.machineDisplayName(chosen(),"relay")) :
-            projectLabels.panel.noMachine}</Text> : null}
-          {!shared() && staged().length ? <Text class="text-xs text-muted-foreground">A project's folders are on one machine in this workspace. Remove the folders above to pick another.</Text> : null}
+            panel().noMachine}</Text> : null}
+          {!shared() && staged().length ? <Text class="text-xs text-muted-foreground">{panel().machineLocked}</Text> : null}
         </View>
         <View class="gap-1.5">
-          <Text class="text-xs text-foreground font-medium">Folder</Text>
+          <Text class="text-xs text-foreground font-medium">{panel().pathLabel}</Text>
           <FolderAdder store={store} destination={path.key()} stage remote={remote()} value={path()}
             change={p => {
               error.set("");
@@ -385,12 +407,12 @@ export function NewProjectPage(props: {store: KaxStore}) {
             }} readOnly={busy()} busy={busy() || !canStage()} add={stage} />
         </View>
         {!shared() && store.importableFolders().length ? <View class="gap-1">
-          <Text class="text-xs text-muted-foreground">Folders sessions have run in</Text>
+          <Text class="text-xs text-muted-foreground">{panel().suggestionsLabel}</Text>
           <View class="flex-row flex-wrap gap-1.5">{suggestions().map((f,i) =>
             <Button testID={"folder-" + i} tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{f.path}</Text></Tooltip>}
               class={"flex-row items-center gap-1 rounded-full border px-2 h-[22px] hover:bg-accent disabled:opacity-50 " +
                 (includes(f.path) ? "border-foreground/40 bg-accent" : "border-input")}
-              accessibilityLabel={(includes(f.path) ? "Remove " : "Add ")+f.path}
+              accessibilityLabel={panel().suggestionAria.replace("{{path}}",()=>f.path)}
               accessibilityState={{pressed:includes(f.path)}}
               disabled={busy() || !canStage() || added().includes(pending(f.path)?.key ?? "")} onPress={() => toggleSuggestion(f.path)}>
               <Icon name={includes(f.path) ? "check" : "plus"} size={12} />
@@ -406,11 +428,11 @@ export function NewProjectPage(props: {store: KaxStore}) {
           if (!finished()) return store.closeWorkspacePage();
           try { finish(); } catch(err) { error.set(err instanceof Error?err.message:String(err)); }
         }}>
-          <Text class="text-sm font-medium text-foreground">{finished()?projectLabels.panel.done:projectLabels.panel.cancel}</Text>
+          <Text class="text-sm font-medium text-foreground">{finished()?panel().done:panel().cancel}</Text>
         </Button>
         <Button testID="projects-submit" class={primaryButton} disabled={blocked() || finished()} onPress={() => void create()}>
-          <Text class="text-sm font-semibold text-primary-foreground">{busy() ? "Creating…" : remaining() > 1 ?
-            projectLabels.panel.createWithFolders.replace("{{count}}",String(remaining())) : "Create"}</Text>
+          <Text class="text-sm font-semibold text-primary-foreground">{busy() ? copy().creating : remaining() > 1 ?
+            panel().createWithFolders.replace("{{count}}",String(remaining())) : panel().createCta}</Text>
         </Button>
       </View>
     </View>
@@ -421,7 +443,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
 export function ImportProjectsPage(props: {store: KaxStore}) {
   return <View class="flex-1 bg-background">
     {props.store.shared.selected()
-      ? <Text class="p-6 text-sm text-muted-foreground">{workspaceLabels.page.importProjectsLocalOnly}</Text>
+      ? <Text class="p-6 text-sm text-muted-foreground">{creationLabels(props.store).pages.page.importProjectsLocalOnly}</Text>
       : <LocalImport store={props.store}/>}
   </View>;
 }
@@ -448,11 +470,12 @@ export function LocalImport(props: {store: KaxStore;setup?:boolean;locked?:()=>b
     added.set(0);
   });
   const busy = store.importing;
-  const labels = settingsLabels.quickSetup;
+  const labels = ()=>settingsLabels(store.settings().locale).quickSetup;
+  const workspaceLabels=()=>creationLabels(store).pages;
   const auto = () => store.settings().autoRegisterFolders;
   const hint = () => props.setup
-    ? auto() ? labels.autoRegisterOnHint : labels.autoRegisterOffHint
-    : auto() ? workspaceLabels.page.importAutoOnHint : workspaceLabels.home.autoRegisterOffHint;
+    ? auto() ? labels().autoRegisterOnHint : labels().autoRegisterOffHint
+    : auto() ? workspaceLabels().page.importAutoOnHint : workspaceLabels().home.autoRegisterOffHint;
   // Hiding remote features does not revoke an earlier enrollment.
   const mayShare = () => store.settings().remoteFeaturesExperiment || !!store.daemonInfo()?.bindings?.length;
   let revision = 0;
@@ -471,13 +494,13 @@ export function LocalImport(props: {store: KaxStore;setup?:boolean;locked?:()=>b
   const setTick=(id:string,value:boolean)=>overrides.update(prev=>new Map(prev).set(id,value));
   const chosen = () => paths().filter(ticked);
   const all = () => paths().length > 0 && chosen().length === paths().length;
-  const cautions = new Map([["missing",labels.cautionMissing],["temp",labels.cautionTemp],
-    ["install",labels.cautionInstall],["system",labels.cautionSystem],["scratch",labels.cautionScratch]]);
-  const refusals = new Map([["home",labels.refusedHome],["contains-home",labels.refusedContainsHome],
-    ["filesystem-root",labels.refusedRoot],["system",labels.refusedSystem]]);
+  const cautions = computed(()=>new Map([["missing",labels().cautionMissing],["temp",labels().cautionTemp],
+    ["install",labels().cautionInstall],["system",labels().cautionSystem],["scratch",labels().cautionScratch]]));
+  const refusals = computed(()=>new Map([["home",labels().refusedHome],["contains-home",labels().refusedContainsHome],
+    ["filesystem-root",labels().refusedRoot],["system",labels().refusedSystem]]));
   function caution(code:string) {
-    const reason = code==="unchecked" ? setupActions(store.settings().locale).unchecked : cautions.get(code) ?? labels.cautionOther;
-    return auto() ? labels.autoSkipped.replace("{{reason}}",reason) : reason;
+    const reason = code==="unchecked" ? setupActions(store.settings().locale).unchecked : cautions().get(code) ?? labels().cautionOther;
+    return auto() ? labels().autoSkipped.replace("{{reason}}",reason) : reason;
   }
   async function submit() {
     if (props.locked?.() || busy() || auto() || store.shared.selected() || !machineKey()) return;
@@ -521,7 +544,7 @@ export function LocalImport(props: {store: KaxStore;setup?:boolean;locked?:()=>b
               continue;
             }
           }
-          const failure = workspaceLabels.home.importFailed.replace("{{message}}",()=>e instanceof Error ? e.message : String(e))
+          const failure = workspaceLabels().home.importFailed.replace("{{message}}",()=>e instanceof Error ? e.message : String(e))
             .replace("{{path}}",()=>path);
           error.update(prev=>prev ? prev+"\n"+failure : failure);
         }
@@ -531,30 +554,30 @@ export function LocalImport(props: {store: KaxStore;setup?:boolean;locked?:()=>b
   }
   const action = () => <Button testID="import-selected" class={smallButton+" self-center border border-divider"}
     disabled={busy() || auto() || !machineKey() || !chosen().length || props.locked?.()} onPress={() => void submit()}>
-    <Text class="text-sm text-foreground">{busy() ? workspaceLabels.home.importing :
-      labels.importSelected.replace("{{count}}",String(chosen().length))}</Text>
+    <Text class="text-sm text-foreground">{busy() ? workspaceLabels().home.importing :
+      labels().importSelected.replace("{{count}}",String(chosen().length))}</Text>
   </Button>;
-  const status = () => busy() ? workspaceLabels.home.importing : added()
-    ? (added()===1 ? workspaceLabels.home.importDone_one : workspaceLabels.home.importDone_other).replace("{{count}}",String(added())) : "";
+  const status = () => busy() ? workspaceLabels().home.importing : added()
+    ? (added()===1 ? workspaceLabels().home.importDone_one : workspaceLabels().home.importDone_other).replace("{{count}}",String(added())) : "";
   return <View class="flex-1 bg-background">
     <Text accessibilityLiveRegion="polite" class="absolute w-px h-px overflow-hidden">{status()}</Text>
     <Scroll class="flex-1" contentClass="items-center p-6">
       <View class="w-full max-w-[528px] gap-4">
         <View class="flex-row items-center gap-3">
           <View class="flex-1 gap-1">
-            <Text class="text-sm text-foreground font-medium">{labels.autoRegister}</Text>
+            <Text class="text-sm text-foreground font-medium">{labels().autoRegister}</Text>
             <Text class="text-xs text-muted-foreground">{hint()}</Text>
           </View>
-          <Switch testID="import-auto" disabled={busy() || props.locked?.()} accessibilityLabel={labels.autoRegister} checked={auto()} trackClass="w-9 h-5 rounded-full bg-muted checked:bg-primary p-0.5 justify-center"
+          <Switch testID="import-auto" disabled={busy() || props.locked?.()} accessibilityLabel={labels().autoRegister} checked={auto()} trackClass="w-9 h-5 rounded-full bg-muted checked:bg-primary p-0.5 justify-center"
             thumbClass="w-4 h-4 rounded-full bg-background checked:translate-x-4" onChange={e => store.updateSettings({autoRegisterFolders: e.checked})} />
         </View>
-        {mayShare() ? <Text class="text-xs text-muted-foreground pt-4 border-t border-divider">{labels.importNotice}</Text> : null}
-        {store.vetting() ? <Text class="text-xs text-muted-foreground">{labels.vetting}</Text> : null}
-        {!paths().length && !store.vetting() ? <Text class="text-sm text-muted-foreground">{workspaceLabels.home.importNone}</Text> : null}
+        {mayShare() ? <Text class="text-xs text-muted-foreground pt-4 border-t border-divider">{labels().importNotice}</Text> : null}
+        {store.vetting() ? <Text class="text-xs text-muted-foreground">{labels().vetting}</Text> : null}
+        {!paths().length && !store.vetting() ? <Text class="text-sm text-muted-foreground">{workspaceLabels().home.importNone}</Text> : null}
         {!auto() && paths().length ? <Button class="flex-row items-center gap-3" disabled={busy() || !machineKey() || props.locked?.()}
           role="checkbox" testID="import-all" accessibilityState={{checked:all() || (chosen().length ? "mixed" : false)}}
           onPress={() => {selectAll.set(!all());overrides.set(new Map());}}>
-          <Tick checked={all()} mixed={chosen().length>0 && !all()} /><Text class="text-foreground text-sm">{labels.selectAll}</Text>
+          <Tick checked={all()} mixed={chosen().length>0 && !all()} /><Text class="text-foreground text-sm">{labels().selectAll}</Text>
         </Button> : null}
         <View>{store.importableFolders().map((f,i) =>
           <Button testID={"import-folder-"+i} class="flex-row gap-3 items-start border-t border-divider py-3"
@@ -567,18 +590,18 @@ export function LocalImport(props: {store: KaxStore;setup?:boolean;locked?:()=>b
               <Text class="font-mono text-xs text-muted-foreground">{f.path}</Text>
               {f.caution ? <Text class="text-xs text-warn">{caution(f.caution)}</Text> : null}
             </View>
-            <Text class="text-muted-foreground text-xs">{labels.sessions.replace("{{count}}",String(f.sessionCount))}</Text>
+            <Text class="text-muted-foreground text-xs">{labels().sessions.replace("{{count}}",String(f.sessionCount))}</Text>
           </Button>
         )}</View>
         {props.setup && !auto() && paths().length ? action() : null}
         {store.refusedFolders().length ? <View class="gap-2 border-t border-divider pt-3">
-          <Text class="text-xs text-muted-foreground font-medium">{labels.refusedHeading}</Text>
+          <Text class="text-xs text-muted-foreground font-medium">{labels().refusedHeading}</Text>
           {store.refusedFolders().map(f=><View>
             <Text class="text-xs text-muted-foreground">{f.path}</Text>
-            <Text class="text-xs text-muted-foreground">{refusals.get(f.refusal) ?? labels.refusedOther}</Text>
+            <Text class="text-xs text-muted-foreground">{refusals().get(f.refusal) ?? labels().refusedOther}</Text>
           </View>)}
         </View> : null}
-        {!busy() && added() ? <Text class="text-sm text-ok">{labels.imported.replace("{{count}}",String(added()))}</Text> : null}
+        {!busy() && added() ? <Text class="text-sm text-ok">{labels().imported.replace("{{count}}",String(added()))}</Text> : null}
         {error() ? <Text role="alert" class="text-destructive text-xs">{error()}</Text> : null}
       </View>
     </Scroll>

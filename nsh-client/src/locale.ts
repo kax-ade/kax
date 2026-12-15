@@ -10,8 +10,12 @@ import { machine as machineZh } from "../../packages/client/src/i18n/catalogs/zh
 const catalogs={en,ja,"zh-CN":zh};
 const machines={en:machineEn,ja:machineJa,"zh-CN":machineZh};
 
+export function machineCatalog(locale:LocaleSetting) {
+  return machines[resolveLocale(locale,localeSettings().languages)];
+}
+
 export function experimentalVendor(locale:LocaleSetting,label:string) {
-  return machines[resolveLocale(locale,localeSettings().languages)].providers.experimentalVendor.replaceAll("{{vendor}}",label);
+  return machineCatalog(locale).providers.experimentalVendor.replaceAll("{{vendor}}",label);
 }
 
 // Native wizard actions outside the shared settings catalog.

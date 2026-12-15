@@ -12,14 +12,12 @@ import { WorkspaceSettingsPage } from "./WorkspaceSettingsPage";
 import { workspace } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
 import { PluginStorePage } from "./PluginStorePage";
 import { ProjectsPage } from "./ProjectsPage";
-import { NewProjectPage, ImportProjectsPage } from "./NewProjectPage";
+import { NewProjectPage, ImportProjectsPage, creationLabels } from "./NewProjectPage";
 import { SearchPage } from "./SearchPage";
 
-const PAGE_LABELS: Record<WorkspacePageId, string> = {
+const PAGE_LABELS: Record<Exclude<WorkspacePageId,"newProject"|"importProjects">, string> = {
   home: workspace.page.homeTitle,
   projects: "Projects",
-  newProject: "New project",
-  importProjects: "Import projects",
   archived: "Archived",
 };
 
@@ -59,6 +57,13 @@ export function WorkspaceDialogHost(props:{store:KaxStore}) {
 export function WorkspacePageHost(props: { store: KaxStore }) {
   const { store } = props;
   const page = () => store.activeWorkspacePage();
+  const title=()=>{
+    const route=page();
+    if (!route) return "";
+    if (route==="newProject") return creationLabels(store).project.panel.newTitle;
+    if (route==="importProjects") return creationLabels(store).pages.page.importProjectsTitle;
+    return route==="home" && store.shared.selected()?workspace.page.startTitle:PAGE_LABELS[route];
+  };
 
   return (
     <View class="flex-1">
@@ -78,8 +83,7 @@ export function WorkspacePageHost(props: { store: KaxStore }) {
                 <Icon name="panelLeft" size={15} tone="muted" />
               </Button>
             ) : null}
-            <Text class="shrink truncate text-foreground text-sm font-medium">{page() === "home" && store.shared.selected()
-              ? workspace.page.startTitle : PAGE_LABELS[page()!]}</Text>
+            <Text class="shrink truncate text-foreground text-sm font-medium">{title()}</Text>
             <DragSpacer id="page-drag"/>
             {page() !== "home" || store.selectedSessionId() || store.draftMode() ? <View class="pr-2">
               <Button

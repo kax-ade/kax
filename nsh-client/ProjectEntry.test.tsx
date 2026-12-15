@@ -194,6 +194,24 @@ test("choosing a different folder replaces the typed candidate before registrati
   expect(app.texts()).toContain("Submitted: Picked");
 });
 
+test("project creation localizes a failed staged path without interpreting it as template text",async()=>{
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1100,height:1020});
+  await app.press("id:zh-project");
+  await app.press("id:shared");
+  expect(app.texts()).toContain("新建项目");
+  await app.type("id:new-project-name","MyApp");
+  await app.type("id:project-path","/src/$&");
+  await app.press("id:stage-folder");
+  await app.press("id:project-machine");
+  await app.press("id:project-machine-b");
+  await app.press("id:disconnect-alpha");
+  await app.type("id:project-path","/other");
+  expect(app.texts()).toContain("创建（含 2 个文件夹）");
+  await app.press("id:projects-submit");
+  await app.waitUntil(()=>app.texts().includes("无法添加 /src/$&：Alpha 已不再连接。请另选一台机器。"));
+  expect(app.texts()).toContain("create:MyApp");
+});
+
 test("Enter in the shared project name creates the project, preserving its capitalization",async()=>{
   const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1100,height:980});
   await app.press("id:shared");

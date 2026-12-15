@@ -5728,11 +5728,11 @@ test("local project creation protects existing names and detects ignored parent 
   await app.press("id:stage-folder");
   await app.type("id:project-path","C:/work/Legacy");
   await app.press("id:projects-submit");
-  expect(app.texts()).toContain("This folder belongs to Alpha. Clear the name to add folders to that project.");
+  expect(app.texts()).toContain("Could not add C:/work/Alpha: This folder belongs to Alpha. Clear the name to add folders to that project.");
   expect(app.texts()).toContain("Submitted: Alpha");
   await app.clear("id:new-project-name");
   await app.press("id:projects-submit");
-  expect(app.texts()).toContain("The machine did not file this folder under the selected project. Refresh the project list and try again.");
+  expect(app.texts()).toContain("Could not add C:/work/Legacy: The machine did not file this folder under the selected project. Refresh the project list and try again.");
   expect(app.texts()).toContain("Submitted: Alpha,Legacy");
 });
 
@@ -5743,7 +5743,7 @@ test("local project can finish after removing its last failed folder",async()=>{
   await app.press("id:folder-0");
   await app.type("id:project-path","C:/Rejected");
   await app.press("id:projects-submit");
-  await app.waitUntil(()=>app.texts().includes("Access denied"));
+  await app.waitUntil(()=>app.texts().includes("Could not add C:/Rejected: Access denied"));
   await app.press("id:unstage-1");
   expect(app.enabled("id:projects-submit")).toBe(true);
   await app.press("id:projects-submit");
@@ -5762,7 +5762,7 @@ test("staged checkout failure identifies the disconnected host and stops before 
   await app.type("id:project-path","/other");
   await app.press("id:projects-submit");
   await app.wait(50);
-  expect(app.texts()).toContain("Alpha is no longer connected. Pick another machine.");
+  expect(app.texts()).toContain("Could not add /workspace: Alpha is no longer connected. Pick another machine.");
   expect(app.texts()).toContain("create:Moon");
   await app.press("id:unstage-0");
   expect(app.texts().some(s=>s.includes("no longer connected"))).toBe(false);
@@ -5797,7 +5797,7 @@ test("a named workspace project keeps same-path checkouts on two machines throug
   await app.type("id:project-path", "/work/app");
   await app.press("id:projects-submit");
   await app.wait(50);
-  expect(app.texts()).toContain("Beta is busy");
+  expect(app.texts()).toContain("Could not add /work/app: Beta is busy");
   expect(app.texts().includes("Create with 2 folders")).toBe(false);
   await app.press("id:projects-submit");
   await app.wait(50);
