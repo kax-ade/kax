@@ -10,7 +10,7 @@ import { machine as machineLabels } from "../../../../packages/client/src/i18n/c
 import { basenameOf } from "../../workspace";
 import { settings as settingsLabels } from "../../../../packages/client/src/i18n/catalogs/en/settings";
 import { workspace as workspaceLabels } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
-import { pathKey, projectKey, writable } from "../../projects";
+import { pathKey, projectKey, projectRoot, writable } from "../../projects";
 import { Icon } from "../../ui/icons";
 import { setupActions } from "../../locale";
 import { COMPOSER_CARD, MENU_ITEM_CLASS, MENU_POPUP_CLASS, SECTION_LABEL, TOOLTIP_CLASS } from "../../ui/tokens";
@@ -193,6 +193,65 @@ export function NewProjectPage(props: {store: KaxStore}) {
       store.openWorkspacePage("projects");
     }
   }
+  async function addLocal(row:Folder) {
+    const valid = () => current() && row.machineId === store.daemonInfo()?.machineId && row.machineId===staged()[0]?.machineId;
+    if (!valid()) throw new Error("Local machine changed. Reopen this panel.");
+    const root = await store.previewFolder(row.path);
+    if (!current()) return;
+    if (!valid()) throw new Error("Local machine changed. Reopen this panel.");
+    const local=()=>store.localProjects().filter(p=>p.machineId===row.machineId);
+    const claim=()=>{
+      const all=local();
+      const folder=all.find(p=>p.path && pathKey(p.path)===pathKey(root));
+      if(!folder)return;
+      const owner=projectRoot(folder,all);
+      const multiple=all.some(p=>p!==folder && projectRoot(p,all)===owner);
+      return {folder,owner,multiple};
+    };
+    const held=claim();
+    const parent=rootId();
+    if(held && (!held.owner.projectId || held.owner.parentProjectId))
+      throw new Error("Refresh the project list before adding this folder.");
+    if(held && (!parent || held.owner.projectId===parent)) {
+      // A registered child seeds its existing project. Never file the
+      // next folder under a child or overwrite the existing name.
+      const label=store.settings().projectNames[projectKey(held.owner)] ?? held.owner.name;
+      if(!parent && name().trim() && name().trim()!==label)
+        throw new Error("This folder belongs to "+label+". Clear the name to add folders to that project.");
+      rootId.set(held.owner.projectId);
+      return root;
+    } else {
+      if(held?.multiple) {
+        const label=store.settings().projectNames[projectKey(held.owner)] ?? held.owner.name;
+        if(!await move.ask(root,label))return;
+        if (!current()) return;
+        if (!valid()) throw new Error("Local machine changed. Reopen this panel.");
+      }
+      const unchanged=()=>{
+        const next=claim();
+        return valid() && next?.folder.projectId===held?.folder.projectId &&
+          next?.owner.projectId===held?.owner.projectId && next?.multiple===held?.multiple &&
+          (!parent || local().some(p=>p.projectId===parent && !p.parentProjectId));
+      };
+      if(!unchanged())throw new Error("The project folders changed. Review the list and try again.");
+      const result = await store.changeProject({path: held ? root : row.path, parent},unchanged);
+      if (!current()) return;
+      if (!valid()) throw new Error("Local machine changed. Reopen this panel.");
+      if(parent && result.projectId!==parent && result.parentProjectId!==parent)
+        throw new Error("The machine did not file this folder under the selected project. Refresh the project list and try again.");
+      if (!parent) {
+        if (!result.projectId || result.parentProjectId) throw new Error("This folder already belongs to another project.");
+        const key=projectKey(result);
+        const names=store.settings().projectNames;
+        if (name().trim() && ((names[key] && names[key]!==name().trim()) ||
+            (result.path && pathKey(result.path)!==pathKey(root))))
+          throw new Error("The registered project changed. Review its name and folders before continuing.");
+        rootId.set(result.projectId);
+        if (name().trim() && !names[key]) store.updateSettings({projectNames:{...names,[key]:name().trim()}});
+      }
+      return result.path??root;
+    }
+  }
   async function create() {
     if (!current() || blocked() || finished()) return;
     const paths = plan();
@@ -223,22 +282,8 @@ export function NewProjectPage(props: {store: KaxStore}) {
           if (completed === false || !current()) return;
           if (typeof completed==="string") resolved=completed;
         } else {
-          const valid = () => current() && row.machineId === store.daemonInfo()?.machineId;
-          if (!valid()) throw new Error("Local machine changed. Reopen this panel.");
-          const root = await store.previewFolder(row.path);
-          if (!current()) return;
-          if (!valid()) throw new Error("Local machine changed. Reopen this panel.");
-          const existing = store.localProjects().find(p => p.machineId === store.daemonInfo()?.machineId && pathKey(p.path || "") === pathKey(root));
-          if (existing) throw new Error("Already registered. Use Edit project → Folders to move this folder.");
-          const result = await store.changeProject({path: row.path, parent: rootId()},valid);
-          resolved=result.path??root;
-          if (!current()) return;
-          if (!valid()) throw new Error("Local machine changed. Reopen this panel.");
-          if (!rootId()) {
-            if (!result.projectId || result.parentProjectId) throw new Error("This folder already belongs to another project.");
-            rootId.set(result.projectId);
-            if (name().trim()) store.updateSettings({projectNames:{...store.settings().projectNames,[projectKey(result)]:name().trim()}});
-          }
+          resolved=await addLocal(row);
+          if (!resolved || !current()) return;
         }
         if (resolved && pathKey(resolved)!==pathKey(row.path)) {
           const held=known.find(p=>p.path && pathKey(p.path)===pathKey(resolved));

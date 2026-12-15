@@ -122,7 +122,7 @@ mount(() => {
           failNext=false;
           throw new Error("Folder unavailable");
         }
-        const project = { projectId: name, name, machineId:"m", path: root, parentProjectId: action.parent };
+        const project = { projectId: name, name, machineId:"m", path: root, parentProjectId: name==="Legacy"?undefined:action.parent };
         projects.update(ps => [...ps.filter(p => p.projectId !== name), project]);
         if (action.path!=="C:/Repo/src" || store.activeWorkspacePage()!=="importProjects")
           managed.importableFolders.set(detected.filter(f => !projects().some(p => p.path === f.path)));

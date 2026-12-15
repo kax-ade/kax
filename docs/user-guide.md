@@ -2513,7 +2513,10 @@ using Kax from a browser, still uses Kax's in-app picker. Picking a path does no
 daemon's access checks.
 
 - In the **local workspace**, a project's folders are all on one machine. The first folder in the
-  list names the project, and the others are filed under it.
+  list names the project by default, and the others are filed under it. In NSH, if the first
+  folder already belongs to a project, leave the name blank to add the other folders to that
+  project. Moving a folder out of a multi-folder project asks for confirmation. Declining
+  stops the batch and keeps the folders already added.
 - In a **shared workspace**, a project needs a name. Folders are optional and can be on different
   machines: choose the machine before you add each one. Each folder becomes a checkout of the
   project. The **Projects** section lists only projects created in that workspace. Registering a

@@ -5606,6 +5606,61 @@ test("machine access refresh ignores superseded requests and results from a disc
   expect(store.shared.writableMachine("a")).toBe(false);
 });
 
+test("local project creation reuses a registered child's root and confirms moving it elsewhere",async()=>{
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1100,height:1080});
+  await app.press("id:manage");
+  async function create(...paths:string[]) {
+    await app.press("id:projects-create");
+    for(const path of paths) {
+      await app.type("id:project-path","C:/work/"+path);
+      await app.press("id:stage-folder");
+    }
+    await app.press("id:projects-submit");
+  }
+  await create("Alpha","Beta");
+  await app.waitFor("id:edit-Alpha");
+  await create("Beta","Gamma");
+  expect(app.texts()).toContain("Submitted: Alpha,Beta,Gamma");
+  await app.press("id:edit-Alpha");
+  await app.press("id:project-nav-Folders");
+  expect(app.texts()).toContain("C:/work/Gamma");
+  await app.keyboard.press("escape");
+  await create("Delta","Beta","Epsilon");
+  await app.waitFor("id:decline-move");
+  expect(app.texts()).toContain("C:/work/Beta is already part of Alpha.");
+  await app.press("id:decline-move");
+  expect(app.texts()).toContain("Submitted: Alpha,Beta,Gamma,Delta");
+  await app.press("id:projects-submit");
+  await app.press("id:accept-move");
+  await app.waitFor("id:edit-Delta");
+  expect(app.texts()).toContain("Submitted: Alpha,Beta,Gamma,Delta,Beta,Epsilon");
+  await app.press("id:edit-Delta");
+  await app.press("id:project-nav-Folders");
+  expect(app.texts()).toContain("C:/work/Beta");
+  expect(app.texts()).toContain("C:/work/Epsilon");
+});
+
+test("local project creation protects existing names and detects ignored parent assignments",async()=>{
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1100,height:1080});
+  await app.press("id:manage");
+  await app.press("id:projects-create");
+  await app.press("id:folder-0");
+  await app.press("id:projects-submit");
+  await app.waitFor("id:edit-Alpha");
+  await app.press("id:projects-create");
+  await app.type("id:new-project-name","Other");
+  await app.type("id:project-path","C:/work/Alpha");
+  await app.press("id:stage-folder");
+  await app.type("id:project-path","C:/work/Legacy");
+  await app.press("id:projects-submit");
+  expect(app.texts()).toContain("This folder belongs to Alpha. Clear the name to add folders to that project.");
+  expect(app.texts()).toContain("Submitted: Alpha");
+  await app.clear("id:new-project-name");
+  await app.press("id:projects-submit");
+  expect(app.texts()).toContain("The machine did not file this folder under the selected project. Refresh the project list and try again.");
+  expect(app.texts()).toContain("Submitted: Alpha,Legacy");
+});
+
 test("local project can finish after removing its last failed folder",async()=>{
   const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1100,height:1020});
   await app.press("id:manage");
