@@ -1869,6 +1869,49 @@ test("draft controls fit the narrow column and select provider with model", asyn
   expect(app.texts()).toContain("Example");
 });
 
+test("checkout refresh follows folder moves across hosts and ignores superseded trees",async()=>{
+  const folder=(machineId:string,daemonProjectId="d")=>({machineId,daemonProjectId,path:"/repo",checkoutId:"c"});
+  const tree=(checkouts:ReturnType<typeof folder>[],name="App")=>JSON.stringify({workspaces:[
+    {workspaceId:"team",name:"Team",role:"member",projects:[{projectId:"p",name,checkouts}]},
+  ]});
+  let reply=Promise.resolve(tree([]));
+  let lists=0;
+  const shared=sharedProjectStore({
+    relayUrl:null,orgTree:()=>reply,refreshSessions:()=>{if(++lists===4) throw Error("Offline");},
+  } as unknown as RelayFleetClient,()=>[]);
+  await shared.refresh();
+  reply=Promise.resolve(tree([folder("east")]));
+  await shared.refresh();
+  expect(lists).toBe(1);
+  reply=Promise.resolve(tree([folder("east")],"Renamed"));
+  await shared.refresh();
+  expect(lists).toBe(1);
+  let finish!:(value:string)=>void;
+  reply=new Promise<string>(resolve=>{finish=resolve;});
+  const stale=shared.refresh();
+  reply=Promise.resolve(tree([folder("west")]));
+  await shared.refresh();
+  finish(tree([]));
+  await stale;
+  expect(lists).toBe(2);
+  expect(shared.workspaces()[0].projects[0].checkouts[0].machineId).toBe("west");
+  reply=Promise.resolve(tree([folder("west","replacement")]));
+  await shared.refresh();
+  expect(lists).toBe(3);
+  reply=Promise.resolve(tree([]));
+  await shared.refresh();
+  expect(lists).toBe(4);
+  expect(shared.error()).toContain("Offline");
+  shared.clear(true);
+  await shared.refresh();
+  expect(lists).toBe(5);
+  expect(shared.error()).toBe("");
+  shared.clear();
+  reply=Promise.resolve(tree([folder("east")]));
+  await shared.refresh();
+  expect(lists).toBe(5);
+});
+
 test("checkout waits for the targeted daemon, deduplicates retries and cancels on disconnect", async () => {
   const calls: string[] = [];
   let requestId = "";

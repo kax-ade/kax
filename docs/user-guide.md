@@ -2461,7 +2461,9 @@ people in the project can see where it lives (see [§6](#6-what-the-relay-can-se
 
 The workspace sidebar groups conversations on the selected machine by project.
 Switching machines updates the chat rows, counts and bulk archive preview. Project
-settings still list folders on every machine.
+settings still list folders on every machine. When the client receives a workspace
+update that moves a folder between machines, it refreshes the session list
+even if the folder path is the same on both machines.
 Choose **Projects › ⋯ › Open projects list** in the session sidebar to see and edit all projects
 in the active workspace, including projects with no folders. Use **Hide projects with no local folder**
 to hide projects that have no folder on this machine. The filter applies when this machine is

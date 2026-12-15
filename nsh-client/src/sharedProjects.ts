@@ -12,6 +12,13 @@ export type ConfirmMove = (holder:string) => Promise<boolean>;
 type Project = SharedWorkspace["projects"][number];
 type Registration = { machineId: string; finish: (p?: ProjectInfo, error?: string) => void };
 
+// The fleet transport sends session.list to the entire connected pool. One
+// request covers both sides of a move, even if the path is identical.
+function checkoutLocations(rows:readonly SharedWorkspace[]) {
+  return new Set(rows.flatMap(w=>w.projects.flatMap(p=>p.checkouts.map(c=>
+    JSON.stringify([w.workspaceId,p.projectId,c.checkoutId,c.machineId,c.path,c.daemonProjectId])))));
+}
+
 type Client = Pick<RelayFleetClient, "orgTree" | "createOrgProject" | "registerFolder" | "createCheckout" | "refreshSessions" |
   "relayUserId" | "relayUrl" | "updateWorkspace" | "workspaceMembers" | "projectMembers" | "renameOrgProject" | "deleteOrgProject" |
   "setProjectRole" | "transferProjectOwnership" | "deleteCheckout" | "unregisterFolder" | "machineAccess">;
@@ -66,6 +73,8 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
   let generation = 0;
   let request = 0;
   let revision = 0;
+  let receivedTree=false;
+  let retrySessions=false;
 
   const offline=signal(false);
   function clear(keepSnapshot=false) {
@@ -79,6 +88,8 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
     accessError.set("");
     for (const job of requests.values()) job.finish(undefined, "Relay disconnected.");
     if (!keepSnapshot) {
+      receivedTree=false;
+      retrySessions=false;
       workspaces.set([]);
       selected.set("");
     }
@@ -95,10 +106,20 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
       const url = client.relayUrl;
       const resolved = url ? await Promise.all(tree.workspaces.map((w:SharedWorkspace) => resolveWorkspaceTrust(url,w))) : tree.workspaces;
       if (rev !== revision || epoch !== generation) return;
+      if (receivedTree) {
+        const before=checkoutLocations(workspaces());
+        const after=checkoutLocations(resolved);
+        if (before.size!==after.size || [...after].some(key=>!before.has(key))) retrySessions=true;
+      }
+      receivedTree=true;
       workspaces.set(resolved);
       offline.set(false);
       if (selected() && !workspaces().some(w => w.workspaceId === selected())) selected.set("");
       error.set("");
+      if (retrySessions && rev===revision && epoch===generation) {
+        client.refreshSessions();
+        retrySessions=false;
+      }
     } catch (err) {
       if (epoch === generation && rev === revision) error.set(String(err));
     }
