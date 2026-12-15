@@ -69,6 +69,7 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
   return {
     ...(registry?.ok?{registryUrl:registry.url}:{}),
     ...(Array.isArray(raw.installedPlugins)?{installedPlugins:raw.installedPlugins.filter(id=>typeof id==="string" && id)}:{}),
+    ...(Array.isArray(raw.disabledAppPlugins)?{disabledAppPlugins:raw.disabledAppPlugins.filter(id=>typeof id==="string" && id)}:{}),
     ...(typeof raw.catalogCheckedAt==="string"?{catalogCheckedAt:raw.catalogCheckedAt}:{}),
     quickSetup:parseQuickSetup(raw.quickSetup),
     locale:isLocaleSetting(raw.locale)?raw.locale:"system",

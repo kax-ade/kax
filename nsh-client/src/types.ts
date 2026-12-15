@@ -57,6 +57,7 @@ export interface SessionOutputItem {
 
 export interface AppSettings {
   installedPlugins?:string[];
+  disabledAppPlugins?:string[];
   registryUrl?:string;
   catalogCheckedAt?:string;
   daemonAddress?:string;
@@ -95,6 +96,7 @@ export interface AppSettings {
 }
 
 export interface MachinePluginContribution {
+  scope?: {min:string;max:string};
   methods?: {name:string;access:string}[];
   id?: string;
   kind?: string;
@@ -112,6 +114,7 @@ export interface MachinePluginManifest {
 }
 
 export interface MachinePluginState {
+  installed?: {source:string};
   enabled: boolean;
   lifecycleState?: string;
   blocked?: string[];

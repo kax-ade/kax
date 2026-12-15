@@ -1123,6 +1123,11 @@ atomically on import. Deleting a snapshot deletes its report.
 
 ### Opening a plugin from the Plugin Store
 
+In NSH, select the machine first. **Enable** and **Disable** change a machine
+plugin only on that machine. **Uninstall** removes a non-bundled plugin from
+this client's installed list across machines; it leaves the package on disk.
+Choose **Install** to offer it again. App-only switches are saved in this client.
+
 **Remote File Manager** adds list and grid browsing to file and folder pickers, and a **Files**
 button in the chat header opens a right-panel tab at that chat's working directory. Use the
 Plugin Store to install the plugin and enable it on the machine you want to browse. Without

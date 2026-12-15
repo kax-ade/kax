@@ -111,9 +111,9 @@ fn chat_link_preview_strips_secrets_and_refuses_noncanonical_targets() {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct PermissionAnswer {
+struct PluginSwitch {
     plugin_id: String,
-    answering: String,
+    answering: Option<String>,
     enabled: bool,
 }
 
@@ -126,8 +126,15 @@ pub(crate) fn command(
         return Err("A machine is required.".into());
     }
     let request_id = uuid::Uuid::new_v4().to_string();
-    let cmd = if let Ok(answer) = serde_json::from_str::<PermissionAnswer>(raw) {
-        if answer.answering.is_empty() {
+    let cmd = if let Ok(answer) = serde_json::from_str::<PluginSwitch>(raw) {
+        if answer.plugin_id.trim().is_empty() {
+            return Err("Missing plugin id.".into());
+        }
+        if answer
+            .answering
+            .as_deref()
+            .is_some_and(|q| q.trim().is_empty())
+        {
             return Err("Missing permission question.".into());
         }
         ClientCommand::MachinePluginsSetEnabledCmd(MachinePluginsSetEnabledCmd {
@@ -135,7 +142,7 @@ pub(crate) fn command(
             machine_id,
             plugin_id: answer.plugin_id,
             enabled: answer.enabled,
-            answering: Some(answer.answering),
+            answering: answer.answering,
             request_id: Some(request_id.clone()),
             skill: None,
         })
@@ -167,6 +174,29 @@ pub(crate) fn command(
         })
     };
     Ok((request_id, cmd))
+}
+
+#[test]
+fn plugin_switch_does_not_answer_a_permission_question() {
+    let (_, cmd) = command(
+        "worker".into(),
+        r#"{"pluginId":"demo.paint","enabled":false}"#,
+        false,
+    )
+    .unwrap();
+    let frame = serde_json::to_value(cmd).unwrap();
+    assert_eq!(frame["type"], "machine.plugins.setEnabled");
+    assert_eq!(frame["machineId"], "worker");
+    assert_eq!(frame["enabled"], false);
+    assert!(frame["answering"].is_null());
+    assert!(
+        command(
+            "worker".into(),
+            r#"{"pluginId":"demo.paint","answering":"","enabled":true}"#,
+            false,
+        )
+        .is_err()
+    );
 }
 
 #[test]

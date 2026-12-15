@@ -7,6 +7,7 @@ import {
   type PluginInstallRequestMsg, type PluginPermission, type PluginInstallOutcomeMsg,
 } from "../../packages/protocol/src/plugins";
 import type { KaxStore } from "./store";
+import type { MachinePluginState } from "./types";
 
 const t=workspace.pluginStore;
 const reasons={empty:t.packageUrlEmpty,unparsable:t.packageUrlUnparsable,scheme:t.packageUrlScheme,tooLong:t.packageUrlTooLong};
@@ -27,7 +28,8 @@ export function packageActions(store:KaxStore,machine:()=>string,local:()=>strin
   const disabled=()=>busy() || !!store.machineWriteBlock(origin(),machine());
   let generation=0;
   let closed=false;
-  let job:{request:string;key:string;dialog:Prompt}|undefined;
+  type Toggle={id:string;version:string;enabled:boolean};
+  let job:({request:string;key:string}&({dialog:Prompt}|{toggle:Toggle}))|undefined;
   let timer:ReturnType<typeof setTimeout>|undefined;
   function finish(message="") {
     clearTimeout(timer);
@@ -48,6 +50,42 @@ export function packageActions(store:KaxStore,machine:()=>string,local:()=>strin
     if (next!==key) {key=next;reset();}
   });
   cleanup(()=>{closed=true;reset();});
+  const appOnly=(row:MachinePluginState)=>!!row.manifest.contributions?.length &&
+    row.manifest.contributions.every(c=>c.kind==="theme" || c.scope?.min==="app");
+  const enabled=(row:MachinePluginState)=>appOnly(row)?
+    (row.installed?.source==="bundled" || !!store.settings().installedPlugins?.includes(row.manifest.id)) &&
+      !store.settings().disabledAppPlugins?.includes(row.manifest.id):row.enabled;
+  const available=(row:MachinePluginState)=>appOnly(row)?
+    !!store.machinePlugins()[local()]?.some(p=>p.manifest.id===row.manifest.id && appOnly(p)):
+    !store.machineWriteBlock(origin(),machine());
+  function record(id:string,installed:boolean,on=true) {
+    const settings=store.settings();
+    const ids=new Set(settings.installedPlugins);
+    const off=new Set(settings.disabledAppPlugins);
+    if (installed) ids.add(id); else ids.delete(id);
+    if (installed && !on) off.add(id); else off.delete(id);
+    store.updateSettings({installedPlugins:[...ids],disabledAppPlugins:[...off]});
+  }
+  const switchingBlocked=()=>busy() || !!prompt() || draft()!==null;
+  function toggle(row:MachinePluginState,on:boolean,install=true) {
+    if (closed || context()!==key || switchingBlocked() ||
+        !store.machinePlugins()[machine()]?.includes(row)) return;
+    const {id,version}=row.manifest;
+    error.set("");
+    if (!install) {
+      if (row.installed?.source!=="bundled") record(id,false);
+      return;
+    }
+    if (!available(row)) return;
+    if (appOnly(row)) return record(id,true,on);
+    if (row.enabled===on && !row.question) return record(id,true);
+    busy.set(true);
+    try {
+      const request=store.pluginAction(origin(),machine(),JSON.stringify({pluginId:id,enabled:on,answering:row.question}));
+      job={request,key,toggle:{id,version,enabled:on}};
+      timer=setTimeout(()=>finish("The machine did not respond. Refresh the plugin list."),120000);
+    } catch(err) {finish(err instanceof Error?err.message:String(err));}
+  }
   function present(source:PluginInstallRequestMsg,details?:Details) {
     if (closed || prompt() || context()!==key) return;
     const valid=PluginInstallRequest.safeParse(source);
@@ -140,17 +178,27 @@ export function packageActions(store:KaxStore,machine:()=>string,local:()=>strin
   cleanup(store.onPluginResult((from,msg)=>{
     if (!job || job.key!==context() || from!==origin() || msg.requestId!==job.request ||
         (from==="relay" && msg.sourceMachineId!==machine())) return;
-    const {dialog}=job;
+    const pending=job;
     if (msg.type==="session.event") {
       const event=msg.event as {kind?:string;data?:{message?:string}};
       if (event?.kind!=="error") return;
       finish(event.data?.message || "The machine refused the request.");
-      if (dialog.change) store.refreshPlugins();
+      if ("toggle" in pending || pending.dialog.change) store.refreshPlugins();
       return;
     }
     const parsed=MachinePluginsResult.safeParse(msg);
     if (!parsed.success || (parsed.data.machineId && parsed.data.machineId!==machine()))
       return finish("Invalid package response.");
+    if ("toggle" in pending) {
+      const {id,version,enabled}=pending.toggle;
+      const row=parsed.data.plugins.find(p=>p.manifest.id===id);
+      if (!row || row.manifest.version!==version || row.enabled!==enabled || row.question)
+        return finish("The plugin changed. Refresh the plugin list.");
+      finish();
+      record(id,true);
+      return;
+    }
+    const {dialog}=pending;
     finish();
     prompt.set(null);
     const installed=parsed.data.installed;
@@ -163,5 +211,6 @@ export function packageActions(store:KaxStore,machine:()=>string,local:()=>strin
     if (!ids.includes(installed.pluginId)) store.updateSettings({installedPlugins:[...ids,installed.pluginId]});
     if (installed.permissionsChanged) prompt.set({source,change:installed});
   }));
-  return {prepare,answer,dismiss,prompt,busy,disabled,error,draft,problem,submit,compatible,daemonVersion};
+  return {prepare,answer,dismiss,prompt,busy,disabled,error,draft,problem,submit,compatible,daemonVersion,
+    toggle,enabled,available,switchingBlocked};
 }

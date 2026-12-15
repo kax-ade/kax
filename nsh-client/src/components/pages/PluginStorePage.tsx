@@ -181,7 +181,11 @@ export function PluginStorePage(props: { store: KaxStore }) {
               }}><Text class="text-xs text-foreground">{t.clearFilters}</Text></Button>
             </View>:problem()?null:<Text class="text-sm text-muted-foreground">{t.catalogEmpty}</Text>:null}
           {filteredEntries().map(plugin => {
-              const tone = lifecycleTone(plugin);
+              const id=plugin.manifest.id;
+              const added=()=>installed().has(id);
+              const bundled=plugin.installed?.source==="bundled";
+              const enabled=()=>actions.enabled(plugin);
+              const tone=()=>lifecycleTone({...plugin,enabled:enabled()});
               const contribKinds = Array.from(
                 new Set(
                   (plugin.manifest.contributions ?? [])
@@ -203,9 +207,9 @@ export function PluginStorePage(props: { store: KaxStore }) {
                         {`v${plugin.manifest.version}`}
                       </Text>
                     </View>
-                    <View class={`px-2 py-0.5 rounded ${tone.bg}`}>
-                      <Text class={`text-[11px] font-medium ${tone.text}`}>
-                        {plugin.enabled ? plugin.lifecycleState || "enabled" : "disabled"}
+                    <View class={`px-2 py-0.5 rounded ${tone().bg}`}>
+                      <Text class={`text-[11px] font-medium ${tone().text}`}>
+                        {enabled() ? plugin.lifecycleState || "enabled" : "disabled"}
                       </Text>
                     </View>
                   </View>
@@ -239,11 +243,28 @@ export function PluginStorePage(props: { store: KaxStore }) {
                       {`Blocked: ${plugin.blocked.join(", ")}`}
                     </Text>
                   ) : null}
+                  {plugin.question?<Text class="text-xs text-foreground">
+                    {t.permissions+": "+(plugin.manifest.permissions?.join(", ") || t.permissionsNone)}
+                  </Text>:null}
+                  <View class="flex-row flex-wrap gap-2">
+                    {!bundled?<Button testID={(added()?"uninstall-":"install-")+id}
+                      class="rounded-full px-3 h-7 justify-center bg-accent disabled:opacity-50"
+                      disabled={actions.switchingBlocked() || (!added() && !actions.available(plugin))}
+                      onPress={()=>actions.toggle(plugin,!added(),!added())}>
+                      <Text class="text-xs text-foreground">{added()?t.uninstall:t.install}</Text>
+                    </Button>:null}
+                    {bundled || added()?<Button testID={(enabled()?"disable-":"enable-")+id}
+                      class="rounded-full px-3 h-7 justify-center bg-accent disabled:opacity-50"
+                      disabled={actions.switchingBlocked() || !actions.available(plugin)}
+                      onPress={()=>actions.toggle(plugin,!enabled())}>
+                      <Text class="text-xs text-foreground">{enabled()?t.disable:t.enable}</Text>
+                    </Button>:null}
                   {updates().has(plugin.manifest.id)?<Button testID={"update-"+plugin.manifest.id}
                     class="self-start rounded-full px-3 py-1 bg-primary" disabled={actions.disabled()}
                     onPress={()=>{const u=updates().get(plugin.manifest.id);if (u) void actions.prepare(u.entry);}}>
                     <Text class="text-xs text-primary-foreground">{t.catalogUpdate.replace("{{version}}",updates().get(plugin.manifest.id)?.to??"")}</Text>
                   </Button>:null}
+                  </View>
                 </View>
               );
             })}

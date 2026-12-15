@@ -3175,7 +3175,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const localId=daemonInfo()?.machineId || "local";
     const host=origin==="local"?localId:machineId;
     if (origin==="relay" && (host==="local" || host===localId)) return;
-    if (!settingsStore.settings().installedPlugins?.includes(REMOTE_FILES_ID) || !hasRemoteFilesEditor(machinePlugins()[host])) return;
+    const settings=settingsStore.settings();
+    if (!settings.installedPlugins?.includes(REMOTE_FILES_ID) || settings.disabledAppPlugins?.includes(REMOTE_FILES_ID) ||
+        !hasRemoteFilesEditor(machinePlugins()[host])) return;
     const style=origin==="local"?daemonInfo()?.pathStyle:remoteMachines().find(m=>m.machineId===machineId)?.pathStyle;
     const windows=usesWindowsPaths(style==="windows" || style==="posix"?style:undefined,root);
     // The roster key changes from "local" to the daemon id on discovery.

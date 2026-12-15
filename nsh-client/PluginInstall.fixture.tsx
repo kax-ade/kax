@@ -9,6 +9,8 @@ mount(()=>{
   const sent=signal("None");
   const id="demo.paint", version="2.0.0", publishedAt="2026-12-15T00:00:00Z";
   const manifest={id,name:"Paint",version,engines:{kax:"*"},permissions:["network"],contributions:[]};
+  const editor={...manifest,contributions:[{kind:"editor",entry:"frame/demo.paint.editor.html",title:"Paint",
+    id:"demo.paint.editor",scope:{min:"project",max:"session"}}]};
   function fake(remote:boolean) {
     let receive:(s:string)=>void;
     return {
@@ -19,7 +21,8 @@ mount(()=>{
         const requestId="fixture-"+Math.random();
         sent.set([remote?"relay":"local",machine,data.kind??data.answering,data.enabled??""].join(":"));
         setTimeout(()=>receive(JSON.stringify({type:"machine.plugins.result",requestId,machineId:machine,
-          sourceMachineId:machine,plugins:[{enabled:data.enabled??false,manifest,question:"q1"}],
+          sourceMachineId:machine,plugins:[{enabled:data.enabled??false,manifest:mode()==="switch"?editor:manifest,
+            question:mode()==="switch" || mode()==="held"?undefined:"q1"}],
           installed:data.kind?{pluginId:id,version,permissionsChanged:true,question:"q1",
             addedPermissions:mode()==="unknown"?undefined:mode()==="removed"?[]:["network"]}:undefined})),30);
         return requestId;
@@ -46,6 +49,22 @@ mount(()=>{
   Object.assign(store,{pickPluginFile:async()=>"C:/packages/paint.tgz"});
   return <View class="flex-1 bg-background">
     <View class="flex-row gap-3">
+      <Button testID="switch" onPress={()=>{
+        mode.set("switch");
+        store.settings.set({...store.settings(),installedPlugins:[id]});
+        store.machinePlugins.set({desk:[{manifest:editor,enabled:true}],worker:[{manifest:editor,enabled:false}]});
+      }}><Text>Roster</Text></Button>
+      <Button testID="read-only" onPress={()=>store.shared.permissions.set({worker:"read"})}><Text>Observer</Text></Button>
+      <Button testID="held" onPress={()=>{
+        mode.set("held");
+        store.settings.set({...store.settings(),installedPlugins:[id]});
+        store.machinePlugins.set({desk:[{manifest,enabled:false,question:"held1"}]});
+      }}><Text>Held</Text></Button>
+      <Button testID="theme" onPress={()=>{
+        store.settings.set({...store.settings(),installedPlugins:[id],disabledAppPlugins:[]});
+        store.machinePlugins.set({desk:[{manifest:{...manifest,contributions:[{kind:"theme"}]},
+          enabled:false,installed:{source:"bundled"}}]});
+      }}><Text>Theme</Text></Button>
       {["ok","mismatch","missing","yanked","slow","removed","unknown","fail"].map(m=>
         <Button testID={m} onPress={()=>mode.set(m)}><Text class="text-foreground">{m}</Text></Button>)}
       <Text class="text-foreground">{sent()}</Text>

@@ -3012,6 +3012,37 @@ test("coding-provider Codex restart requires confirmation and reports the result
   expect(app.texts()).toContain("Daemon refused");
 });
 
+test("plugin package binds pending permission answers even with no UI and keeps bundled themes local",async()=>{
+  const app=await open("./PluginInstall.fixture.tsx",{platform:"windows",width:1080,height:900});
+  await app.press("id:theme");
+  expect(app.layout("id:uninstall-demo.paint")).toBeNull();
+  await app.press("id:disable-demo.paint");
+  expect(app.texts()).toContain("None");
+  await app.waitFor("id:enable-demo.paint");
+  await app.press("id:held");
+  await app.press("id:enable-demo.paint");
+  await app.waitUntil(()=>app.texts().includes("local:desk:held1:true"));
+  await app.waitFor("id:disable-demo.paint");
+});
+
+test("plugin package switches affect one machine while uninstall only changes app availability",async()=>{
+  const app=await open("./PluginInstall.fixture.tsx",{platform:"windows",width:1080,height:900});
+  await app.press("id:switch");
+  await app.press("id:disable-demo.paint");
+  await app.waitFor("id:enable-demo.paint");
+  expect(app.texts()).toContain("local:desk::false");
+  await app.press("id:plugin-machine");
+  await app.press("id:plugin-machine-worker");
+  await app.press("id:enable-demo.paint");
+  await app.waitFor("id:disable-demo.paint");
+  expect(app.texts()).toContain("relay:worker::true");
+  await app.press("id:read-only");
+  expect(app.enabled("id:disable-demo.paint")).toBe(false);
+  await app.press("id:uninstall-demo.paint");
+  expect(app.enabled("id:install-demo.paint")).toBe(false);
+  expect(app.texts()).toContain("relay:worker::true");
+});
+
 test("plugin package rejects a substituted, withdrawn or assetless release before confirmation",async()=>{
   const app=await open("./PluginInstall.fixture.tsx",{platform:"windows",width:1080,height:900,clock:{}});
   await app.wait(50);
