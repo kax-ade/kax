@@ -6212,6 +6212,73 @@ test("connects to live local kaxd daemon, reads plugins, and opens/closes a PTY 
   expect(client.isConnected).toBe(false);
 });
 
+test("startup restores the selected registered chat in either roster order and ignores hidden or foreign matches",()=>{
+  const boot=(machineId="laptop")=>{
+    const {store,local,calls}=connectedStore();
+    store.selectedSessionId.set(null);
+    store.draftMode.set(false);
+    store.machineFilter.set("local");
+    const projects=()=>local.emit({type:"project.list.result",projects:[{projectId:"p",machineId,name:"Project",path:"/repo"}]});
+    const chats=(patch={})=>local.emit({type:"session.list.result",sessions:["first","chosen"].map(sessionId=>({
+      machineId,sessionId,vendor:"codex",cwd:"/repo",lastSeq:0,state:"alive",...(sessionId==="chosen"?patch:{}),
+    }))});
+    return {store,projects,chats,calls};
+  };
+  const original=boot();
+  original.projects();
+  original.chats();
+  original.store.selectSession("chosen");
+  const selectionMemory=original.store.settings().selectionMemory;
+  for(const order of ["chats","projects","other-host","done","unregistered","draft","dialog"]) {
+    const {store,projects,chats,calls}=boot(order==="other-host"?"other":"laptop");
+    store.settings.update(s=>({...s,selectionMemory}));
+    if(order==="dialog")store.openWorkspacePage("search");
+    if(order==="chats" || order==="draft"){
+      chats();
+      expect(store.activeSession()).toBeNull();
+      if(order==="draft")store.draftMode.set(true);
+      projects();
+    } else {
+      projects();
+      chats(order==="done"?{done:true}:order==="unregistered"?{cwd:"/outside"}:{});
+    }
+    if(order==="dialog"){
+      expect(store.activeSession()).toBeNull();
+      store.closeWorkspaceDialog();
+    }
+    const expected=order==="draft"?undefined:["projects","chats","dialog"].includes(order)?"chosen":"first";
+    expect(store.activeSession()?.sessionId).toBe(expected);
+    expect(calls.filter(c=>c==="local:attach").length).toBe(expected?1:0);
+    expect(store.settings().selectionMemory).toEqual(selectionMemory);
+  }
+});
+
+test("startup restores relay chats only in their original workspace and account",()=>{
+  const boot=(account:string,workspace:string)=>{
+    const {store,relay,summary}=sharedDraft();
+    store.relayAccountId.set(account);
+    store.relayUrl.set("https://relay.example");
+    store.shared.selected.set(workspace);
+    store.machineFilter.set("a");
+    store.selectedSessionId.set(null);
+    store.draftMode.set(false);
+    const chats=()=>relay.emit({type:"session.list.result",sourceMachineId:"a",sessions:[
+      {...summary,sessionId:"first"},{...summary,sessionId:"second"},
+    ]});
+    return {store,chats};
+  };
+  const original=boot("one","w");
+  original.chats();
+  original.store.selectSession("second");
+  const selectionMemory=original.store.settings().selectionMemory;
+  for(const [account,workspace,expected] of [["one","w","second"],["two","w","first"],["one","","first"]]){
+    const {store,chats}=boot(account,workspace);
+    store.settings.update(s=>({...s,selectionMemory}));
+    chats();
+    expect(store.activeSession()?.sessionId).toBe(expected);
+  }
+});
+
 function connectedStore(draftStorage?:Parameters<typeof createKaxStore>[2]) {
   const assistance:Record<string,unknown>[]=[];
   const calls: string[] = [];
@@ -7289,7 +7356,7 @@ test("sidebar cards count all chats but a folded heading counts only sessions it
 test("sidebar cards open on keyboard focus and return Escape to the focused row",async()=>{
   const app=await open("./Controls.fixture.tsx",{platform:"windows",width:970,height:820});
   // Skip the fixture's catalog controls and focus the session row.
-  for (let i=0;i<6 && !app.layout("id:session-card-fixture");i++) await app.keyboard.press("tab");
+  for (let i=0;i<7 && !app.layout("id:session-card-fixture");i++) await app.keyboard.press("tab");
   expect(app.layout("id:session-card-fixture")).toBeTruthy();
   await app.hover("id:session-menu-fixture");
   await app.wait(260);

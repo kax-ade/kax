@@ -27,7 +27,7 @@ import { recentChips } from "../../packages/client/src/components/draft/recentCh
 import { isControllable, isTerminal, type LoopRow } from "../../packages/client/src/components/transcript/automation";
 import { checkoutRegistration, projectEntries, registeredFolder, registeredProject, projectKey, pathKey, sharedFolders, type ProjectEntry } from "./projects";
 import { rememberDraftLocation, type DraftLocationReceipt } from "../../packages/client/src/store/draftLocations";
-import { recallMachine, rememberMachine } from "../../packages/client/src/store/selectionMemory";
+import { recallMachine, recallSession, rememberMachine, rememberSession } from "../../packages/client/src/store/selectionMemory";
 import { sharedProjectStore } from "./sharedProjects";
 import { memberRoster } from "./workspaceMembers";
 import { workspaceInvites } from "./workspaceInvites";
@@ -1719,8 +1719,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
           }
           batch(()=>vetFolders(Array.isArray(msg.importableFolders) ? msg.importableFolders : []));
           if (localSessions().length && !draftMode() && !selectedSessionId() && !activeWorkspacePage() && !workspaceDialog()) {
-            const first = filteredSessions()[0];
-            if (first) selectSession(first.sessionId);
+            selectInitialChat(filteredSessions());
           }
           if (!activeSession() && activeOrigin()==="local") {
             resetCheckout();
@@ -1803,7 +1802,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
             activeWorkspacePage() === null && !workspaceDialog()
           ) {
             if (activeTopLevel.length > 0) {
-              selectSession(activeTopLevel[0].sessionId);
+              selectInitialChat(activeTopLevel);
             } else {
               // No active chats on this machine: land cleanly on Tauri's DraftPanel
               // ("What are we working on?") instead of opening a done/archived chat.
@@ -2310,7 +2309,22 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   // Session Column (I1 + I4) & Phase 3 Controls
   // -------------------------------------------------------------------------
 
-  function selectSession(sessionId: string, attached = false) {
+  // The desktop sidebar shows all project groups together. Keep its last
+  // explicit choice per machine, scoped to the current account and workspace.
+  function chatScope(row:SessionSummary) {
+    if (!row.origin || !row.machineId || (row.origin==="relay" && (!relayAccountId() || !relayUrl()))) return;
+    return {contextId:JSON.stringify(["machine",namespace(row.origin),row.machineId]),
+      workspaceId:row.origin==="relay"?shared.selected():""};
+  }
+  function selectInitialChat(rows:SessionSummary[]) {
+    const first=rows[0];
+    if (!first) return;
+    const scope=chatScope(first);
+    const saved=scope && recallSession(settingsStore.settings().selectionMemory,scope,undefined);
+    const target=saved && rows.find(s=>s.origin===first.origin && s.machineId===first.machineId && s.sessionId===saved);
+    selectSession((target || first).sessionId,false,false);
+  }
+  function selectSession(sessionId: string, attached = false, remember=true) {
     navigationRevision++;
     finishSpawn("Chat changed before creation completed. Your message was not sent.");
     publishEvents();
@@ -2350,6 +2364,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     });
 
     const sess = sessions().find((s) => s.sessionId === sessionId);
+    const scope=remember && sess && chatScope(sess);
+    if (scope && sess && listed().includes(sess) && !isSessionArchived(sess)) {
+      const memory=settingsStore.settings().selectionMemory;
+      if (recallSession(memory,scope,undefined)!==sessionId)
+        settingsStore.update({selectionMemory:rememberSession(memory,scope,undefined,sessionId)});
+    }
     const origin = sess?.origin;
     const existing = transcripts()[sessionId];
     const fromSeq = existing ? existing.lastSeq : 0;
@@ -2489,8 +2509,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     // A roster can arrive behind the overlay. Only resume automatic selection
     // when there's still nothing underneath it.
     if (activeWorkspacePage() || draftMode() || activeSession()) return;
-    const first=filteredSessions()[0];
-    if (first) selectSession(first.sessionId);
+    const rows=filteredSessions();
+    if (rows.length) selectInitialChat(rows);
     else if (registryReady) openNewChatDraft();
   }
 
