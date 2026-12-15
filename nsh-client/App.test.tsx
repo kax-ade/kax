@@ -7491,6 +7491,29 @@ test("rewind freezes selected paths, sends nothing until requested and waits for
   expect(r.draft()).toBeNull();
 });
 
+test("busy chats explain unavailable model changes while keeping effort adjustable",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1100,height:950});
+  await app.press("id:plan");
+  await app.press("id:efforts");
+  await app.hover("id:composer-model-btn");
+  await app.waitUntil(()=>app.texts().includes("Wait for the current turn to finish before changing the model."));
+  await app.press("id:composer-model-btn");
+  expect(app.texts()).toContain("The model's default: Medium");
+  await app.keyboard.press("end");
+  expect(app.texts()).toContain("High");
+  await app.press("id:effort-models");
+  expect(app.texts()).toContain("Wait for the current turn to finish before changing the model.");
+  expect(app.enabled("id:composer-model-next")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.press("id:settle");
+  await app.press("id:stop");
+  await app.press("id:efforts");
+  await app.press("id:composer-model-btn");
+  await app.press("id:effort-models");
+  await app.waitUntil(()=>app.enabled("id:composer-model-next"));
+  expect(app.texts().includes("Wait for the current turn to finish before changing the model.")).toBe(false);
+});
+
 test("reasoning effort picker resets stale levels and reports the model default", async () => {
   const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1100,height:950});
   await app.press("id:stop");

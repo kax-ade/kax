@@ -2363,6 +2363,8 @@ configuration or choose another provider.
 The list shows the current provider's models and
 keeps the current session model selected, including custom or proxied models. Models without
 effort levels keep the effort panel visible without a dial.
+If the agent needs to finish its turn before switching models, the model list
+explains the wait. You can still adjust effort for your next message.
 Effort sets how much the agent thinks before answering, for Claude and Codex:
 the selected level appears above a dial with one stop per reported level. Click or drag the dial,
 or use the arrow keys, Home and End, to choose a level. The dial's light and animation grow with

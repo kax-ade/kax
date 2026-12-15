@@ -3289,6 +3289,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       activeTranscriptDisplay().activity.kind === "running";
   };
   const modelPickerDisabled = computed(()=>!modelBinding() || activeSession()?.tracked !== true || modelBusy());
+  const modelPickerReason = computed(()=>!modelBinding()?session.transcript.modelUnavailableWhy:
+    modelBusy()?session.transcript.modelBusyWhy:undefined);
   function openModelPicker() {
     publishEvents();
     if (modelPickerDisabled()) return false;
@@ -4519,6 +4521,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     activeCwd,
     modelPickerOpen,
     modelPickerDisabled,
+    modelPickerReason,
     openModelPicker,
     commandPaletteOpen,
     settingsOpen,

@@ -35,6 +35,8 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   const mirrored = () => !draft && store.activeSession()?.state==="occupied";
   const present = computed(()=>!!options()?.levels.length || (options()?.choice ?? "default")!=="default");
   const modelDisabled = ()=>draft?store.spawning():store.modelPickerDisabled();
+  const why=()=>draft?undefined:store.modelPickerReason();
+  const hint=()=>why() ?? (options()?.offered===false?t.notOffered:undefined);
   const locked = ()=>draft?store.spawning() || !!store.draftBlock():!!store.composerBlock();
   const vendor = ()=>draft?store.spawnVendor():store.activeSession()?.vendor || "claude";
   const origin=()=>draft?store.spawnOrigin():store.activeSession()?.origin??"local";
@@ -122,8 +124,8 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
       else store.openModelPicker();
     }}
     popupClass="w-[300px] p-1.5 rounded-lg bg-popover border border-border shadow-md"
-    trigger={<Button testID={prefix+"-btn"} disabled={disabled()}
-      tooltip={options()?.offered===false?<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{t.notOffered}</Text></Tooltip>:undefined}
+    trigger={<Button testID={prefix+"-btn"} disabled={disabled()} accessibilityLabel={session.transcript.modelAria}
+      tooltip={hint()?<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{hint()}</Text></Tooltip>:undefined}
       class={COMPOSER_PILL+" shrink min-w-0"}>
       <ProviderIcon vendor={vendor()} working={props.working}/>
       <Text class="text-foreground text-xs shrink truncate max-w-[140px]">{props.label}</Text>
@@ -145,7 +147,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
         {current()===options()?.defaultLevel?<Text class="text-[10px] text-muted-foreground">{"("+label("default").toLocaleLowerCase()+")"}</Text>:null}
       </View>
       <Button testID="effort-models" class="flex-row justify-center items-center rounded hover:bg-accent p-1 gap-1"
-        disabled={modelDisabled() && !canFork()} onPress={()=>browsing.set(true)}>
+        onPress={()=>browsing.set(true)}>
         <ProviderIcon vendor={vendor()}/><Text class="shrink truncate text-xs text-muted-foreground">{props.label}</Text>
         <Icon name="chevronRight" size={12} tone="muted"/>
       </Button>
@@ -156,6 +158,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
       <Button testID="models-back" class={MENU_ITEM_CLASS} onPress={()=>browsing.set(false)}>
         <Icon name="chevronLeft" size={12}/><Text class="text-xs text-muted-foreground">{t.aria}</Text>
       </Button>
+      {listDisabled() && why()?<Text class="px-2 py-1 text-xs text-muted-foreground">{why()}</Text>:null}
       <View class="flex-row items-start gap-1.5">
         <View class="w-9 pr-1 border-r border-border z-10" accessibilityLabel={session.transcript.providerAria}>
           {vendors.map(v=><View>
