@@ -5137,6 +5137,31 @@ test("taking a folder out reports a failed second registration and offers a way 
   expect(app.layout("id:unfile-Beta")).not.toBeNull();
 });
 
+test("detected folder picker filters by normalized parent, keeps adds open and distinguishes an exhausted list",async()=>{
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1000,height:900});
+  await app.press("id:manage");
+  await app.press("id:projects-create");
+  await app.press("id:folder-0");
+  await app.press("id:projects-submit");
+  await app.waitFor("id:edit-Alpha");
+  await app.press("id:edit-Alpha");
+  await app.press("id:project-nav-Folders");
+  await app.press("id:choose-detected");
+  await app.press("id:detected-group");
+  await app.press("id:detected-group-parent");
+  expect(app.texts()).toContain("C:/work");
+  await app.type("id:detected-filter"," c:\\WORK\\b");
+  expect(app.layout("id:add-to-project-C:/work/Beta")).not.toBeNull();
+  await app.type("id:detected-filter","z");
+  expect(app.texts()).toContain("Nothing detected matches “c:\\WORK\\bz”.");
+  await app.keyboard.press("backspace");
+  await app.press("id:add-to-project-C:/work/Beta");
+  await app.waitUntil(()=>app.texts().includes("Every folder with a session in it is already registered."));
+  await app.press("id:detected-done");
+  expect(app.layout("id:project-nav-Folders")).not.toBeNull();
+  expect(app.texts()).toContain("C:/work/Beta");
+});
+
 test("folder discovery offers counts without sessions; create files both folders under one project", async () => {
   const app = await open("./Projects.fixture.tsx", { platform: "windows", width: 930, height: 850 });
   await app.press("id:manage");

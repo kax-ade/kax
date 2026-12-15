@@ -1,3 +1,5 @@
+import type { DiscoveredFolder } from "./machine/detectedFolders.js";
+export type { DiscoveredFolder } from "./machine/detectedFolders.js";
 import { sessionPinKey } from "../store/sessionPins.js";
 import type {
   MachineInfo,
@@ -223,36 +225,6 @@ export function categorizeHosts(hosts: HostGroup[]): HostCategories {
 export function machineForWorkspace(machine: MachineInfo, workspaceId: string | undefined): boolean {
   const scoped = machine as MachineInfo & { workspaceId?: string };
   return !scoped.workspaceId || !workspaceId || scoped.workspaceId === workspaceId;
-}
-
-/**
- * A folder sessions are running in that no project claims - the "discovered" half of the model.
- *
- * The same set `inferred` entries are built from, but reported **per machine** and separately from
- * the project list, because it answers a different question. The project list asks "what may the
- * window be scoped to", and in a relay workspace the answer is that workspace's projects and nothing
- * else (design 2026-08-21 §2 D3). This asks "which folders on this machine could be registered",
- * which is worth answering in *every* context: a relay machine's unclaimed folders are candidates
- * for a one-click add even though they are never projects (§3.4).
- *
- * Per machine, unlike an inferred entry. `inferred` folds two machines' identical paths into one
- * entry deliberately - two checkouts of a repo are one project on screen - but a folder is
- * registered *on a machine*, so an offer that lost which one would address the wrong box.
- */
-export interface DiscoveredFolder {
-  machineId: string;
-  /** As the machine spells it: the session's own `cwd`, not a normalized form. */
-  path: string;
-  /** What to call it - the directory's own name, as `machine-overview` derived it. */
-  name: string;
-  /** How many sessions on this machine are running there. */
-  sessionCount: number;
-  /**
-   * When something last happened in any of those sessions, by the clock the chat list itself sorts
-   * on ({@link lastActivityAt}). What the detected-folders dialog means by "Last used": a folder
-   * with one recent session behind two old ones is recent.
-   */
-  lastActiveAt: string;
 }
 
 /**

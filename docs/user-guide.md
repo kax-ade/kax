@@ -2968,7 +2968,9 @@ project and does not bring its history into the workspace.
 
 - **On this machine**: type a path or use **Browse…** to add a folder on this computer. In the
   local workspace, **Choose from detected folders…** lists the
-  folders sessions have run in and the folders of other projects.
+  folders sessions have run in and the folders of other projects. Filter by name or
+  path, then group by location or parent folder. Use **Add** for each folder
+  you want to include and **Done** when you finish.
 - **On other machines**: the project's folders on every other machine, under each machine's name,
   so you can see the whole project. A machine that is offline is marked. These lists are read-only.
 

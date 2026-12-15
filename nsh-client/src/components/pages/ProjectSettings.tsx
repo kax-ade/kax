@@ -12,6 +12,13 @@ import { field, FolderAdder, ProjectMachine, smallButton } from "./NewProjectPag
 import { settingsFrame, SettingsSectionPicker } from "../SettingsSectionPicker";
 import { localBinding } from "../../sessionView";
 import { project } from "../../../../packages/client/src/i18n/catalogs/en/project";
+import { machine as machineLabels } from "../../../../packages/client/src/i18n/catalogs/en/machine";
+import { arrangeDetected, type DetectedSort, type DetectedGroup } from "../../../../packages/client/src/components/machine/detectedFolders";
+
+const detected=machineLabels.folders;
+const sortOptions={sessions:detected.sortSessions,recent:detected.sortRecent,name:detected.sortName};
+const groupOptions={location:detected.groupLocation,parent:detected.groupParent,none:detected.groupNone};
+const countFolders=(n:number)=>(n===1?detected.folderCount_one:detected.folderCount_other).replace("{{count}}",String(n));
 
 const sections = ["General", "Folders", "Permissions"] as const;
 
@@ -78,8 +85,8 @@ export function ProjectSettings(props: {store: KaxStore}) {
   const path = draftField(()=>JSON.stringify([entry().key,editor ? chosen() : root().machineId]),"");
   const name = signal(root().name);
   const query = signal("");
-  const sort = signal("Sessions");
-  const group = signal("Location");
+  const sort = signal<DetectedSort>("sessions");
+  const group = signal<DetectedGroup>("location");
   const busy = signal(false);
   const labels=project.panel;
   const here=()=>localProject()?root().machineId:editor?machine()?.machineId:undefined;
@@ -146,6 +153,11 @@ export function ProjectSettings(props: {store: KaxStore}) {
     if (!busy()) store.projectDialog.set(null);
   }
   function switchTo(page: typeof route.section) {
+    if (page==="add") {
+      query.set("");
+      group.set("location");
+      sort.set("sessions");
+    }
     section.set(page);
     error.set("");
     notice.set("");
@@ -209,7 +221,7 @@ export function ProjectSettings(props: {store: KaxStore}) {
       const result=await store.changeProject({path: folder, parent: root().projectId},valid);
       if (!valid()) return;
       clearSubmitted();
-      switchTo("Folders");
+      if (!choosing()) switchTo("Folders");
       notice.set(project.addFolder.added.replace(/{{(path|project)}}/g,(_,key)=>key==="path"?result.path??registeredPath:root().name));
     };
     if (owner) {
@@ -291,28 +303,23 @@ export function ProjectSettings(props: {store: KaxStore}) {
         }
       }});
   }
-  const choices = () => {
-    const rows = [...store.importableFolders()];
+  const candidates = computed(() => {
+    if (section()!=="add" || !current() || !local()) return [];
+    const machineId=root().machineId!;
+    const owned=new Set(entry().folders.filter(p=>p.machineId===machineId).map(p=>pathKey(p.path??"")));
+    const rows = store.importableFolders().filter(f=>!owned.has(pathKey(f.path))).map(f=>({...f,machineId}));
     for (const p of store.projects()) {
-      if (!p.path || p.machineId !== root().machineId || entry().folders.includes(p)) continue;
+      if (!p.path || p.machineId !== machineId || owned.has(pathKey(p.path))) continue;
       const chats = store.listed().filter(s => registeredProject(s,[p]) === p);
-      rows.push({path:p.path, name:p.name, sessionCount:chats.length, lastActiveAt:chats.map(s => s.modifiedAt || s.startedAt || "").sort().pop() || ""});
+      rows.push({machineId,path:p.path, name:p.name, sessionCount:chats.length, lastActiveAt:chats.map(s => s.modifiedAt || s.startedAt || "").sort().pop() || ""});
     }
-    const filtered = rows.filter(f => (f.name + " " + f.path).toLowerCase().includes(query().toLowerCase()));
-    filtered.sort((a,b) => sort() === "Name" ? a.name.localeCompare(b.name) :
-      sort() === "Last used" ? b.lastActiveAt.localeCompare(a.lastActiveAt) : b.sessionCount - a.sessionCount);
-    const groups = new Map<string,typeof rows>();
-    for (const f of filtered) {
-      const key = group() === "Location" ? f.path.split(/[\\/]/).filter(Boolean)[0] || "/" : "";
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key)!.push(f);
-    }
-    return [...groups].sort(([a],[b]) => a.localeCompare(b));
-  };
-  const picker = (options: string[], value: typeof group) =>
-    <Menu placement="bottom" align="end" popupClass={MENU_POPUP_CLASS + " w-32"}
-      trigger={<Button class={field + " flex-row items-center gap-2"}><Text class="text-xs text-foreground">{value()}</Text><Icon name="chevronDown" size={12}/></Button>}>
-      {options.map(option => <MenuItem class={MENU_ITEM_CLASS} onSelect={() => value.set(option)}><Text class="text-xs text-foreground">{option}</Text></MenuItem>)}
+    return rows;
+  });
+  const choices=computed(()=>arrangeDetected(candidates(),{query:query(),sort:sort(),group:group()}));
+  const picker = <K extends string,>(id:string,label:string,options:Record<K,string>,value:{():K;set:(next:K)=>void}) =>
+    <Menu placement="bottom" align="end" popupClass={MENU_POPUP_CLASS + " w-40"}
+      trigger={<Button testID={id} accessibilityLabel={label} class={field + " flex-row items-center gap-2"}><Text class="text-xs text-foreground">{options[value()]}</Text><Icon name="chevronDown" size={12}/></Button>}>
+      {(Object.keys(options) as K[]).map(option => <MenuItem testID={id+"-"+option} class={MENU_ITEM_CLASS} onSelect={() => value.set(option)}><Text class="text-xs text-popover-foreground">{options[option]}</Text></MenuItem>)}
     </Menu>;
   const choosing = () => section() === "add";
   const title = () => (choosing() ? "Add a folder to " : "Edit ") + root().name;
@@ -330,28 +337,37 @@ export function ProjectSettings(props: {store: KaxStore}) {
     </Text> :
     choosing() ? <View class="flex-1 px-4 py-2 gap-3">
       <Text class="text-xs text-muted-foreground">Choose a folder on this machine. A folder belongs to one project at a time, so adding it here moves it.</Text>
-      <View class="flex-row gap-2">
-        <Input class={field + " flex-1"} placeholder="Filter by name or path" value={query()} onChange={e => query.set(e.value)} />
-        {picker(["Sessions","Last used","Name"],sort)}
-        {picker(["Location","None"],group)}
+      <View class="flex-row flex-wrap gap-2">
+        <Input testID="detected-filter" accessibilityLabel={detected.filterAria} autoFocus class={field + " flex-1 min-w-44"} placeholder={detected.filterPlaceholder} value={query()} onChange={e => query.set(e.value)} />
+        {picker("detected-sort",detected.sortAria,sortOptions,sort)}
+        {picker("detected-group",detected.groupAria,groupOptions,group)}
       </View>
       <Scroll class="flex-1" contentClass="gap-3">
-        {choices().map(([label, rows]) => <View class="gap-1">
-          {label ? <Text class="text-muted-foreground text-xs">{label + "   " + rows.length + (rows.length === 1 ? " folder" : " folders")}</Text> : null}
+        {choices().map(({key:label,folders:rows}) => <View class="gap-1">
+          {label ? <View class="flex-row gap-2 items-center"><Text class="text-muted-foreground font-mono text-xs shrink">{label}</Text>
+            <Text class="text-muted-foreground text-xs">{countFolders(rows.length)}</Text></View> : null}
           {rows.map(row => <View class="rounded-md bg-accent flex-row items-center gap-2 px-2 py-1">
-            <View class="flex-1">
-              <Text class="text-sm font-medium text-foreground">{row.name}</Text>
-              <Text class="text-xs text-muted-foreground font-mono truncate">{row.path}</Text>
+            <View class="flex-1 min-w-0" tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{row.path}</Text></Tooltip>}>
+              <Text class="text-sm font-medium text-foreground truncate">{row.name}</Text>
+              <Text class="text-xs text-muted-foreground font-mono">{row.path}</Text>
             </View>
             <View class="items-end">
               <Text class="text-xs text-muted-foreground">{row.sessionCount + (row.sessionCount === 1 ? " session" : " sessions")}</Text>
-              {row.lastActiveAt ? <Text class="text-xs text-muted-foreground">{"last used " + formatRelativeTime(row.lastActiveAt)}</Text> : null}
+              {Number.isFinite(Date.parse(row.lastActiveAt)) ? <Text class="text-xs text-muted-foreground">{"last used " + formatRelativeTime(row.lastActiveAt)}</Text> : null}
             </View>
-            <Button testID={"add-to-project-" + row.path} class={smallButton + " bg-card"} disabled={busy()} onPress={() => add(row.path)}><Text class="text-xs text-foreground">Add</Text></Button>
+            <Button testID={"add-to-project-" + row.path} accessibilityLabel={detected.addAria.replace("{{path}}",()=>row.path)} class={smallButton + " bg-card"} disabled={busy() || !!confirm()} onPress={() => add(row.path)}><Text class="text-xs text-foreground">{detected.add}</Text></Button>
           </View>)}
         </View>)}
-        {!choices().length ? <Text class="text-muted-foreground text-xs">No matching folders.</Text> : null}
+        {!choices().length ? <Text class="text-muted-foreground text-xs">{candidates().length?
+          detected.detectedNoMatch.replace("{{query}}",()=>query().trim()):detected.detectedNone}</Text> : null}
       </Scroll>
+      {notice()?<Text accessibilityLiveRegion="polite" class="text-xs text-muted-foreground">{notice()}</Text>:null}
+      <View class="flex-row items-center justify-between">
+        <Text class="text-xs text-muted-foreground">{countFolders(candidates().length)}</Text>
+        <Button testID="detected-done" disabled={busy() || !!confirm()} class={smallButton} onPress={()=>route.section==="add"?close():switchTo("Folders")}>
+          <Text class="text-sm text-foreground">{detected.done}</Text>
+        </Button>
+      </View>
     </View> : <View class="flex-1 flex-row" onLayout={e=>frame.measure(e.bounds.size.width)}>
       {!frame.compact() ? <View class="w-44 h-full p-2 bg-accent">
         <Text class="text-sm text-foreground font-semibold truncate px-2 pb-2">{root().name}</Text>
