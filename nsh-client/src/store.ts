@@ -1680,6 +1680,21 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         if (!removed && project.path) {
           importableFolders.update(rows => rows.filter(f => pathKey(f.path) !== pathKey(project.path!)));
         }
+        // As in Tauri's carryPromotedName, read the former parent before
+        // upserting the promoted child. The root may already be gone.
+        if (msg.change==="added" && project.machineId && !project.sharedId && !project.parentProjectId) {
+          const previous=localProjects().find(p=>p.machineId===project.machineId && p.projectId===project.projectId);
+          if (previous?.parentProjectId && !previous.sharedId) {
+            const from=projectKey({...previous,projectId:previous.parentProjectId});
+            const to=projectKey(project);
+            const names=settingsStore.settings().projectNames;
+            if (names[from] && !names[to]) {
+              const next={...names,[to]:names[from]};
+              delete next[from];
+              settingsStore.update({projectNames:next});
+            }
+          }
+        }
         localProjects.update(prev => {
           const others = prev.filter(p => p.projectId !== project.projectId);
           return removed ? others : [...others, project];

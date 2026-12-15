@@ -5954,6 +5954,36 @@ test("folder discovery offers counts without sessions; create files both folders
   expect(app.texts()).toContain("2 locations · 0 chats");
 });
 
+test("project promotion carries the custom name when another client removes the root",()=>{
+  const {store,local}=connectedStore();
+  Object.assign(local,{refresh(){}});
+  store.machineFilter.set("local");
+  const root={machineId:"local",projectId:"root",path:"/root",name:"root"};
+  const child={machineId:"local",projectId:"child",path:"/lib",name:"lib"};
+  store.settings.update(s=>({...s,projectNames:{'["local","root"]':"My Project"}}));
+  local.emit({type:"project.list.result",projects:[root,{...child,parentProjectId:"root"}]});
+  local.emit({type:"project.lifecycle",change:"removed",project:root});
+  local.emit({type:"project.lifecycle",change:"added",project:child});
+  local.emit({type:"project.list.result",projects:[child,root]});
+  expect(store.projects().map(p=>p.name)).toEqual(["My Project","root"]);
+});
+
+test("project promotion keeps existing names and never transfers them on a refile",()=>{
+  const {store,local}=connectedStore();
+  Object.assign(local,{refresh(){}});
+  store.machineFilter.set("local");
+  const child={machineId:"local",projectId:"child",path:"/lib",name:"lib"};
+  const names={'["local","root"]':"My Project",'["local","other"]':"Other"};
+  store.settings.update(s=>({...s,projectNames:names}));
+  local.emit({type:"project.list.result",projects:[{...child,parentProjectId:"root"}]});
+  local.emit({type:"project.lifecycle",change:"added",project:{...child,parentProjectId:"other"}});
+  expect(store.settings().projectNames).toEqual(names);
+  store.settings.update(s=>({...s,projectNames:{...names,'["local","child"]':"Library"}}));
+  local.emit({type:"project.lifecycle",change:"added",project:child});
+  expect(store.projects()[0]?.name).toBe("Library");
+  expect(store.settings().projectNames['["local","other"]']).toBe("Other");
+});
+
 test("project registration gates the sidebar and more chats reveals a batch at a time", async () => {
   const app = await open("./Projects.fixture.tsx", { platform: "windows", width: 800, height: 950 });
   expect(app.texts().includes("Chat 1")).toBe(false);

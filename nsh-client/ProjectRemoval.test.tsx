@@ -3,6 +3,19 @@ import { expect, open, test } from "nsh/test";
 const launch=()=>open("./ProjectRemoval.fixture.tsx",{platform:"windows",width:1000,height:820});
 const gone="Blue sky is no longer a project here — it was removed, or the workspace changed.";
 
+test("removing the root preserves the promoted folder's own project name",async()=>{
+  const app=await launch();
+  await app.press("id:named");
+  await app.press("id:project-nav-Folders");
+  await app.press("id:remove-folder-one");
+  await app.press("id:confirm-project-change");
+  await app.waitUntil(()=>app.texts().includes("Removed: one"));
+  await app.press("id:project-nav-General");
+  expect(app.texts()).toContain("Edit My Library");
+  expect(app.value("id:project-name")).toBe("My Library");
+  expect(app.texts()).toContain("Names: 1");
+});
+
 test("local delete removes children first, forgets the custom name and explains the disappearance",async()=>{
   const app=await launch();
   await app.press("id:delete");

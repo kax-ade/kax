@@ -1,4 +1,4 @@
-import { keymap, mount, signal, Text, View } from "nsh";
+import { computed, keymap, mount, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { createKaxStore } from "./src/store";
 import { ProjectSettings } from "./src/components/pages/ProjectSettings";
@@ -15,6 +15,7 @@ mount(()=>{
   store.daemonInfo.set({machineId:"desk"});
   store.settings.set({...store.settings(),projectNames:{[projectKey(root)]:root.name}});
   const start=(action:string)=>{
+    if (action==="named") store.settings.update(s=>({...s,projectNames:{...s.projectNames,[projectKey(child)]:"My Library"}}));
     store.projectDialog.set({entry:projectEntries(projects())[0],section:"General"});
     mode=action;
   };
@@ -23,7 +24,8 @@ mount(()=>{
     if (mode==="move") projects.set([other,{...child,parentProjectId:"three"}]);
   },{when:"always",forFocus:true});
   let mode="";
-  const managed:typeof store={...store,projects,localProjects:projects,
+  const named=computed(()=>projects().map(p=>({...p,name:store.settings().projectNames[projectKey(p)] || p.name})));
+  const managed:typeof store={...store,projects:named,localProjects:projects,
     updateSettings:patch=>{store.settings.update(s=>({...s,...patch}));return store.settings();},
     changeProject:async(action,valid)=>{
       if (mode==="race") projects.set([root,other,{...child,parentProjectId:"three"}]);
@@ -32,11 +34,12 @@ mount(()=>{
       if (!("remove" in action)) throw Error("Unexpected add");
       calls.update(c=>[...c,action.remove]);
       const removed=projects().find(p=>p.projectId===action.remove)!;
-      projects.update(rows=>rows.filter(p=>p!==removed));
+      if (mode==="named") projects.set([{...child,parentProjectId:undefined}]);
+      else projects.update(rows=>rows.filter(p=>p!==removed));
       return removed;
     }};
   return <View class="flex-1 bg-background">
-    {["delete","race","during","promote","move"].map(action=><Button testID={action} onPress={()=>start(action)}>
+    {["delete","race","during","promote","move","named"].map(action=><Button testID={action} onPress={()=>start(action)}>
       <Text>{action}</Text>
     </Button>)}
     <Text>{"Removed: "+(calls().join(",") || "none")}</Text>

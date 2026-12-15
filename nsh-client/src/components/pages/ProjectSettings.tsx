@@ -247,8 +247,8 @@ export function ProjectSettings(props: {store: KaxStore}) {
           delete names[old.key];
           if (heir) {
             held.set(heir);
-            if (oldName) names[heir.key] = oldName;
-            name.set(oldName || heir.root.name);
+            if (oldName && !names[heir.key]) names[heir.key] = oldName;
+            name.set(names[heir.key] || heir.root.name);
           }
           store.updateSettings({projectNames:names});
         }
@@ -411,7 +411,7 @@ export function ProjectSettings(props: {store: KaxStore}) {
                     {local() && entry().folders.length > 1 ? <Button testID={"unfile-" + folder.projectId} class={ICON_BTN_24} disabled={busy()} accessibilityLabel={"Make separate project: " + folder.path}
                       tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">Make separate project</Text></Tooltip>}
                       onPress={() => remove(folder,true)}><Icon name="folderOpen" size={13}/></Button> : null}
-                    {local() ? <Button class={ICON_BTN_24} disabled={busy()} accessibilityLabel={"Remove " + folder.path}
+                    {local() ? <Button testID={"remove-folder-"+folder.projectId} class={ICON_BTN_24} disabled={busy()} accessibilityLabel={"Remove " + folder.path}
                       tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">Remove folder</Text></Tooltip>}
                       onPress={() => remove(folder,false)}><Icon name="x" size={13}/></Button>:null}
                   </View>
