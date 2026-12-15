@@ -24,6 +24,17 @@ export function pathKey(path: string) {
   return /^[a-z]:|^\/\//i.test(normalized) ? normalized.toLowerCase() : normalized;
 }
 
+/** Legacy checkouts may lack a daemon id. Only a unique registration on
+ * this same machine can supply it, including for destructive actions. */
+export function checkoutRegistration(rows: readonly ProjectInfo[],machine:string,path:string,id?:string|null) {
+  if (!machine) return;
+  if (id) return rows.find(p=>p.machineId===machine && p.projectId===id);
+  if (!path.trim()) return;
+  const key=pathKey(path);
+  const matching=rows.filter(p=>p.machineId===machine && p.projectId && p.path && pathKey(p.path)===key);
+  return matching.length===1?matching[0]:undefined;
+}
+
 /** A session never registers a folder. Match the daemon's registry on its own machine. */
 export function registeredProject(session: Pick<SessionSummary, "machineId" | "cwd" | "projectId">, projects: readonly ProjectInfo[]) {
   const folder = registeredFolder(session,projects);

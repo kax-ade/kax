@@ -68,7 +68,7 @@ export function ProjectSettings(props: {store: KaxStore}) {
   function detach(folder:ProjectInfo, unregister:boolean) {
     if (!editor || !canEditMachine() || folder.machineId !== machine()?.machineId || !folder.checkoutId) return;
     void run(async () => {
-      await editor.detach(folder.checkoutId!,unregister);
+      await editor.detach(folder.checkoutId!,unregister,folder.projectId);
       notice.set(folder.path + " is no longer in " + root().name + "." +
         (!unregister && folder.projectId ? " It is still registered on this machine." : ""));
     });

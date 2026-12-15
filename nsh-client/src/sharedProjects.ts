@@ -4,7 +4,7 @@ import type { RelayFleetClient } from "kax-native";
 import { addFolder } from "../../packages/client/src/components/addFolder";
 import { machineAccessState } from "../../packages/client/src/components/machineAccessState";
 import { RelayOrgError } from "../../packages/client/src/relay/orgError";
-import { writable, type SharedWorkspace } from "./projects";
+import { checkoutRegistration, pathKey, writable, type SharedWorkspace } from "./projects";
 import type { ProjectInfo, RemoteMachineInfo } from "./types";
 import { canManageWorkspace, discoveryLocked, resolveWorkspaceTrust } from "./workspaceTrust";
 
@@ -208,23 +208,35 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
       await client.transferProjectOwnership(projectId,target);
       await load();
     }
-    async function detach(checkoutId:string, unregister:boolean) {
+    async function detach(checkoutId:string, unregister:boolean,expectedId?:string) {
       const checkout = current().project.checkouts.find(c => c.checkoutId === checkoutId);
       if (!checkout || !access().canWrite || !writableMachine(checkout.machineId)) throw new Error("This folder is no longer writable.");
       if (unregister && !removedOnHost.has(checkoutId)) {
-        if (!checkout.daemonProjectId) throw new Error("This folder is not registered on the machine.");
+        const registration=()=>checkout.daemonProjectId ||
+          checkoutRegistration(registrations(),checkout.machineId,checkout.path)?.projectId;
+        const daemonId=registration();
+        if (!daemonId) throw new Error("This folder is not registered on the machine.");
+        if (expectedId!==undefined && expectedId!==daemonId) throw new Error("This folder moved. Check the project and try again.");
         // Check the relay's current owner before a destructive daemon write. A move
         // keeps the registration but replaces the checkout id.
         const tree: {workspaces:SharedWorkspace[]} = JSON.parse(await client.orgTree());
         const live = tree.workspaces.find(w => w.workspaceId === id)?.projects
           .find(p => p.projectId === projectId)?.checkouts.find(c => c.checkoutId === checkoutId);
         current();
-        if (!live || live.daemonProjectId !== checkout.daemonProjectId || live.machineId !== checkout.machineId) {
+        if (!live || (live.daemonProjectId || null) !== (checkout.daemonProjectId || null) || live.machineId !== checkout.machineId ||
+            pathKey(live.path)!==pathKey(checkout.path) || registration()!==daemonId) {
           await refresh();
           throw new Error("This folder moved or was removed. Check the project and try again.");
         }
+        // A path is unique within a workspace, not across workspaces. Don't
+        // infer permission to unregister a binding another checkout uses.
+        if (!live.daemonProjectId && tree.workspaces.some(w=>w.projects.some(p=>p.checkouts.some(other=>
+          other.checkoutId!==checkoutId && other.machineId===live.machineId &&
+          (other.daemonProjectId===daemonId || pathKey(other.path)===pathKey(live.path)))))) {
+          throw new Error("This folder is used by another checkout. Take it out of this project instead.");
+        }
         if (!access().canWrite || !writableMachine(checkout.machineId)) throw new Error("This folder is no longer writable.");
-        await client.unregisterFolder(checkout.machineId,checkout.daemonProjectId);
+        await client.unregisterFolder(checkout.machineId,daemonId);
         if (epoch === generation) removedOnHost.add(checkoutId);
       }
       try {

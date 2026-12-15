@@ -22,7 +22,7 @@ import { KAX_COMMANDS, parseSlashInput, type SlashIntent } from "../../packages/
 import { CommandsListResult, type SlashCommand } from "../../packages/protocol/src/events";
 import { recentChips } from "../../packages/client/src/components/draft/recentChips";
 import { isControllable, isTerminal, type LoopRow } from "../../packages/client/src/components/transcript/automation";
-import { projectEntries, registeredProject, projectKey, pathKey, sharedFolders, type ProjectEntry } from "./projects";
+import { checkoutRegistration, projectEntries, registeredProject, projectKey, pathKey, sharedFolders, type ProjectEntry } from "./projects";
 import { rememberDraftLocation, type DraftLocationReceipt } from "../../packages/client/src/store/draftLocations";
 import { sharedProjectStore } from "./sharedProjects";
 import { memberRoster } from "./workspaceMembers";
@@ -646,8 +646,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       const workspace = shared.workspaces().find(w => w.workspaceId === shared.selected());
       return workspace ? sharedFolders(workspace).map(folder=>{
         if (!folder.machineId) return folder;
-        const known=relayProjects().find(p=>p.machineId===folder.machineId &&
-          (folder.projectId ? p.projectId===folder.projectId : p.path && pathKey(p.path)===pathKey(folder.path || "")));
+        const known=checkoutRegistration(relayProjects(),folder.machineId,folder.path??"",folder.projectId);
         return {...folder,origin:"relay" as const,health:known?.health,projectId:known?.projectId ?? folder.projectId};
       }) : [];
     }
