@@ -93,7 +93,8 @@ export function sessionWorktree(deps:{
             const timer=setTimeout(()=>finish(t.key,"Removal not confirmed. Check the worktree before retrying."),60000);
             pending.update(prev=>new Map(prev).set(t.key,{id,timer}));
           }
-        } catch(e) { error.set(String(e)); }
+          return true;
+        } catch(e) { error.set(String(e)); return false; }
       }};
     }
     return [

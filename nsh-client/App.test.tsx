@@ -4848,6 +4848,38 @@ test("window chrome sidebar lockup keeps the brand proportions beside the chat t
   expect(logo.x>=app.layout("id:sidebar-collapse-btn")!.x+24).toBe(true);
 });
 
+test("slash surfaces open the worktree review and session diff, preserving an unavailable command",async()=>{
+  const app=await open("./SessionViews.fixture.tsx",{platform:"windows",width:900,height:850});
+  await app.press("id:diff-demo");
+  await app.waitFor("id:tree-review");
+  await app.paste("id:composer-input",{text:"/review"});
+  await app.press("id:send-btn");
+  expect(app.texts()).toContain("review:tree");
+  expect(app.value("id:composer-input")).toBe("");
+  await app.paste("id:composer-input",{text:"/diff"});
+  await app.press("id:send-btn");
+  expect(app.texts().some(t=>t.startsWith("No file status for this worktree"))).toBe(true);
+  await app.press("id:view-chat");
+  await app.press("id:diff-removed");
+  await app.paste("id:composer-input",{text:"/diff"});
+  expect(app.texts()).toContain("/diff is not available here.");
+  await app.press("id:send-btn");
+  expect(app.value("id:composer-input")).toBe("/diff");
+});
+
+test("slash surfaces open machine sharing in the selected workspace",async()=>{
+  const app=await open("./SessionViews.fixture.tsx",{platform:"windows",width:1080,height:900});
+  await app.press("id:diff-demo");
+  await app.paste("id:composer-input",{text:"/share"});
+  await app.press("id:send-btn");
+  expect(app.value("id:composer-input")).toBe("/share");
+  expect(app.texts()).toContain("/share is not available here.");
+  await app.press("id:shared-context");
+  await app.press("id:send-btn");
+  expect(app.texts()).toContain("Reconnect to view machines.");
+  expect(app.texts()).toContain("North");
+});
+
 test("worktree header folds actions into More in a narrow session",async()=>{
   const app=await open("./SessionViews.fixture.tsx",{platform:"windows",width:710,height:820});
   await app.press("id:diff-demo");

@@ -145,7 +145,7 @@ export function WorkspaceSettingsPage(props:{store:KaxStore}) {
   };
   type Section = "view"|"connection"|"general"|"members"|"invite"|"archives"|"machines";
   const chosen = signal<Section | null>(null);
-  effect(()=>{chosen.set(store.workspaceTarget().invite?"invite":null);});
+  effect(()=>{chosen.set(store.workspaceTarget().invite?"invite":store.workspaceTarget().machines?"machines":null);});
   const section = computed(() => !active() && chosen() !== "connection" ? "view" : chosen() ?? "general");
   const generalTarget = computed(() => section() === "general" ? store.workspaceTarget() : null);
   const memberTarget = computed(() => section() === "members" ? store.workspaceTarget() : null);

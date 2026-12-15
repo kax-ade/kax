@@ -2693,6 +2693,8 @@ dismiss suggestions. Commands unavailable in this chat show the reason.
 In an existing chat, `/new` opens a draft with the same folder and provider.
 `/init` asks the provider to write its project instructions, and `/1m on` or
 `/1m off` switches between context sizes when the model offers both.
+For a chat in a worktree, `/diff` opens its file status and `/review` requests
+a review. In a shared workspace, `/share` opens **Workspace settings → Machines**.
 
 In a chat that offers `/loop`, send `/loop 10m check the build` to repeat
 that prompt every ten minutes. **Summary → Loop** shows the schedule, fire

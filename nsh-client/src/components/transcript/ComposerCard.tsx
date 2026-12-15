@@ -101,6 +101,17 @@ export function ComposerCard(props: { store: KaxStore }) {
     return {rows,run,text,pos};
   });
   const slashMatches=()=>slash()?.rows??[];
+  function paneRefusal(name:string) {
+    if (name==="review" && store.headerTree.reason()) return store.headerTree.reason()!;
+    if (name==="diff" && !store.sessionView.canDiff() ||
+        name==="review" && (!store.headerTree.actions().some(item=>item.action==="review") ||
+          store.headerTree.busy()) ||
+        name==="status" && !store.activeSession()?.origin ||
+        name==="share" && (!store.settings().remoteFeaturesExperiment || !store.shared.selected() ||
+          !store.shared.workspaces().some(w=>w.workspaceId===store.shared.selected())))
+      return session.commands.refusedOnSend.replace("{{name}}",()=>name);
+    return "";
+  }
   const slashIndex=()=>Math.min(selectedSlash(),slashMatches().length-1);
   const chooseSlash=(index:number)=>{
     const current=slash();
@@ -119,7 +130,7 @@ export function ComposerCard(props: { store: KaxStore }) {
     const t=session.commands;
     const builtin=SLASH_COMMANDS.find(item=>item.command==="/"+c.name);
     const refusal=c.refusal==="vendorLacksCapability"?t.refusal.vendorLacksCapability.replace("{{vendor}}",()=>providerLabel(vendorLabel())):
-      c.refusal?t.unavailable:"";
+      c.refusal?t.unavailable:c.source==="kax"?paneRefusal(c.name):"";
     const description=c.source==="vendor"?c.description:
       Object.hasOwn(t.label,c.name)?t.label[c.name as keyof typeof t.label]:builtin?.description;
     const hint=c.source==="vendor"?c.argumentHint:Object.hasOwn(t.hint,c.name)?t.hint[c.name as keyof typeof t.hint]:"";
@@ -170,6 +181,26 @@ export function ComposerCard(props: { store: KaxStore }) {
         return;
       }
       const intent = parseSlashInput(base,store.queue.commands());
+      if (intent?.kind==="surface") {
+        const reason=paneRefusal(intent.surface);
+        if (reason) {
+          store.workspaceNotice.set(reason);
+          return;
+        }
+        const key=store.composerDraft.key();
+        if (intent.surface==="diff") store.sessionView.open("diff");
+        else if (intent.surface==="review") {
+          const action=store.headerTree.actions().find(item=>item.action==="review");
+          if (!action || !action.run()) return;
+        } else if (intent.surface==="share") store.openWorkspacePage("workspaceSettings",false,"machines");
+        else if (intent.surface==="mcp") store.openMcp();
+        else if (intent.surface!=="status" || !store.contextControls.open()) {
+          store.workspaceNotice.set(session.commands.refusedOnSend.replace("{{name}}",()=>name));
+          return;
+        }
+        store.composerDraft.update(()=>"",key);
+        return;
+      }
       if (intent?.kind==="init" || intent?.kind==="newChat" || intent?.kind==="longContext") {
         const chat=store.activeSession();
         const vendor=chat?.vendor;

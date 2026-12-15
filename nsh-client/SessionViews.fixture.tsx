@@ -2,6 +2,7 @@ import { mount, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { createKaxStore } from "./src/store";
 import { SessionColumn } from "./src/components/SessionColumn";
+import { WorkspaceDialogHost } from "./src/components/pages/WorkspacePageHost";
 import type { KaxClient } from "kax-native";
 
 mount(() => {
@@ -52,16 +53,26 @@ mount(() => {
         emit(JSON.stringify({type:"project.list.result",projects:[{projectId:"alpha",name:"Alpha",path:"/repo",
           vcs:{kind:"git",refKind:"branch",capabilities:{fileStatus:true,isolation:"worktree",merge:true}}}]}));
         emit(roster.replace('"lastSeq":0','"lastSeq":0,"projectId":"alpha","worktreeId":"tree"'));
+        emit(JSON.stringify({type:"session.commands",sessionId:"fixture",commands:[
+          {name:"review",source:"kax"},{name:"diff",source:"kax"},{name:"share",source:"kax"},
+        ]}));
       }}><Text>Tree</Text></Button>
       <Button testID="diff-clean" onPress={()=>status([])}><Text>Clean</Text></Button>
       <Button testID="diff-files" onPress={()=>status([{status:"modified",path:"docs/user-guide.md"},
         {status:"added",path:"src/session.ts"},{status:"conflicted",path:"src/index.ts"}])}><Text>Files</Text></Button>
       <Button testID="diff-removed" onPress={()=>emit(roster)}><Text>Detach</Text></Button>
+      <Button testID="shared-context" onPress={()=>{
+        store.settings.set({...store.settings(),remoteFeaturesExperiment:true});
+        store.shared.workspaces.set([{workspaceId:"studio", name:"North", role:"owner",
+          createdAt:"2026-01-01T12:00:00Z",trustMode:"trusted",projects:[]}]);
+        store.shared.selected.set("studio");
+      }}><Text>Workspace</Text></Button>
       <Button testID="future-mode" onPress={()=>{
         store.connectionState.set("connected");
         emit(roster.replace('"codex"','"gemini"').replace('"lastSeq":0','"lastSeq":0,"permissionMode":"future"'));
       }}><Text>Mode</Text></Button>
     </View>
     <SessionColumn store={store}/>
+    <WorkspaceDialogHost store={store}/>
   </View>;
 });

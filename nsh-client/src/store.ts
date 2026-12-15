@@ -240,6 +240,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   // to its original endpoint until the user navigates away.
   const workspaceTarget = signal<{
     invite?:boolean;
+    machines?:boolean;
     remote: boolean; name: string; workspace: string; filter: string; accountId: string | null; url: string | null;
   }>({remote:false, name:"Local", workspace:"", filter:"local", accountId:null, url:null});
   const remoteMachines = signal<RemoteMachineInfo[]>([]);
@@ -2192,7 +2193,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       if (workspaceCreateRevision()===revision) workspaceCreateRevision.set(null);
     }
   }
-  function openWorkspacePage(page: WorkspacePageId | WorkspaceDialogId, fromDraft = false, invite=false) {
+  function openWorkspacePage(page: WorkspacePageId | WorkspaceDialogId, fromDraft = false, invite:boolean|"machines"=false) {
     navigationRevision++;
     batch(() => {
       if (page === "workspaceSettings") {
@@ -2200,7 +2201,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         const workspace = shared.selected();
         const remote = !!workspace || (filter !== "all" && filter !== "local");
         workspaceTarget.set({
-          remote, workspace, filter, invite,
+          remote, workspace, filter, invite:invite===true, machines:invite==="machines",
           name: workspace ? shared.workspaces().find(w => w.workspaceId === workspace)?.name ?? "Workspace"
             : machineDisplayName(filter, remote ? "relay" : "local"),
           accountId: remote ? relayAccountId() : null,
