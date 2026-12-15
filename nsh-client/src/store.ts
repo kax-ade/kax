@@ -176,6 +176,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const pluginsOpen = signal<boolean>(false);
   const activeWorkspacePage = signal<WorkspacePageId | null>(null);
   const workspaceDialog = signal<WorkspaceDialogId | null>(null);
+  const pluginStoreMachine=signal("");
   type MachineListener=(origin:"local"|"relay",msg:Record<string,unknown>)=>void;
   const searchListeners=new Set<MachineListener>();
   const nameListeners=new Set<MachineListener>();
@@ -2303,7 +2304,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       }
       draftLocationMenu.set(null);
       if (page === "search" || page === "plugins" || page === "workspaceSettings") {
-        if (page === "plugins") refreshPlugins();
+        if (page === "plugins") {
+          pluginStoreMachine.set("");
+          refreshPlugins();
+        }
         projectDialog.set(null);
         workspaceDialog.set(page);
         return;
@@ -3347,6 +3351,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
   const workspaceFiles=computed(()=>{
     const s=activeSession();
+    if (s?.state==="dead" && s.parentSessionId!==undefined) return;
     if (!s?.origin || draftMode() || !s.cwd?.trim() || machineOffline(s.origin,s.machineId)) return;
     const {origin,machineId,sessionId,cwd:root}=s;
     const localId=daemonInfo()?.machineId || "local";
@@ -3369,6 +3374,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const host=tab.origin==="local"?daemonInfo()?.machineId || "local":tab.machineId;
     return tab.projectKey===undefined?workspaceFiles()?.id===tab.id:
       projectFiles(host,tab.projectKey).some(t=>t.id===tab.id);
+  }
+  function showFilesStore(host:string) {
+    batch(()=>{
+      openWorkspacePage("plugins");
+      pluginStoreMachine.set(host);
+    });
   }
   function storeFileTargets(host:string):FilesTab[] {
     const chat=activeSession();
@@ -4493,7 +4504,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     permission, permissionTarget, decisionBlock, sentPrompts,
     question, questionIdentity, questionTarget, answerQuestion,
     openPreviewPlaceholder,
-    workspaceFiles,openWorkspaceFiles,filesAvailable,filesEditor,storeFileTargets,openStoreFiles,
+    workspaceFiles,openWorkspaceFiles,filesAvailable,filesEditor,storeFileTargets,openStoreFiles,showFilesStore,pluginStoreMachine,
     selectReferenceTab,
     closeTab,
     openLinkInReference,

@@ -1,5 +1,26 @@
 import { expect, open, test } from "nsh/test";
 
+test("a project Files tab waits through offline, resumes, and opens its own Store after disable",async()=>{
+  const app=await open("./SessionFiles.fixture.tsx",{platform:"windows",width:1100,height:720});
+  await app.press("id:team");
+  await app.press("id:plugin-machine");
+  await app.press("id:plugin-machine-east");
+  await app.press("id:plugin-open-files");
+  await app.waitFor("id:entry-main.ts");
+  await app.press("id:offline");
+  expect(app.texts()).toContain("Waiting for east to come online.");
+  expect(app.layout("id:files-store")).toBeNull();
+  await app.press("id:offline");
+  await app.waitFor("id:entry-main.ts");
+  await app.press("id:disable-east");
+  expect(app.texts()).toContain("Files is turned off on east.");
+  await app.press("id:files-store");
+  expect(app.texts()).toContain("Extend KAX on east with editors, widgets and services.");
+  await app.keyboard.press("escape");
+  await app.press("id:files-close");
+  expect(app.layout("id:files-close")).toBeNull();
+});
+
 test("Store Files chooses only active project folders and keeps its checkout across chats until unregistered",async()=>{
   const app=await open("./SessionFiles.fixture.tsx",{platform:"windows",width:1200,height:720});
   await app.press("id:shop");
@@ -17,6 +38,19 @@ test("Store Files chooses only active project folders and keeps its checkout acr
   expect(app.texts()).toContain("local:local:/docs");
   await app.press("id:forget");
   expect(app.layout("id:entry-main.ts")).toBeNull();
+  expect(app.texts()).toContain("Files needs a project on this machine to open.");
+  await app.press("id:uninstall");
+  expect(app.texts()).toContain("Files はインストールされていません。");
+  expect(app.enabled("id:files-store")).toBe(true);
+});
+
+test("Files reports an ended subagent instead of waiting for it to reconnect",async()=>{
+  const app=await open("./SessionFiles.fixture.tsx",{platform:"windows",width:1200,height:720});
+  await app.press("id:enable");
+  await app.press("id:open-files-btn");
+  await app.waitFor("id:entry-main.ts");
+  await app.press("id:ended");
+  expect(app.texts()).toContain("The chat this tab belonged to has ended.");
 });
 
 test("Store Files cancels the folder chooser and rechecks eligibility",async()=>{

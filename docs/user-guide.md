@@ -2907,6 +2907,9 @@ To keep browsing across chats, open **Plugins**, select the machine and choose
 that machine, choose one. This tab stays with the chosen folder when you
 switch chats. If there is no matching project checkout, the Store can still
 open the current chat's working directory on that machine as a chat tab.
+While the machine is offline, Files waits and resumes when it reconnects.
+If the plugin is turned off, choose **Open Plugin Store** in the tab to
+manage it on that machine.
 
 Open **Edit project** from **Projects**, the project's **⋯** menu, or its hover card. The settings
 dialog leaves your current page open. **General** holds the project's name and delete action. For

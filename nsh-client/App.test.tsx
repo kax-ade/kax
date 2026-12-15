@@ -4221,7 +4221,7 @@ test("workspace files require an enabled editor, stay rooted, and revoke a live 
   expect(app.layout("id:entry-main.ts")).toBeNull();
   await app.press("id:block");
   expect(app.layout("id:entry-notes.md")).toBeNull();
-  expect(app.texts()).toContain("File Manager is unavailable on this machine.");
+  expect(app.texts()).toContain("Files is turned off on Local.");
 });
 
 test("workspace files retain local identity through discovery and allow backing out of denied reads",async()=>{

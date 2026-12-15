@@ -1,4 +1,10 @@
-import { cleanup, computed, effect, keymap, Scroll, signal, Text, untracked, View, type ViewRef } from "nsh";
+import { cleanup, computed, effect, keymap, localeSettings, Scroll, signal, Text, untracked, View, type ViewRef } from "nsh";
+import { resolveLocale } from "../../../packages/client/src/i18n/locale";
+import { workspace as en } from "../../../packages/client/src/i18n/catalogs/en/workspace";
+import { workspace as ja } from "../../../packages/client/src/i18n/catalogs/ja/workspace";
+import { workspace as zh } from "../../../packages/client/src/i18n/catalogs/zh-CN/workspace";
+import { pluginTabState } from "../../../packages/client/src/workbench/pluginRestore";
+import { REMOTE_FILES_ID } from "../../../packages/client/src/plugins/remoteFilesEditor";
 import { Button } from "nsh/base";
 import { Input } from "../ui/Input";
 import { isUnderRoot, normalizePath } from "../../../packages/protocol/src/paths";
@@ -14,7 +20,58 @@ const t=session.sessionHeader;
 export function SessionFiles(props:Props) {
   return <View class="flex-1">
     {props.store.filesAvailable(props.tab)?<Browser store={props.store} tab={props.tab}/>:
-      <Text class="text-sm text-muted-foreground p-4">{t.filesUnavailable}</Text>}
+      <FilesPlaceholder store={props.store} tab={props.tab}/>}
+  </View>;
+}
+
+function FilesPlaceholder(props:Props) {
+  const store=props.store;
+  const catalog=()=>({en,ja,"zh-CN":zh})[resolveLocale(store.settings().locale,localeSettings().languages)];
+  const copy=()=>catalog().pluginTab;
+  const host=()=>props.tab.origin==="local"?store.daemonInfo()?.machineId || "local":props.tab.machineId;
+  const state=computed(()=>{
+    const tab=props.tab;
+    const id=host();
+    const known=tab.origin==="local" || store.remoteMachines().some(m=>m.machineId===id);
+    const rows=store.machinePlugins()[id];
+    const chat=tab.sessionId && store.sessions().find(s=>s.sessionId===tab.sessionId &&
+      s.origin===tab.origin && s.machineId===tab.machineId);
+    return pluginTabState({
+      installed:!!store.settings().installedPlugins?.includes(REMOTE_FILES_ID),
+      level:tab.sessionId?"session":"project",
+      machine:!known?"unknown":store.searchOffline(tab.origin,id)?"offline":"online",
+      roster:!Array.isArray(rows)?"unknown":store.filesEditor(id)?"enabled":"disabled",
+      session:!tab.sessionId?"none":!chat?"unknown":
+        chat.state==="dead" && chat.parentSessionId!==undefined?"ended":"present",
+      hasDocument:true,
+    });
+  });
+  const reason=()=>{const s=state();return s.kind==="live"?null:s.reason;};
+  const message=()=>{
+    const c=copy();
+    const template=reason()==="machine-unknown"?c.waitingMachineUnknown:
+      reason()==="machine-offline"?c.waitingMachineOffline:
+      reason()==="roster-pending"?c.waitingRoster:
+      reason()==="session-unknown"?c.waitingSession:
+      reason()==="session-ended"?c.goneSessionEnded:
+      reason()==="disabled"?c.goneDisabled:
+      reason()==="not-installed"?c.goneNotInstalled:catalog().pluginStore.refusedNoProject;
+    return template.replace("{{plugin}}",()=>props.tab.title)
+      .replace("{{machine}}",()=>store.machineDisplayName(host(),props.tab.origin));
+  };
+  const showStore=()=>reason()==="disabled" || reason()==="not-installed";
+  return <View class="flex-1 items-center justify-center p-6 gap-3">
+    <Text role={state().kind==="waiting"?"text":"alert"} accessibilityLiveRegion={state().kind==="waiting"?"polite":"assertive"}
+      class="text-sm text-muted-foreground">{message()}</Text>
+    <View class="flex-row gap-2 flex-wrap">
+      {showStore()?<Button testID="files-store" class="rounded-md px-3 py-1.5 border border-border hover:bg-row-hover"
+        onPress={()=>{if (showStore()) store.showFilesStore(host());}}>
+        <Text class="text-sm text-foreground">{copy().openStore}</Text>
+      </Button>:null}
+      <Button testID="files-close" class="rounded-md px-3 py-1.5 hover:bg-row-hover" onPress={()=>store.closeTab(props.tab.id)}>
+        <Text class="text-sm text-foreground">{copy().close}</Text>
+      </Button>
+    </View>
   </View>;
 }
 

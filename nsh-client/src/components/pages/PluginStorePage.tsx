@@ -53,7 +53,7 @@ export function PluginStorePage(props: { store: KaxStore }) {
     untracked(()=>void catalog.check());
   });
   const search = signal("");
-  const chosen = signal("");
+  const chosen = signal(untracked(store.pluginStoreMachine));
   const local = () => store.daemonInfo()?.machineId || "local";
   const machines = computed(() => [...new Set([local(), ...store.remoteMachines().map(m => m.machineId)])]);
   const machine = computed(() => {

@@ -81,6 +81,11 @@ mount(()=>{
       <Button testID="team" onPress={team}><Text>Team</Text></Button>
       <Button testID="forget" onPress={()=>store.localProjects.set([])}><Text>Forget</Text></Button>
       <Button testID="switch" onPress={()=>store.selectSession("another")}><Text>Switch</Text></Button>
+      <Button testID="offline" onPress={()=>store.remoteMachines.update(rows=>rows.map(m=>({...m,online:!m.online})))}><Text>Offline</Text></Button>
+      <Button testID="disable-east" onPress={()=>store.machinePlugins.update(rows=>({...rows,east:[]}))}><Text>Disable East</Text></Button>
+      <Button testID="uninstall" onPress={()=>store.settings.update(s=>({...s,installedPlugins:[],locale:"ja"}))}><Text>Uninstall</Text></Button>
+      <Button testID="ended" onPress={()=>events.local(JSON.stringify({type:"session.list.result",sessions:[
+        {sessionId:"local",machineId:"local",vendor:"codex",cwd:"/repo",state:"dead",parentSessionId:"main",lastSeq:0}]}))}><Text>Ended</Text></Button>
       <Text>{listed()}</Text>
       <Button testID="west" onPress={()=>select("relay")}><Text>West</Text></Button>
       <Button testID="enable" onPress={()=>enable()}><Text>Enable</Text></Button>
