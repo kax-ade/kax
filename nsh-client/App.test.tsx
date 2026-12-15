@@ -6197,6 +6197,9 @@ test("older round index binds pages to the active host, skips repeated replay an
   deliver("page-2","a",[row("older","Live")]);
   await new Promise(done=>setTimeout(done,10));
   expect(store.activeTranscriptDisplay().rounds.map(r=>r.prompt)).toEqual(["Live","Middle","Live"]);
+  const display=store.activeTranscriptDisplay();
+  const last=display.items[display.roundDisplayIndices[2]];
+  expect(last.kind==="entry" && last.entry.kind==="user" && last.roundIndex).toBe(2);
   expect(store.activeTranscript().lastSeq).toBe(1);
   const history=store.roundHistory;
   const [old,middle]=history.index();
@@ -6248,14 +6251,35 @@ test("older round index restarts from the newest page after a rewind and discard
   expect(history.details().size).toBe(0);
 });
 
+test("older round index pins the response control and keeps one active dot through a long answer",async()=>{
+  const app=await open("./RoundHistory.fixture.tsx",{platform:"windows",width:900,height:650});
+  await app.waitFor("id:history-toggle-old");
+  await app.press("id:long-history");
+  await app.waitUntil(()=>app.texts().some(t=>t.includes("Paragraph 79")));
+  await app.scroll("id:transcript-list",650);
+  const list=app.layout("id:transcript-list")!;
+  const header=app.layout("id:pinned-history-toggle-old");
+  expect(header).not.toBeNull();
+  expect(header!.y-list.y).toBe(20);
+  expect(app.layout("id:round-mark-0")?.width).toBe(8);
+  expect(app.layout("id:round-mark-1")).toBeNull();
+  await app.press("id:pinned-history-toggle-old");
+  await app.waitFor("id:history-retry-old");
+  expect(app.layout("id:history-retry-old")!.y).toBeGreaterThan(header!.y);
+  await app.press("id:history-retry-old");
+  await app.waitFor("text:nothing to commit");
+});
+
 test("older round index shows the answer, retries a failed read and pairs tools across pages",async()=>{
   const app=await open("./RoundHistory.fixture.tsx",{platform:"windows",width:1000,height:840});
   await app.waitFor("text:The working tree is clean.");
+  expect(app.layout("id:copy-fence-0")).not.toBeNull();
   await app.press("id:history-toggle-old");
   await app.waitFor("id:history-retry-old");
   await app.press("id:history-retry-old");
   await app.waitFor("text:nothing to commit");
   expect(app.texts()).toContain("The working tree is clean.");
+  expect(app.layout("id:copy-fence-0")).not.toBeNull();
   await app.press("id:history-toggle-old");
   expect(app.texts()).not.toContain("nothing to commit");
 });

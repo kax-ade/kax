@@ -82,7 +82,7 @@ export interface TranscriptRound {
 }
 
 export type TranscriptDisplayItem =
-  | {kind:"history";id:string;preview:import("./roundIndex").Preview}
+  | {kind:"history";id:string;preview:import("./roundIndex").Preview;part:"prompt"|"header"|"answer"}
   | { kind:"activity"; id:string }
   | { kind: "time_divider"; id: string; label: string }
   | { kind: "waiting"; id: string; agents: BackgroundAgents }

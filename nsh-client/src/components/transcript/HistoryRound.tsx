@@ -1,5 +1,7 @@
 import { Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { Button, TextView } from "nsh/base";
+import { fenceRenderer } from "./FenceCopy";
+import { textMenu } from "../../ui/Input";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import type { KaxStore } from "../../store";
 import type { Preview } from "../../roundIndex";
@@ -7,9 +9,17 @@ import { ProviderIcon } from "../../ui/ProviderIcon";
 import { formatTurnTimestamp } from "../../ui/tokens";
 import { describeToolCall } from "./ToolRun";
 
+// Reuse formatting and copy controls, without live command actions, media
+// downloads or file probes for text from a historical snapshot.
+function HistoryAnswer(props:{store:KaxStore;scope:string;text:string}) {
+  return <TextView {...textMenu(()=>TextView.plainText(TextView.parse(props.text)))}
+    markdown={props.text} selectable renderCodeBlock={fenceRenderer(props.store,props.scope)}
+    renderImage={image=><Text class="text-xs text-muted-foreground">{image.alt || image.src}</Text>}/>;
+}
+
 // File offsets and tool ids in earlier turns do not identify live actions.
 // Keep disclosure local and text selectable without live approval or run controls.
-export function HistoryRound(props:{store:KaxStore;preview:Preview}) {
+export function HistoryRound(props:{store:KaxStore;preview:Preview;part:"prompt"|"header"|"answer";onPinnedToggle?:()=>void}) {
   const history=props.store.roundHistory;
   const preview=props.preview;
   const row=preview.row;
@@ -21,20 +31,25 @@ export function HistoryRound(props:{store:KaxStore;preview:Preview}) {
     return (entry?.kind==="entry"?entry.entry.text:preview.prompt)||session.round.summaryUntitled;
   };
   function toggle(){
+    props.onPinnedToggle?.();
     open.set(!open());
     if(open())void history.expand(preview);
   }
-  return <View class="gap-2 py-2">
+  if (props.part==="prompt") return <View class="gap-2 pt-2">
     <Text class="text-center text-muted-foreground text-[11px]">{formatTurnTimestamp(row.startedAt)}</Text>
     <View selectable class="self-end max-w-[85%] bg-muted rounded-xl px-3 py-2">
       <Text class="text-foreground text-sm">{question()}</Text>
     </View>
-    <Button testID={"history-toggle-"+row.id} class="flex-row items-center gap-2 border-b border-border/50 pb-2 pt-4"
+  </View>;
+  if (props.part==="header") return <View class="mx-1 pt-4 pb-2 border-b border-border/50">
+    <Button testID={(props.onPinnedToggle?"pinned-":"")+"history-toggle-"+row.id} class="flex-row items-center gap-2"
       accessibilityState={{expanded:open()}} onPress={toggle}>
       <ProviderIcon vendor={props.store.activeSession()?.vendor??""}/>
       <Text class="text-xs text-muted-foreground">{open()?session.round.hideWork:session.round.showWork}</Text>
       <Text class="text-xs text-muted-foreground">{open()?"▾":"▸"}</Text>
     </Button>
+  </View>;
+  return <View class="gap-2 pb-2">
     {open() && details()?.loading?<Text class="text-xs text-muted-foreground">{session.round.loadingDetails}</Text>:null}
     {open() && details()?.error?<View class="gap-1">
       <Text class="text-xs text-destructive">{details()?.error}</Text>
@@ -53,10 +68,10 @@ export function HistoryRound(props:{store:KaxStore;preview:Preview}) {
           </View>;
         })}</View>;
         if(item.kind!=="entry" || item===prompt())return null;
-        return <Text class={item.entry.kind==="assistant"?"text-sm text-foreground":"text-xs text-muted-foreground"}>{item.entry.text}</Text>;
+        if(item.entry.kind==="assistant")return <HistoryAnswer store={props.store}
+          scope={JSON.stringify([preview.dot.id,item.id])} text={item.entry.text}/>;
+        return <Text class="text-xs text-muted-foreground">{item.entry.text}</Text>;
       })}
-    </View>:<View selectable>
-      <Text class="text-foreground text-sm">{preview.answer || session.round.summaryNoAnswer}</Text>
-    </View>}
+    </View>:<HistoryAnswer store={props.store} scope={preview.dot.id} text={preview.answer || session.round.summaryNoAnswer}/>}
   </View>;
 }

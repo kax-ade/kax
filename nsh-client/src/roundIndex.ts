@@ -69,12 +69,14 @@ export function withEarlierRounds(live:Display,older:Preview[]):Display {
   const roundDisplayIndices:number[]=[];
   for(const preview of older){
     roundDisplayIndices.push(items.length);
-    items.push({kind:"history",id:preview.dot.id,preview});
+    for (const part of ["prompt","header","answer"] as const) {
+      items.push({kind:"history",id:preview.dot.id+":"+part,part,preview});
+    }
     rounds.push({...preview.dot,index:rounds.length});
   }
   const offset=items.length;
   for(const item of live.items)items.push(item.kind==="entry" && item.roundIndex!==undefined?
-    {...item,roundIndex:item.roundIndex+offset}:item);
+    {...item,roundIndex:item.roundIndex+older.length}:item);
   for(const row of live.rounds)rounds.push({...row,index:rounds.length});
   for(const position of live.roundDisplayIndices)roundDisplayIndices.push(position+offset);
   return {...live,items,rounds,roundDisplayIndices};

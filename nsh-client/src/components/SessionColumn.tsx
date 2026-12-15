@@ -252,7 +252,7 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
       <View class="w-full max-w-[800px]">
         {(() => {
           const cur = item();
-          if(cur.kind==="history")return <HistoryRound store={store} preview={cur.preview}/>;
+          if(cur.kind==="history")return <HistoryRound store={store} preview={cur.preview} part={cur.part}/>;
           if (cur.kind === "activity") return <RunningPlan store={store}/>;
           if (cur.kind === "waiting") return <WaitingAgents store={store} agents={cur.agents}/>;
           if (cur.kind === "tasks") return <BackgroundTasks store={store} tasks={cur.tasks}/>;
@@ -453,6 +453,10 @@ export function SessionColumn(props: { store: KaxStore }) {
     for (let i = firstVisible(); i >= 0; i--) {
       const row = display.items[i];
       if (!row || row.kind === "time_divider" || (row.kind === "entry" && row.entry.kind === "user")) return;
+      if (row.kind==="history") {
+        if (row.part==="prompt" || (row.part==="answer" && i<firstVisible())) return;
+        if (row.part==="header") return row;
+      }
       if (row.kind === "response") return i > 0 || firstVisible() > 0 ? row : undefined;
     }
   });
@@ -887,7 +891,19 @@ export function SessionColumn(props: { store: KaxStore }) {
               {pinnedResponse() ? (
                 <View class="absolute top-0 left-0 right-0 px-4 py-1 items-center bg-background">
                   <View class="w-full max-w-[800px]">
-                    <ResponseHeader store={store} row={pinnedResponse()!} pinned />
+                    {(() => {
+                      const row=pinnedResponse();
+                      if (!row) return null;
+                      return row.kind==="history"
+                        ? <HistoryRound store={store} preview={row.preview} part="header" onPinnedToggle={()=>{
+                            const index=store.activeTranscriptDisplay().items.indexOf(row);
+                            if (index>=0) {
+                              wheel=undefined;
+                              transcriptListRef?.scrollToIndex({index,animated:false});
+                            }
+                          }}/>
+                        : <ResponseHeader store={store} row={row} pinned/>;
+                    })()}
                   </View>
                 </View>
               ) : null}

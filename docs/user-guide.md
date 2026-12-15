@@ -1665,7 +1665,9 @@ When the original question is missing, the preview says **No prompt loaded**.
 For a dated prompt, the preview includes the elapsed time if the end time is known.
 Space for the rail stays reserved while history loads, keeping the chat and composer width stable.
 In NSH, open **Show the work** on an earlier round to load its original messages and tool
-results from the selected machine. If the read fails, choose **Retry**. Earlier rounds are
+results from the selected machine. The control stays at the top as you scroll through a
+long reply. You can copy code blocks from either the preview or the expanded answer.
+If the read fails, choose **Retry**. Earlier rounds are
 read-only: old approval requests cannot authorize new work.
 Opening a session shows its newest rounds and their final replies first, then fills in the
 older history dots. The rail includes rounds outside the initial replay window, even when a single
