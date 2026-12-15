@@ -2431,8 +2431,10 @@ Hover over a project heading or its actions to see its details. The **New chat**
 the actions menu opens a draft in this computer's first linked folder for the project,
 even while you browse another machine. Without a local machine binding, the shortcut uses
 the selected machine. Projects without a folder on the target machine show
-**No local folder** and a shortcut to **Folders** in project settings instead. Changing a project
-folder updates the session list automatically.
+**No local folder** and a shortcut to **Folders** in project settings instead.
+The editor starts on this computer's linked machine. If it's offline, choose another
+online machine explicitly to manage its folders. Changing a project folder updates
+the session list automatically.
 To add a project, press **+** beside the **Projects** heading. The **New project**
 panel opens in the editor area, where a new chat opens, rather than in a dialog. Press **Escape** or
 **<** to close it.

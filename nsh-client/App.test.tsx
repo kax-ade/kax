@@ -1777,6 +1777,38 @@ test("project folders respect the selected machine even if its roster arrives af
   expect(app.enabled("id:remove-checkout-b")).toBe(true);
 });
 
+test("project folders open on the bound machine before allowing an explicit change",async()=>{
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:980,height:980});
+  await app.press("id:existing-projects");
+  await app.press("id:enroll");
+  await app.press("id:browse-beta");
+  await app.press("id:edit-q");
+  await app.press("id:project-nav-Folders");
+  expect(app.texts()).toContain("On Alpha");
+  expect(app.layout("id:remove-checkout-b")).toBeNull();
+  await app.press("id:project-machine");
+  await app.press("id:project-machine-b");
+  expect(app.texts()).toContain("On Beta");
+  expect(app.layout("id:remove-checkout-a")).toBeNull();
+});
+
+test("project folders keep the bound target when the roster arrives late or offline",async()=>{
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:980,height:980});
+  await app.press("id:existing-projects");
+  await app.press("id:enroll");
+  await app.press("id:browse-beta");
+  await app.press("id:late-roster");
+  await app.press("id:offline-soon");
+  await app.press("id:edit-q");
+  await app.press("id:project-nav-Folders");
+  await app.waitUntil(()=>app.texts().includes("offline") && app.texts().includes("Beta"));
+  expect(app.layout("id:remove-checkout-b")).toBeNull();
+  expect(app.enabled("id:project-browse")).toBe(false);
+  await app.press("id:project-machine");
+  await app.press("id:project-machine-b");
+  expect(app.enabled("id:remove-checkout-b")).toBe(true);
+});
+
 test("project folders stay visible when the selected machine disconnects without retargeting edits", async () => {
   const app = await open("./Projects.fixture.tsx", {platform:"windows",width:930,height:850});
   await app.press("id:existing-projects");

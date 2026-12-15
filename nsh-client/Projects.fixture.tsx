@@ -164,7 +164,13 @@ mount(() => {
     <Button testID="fail-next" onPress={()=>{failNext=true;}}><Text>Fail next</Text></Button>
     <Button testID="complete" onPress={()=>complete?.()}><Text>Complete</Text></Button>
     <Button testID="replace-host" onPress={()=>store.daemonInfo.set({machineId:store.daemonInfo()?.machineId==="m"?"replacement":"m"})}><Text>Replace host</Text></Button>
+    <View class="flex-row">
     <Button testID="enroll" onPress={()=>store.daemonInfo.set({machineId:"m",bindings:[{machineId:"a",relayUrl:"https://relay.example"}]})}><Text>Enroll</Text></Button>
+    <Button testID="browse-beta" onPress={()=>{
+      store.relayUrl.set("https://relay.example");
+      store.machineFilter.set("b");
+    }}><Text>Browse Beta</Text></Button>
+    </View>
     <Button testID="import" onPress={()=>store.openWorkspacePage("importProjects")}><Text>Import</Text></Button>
     {manage()?<View class="flex-row">{["src","test","linked","nested"].map(first=>
       <Button testID={"repo-folders-"+first} onPress={()=>managed.importableFolders.set(

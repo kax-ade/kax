@@ -54,8 +54,10 @@ export function ProjectSettings(props: {store: KaxStore}) {
   // A roster can arrive after the dialog opens. Once selected, never replace
   // that destination just because another machine comes online first.
   const preferred = () => {
+    const bound=localBinding(store);
+    if (bound) return bound;
     const filter=store.machineFilter();
-    return filter!=="all" && filter!=="local" ? filter : localBinding(store);
+    return filter!=="all" && filter!=="local" ? filter : undefined;
   };
   effect(()=>{
     if (!editor || chosen()) return;
