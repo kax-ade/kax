@@ -2456,8 +2456,10 @@ accounts have the same name on the same server, the menu also shows their user I
 If a shared workspace shows **Sign in to continue**, choose **Sign in** to check
 its saved server address. You can correct the address or switch back to Local.
 
-To add a server, choose **Join a server...**. Enter a relay address or paste a
-server invite if prompted. The sign-in options depend on the server. For password
+To add a server, choose **Join a server...**. NSH checks the official or saved
+server automatically. If the check fails, press Enter to try again. Choose
+**Use a custom relay** to enter a different address or paste a server invite.
+The sign-in options depend on the server. For password
 sign-in, check the server name, enter your email and password, and choose **Sign in**.
 For an AlayaLab account, continue in the browser and check that the code matches
 the one shown in NSH before approving. If your browser didn’t open, choose

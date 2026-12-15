@@ -1,4 +1,4 @@
-import { cleanup, openUrl, Scroll, signal, Text, View } from "nsh";
+import { cleanup, openUrl, reduceMotion, Scroll, signal, Text, View } from "nsh";
 import { Button, Dialog } from "nsh/base";
 import { Input } from "../ui/Input";
 import { shellInfo } from "nsh/updater";
@@ -37,8 +37,8 @@ function explain(result: Exclude<RelayProbe,{kind:"ok"}>, host:string, version:s
 export function JoinServer(props:{store:KaxStore;close:()=>void;initialRelayUrl?:string;fetchImpl?:typeof fetch;launch?:(url:string)=>Promise<void>}) {
   const official = props.store.officialRelay().trim();
   const initial=props.initialRelayUrl?.trim() || "";
-  const custom = signal(!official || (!!initial && initial!==official));
-  const address = signal(initial);
+  const custom = signal(!initial && !official);
+  const address = signal(initial || official);
   const busy = signal(false);
   const warning = signal("");
   const error = signal("");
@@ -53,7 +53,17 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;initialRelayUrl?
   const terminal = signal<"denied"|"expired"|null>(null);
   const retryAfter = signal(0);
   const login = props.store.serverLogin;
-  const target = () => custom() ? address() : official;
+  const server = (raw:string)=>{
+    const invite=parseServerInvite(raw);
+    return "problem" in invite ? undefined : new URL(invite.relayUrl);
+  };
+  const builtIn=server(official)?.origin;
+  const offerOfficial=()=>{
+    if (!builtIn) return false;
+    if (custom() && !resolved()) return true;
+    const here=server(resolved() || address())?.origin;
+    return here!==builtIn && here!==builtIn.replace(/^http:/,"https:");
+  };
   const version = shellInfo().version || "dev";
   let revision = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -210,7 +220,7 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;initialRelayUrl?
 
   async function check(accepted = false) {
     if (busy()) return;
-    const invite = parseServerInvite(accepted ? warning() : target());
+    const invite = parseServerInvite(accepted ? warning() : address());
     if ("problem" in invite) { error.set(invite.problem); return; }
     const id = ++revision;
     busy.set(true);
@@ -233,9 +243,10 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;initialRelayUrl?
       if (id === revision) busy.set(false);
     }
   }
-  function switchAddress(useCustom:boolean) {
+  function switchAddress(useCustom:boolean,prefill:string) {
     reset();
     custom.set(useCustom);
+    address.set(prefill);
     if (!useCustom) void check();
   }
   if (initial || official) void check();
@@ -306,26 +317,32 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;initialRelayUrl?
             placeholder={t.urlPlaceholder} value={address()}
             onChange={e=>{if (e.value!==address()) {reset();address.set(e.value);}}}
             onSubmit={()=>void check()}/>
-        </View> : busy() && !warning() ?
-          <Text class={muted}>{t.checkingRelay.replace("{{host}}",official)}</Text> : null}
+        </View> : busy() && !warning() && !error() ?
+          <View class="flex-row gap-2 items-center" accessibilityLiveRegion="polite">
+            <View class={"w-2 h-2 rounded-full bg-primary-ink"+(reduceMotion()?"":" animate-pulse")}/>
+            <Text class={"flex-1 "+muted}>{t.checkingRelay.replace("{{host}}",()=>server(address())?.host??address())}</Text>
+          </View> : null}
         {error() ? <Text role="alert" class="text-xs text-destructive">{error()}</Text> : null}
-        {warning() ? <View class="gap-2 border border-warn rounded-md p-3">
+        {warning() ? <View class="gap-2 border border-warn rounded-md p-3"
+          focusable={!custom()} ref={node=>{if (!custom()) node?.focus();}}>
           <Text class="text-sm font-semibold text-warn">{t.insecureTitle}</Text>
           <Text role="alert" class={muted}>{t.insecureBody.replace(/<\/?(host|scheme)>/g,"").replace("{{host}}",new URL(warning()).host)}</Text>
           <Button testID="join-accept-http" class={button} disabled={busy()} onPress={()=>void check(true)}>
             <Text class="text-xs text-primary-foreground">{busy()?t.checking:t.continueAnyway}</Text>
           </Button>
         </View> : null}
-        {custom() || error() ? <Button testID="join-check" class={button} disabled={busy() || !target().trim()}
-          onPress={()=>{ if (warning()) {reset();address.set("");} else void check(); }}>
+        {custom() || error() ? <Button testID="join-check" class={button} disabled={busy() || !address().trim()}
+          ref={node=>{if(node && !custom() && error() && !warning()) node.focus();}}
+          onPress={()=>{ if (custom() && warning()) {reset();address.set("");} else void check(); }}>
           <Text class="text-xs text-primary-foreground">{busy()?t.checking:!custom()?t.retryCta:warning()?t.differentAddress:t.submitCta}</Text>
         </Button> : null}
       </>}
-      {resolved() && !firstDevice() && !recovering() ? <Button testID="join-reset" class={link} onPress={()=>switchAddress(custom())}>
+      {resolved() && !firstDevice() && !recovering() ? <Button testID="join-reset" class={link} onPress={()=>switchAddress(true,resolved())}>
         <Text class={muted}>{d.startAgain}</Text>
       </Button> : null}
-      {official && !firstDevice() && !recovering() ? <Button testID="join-switch" class={link} onPress={()=>switchAddress(!custom())}>
-        <Text class={muted}>{custom()?d.useOfficialRelay:d.useCustomRelay}</Text>
+      {(builtIn || (!custom() && !resolved())) && !firstDevice() && !recovering() ? <Button testID="join-switch" class={link}
+        onPress={()=>offerOfficial()?switchAddress(false,official):switchAddress(true,builtIn?"":address())}>
+        <Text class={muted}>{offerOfficial()?d.useOfficialRelay:d.useCustomRelay}</Text>
       </Button> : null}
     </Scroll>
   </Dialog>;
