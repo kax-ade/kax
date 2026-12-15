@@ -5383,6 +5383,20 @@ test("workspace general defaults to the active workspace and sends only the inte
   expect(app.texts()).toContain('["second","South Star",null,null]');
 });
 
+test("history search drops a navigated choice when focus leaves the input",async()=>{
+  const app=await open("./Search.fixture.tsx",{platform:"windows",width:1100,height:820});
+  await app.type("id:global-search-input","pending");
+  await app.waitFor("id:search-option-from");
+  await app.keyboard.press("down");
+  await app.keyboard.press("tab");
+  expect(app.layout("id:search-option-from")).toBeNull();
+  await app.keyboard.press("shift+tab");
+  await app.waitFor("id:search-option-from");
+  await app.keyboard.press("enter");
+  expect(app.value("id:global-search-input")).toBe("pending");
+  expect(app.texts()).toContain("search a,search b");
+});
+
 test("history search repeats the shortcut to reopen filters after dismissing them",async()=>{
   const app=await open("./Search.fixture.tsx",{platform:"windows",width:1100,height:820});
   await app.type("id:global-search-input","old");

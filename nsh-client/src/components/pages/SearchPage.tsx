@@ -86,19 +86,19 @@ export function SearchPage(props: { store: KaxStore }) {
   const refs=new WeakMap<Row,ViewRef>();
   const inputFocused=signal(false);
   let input:InputRef|undefined;
-  const caret=signal(0);
+  const caret=signal<number|undefined>(undefined);
   const dismissed=signal(false);
   const choice=signal(-1);
   const chips=computed(()=>parseQuery(query()).tokens);
   const suggestions=computed(()=>{
     if (!inputFocused() || dismissed()) return [];
     const value=query(), at=caret();
-    const token=tokenAtCaret(value,at);
+    const token=at===undefined?undefined:tokenAtCaret(value,at);
     if (token) return suggestionsFor(token,history.roster()).map(s=>({
       label:s.label,hint:s.hint,id:"value-"+s.insert,
       edit:()=>replaceRange(value,token.start,token.end,insertion(token.key,s.insert)),
     }));
-    const word=wordAtCaret(value,at);
+    const word=at===undefined?{text:"",start:0,end:0}:wordAtCaret(value,at);
     const prefix=word.text.toLowerCase();
     const named=FILTER_KEYS.filter(key=>prefix && key.startsWith(prefix));
     return (named.length?named:FILTER_KEYS).map(key=>({
@@ -161,10 +161,16 @@ export function SearchPage(props: { store: KaxStore }) {
       else if (query()) {dismiss();query.set("");}
       else store.closeWorkspaceDialog();
     };
+    // Keep Escape installed across focus, caret and roster changes. Only
+    // arrow navigation needs to be rebound when the suggestions change.
+    return keymap.bind("escape",escape,{when:"always",forFocus:true});
+  });
+  effect(()=>{
+    if (blocked()) return;
     const count=suggestions().length;
-    if (!count) return keymap.bind("escape",escape,{when:"always",forFocus:true});
+    if (!count) return;
     const moveBy=(step:number)=>choice.set((highlight()+step+count)%count);
-    return keymap.bind({escape,down:()=>moveBy(1),up:()=>moveBy(-1)},{when:"always",forFocus:true});
+    return keymap.bind({down:()=>moveBy(1),up:()=>moveBy(-1)},{when:"always",forFocus:true});
   });
   const activeRow=signal<Row|null>(null);
   function move(index:number) {
@@ -293,8 +299,13 @@ export function SearchPage(props: { store: KaxStore }) {
             <Input
               testID="global-search-input"
               ref={node=>{input=node;}}
-              onFocus={()=>{inputFocused.set(true);dismissed.set(false);}}
-              onBlur={()=>inputFocused.set(false)}
+              onFocus={()=>{
+                if (inputFocused()) return;
+                choice.set(-1);
+                dismissed.set(false);
+                inputFocused.set(true);
+              }}
+              onBlur={()=>{inputFocused.set(false);caret.set(undefined);}}
               autoFocus
               class="flex-1 bg-transparent text-foreground text-sm"
               placeholder={search.panel.placeholder}
