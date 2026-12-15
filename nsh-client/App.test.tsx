@@ -5523,6 +5523,12 @@ test("workspace dialogs preserve the unsaved new project and close on Escape",as
   await app.type("id:project-path","C:/Blue");
   await app.press("id:stage-folder");
   await app.press("id:sidebar-search-page-btn");
+  await app.waitFor("id:search-option-from");
+  await app.type("id:global-search-input","search");
+  await app.press("id:workspace-dialog-close");
+  await app.press("id:sidebar-search-page-btn");
+  await app.waitFor("id:search-option-from");
+  expect(app.value("id:global-search-input")).toBe("");
   await app.type("id:global-search-input","search");
   await app.keyboard.press("escape");
   expect(app.value("id:global-search-input")).toBe("search");

@@ -54,7 +54,7 @@ export function parseSearchQuery(raw: string): ParsedSearchQuery {
  * clickable facet chips that append/remove tokens, client-side sorting, recent searches,
  * and snippet hits jumping directly into sessions.
  */
-export function SearchPage(props: { store: KaxStore }) {
+export function SearchPage(props: { store: KaxStore; onReady: (focus:()=>void)=>void }) {
   const { store } = props;
   const query = signal<string>("");
   const sortMode = signal<SearchSortMode>("relevant");
@@ -86,6 +86,8 @@ export function SearchPage(props: { store: KaxStore }) {
   const refs=new WeakMap<Row,ViewRef>();
   const inputFocused=signal(false);
   let input:InputRef|undefined;
+  // Windows can leave focus in the editor behind a freshly opened dialog.
+  props.onReady(()=>{if (!blocked() && !inputFocused()) input?.focus();});
   const caret=signal<number|undefined>(undefined);
   const dismissed=signal(false);
   const choice=signal(-1);

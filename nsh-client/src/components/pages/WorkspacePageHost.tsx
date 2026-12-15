@@ -1,4 +1,4 @@
-import { effect, keymap, Text, View } from "nsh";
+import { computed, effect, keymap, Text, View } from "nsh";
 import { Button, Dialog } from "nsh/base";
 import type { KaxStore } from "../../store";
 import type { WorkspacePageId } from "../../types";
@@ -34,7 +34,13 @@ export function WorkspaceDialogHost(props:{store:KaxStore}) {
         store.projectDialog() || store.pluginsOpen()) return;
     return keymap.bind("escape",close,{when:"always",forFocus:true});
   });
-  return <>{route()?<Dialog open accessibilityLabel={title()} backdropClass="bg-black/50"
+  // The parent fragment can refresh as the daemon finishes connecting.
+  // Keep the dialog and its input state alive for the lifetime of its route.
+  const dialog=computed(()=>{
+    if (!route()) return null;
+    let focusSearch:(()=>void)|undefined;
+    return <Dialog open accessibilityLabel={title()} backdropClass="bg-black/50"
+    onOpen={()=>{if(route()==="search")focusSearch?.();}}
     class={(route()==="workspaceSettings"?SETTINGS_DIALOG_SIZE:"m-auto w-[960px] max-w-[92%] h-[680px] max-h-[85%]")+
       " bg-background rounded-xl overflow-hidden shadow-lg"}
     onOpenChange={e=>{if (!e.open) close();}}>
@@ -44,9 +50,11 @@ export function WorkspaceDialogHost(props:{store:KaxStore}) {
         <Icon name="x" size={14} tone="muted"/>
       </Button>
     </View>
-    {route()==="search"?<SearchPage store={store}/>:
+    {route()==="search"?<SearchPage store={store} onReady={focus=>{focusSearch=focus;}}/>:
       route()==="workspaceSettings"?<WorkspaceSettingsPage store={store}/>:<PluginStorePage store={store}/>}
-  </Dialog>:null}</>;
+    </Dialog>;
+  });
+  return <>{dialog()}</>;
 }
 
 /**
