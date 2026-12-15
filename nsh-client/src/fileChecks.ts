@@ -1,7 +1,36 @@
-import { FsStatResult } from "../../packages/protocol/src/fs";
+import { FsRootsResult, FsStatResult } from "../../packages/protocol/src/fs";
 
 type Origin = "local" | "relay";
 type Answer = boolean | undefined;
+
+// A scoped fs.roots "home" is just the first grant. Never use it for ~/.
+export function machineHomes(read:(origin:Origin,machine:string)=>Promise<string>) {
+  const saved=new Map<string,{expires:number;answer:Promise<string|undefined>}>();
+  return (origin:Origin,context:string,machine:string)=>{
+    const key=JSON.stringify([origin,context,machine]);
+    const prior=saved.get(key);
+    if(prior && prior.expires>Date.now()) return prior.answer;
+    async function resolve() {
+      try {
+        const roots=FsRootsResult.parse(JSON.parse(await read(origin,machine)));
+        if(roots.machineId!==machine || roots.error || roots.errorDetail) return;
+        if(roots.scoped) {
+          entry.expires=Date.now()+300000;
+          return;
+        }
+        if(roots.separator==="/" ? /^\/(?![\\/])/.test(roots.home) :
+          roots.separator==="\\" && /^[a-z]:[\\/](?![\\/])/i.test(roots.home)) return roots.home;
+      } catch { /* Retry unanswered roots with the missing file probes. */ }
+      return undefined;
+    }
+    const answer=resolve();
+    const entry={answer,expires:Date.now()+15000};
+    if(saved.size>=64) saved.delete(saved.keys().next().value!);
+    saved.set(key,entry);
+    void answer.then(home=>{if(home) entry.expires=Date.now()+300000;});
+    return answer;
+  };
+}
 
 /** Share probes across transcript rows, never between connections or accounts. */
 export function fileChecks(send: (origin:Origin,machine:string,path:string) => string) {

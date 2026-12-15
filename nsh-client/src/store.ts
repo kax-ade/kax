@@ -57,7 +57,7 @@ import {
   RelayFleetClient,
 } from "kax-native";
 import { markdownTarget, parseFileTarget } from "./links";
-import { fileChecks } from "./fileChecks";
+import { fileChecks, machineHomes } from "./fileChecks";
 import { createSettingsStore } from "./settings";
 import { createCatalog } from "./catalog";
 import { MachinePluginState as PluginRow } from "../../packages/protocol/src/plugins";
@@ -3251,6 +3251,15 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
 
   let nextFileRead=0;
+  const ownsFileMachine=(origin:"local"|"relay",machine:string)=>!machineOffline(origin,machine) &&
+    (origin==="local"?daemonInfo()?.machineId===machine:!!relayClient.relayUserId &&
+      remoteMachines().some(m=>m.machineId===machine && m.ownerUserId===relayClient.relayUserId));
+  async function registerFileFolder(origin:"local"|"relay",machine:string,path:string,current:()=>boolean) {
+    const allowed=()=>current() && ownsFileMachine(origin,machine);
+    if(!allowed()) throw Error("Only the machine owner can register a folder.");
+    if(origin==="local") await changeProject({path},allowed);
+    else await shared.register(machine,path);
+  }
   const fileScope=(origin:"local"|"relay")=>origin==="local" ?
     JSON.stringify(["local",settingsStore.settings().daemonAddress ?? ""]) :
     JSON.stringify([namespace(origin),shared.selected()]);
@@ -3300,6 +3309,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     targetLine?: number,
     explicitOrigin?: "local" | "relay",
     explicitMachineId?: string,
+    onFailure?:(reason:string)=>void,
   ) {
     const origin = explicitOrigin ?? activeOrigin();
     const machineId = explicitMachineId ?? activeMachineId();
@@ -3380,6 +3390,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
           : tab,
       );
     }
+    const tab=referenceState().tabs.find(t=>t.id===id);
+    if(tab?.kind==="file" && tab.readId===loadingTab.readId && tab.error) onFailure?.(tab.error);
   }
 
   function updateFileTabContent(tabId: string, nextValue: string) {
@@ -3911,6 +3923,13 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     readChatImage,imageOwner,openImage,
     replies,
     checkFile:probes.check,
+    ownsFileMachine,registerFileFolder,
+    fileProjects:(origin:"local"|"relay",machine:string)=>
+      (origin==="local"?localProjects():relayProjects()).filter(p=>p.machineId===machine),
+    machineHome:machineHomes(async(origin,machine)=>{
+      if(machineOffline(origin,machine)) throw Error("Machine offline.");
+      return (origin==="local"?localClient:relayClient).browseRoots(machine);
+    }),
     onFileAction:(listener:MachineListener)=>{
       fileActionListeners.add(listener);
       return ()=>{fileActionListeners.delete(listener);};

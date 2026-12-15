@@ -1836,6 +1836,14 @@ In NSH replies, right-clicking a verified file name also opens this toolbar.
 On relay connections you can open the file in Kax or copy the path; the two
 actions that launch a local application are unavailable.
 
+In NSH, `~/` in a reply file link means the home directory **on the chat’s machine**.
+If that machine returns only shared folders, the path stays plain text. An arrow (↗)
+marks a verified file outside the working folder and known projects and worktrees.
+If the machine then refuses to open it because it is outside the allowed folders,
+the machine owner can choose **Register folder as project**. Check the folder shown
+first: this registers the whole folder on that machine, then retries the same file
+and line.
+
 Video tiles backed by a file also offer a file toolbar on hover. For images, use the right-click
 menu for file actions such as **Open in Explorer** when the original is on this computer.
 

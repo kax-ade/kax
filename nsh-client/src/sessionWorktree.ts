@@ -18,6 +18,7 @@ export function sessionWorktree(deps:{
   send:(origin:Origin,machine:string,id:string,action:Action)=>string;
 }) {
   const tree = signal<WorktreeInfo|null>(null);
+  const siblings = signal<WorktreeInfo[]>([]);
   const error = signal("");
   const target = computed(()=>{
     const chat = deps.chat();
@@ -43,6 +44,7 @@ export function sessionWorktree(deps:{
   effect(()=>{
     const t=target();
     tree.set(null);
+    siblings.set([]);
     error.set("");
     if (t) {
       try { deps.list(t.origin,t.machineId,t.projectId); }
@@ -55,6 +57,7 @@ export function sessionWorktree(deps:{
     if (msg.type==="worktree.list.result" && msg.projectId===t.projectId) {
       const result=WorktreeListResult.safeParse(msg);
       if (!result.success) return;
+      siblings.set(result.data.worktrees.filter(w=>w.projectId===t.projectId));
       const row=result.data.worktrees.find(w=>w.projectId===t.projectId && w.worktreeId===t.worktreeId);
       tree.set(row ?? null);
       if (!row && busy()) finish(t.key);
@@ -62,7 +65,12 @@ export function sessionWorktree(deps:{
       const event=WorktreeLifecycle.safeParse(msg);
       if (!event.success) return;
       const {worktree,change}=event.data;
-      if (worktree.projectId!==t.projectId || worktree.worktreeId!==t.worktreeId) return;
+      if (worktree.projectId!==t.projectId) return;
+      siblings.update(rows=>{
+        const rest=rows.filter(w=>w.worktreeId!==worktree.worktreeId);
+        return change==="removed"?rest:[...rest,worktree];
+      });
+      if (worktree.worktreeId!==t.worktreeId) return;
       tree.set(change==="removed"?null:worktree);
       if (change==="removed") finish(t.key);
     } else if (msg.type==="session.event" && msg.sessionId==="vcs") {
@@ -104,5 +112,9 @@ export function sessionWorktree(deps:{
     ];
   });
   const ref = computed(()=>tree() && target() ? target()!.vcs.refKind+" "+tree()!.ref : "");
-  return {receive,ref,actions,busy,error,reason};
+  function paths(machine:string,project:string) {
+    const t=target();
+    return t?.origin==="relay" && t.machineId===machine && t.projectId===project?siblings().map(w=>w.path):[];
+  }
+  return {receive,ref,actions,busy,error,reason,paths};
 }

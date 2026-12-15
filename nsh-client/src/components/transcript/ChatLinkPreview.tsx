@@ -5,7 +5,7 @@ import {session} from "../../../../packages/client/src/i18n/catalogs/en/session"
 import {concealedDestination} from "../../../../packages/client/src/components/markdown/concealedDestination";
 import {concealsFileTarget,parseFileRef,segmentPaths,type FileRef} from "../../../../packages/client/src/components/transcript/filePaths";
 import {FILE_LINK} from "./ReplyFile";
-import {markdownFile} from "../../links";
+import {markdownFile,markdownRef} from "../../links";
 import type {KaxStore} from "../../store";
 import {Icon} from "../../ui/icons";
 
@@ -35,7 +35,7 @@ export function linkPreviews(doc:TextViewDocument,sessionBound:boolean,cwd?:stri
       if (node.type==="link") {
         if (!/^https?:/i.test(node.url)) {
           // Document previews open only web links; file links are inert there.
-          const file=cwd!==undefined && markdownFile(node.url,cwd);
+          const file=sessionBound?markdownRef(node.url):cwd!==undefined && markdownFile(node.url,cwd);
           if (file && concealsFileTarget(flatten(node.content),file.raw,file.target)) {
             node.content.push({type:"text",text:" ("+file.raw+")"});
           }

@@ -64,14 +64,26 @@ export function ReplyMarkdown(props:{store:KaxStore;text:string;entry?:Transcrip
     selectable renderImage={renderImage} renderCodeBlock={renderCode} onLinkPress={link}/>;
   const machine = chat.machineId;
   const context = store.pluginContext(origin);
-  const roots = store.projects().filter(p=>p.machineId===machine && (!p.origin || p.origin===origin)).flatMap(p=>p.path ?? []);
+  function scope() {
+    const projects=store.fileProjects(origin!,machine);
+    const roots=projects.flatMap(p=>p.path?[{kind:"project" as const,path:p.path}]:[]);
+    const worktrees=projects.flatMap(p=>{
+      const id=p.projectId??"";
+      const paths=origin==="local"?(store.worktrees.rows()[id]??[]).map(w=>w.path):store.headerTree.paths(machine,id);
+      return paths.map(path=>({kind:"worktree" as const,path}));
+    });
+    const style=origin==="local"?store.daemonInfo()?.pathStyle:store.remoteMachines().find(m=>m.machineId===machine)?.pathStyle;
+    const pathStyle:"windows"|"posix"|undefined=style==="windows" || style==="posix"?style:undefined;
+    return {cwd:chat!.cwd,roots:[...roots,...worktrees],pathStyle};
+  }
+  const roots=scope().roots.map(r=>r.path);
   const {document,videos,embedded} = planVideos(TextView.parse(props.text,options),chat.cwd,roots);
   const found = signal(new Map<MentionedVideo,string>());
   const timers = new Set<ReturnType<typeof setTimeout>>();
   let live = true;
   function current() {
     const now = store.activeSession();
-    return live && now?.origin===origin && now?.machineId===machine && now?.sessionId===chat?.sessionId &&
+    return live && !store.draftMode() && now?.origin===origin && now?.machineId===machine && now?.sessionId===chat?.sessionId &&
       now?.cwd===chat?.cwd && store.pluginContext(origin!)===context;
   }
   cleanup(()=>{
@@ -142,7 +154,7 @@ export function ReplyMarkdown(props:{store:KaxStore;text:string;entry?:Transcrip
           <ReplyActions store={store} entry={props.entry} block={index} code={block.code}/>:null;
       })():
       node.name===FILE_LINK?<ReplyFile store={store} label={node.text!} path={node.attributes!.path!}
-        line={Number(node.attributes!.line)||undefined} roots={[chat.cwd,...roots]} current={current}
+        line={Number(node.attributes!.line)||undefined} scope={scope} current={current}
         code={node.attributes!.code==="1"} context={context} origin={origin} machine={machine}/>:
       node.name===LINK?<ChatLinkPreview store={store} url={node.attributes!.url!} href={node.attributes!.href!} label={node.text!}
         machine={machine} sessionId={chat.sessionId} origin={origin} context={context}/>:null}/>;

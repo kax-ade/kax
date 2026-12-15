@@ -1,5 +1,5 @@
 import { expect, open, test } from "nsh/test";
-import { fileChecks } from "./src/fileChecks";
+import { fileChecks, machineHomes } from "./src/fileChecks";
 import { mediaPath, planVideos } from "./src/videoMentions";
 import { allocateVideos } from "../packages/client/src/components/markdown/videoMentions";
 import { createKaxStore, listedSessions } from "./src/store";
@@ -3973,6 +3973,22 @@ test("chat link preview opens approved local links at the requested line only",(
   expect(files.map(t=>[t.path,t.targetLine])).toEqual([["/docs/actual.ts",42]]);
 });
 
+test("reply file link shares home requests only within one machine and context and rejects scoped or mismatched replies",async()=>{
+  let calls=0;
+  const lookup=machineHomes(async()=>{
+    calls++;
+    return JSON.stringify({type:"fs.roots.result",requestId:"r",machineId:"west",roots:[],separator:"/",
+      scoped:calls===2,home:"/users/west"});
+  });
+  const a=lookup("relay","a","west");
+  expect(await lookup("relay","a","west")).toBe(await a);
+  expect(calls).toBe(1);
+  expect(await lookup("relay","b","west")).toBeUndefined();
+  expect(await lookup("relay","a","east")).toBeUndefined();
+  expect(await lookup("local","a","west")).toBe("/users/west");
+  expect(calls).toBe(4);
+});
+
 test("reply file link limits concurrent probes and discards abandoned requests",async()=>{
   const calls:string[]=[];
   const files=fileChecks((_origin,_machine,path)=>{calls.push(path);return path;});
@@ -4000,6 +4016,27 @@ test("reply file link opens on the verified machine and keeps the remote toolbar
   await app.waitUntil(()=>app.clipboard()==="/repo/src/confirmed.ts");
   await app.press("id:file-kax-src/confirmed.ts:42");
   expect(app.texts()).toContain("relay:m:/repo/src/confirmed.ts:42");
+});
+
+test("reply file link resolves on its own host and waits for the owner to register before retrying",async()=>{
+  const app=await open("./LinkPreview.fixture.tsx",{platform:"windows",width:720,height:740});
+  await app.wait(150);
+  await app.press("id:reply-file-demo.ts");
+  await app.waitFor("id:register-file-demo.ts");
+  expect(app.texts()).not.toContain("registered:m:/home/west/other");
+  await app.press("id:register-file-demo.ts");
+  await app.waitUntil(()=>app.texts().includes("retried:m:/home/west/other/demo.ts"));
+  expect(app.texts()).toContain("registered:m:/home/west/other");
+  expect(app.texts().filter(t=>t==="relay:m:/home/west/other/demo.ts:17").length).toBe(2);
+});
+
+test("reply file link does not offer a guest registration after a denied read",async()=>{
+  const app=await open("./LinkPreview.fixture.tsx",{platform:"windows",width:720,height:740});
+  await app.press("id:guest");
+  await app.wait(150);
+  await app.press("id:reply-file-demo.ts");
+  await app.waitUntil(()=>app.texts().includes("path is not inside any root granted to this caller"));
+  expect(app.layout("id:register-file-demo.ts")).toBeNull();
 });
 
 test("chat link preview reveals a misleading file label but preserves an honest filename",async()=>{
@@ -5297,7 +5334,10 @@ test("worktree header rejects a sibling machine, a stale selection, read-only ch
   const tree=store.headerTree;
   inventory("b");
   expect(tree.actions().length).toBe(0);
+  expect(tree.paths("a",projectId)).toEqual([]);
   inventory("a");
+  expect(tree.paths("a",projectId)).toEqual(["/repo"]);
+  expect(tree.paths("b",projectId)).toEqual([]);
   expect(tree.actions().map(a=>a.label)).toEqual(["Open Review"]);
   const review=tree.actions()[0];
   store.shared.permissions.set({a:"read"});
@@ -5307,6 +5347,7 @@ test("worktree header rejects a sibling machine, a stale selection, read-only ch
   review.run();
   expect(calls).toEqual(["a:alpha","a:tree:review"]);
   store.selectedSessionId.set("different");
+  expect(tree.paths("a",projectId)).toEqual([]);
   review.run();
   expect(calls.length).toBe(2);
 });

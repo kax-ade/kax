@@ -1,11 +1,12 @@
 import { cleanup, Overlay, signal, Text, View, type ViewRef } from "nsh";
 import type { KaxStore } from "../../store";
-import { mediaPath } from "../../videoMentions";
+import { Button } from "nsh/base";
+import { classifyPath, containingFolder, resolveCandidates, type ScopeContext } from "../../../../packages/client/src/components/transcript/pathScope";
 import { FileActions } from "./FileActions";
 
 export const FILE_LINK="kax-reply-file";
 
-export function ReplyFile(props:{store:KaxStore;label:string;path:string;line?:number;roots:string[];
+export function ReplyFile(props:{store:KaxStore;label:string;path:string;line?:number;scope:()=>ScopeContext;
   current:()=>boolean;context:string;origin:"local"|"relay";machine:string;code:boolean}) {
   const store=props.store;
   const target=signal("");
@@ -16,8 +17,24 @@ export function ReplyFile(props:{store:KaxStore;label:string;path:string;line?:n
   let retry:ReturnType<typeof setTimeout>|undefined;
   let live=true;
   const active=()=>live && props.current();
-  const paths=[...new Set(props.roots.flatMap(base=>mediaPath(props.path,base)??[]))];
+  const failure=signal(""),offer=signal(false),busy=signal(false);
+  const outside=()=>!!target() && classifyPath(target(),props.scope())==="outside";
+  let revision=0;
+  function select(path:string) {
+    if(target()===path) return;
+    revision++;
+    visible.set(false);
+    held.set(false);
+    failure.set("");
+    offer.set(false);
+    busy.set(false);
+    target.set(path);
+  }
   async function probe() {
+    const tilde=/^~[\\/]/.test(props.path);
+    const home=tilde?await store.machineHome(props.origin,props.context,props.machine):undefined;
+    if(!active()) return;
+    const paths=resolveCandidates({path:props.path},{...props.scope(),home});
     let keep=false;
     for(const path of paths) {
       if(!active()) return;
@@ -25,15 +42,14 @@ export function ReplyFile(props:{store:KaxStore;label:string;path:string;line?:n
       if(result===undefined && target()===path) keep=true;
       if(result) {
         if(active()) {
-          if(target()!==path) visible.set(false);
-          target.set(path);
+          select(path);
           retry=setTimeout(()=>void probe(),300010);
         }
         return;
       }
     }
-    if(active() && paths.length) {
-      if(!keep) target.set("");
+    if(active() && (tilde || paths.length)) {
+      if(!keep) select("");
       retry=setTimeout(()=>void probe(),15010);
     }
   }
@@ -42,20 +58,56 @@ export function ReplyFile(props:{store:KaxStore;label:string;path:string;line?:n
   const show=()=>{clearTimeout(close);visible.set(true);};
   const leave=()=>{clearTimeout(close);close=setTimeout(()=>visible.set(false),220);};
   function open() {
-    if(!active() || !target()) return;
+    if(!active() || !target() || busy()) return;
+    const token=++revision;
     visible.set(false);
-    void store.openFileInReference(target(),props.line,props.origin,props.machine);
+    failure.set("");
+    offer.set(false);
+    void store.openFileInReference(target(),props.line,props.origin,props.machine,reason=>{
+      if(!active() || token!==revision) return;
+      failure.set(reason);
+      const folder=containingFolder(target());
+      offer.set(outside() && !!folder && !/^(?:[a-z]:)?\/$/i.test(folder) &&
+        /^(?:EACCES )?path is not inside any root granted to this caller$/i.test(reason));
+    });
+  }
+  const canRegister=()=>offer() && outside() && store.ownsFileMachine(props.origin,props.machine);
+  async function register() {
+    if(!active() || !canRegister() || busy()) return;
+    const token=++revision;
+    const current=()=>active() && token===revision;
+    busy.set(true);
+    try {
+      await store.registerFileFolder(props.origin,props.machine,containingFolder(target()),()=>current() && outside());
+      if(!current()) return;
+      busy.set(false);
+      if(store.ownsFileMachine(props.origin,props.machine)) open();
+    } catch(err) {
+      if(!current()) return;
+      busy.set(false);
+      failure.set(err instanceof Error?err.message:String(err));
+    }
   }
   const font=props.code?" font-mono text-sm":" text-[15px]";
   return <View ref={node=>anchor.set(node)}>
     {target() && active()?<View role="link" focusable testID={"reply-file-"+props.label}
       onMouseEnter={show} onMouseLeave={leave} onFocus={show} onBlur={leave}
       onContextMenu={show} onPress={open} accessibilityHint={target()}>
-      <Text class={"text-primary underline"+font}>{props.label}</Text>
+      <Text class={"text-primary underline"+font}>{props.label}{outside()?" ↗":""}</Text>
     </View>:<Text class={"text-foreground"+font}>{props.label}</Text>}
+    {active() && failure()?<View class="max-w-80 gap-1">
+      <Text role="alert" class="text-xs text-destructive">{failure()}</Text>
+      {canRegister()?<View>
+        <Text class="text-xs text-foreground">{containingFolder(target())}</Text>
+        <Button class="rounded border border-border px-2 py-1 hover:bg-accent" testID={"register-file-"+props.label} disabled={busy()} onPress={register}>
+          <Text class="text-xs text-foreground">{busy()?"Registering…":"Register folder as project"}</Text>
+        </Button>
+      </View>:null}
+    </View>:null}
     {target() && active() && (visible() || held())?<Overlay anchor={anchor()} placement="top" margin={6} offset={3}
       onMouseEnter={show} onMouseLeave={leave} onPressOutside={()=>visible.set(false)} onCancel={()=>visible.set(false)}
       class="rounded-md bg-background border border-border shadow-md p-1">
+      {outside()?<Text class="text-xs text-foreground max-w-80">Outside this project - {containingFolder(target())} on {store.machineDisplayName(props.machine,props.origin)}</Text>:null}
       <FileActions store={store} file={target()} id={props.label} openInKax={open} hold={v=>held.set(v)}
         focus={show} blur={leave}/>
     </Overlay>:null}
