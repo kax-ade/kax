@@ -53,6 +53,7 @@ export interface SessionTranscriptState {
   agents?: BackgroundAgents;
   liveEventAt?: number;
   promptEvents?: WireEvent[];
+  inboxPlan?: WireEvent;
   history?: EventNode;
   taskCache?: {rows?:BackgroundTask[];minutes?:number};
   editCache?: { value?: ReturnType<typeof sessionEdits>; outputs?: ReturnType<typeof sessionOutputs> };
@@ -627,6 +628,9 @@ export function reduceSessionEvent(
 
   return {
     history: { event: wire, previous: prev.history },
+    inboxPlan: typeof data.subagentId==="string"?prev.inboxPlan:
+      kind==="user_message" || kind==="binding_changed"?undefined:
+      kind==="plan" && Array.isArray(data.entries)?wire:prev.inboxPlan,
     providerWorking: kind==="state_update"?sessionActivity([wire]).kind==="running":prev.providerWorking,
     // Zero is both a valid first sequence and our empty watermark. A replay
     // of it must not revive controls on a loop that has since been cleared.

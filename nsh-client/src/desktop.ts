@@ -198,17 +198,16 @@ export function setupDesktopIntegration(store: KaxStore) {
     }
   });
 
-  // 3. Approval notifications & Dock/Taskbar badge count
+  // Serialize badge writes so a delayed old count cannot overwrite a clear.
+  let badge=Promise.resolve();
+  effect(()=>{
+    const count=store.inbox.count();
+    badge=badge.then(async()=>{await Notifications.setBadge(count);}).catch(()=>{});
+  });
+  // 3. Approval notifications
   effect(() => {
     const enabled = store.settings().notificationsEnabled;
     const allTranscripts = store.transcripts();
-    const totalPending = store.totalPendingApprovals();
-
-    try {
-      void Notifications.setBadge(totalPending).catch(() => {});
-    } catch {
-      // ignore
-    }
 
     const activeIds = new Set<string>();
     for (const [sessionId, state] of Object.entries(allTranscripts)) {

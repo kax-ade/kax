@@ -26,6 +26,7 @@ const RAIL_WIDTH = 60;
 
 export function KaxApp() {
   const store = createKaxStore(undefined,undefined,Storage);
+  void store.inbox.load(Storage);
   let bootAttempted = false;
 
   setupDesktopIntegration(store);

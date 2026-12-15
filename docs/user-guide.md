@@ -3252,6 +3252,10 @@ The inbox keeps up to 200 entries per device, including read state across restar
 of the OS notification mode. It records only sessions/events this window receives, and does not
 connect to extra workspaces. Remote entries are hidden while remote features are disabled or their account is signed out.
 
+NSH saves completion and error activity and read markers. It rebuilds questions,
+approvals, plans and background tasks from received transcripts. Only sessions
+listed for the current account and registered folders appear in the NSH inbox.
+
 KAX can also put a notification on your desktop when a session needs you:
 
 - an agent **finished** its turn, or **stopped** before finishing;

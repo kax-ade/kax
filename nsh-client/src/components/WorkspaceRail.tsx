@@ -1,6 +1,7 @@
 import { effect, keymap, platform, Scroll, signal, Text, View } from "nsh";
 import { currentWindow } from "nsh/desktop";
-import { Button, Popover, Tooltip } from "nsh/base";
+import { Button, Dialog, Tooltip } from "nsh/base";
+import { notifications as t } from "../../../packages/client/src/i18n/catalogs/en/notifications";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import { ServerMenu } from "./ServerMenu";
 import { project } from "../../../packages/client/src/i18n/catalogs/en/project";
@@ -71,21 +72,10 @@ export function WorkspaceRail(props: { store: KaxStore }) {
     }
   });
 
-  const pendingNotifications = () => {
-    const out: { sessionId: string; sessionTitle: string; toolName: string; summary: string }[] = [];
-    for (const [sid, tr] of Object.entries(store.transcripts())) {
-      const sess = store.sessions().find((s) => s.sessionId === sid);
-      const title = sess?.title || sess?.name || sid.slice(0, 10);
-      for (const a of tr.approvals) {
-        out.push({
-          sessionId: sid,
-          sessionTitle: title,
-          toolName: a.toolName,
-          summary: a.summary,
-        });
-      }
-    }
-    return out;
+  const inbox=store.inbox;
+  const openInbox=()=>{
+    inbox.mark(inbox.rows().filter(e=>!e.waiting));
+    inboxOpen.set(true);
   };
 
   return <>
@@ -189,103 +179,44 @@ export function WorkspaceRail(props: { store: KaxStore }) {
       </View>
 
       <View class="w-full shrink-0 flex-col items-center gap-1 pt-2">
-        <Popover
-          open={inboxOpen()}
-          placement="right"
-          align="end"
-          offset={8}
-          popupClass="w-72 rounded-lg bg-popover border border-border shadow-lg overflow-hidden flex-col"
-          onOpenChange={(e) => inboxOpen.set(e.open)}
-          trigger={
-            <Button
-              testID="rail-approvals-btn"
-              accessibilityLabel="Notifications"
-              tooltip={
-                <RailTooltip
-                  label={
-                    store.totalPendingApprovals() > 0
-                      ? `${store.totalPendingApprovals()} pending approval(s)`
-                      : "Notifications"
-                  }
-                />
-              }
-              class={
-                store.totalPendingApprovals() > 0
-                  ? "w-9 h-9 rounded-lg bg-warn/15 hover:bg-warn/25 items-center justify-center flex-row gap-0.5"
-                  : inboxOpen()
-                    ? "w-9 h-9 rounded-lg bg-accent items-center justify-center"
-                    : "w-9 h-9 rounded-lg hover:bg-accent items-center justify-center"
-              }
-            >
-              <Icon
-                name="bell"
-                size={16}
-                tone={
-                  store.totalPendingApprovals() > 0
-                    ? "warn"
-                    : inboxOpen()
-                      ? "foreground"
-                      : "muted"
-                }
-              />
-              {store.totalPendingApprovals() > 0 ? (
-                <Text class="text-warn text-[10px] font-bold">
-                  {`${store.totalPendingApprovals()}`}
-                </Text>
-              ) : null}
-            </Button>
-          }
-        >
-          <View testID="notification-inbox-popover" class="flex-col">
-            <View class="px-3 py-2 border-b border-divider flex-row items-center justify-between">
-              <Text class="text-popover-foreground text-xs font-semibold">Notifications</Text>
-              <Button
-                testID="inbox-settings-btn"
-                accessibilityLabel="Notification settings"
-                class={ICON_BTN_24}
-                onPress={() => {
-                  inboxOpen.set(false);
-                  store.openSettings("notifications");
-                }}
-              >
-                <Icon name="settings" size={13} tone="muted" />
-              </Button>
-            </View>
-
-            {pendingNotifications().length === 0 ? (
-              <View class="p-4 items-center gap-1">
-                <Text class="text-popover-foreground text-xs font-medium">
-                  You&apos;re all caught up
-                </Text>
-                <Text class="text-muted-foreground text-[11px] text-center">
-                  Pending approval requests and session alerts appear here.
-                </Text>
-              </View>
-            ) : (
-              <Scroll class="max-h-[280px]" contentClass="p-1.5 gap-1">
-                {pendingNotifications().map((item) => (
-                  <Button
-                    class="w-full px-2.5 py-2 rounded-md hover:bg-accent flex-col gap-0.5"
-                    onPress={() => {
-                      inboxOpen.set(false);
-                      store.selectSession(item.sessionId);
-                    }}
-                  >
-                    <View class="flex-row items-center justify-between gap-2 w-full">
-                      <Text class="text-popover-foreground text-xs font-medium truncate flex-1">
-                        {item.sessionTitle}
-                      </Text>
-                      <Text class="text-warn text-[10px] font-semibold">Approval</Text>
-                    </View>
-                    <Text class="text-muted-foreground text-[11px] truncate w-full">
-                      {`${item.toolName}: ${item.summary}`}
-                    </Text>
-                  </Button>
-                ))}
-              </Scroll>
-            )}
+        <Button testID="rail-approvals-btn" accessibilityLabel={t.inboxAria.replace("{{count}}",String(inbox.count()))}
+          tooltip={<RailTooltip label={t.inbox}/>} class="w-9 h-9 rounded-lg hover:bg-accent items-center justify-center" onPress={openInbox}>
+          <Icon name="bell" size={16}/>
+          {inbox.count()?<View class="absolute right-0 top-0 rounded-full bg-primary px-1">
+            <Text class="text-[10px] text-primary-foreground font-bold">{inbox.count()>99?"99+":String(inbox.count())}</Text>
+          </View>:null}
+        </Button>
+        {inboxOpen()?<Dialog open accessibilityLabel={t.inbox} onOpenChange={e=>inboxOpen.set(e.open)}
+          backdropClass="bg-black/50" class="m-auto w-[576px] max-w-[92%] max-h-[80%] rounded-xl bg-background p-5 gap-3">
+          <View class="flex-row items-center gap-2">
+            <Text class="flex-1 text-base font-semibold text-foreground">{t.inbox}</Text>
+            <Button testID="inbox-settings-btn" accessibilityLabel="Notification settings" class={ICON_BTN_24}
+              onPress={()=>{inboxOpen.set(false);store.openSettings("notifications");}}><Icon name="settings" size={14}/></Button>
+            <Button testID="inbox-close" accessibilityLabel="Close notifications" class={ICON_BTN_24}
+              onPress={()=>inboxOpen.set(false)}><Icon name="x" size={14}/></Button>
           </View>
-        </Popover>
+          <Text class="text-sm text-muted-foreground">{t.inboxDescription}</Text>
+          <View class="flex-row gap-3">
+            <Button testID="inbox-mark" onPress={()=>inbox.mark(inbox.rows())}><Text class="text-xs text-muted-foreground">{t.markRead}</Text></Button>
+            <Button testID="inbox-clear" onPress={inbox.clear}><Text class="text-xs text-muted-foreground">{t.clearRead}</Text></Button>
+          </View>
+          {!inbox.rows().length?<Text class="py-8 text-center text-sm text-muted-foreground">{t.empty}</Text>:
+            <Scroll class="shrink max-h-[440px]" contentClass="gap-2">
+              {inbox.rows().map(row=><Button class="rounded-lg p-3 bg-card hover:bg-accent gap-1" onPress={()=>{
+                if (!inbox.rows().some(current=>current.id===row.id)) return;
+                store.selectSession(row.sessionId);
+                inbox.mark([row]);
+                inboxOpen.set(false);
+              }}>
+                <View class="flex-row flex-wrap gap-2 items-center">
+                  <Text class="text-sm font-medium text-foreground">{row.title}</Text>
+                  {row.waiting || !inbox.read().has(row.id)?<Text class="text-xs text-primary-ink">{row.waiting?t.waiting:t.unread}</Text>:null}
+                </View>
+                <Text class="text-xs text-foreground">{row.body}</Text>
+                {row.at?<Text class="text-xs text-muted-foreground">{new Date(row.at).toLocaleString()}</Text>:null}
+              </Button>)}
+            </Scroll>}
+        </Dialog>:null}
 
         {remote()?<ServerMenu store={store} hold={open => serversOpen.set(open)} />:null}
         <View class="my-1.5 h-[1px] w-8 shrink-0 bg-accent" />

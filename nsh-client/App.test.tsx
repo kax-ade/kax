@@ -4609,8 +4609,8 @@ test("1:1 Visual Parity Headless UI: Sidebar collapse, Workspace Pages, DraftPan
 
   // 2c. Notification Inbox popover from WorkspaceRail bell
   await app.press("id:rail-approvals-btn");
-  expect(app.texts()).toContain("You're all caught up");
-  await app.press("id:rail-approvals-btn");
+  expect(app.texts()).toContain("No notifications yet.");
+  await app.press("id:inbox-close");
 
   // 3. Rail Settings gear -> dual-pane SettingsModal (breadcrumb + palette swatches + About)
   await app.press("id:rail-settings-btn");
@@ -6051,6 +6051,51 @@ test("rewind save failure prevents suspension and a reloaded pending input requi
   expect(restored.draft()?.pending).toBeUndefined();
   expect(restored.error()).toBe("Transport offline");
   r.receive("local",{type:"session.inputAccepted",sessionId:"next",clientMsgId:"r"});
+});
+
+import { createInbox } from "./src/inbox";
+
+test("notification inbox persists activity but never matches a different account's session",async()=>{
+  let data="invalid json";
+  const disk={getItem:async()=>data,setItem:async(_k:string,value:string)=>{data=value;}};
+  const s={sessionId:"same",machineId:"machine",name:"Release",vendor:"codex",cwd:"/repo",lastSeq:0,state:"alive" as const};
+  const make=(account:string)=>createInbox(()=>[s],()=>({}),()=>account,()=>5);
+  const first=make("alpha");
+  await first.load(disk);
+  first.receive(s,{sessionId:"same",type:"session.event",seq:3,event:{kind:"state_update",data:{state:"idle",stopReason:"end_turn"}}},123);
+  first.mark(first.rows());
+  await new Promise(resolve=>setTimeout(resolve,10));
+  const second=make("beta");
+  await second.load(disk);
+  expect(second.rows()).toEqual([]);
+  const reopened=make("alpha");
+  await reopened.load(disk);
+  expect(reopened.rows().length).toBe(1);
+  expect(reopened.count()).toBe(0);
+});
+
+test("notification inbox keeps waiting questions and approvals after clearing read activity",async()=>{
+  const app=await open("./Inbox.fixture.tsx",{platform:"windows",width:960,height:820});
+  await app.wait(70);
+  await app.press("id:rail-approvals-btn");
+  expect(app.texts()).toContain("Ship today?");
+  expect(app.texts()).toContain("Prepare notes");
+  await app.press("id:inbox-mark");
+  await app.press("id:inbox-clear");
+  expect(app.texts().filter(t=>t==="Waiting for you").length).toBe(2);
+  await app.press("id:inbox-close");
+  await app.press("id:resolve");
+  await app.wait(70);
+  await app.press("id:rail-approvals-btn");
+  expect(app.texts()).toContain("Finished: Release");
+  await app.press("id:inbox-clear");
+  expect(app.texts()).toContain("No notifications yet.");
+});
+
+test("notification inbox caps its attention badge at 99+",async()=>{
+  const app=await open("./Inbox.fixture.tsx",{platform:"windows",width:960,height:820});
+  await app.press("id:many");
+  await app.waitUntil(()=>app.texts().includes("99+"));
 });
 
 test("pane failure clears on navigation without requiring a manual retry",async()=>{

@@ -5,6 +5,7 @@ import { attachmentReference, foldAttachmentPaths, type PendingAttachment } from
 import { rewindState } from "./rewind";
 import { replyCommands } from "./replyCommands";
 import { draftRecovery, type DraftStorage } from "./draftRecovery";
+import { createInbox } from "./inbox";
 import { engineControl } from "./engine";
 import { machineEnrollment } from "./enrol";
 import { sessionFiling } from "./filing";
@@ -879,6 +880,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       s.vendor===vendor && sessionWorking(s));
   }
 
+  const inbox=createInbox(()=>listed().filter(s=>s.origin!=="relay" ||
+    (settingsStore.settings().remoteFeaturesExperiment && !!relayAccountId() && !!relayUrl())),transcripts,
+    s=>JSON.stringify([s.origin==="local"?settingsStore.settings().daemonAddress??"":null,transcriptKey(s)]),
+    ()=>settingsStore.settings().stallMinutes);
   const totalPendingApprovals = computed<number>(() => {
     let count = 0;
     for (const st of Object.values(transcripts())) {
@@ -1198,6 +1203,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
           continue;
         }
         if (before === after) continue;
+        if (live && ev.event.kind==="state_update") {
+          const owner=sessions().find(s=>s.sessionId===ev.sessionId && transcriptKey(s)===key);
+          if (owner) inbox.receive(owner,ev,live);
+        }
         if (next === prev) next = { ...prev };
         next[key] = {...after, liveEventAt: Math.max(before.liveEventAt ?? 0, live)};
       }
@@ -3918,6 +3927,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     activeSummaryHasContent,
     activeApprovals,
     totalPendingApprovals,
+    inbox,
     sessionWorking,
     providerWorking,
     activeViewers,
