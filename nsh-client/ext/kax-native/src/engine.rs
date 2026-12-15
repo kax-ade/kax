@@ -24,6 +24,8 @@ fn status(raw: &Value, lock: Option<&crate::DaemonLockFile>) -> Value {
     let info = &raw["info"];
     let mut out = json!({
         "state":raw["state"],"appVersion":kaxd::KAX_VERSION,"appBuild":kaxd::build_stamp(),
+        "url":raw["url"].as_str().unwrap_or_default(),"canStop":raw["canStop"]==true,
+        "isDev":cfg!(debug_assertions),
     });
     if let Some(rows) = bindings(&raw["configuredBindings"]) {
         out["configuredBindings"] = rows;
@@ -47,10 +49,25 @@ fn status(raw: &Value, lock: Option<&crate::DaemonLockFile>) -> Value {
             // An unreadable live set cannot prove that this machine is unbound.
             out["configuredBindings"] = Value::Null;
         }
-        for key in ["kaxVersion", "activeSessions", "nonce"] {
+        for key in [
+            "kaxVersion",
+            "protocolVersion",
+            "nodeVersion",
+            "activeSessions",
+            "nonce",
+            "pid",
+            "port",
+            "stateDir",
+            "logFile",
+            "startedBy",
+        ] {
             if let Some(value) = info.get(key).filter(|v| v.is_string() || v.is_u64()) {
                 summary[key] = value.clone();
             }
+        }
+        if let Some(vendors) = info["capabilities"].as_array() {
+            summary["capabilities"] =
+                json!(vendors.iter().filter_map(Value::as_str).collect::<Vec<_>>());
         }
         if let (Some(commit), Some(date)) = (
             info["build"]["commit"].as_str(),
@@ -100,6 +117,9 @@ fn execute(action: &str) -> Result<Value, String> {
         result.stderr
     };
     let raw: Value = serde_json::from_str(&body).map_err(|_| "No status from the local engine.")?;
+    if action == "stop" && raw["stopped"].is_boolean() {
+        return execute("status");
+    }
     let safe = status(&raw, crate::read_lock_file(&dir).ok().as_ref());
     match safe["state"].as_str() {
         Some("starting" | "stopped" | "failed" | "running") => Ok(safe),
@@ -110,17 +130,55 @@ fn execute(action: &str) -> Result<Value, String> {
 fn allowed(action: &str, receipt: Option<&str>, now: &Value) -> bool {
     match action {
         "start" => now["state"] == "stopped" && now["canStart"] == true,
+        "stop" => {
+            now["state"] == "running" && receipt.is_some() && receipt == now["receipt"].as_str()
+        }
         "restart" => receipt.is_some() && receipt == now["receipt"].as_str(),
         _ => false,
     }
 }
 
 pub fn run(action: &str, receipt: Option<&str>) -> Result<String, String> {
+    if action == "logs" {
+        return crate::diagnostics::engine_lines();
+    }
     let _guard = CONTROL
         .try_lock()
         .map_err(|_| "Engine control already in progress.")?;
-    let now = execute("status")?;
+    let dir = crate::resolve_state_dir(None);
+    if matches!(action, "mirror-on" | "mirror-off") {
+        kaxd::paths::set_mirror_enabled(&dir, Some(action == "mirror-on"))
+            .map_err(|err| err.to_string())?;
+        return Ok(
+            json!({"enabled":kaxd::paths::read_mirror_config(&dir).enabled.unwrap_or(true)})
+                .to_string(),
+        );
+    }
+    if action == "reveal-log" {
+        let path = kaxd::paths::log_path(&dir);
+        let folder = path.parent().ok_or("Missing log directory.")?;
+        if !folder.is_dir() {
+            return Err("The daemon has not created its log folder yet.".into());
+        }
+        #[cfg(target_os = "windows")]
+        let opener = "explorer.exe";
+        #[cfg(target_os = "macos")]
+        let opener = "open";
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        let opener = "xdg-open";
+        std::process::Command::new(opener)
+            .arg(folder)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok("{}".into());
+    }
+    let mut now = execute("status")?;
     if action == "status" {
+        now["mirrorEnabled"] = json!(
+            kaxd::paths::read_mirror_config(&dir)
+                .enabled
+                .unwrap_or(true)
+        );
         return Ok(now.to_string());
     }
     if !allowed(action, receipt, &now) {
@@ -129,7 +187,13 @@ pub fn run(action: &str, receipt: Option<&str>) -> Result<String, String> {
                 .into(),
         );
     }
-    Ok(execute(action)?.to_string())
+    let mut next = execute(action)?;
+    next["mirrorEnabled"] = json!(
+        kaxd::paths::read_mirror_config(&dir)
+            .enabled
+            .unwrap_or(true)
+    );
+    Ok(next.to_string())
 }
 
 #[cfg(test)]
@@ -171,8 +235,10 @@ mod tests {
         let receipt = safe["receipt"].as_str();
         assert!(allowed("restart", receipt, &safe));
         assert!(!allowed("start", receipt, &safe));
-        assert!(!allowed("stop", receipt, &safe));
+        assert!(allowed("stop", receipt, &safe));
+        assert!(!allowed("stop", None, &safe));
         raw["info"]["activeSessions"] = json!(1);
+        assert!(!allowed("stop", receipt, &status(&raw, Some(&lock))));
         assert!(!allowed("restart", receipt, &status(&raw, Some(&lock))));
         raw["info"]["activeSessions"] = json!(0);
         raw["info"]["nonce"] = json!("two");

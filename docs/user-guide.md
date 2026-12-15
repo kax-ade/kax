@@ -3737,6 +3737,13 @@ differs from the app or its build is older, **Restart engine** shows how many
 running sessions would end and asks you to confirm. A dismissed update notice
 stays hidden until that engine restarts. Custom daemon addresses use **Connect**.
 
+In NSH, **Machine settings → Daemon** also lets you start, stop or restart
+the default local engine. **Disconnect** only closes this window’s connection.
+**Stop daemon** ends running sessions. The confirmation resets if the daemon
+or the number of running sessions changes. Use **Show full log** for up to
+200 recent lines or **Open log folder** for the file. Changes to **Mirror
+sessions started outside KAX** take effect at the next daemon start.
+
 | To | Go to |
 | --- | --- |
 | See which path your connection takes | The transport chip beside the daemon address: **Direct** (the local engine), **P2P** (a WebRTC channel is open) or **Relay** (the relay is forwarding) |

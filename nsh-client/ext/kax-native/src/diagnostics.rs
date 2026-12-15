@@ -4,6 +4,10 @@ use std::io::{self, Read, Seek, SeekFrom};
 const MAX_BYTES: u64 = 128 * 1024;
 
 fn tail(mut file: impl Read + Seek) -> io::Result<Vec<String>> {
+    read_lines(&mut file, 50)
+}
+
+fn read_lines(mut file: impl Read + Seek, count: usize) -> io::Result<Vec<String>> {
     let size = file.seek(SeekFrom::End(0))?;
     let start = size.saturating_sub(MAX_BYTES);
     file.seek(SeekFrom::Start(start))?;
@@ -17,8 +21,15 @@ fn tail(mut file: impl Read + Seek) -> io::Result<Vec<String>> {
         .skip(usize::from(start != 0))
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>();
-    lines.drain(..lines.len().saturating_sub(50));
+    lines.drain(..lines.len().saturating_sub(count));
     Ok(lines.into_iter().map(str::to_owned).collect())
+}
+
+pub fn engine_lines() -> Result<String, String> {
+    let file = std::fs::File::open(kaxd::paths::log_path(&super::resolve_state_dir(None)))
+        .map_err(|e| e.to_string())?;
+    let lines = read_lines(file, 200).map_err(|e| e.to_string())?;
+    Ok(serde_json::json!(lines).to_string())
 }
 
 pub fn snapshot() -> Result<String, String> {

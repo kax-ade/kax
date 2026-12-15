@@ -4,12 +4,19 @@ import type { DaemonStatus } from "../../packages/client/src/platform/localDaemo
 import type { BuildStamp } from "../../packages/client/src/platform/buildVersion";
 import { connection } from "../../packages/client/src/i18n/catalogs/en/connection";
 
-type Status=DaemonStatus & {appBuild:BuildStamp|null;appVersion:string;receipt?:string};
-type Action="status"|"start"|"restart";
+type Status=DaemonStatus & {appBuild:BuildStamp|null;appVersion:string;receipt?:string;mirrorEnabled?:boolean;isDev?:boolean};
+type Order="stop"|"restart";
+type Action="status"|"start"|Order|"mirror-on"|"mirror-off"|"reveal-log"|"logs";
 type Read=(action:Action,receipt:string|null)=>Promise<string>;
 const down=connection.daemonStopped;
 const update=connection.daemonUpdate;
 const stale=connection.staleEngine;
+const labels=connection.daemonControls;
+
+export function settingsCost(count?:number) {
+  return count===undefined?update.confirmUnknown:count===0?update.confirmNone:
+    count===1?update.confirmSessions_one:update.confirmSessions_other.replace("{{count}}",String(count));
+}
 
 function describe(status:Status|null) {
   if (!status) return null;
@@ -34,10 +41,21 @@ function describe(status:Status|null) {
       count===1?update.confirmSessions_one:update.confirmSessions_other.replace("{{count}}",String(count))};
 }
 
-export function engineControl(read:Read,reconnect:()=>Promise<void>) {
+export function engineControl(read:Read,reconnect:()=>Promise<void>,managed:()=>boolean=()=>true) {
   const status=signal<Status|null>(null);
   const dismissed=signal("");
   const confirming=signal("");
+  const order=signal<{action:Order;receipt:string}|null>(null);
+  const pending=()=>order()?.receipt===status()?.receipt?order()?.action??null:null;
+  const started=signal<{nonce:string;mirror?:boolean}|null>(null);
+  const ours=()=>!!started()?.nonce && started()?.nonce===status()?.info?.nonce;
+  const mirrorMessage=()=>{
+    const next=status()?.mirrorEnabled;
+    if (status()?.state!=="running") return next?labels.mirrorNextOn:labels.mirrorNextOff;
+    if (!ours() || started()?.mirror===undefined) return next?labels.mirrorForeignOn:labels.mirrorForeignOff;
+    if (next!==started()?.mirror) return next?labels.mirrorPendingOn:labels.mirrorPendingOff;
+    return next?labels.mirrorLiveOn:labels.mirrorLiveOff;
+  };
   const busy=signal<Action|null>(null);
   const checking=signal(false);
   const failure=signal("");
@@ -48,26 +66,41 @@ export function engineControl(read:Read,reconnect:()=>Promise<void>) {
   let probeFailed=false;
   let bootChecked=false;
   let polling:Promise<void>|null=null;
-  async function run(action:Action,allowDismissed=false) {
-    if (busy()) return;
+  async function run(action:Action,allowDismissed=false,settings=false) {
+    if (busy() || !managed()) return;
     const receipt=status()?.receipt;
-    const permitted=()=>action===notice()?.action && (visible() || (allowDismissed && notice()?.id==="down"));
+    const destructive=action==="stop" || action==="restart";
+    const permitted=()=>managed() && (settings ?
+      (destructive?!!receipt && status()?.state==="running" && pending()===action:
+       action!=="start" || notice()?.action==="start") :
+      action===notice()?.action && (visible() || (allowDismissed && notice()?.id==="down")));
     if (action!=="status" && !permitted()) return;
-    if (action==="restart" && (!receipt || !confirm())) return;
+    if (action==="restart" && !settings && (!receipt || !confirm())) return;
     if (action!=="status") busy.set(action);
     if (action!=="status") {confirming.set("");failure.set("");}
     try {
       if (action!=="status" && polling) {
         await polling;
-        if (!permitted() || status()?.receipt!==receipt) return;
+        if (!permitted() || (destructive && status()?.receipt!==receipt)) return;
       }
-      const next=JSON.parse(await read(action,action==="restart"?receipt!:null)) as Status;
-      if (probeFailed || next.state==="running") failure.set("");
+      if (action!=="status") order.set(null);
+      const response=JSON.parse(await read(action,destructive?receipt!:null));
+      if (action==="reveal-log") return;
+      if (action==="mirror-on" || action==="mirror-off") {
+        status.update(s=>s?{...s,mirrorEnabled:response.enabled}:s);
+        return;
+      }
+      const next=response as Status;
+      if (probeFailed || next.info?.nonce!==status()?.info?.nonce ||
+          (next.state==="running" && status()?.state!=="running")) failure.set("");
       probeFailed=false;
-      if (next.receipt!==receipt) confirming.set("");
+      if (next.receipt!==receipt) {confirming.set("");order.set(null);}
       if (next.state==="running" && dismissed()==="down") dismissed.set("");
+      if ((action==="start" || action==="restart") && next.canStop && next.info?.nonce) {
+        started.set({nonce:next.info.nonce,mirror:next.mirrorEnabled});
+      }
       status.set(next);
-      if (action!=="status") waiting=true;
+      if (action!=="status") waiting=action!=="stop";
       if (next.state==="running" && waiting) {
         waiting=false;
         await reconnect();
@@ -75,6 +108,7 @@ export function engineControl(read:Read,reconnect:()=>Promise<void>) {
     } catch (err) {
       probeFailed=action==="status";
       confirming.set("");
+      order.set(null);
       failure.set(err instanceof Error?err.message:String(err));
       if (action!=="status") {
         try {
@@ -101,7 +135,18 @@ export function engineControl(read:Read,reconnect:()=>Promise<void>) {
       if (notice()?.action==="start") await run("start",true);
     } finally {checking.set(false);}
   }
-  return {status,busy,checking,notice,visible,confirm,failure,poll,boot,
+  function manage(action:Order) {
+    const receipt=status()?.receipt;
+    if (!receipt || !managed() || busy() || status()?.state!=="running") return;
+    if (pending()===action) return run(action,false,true);
+    confirming.set("");
+    order.set({receipt,action});
+  }
+  return {status,busy,checking,notice,visible,confirm,failure,poll,boot,manage,pending,mirrorMessage,ours,
+    logs:async()=>JSON.parse(await read("logs",null)) as string[],
+    cancelOrder:()=>order.set(null),
+    setMirror:(enabled:boolean)=>run(enabled?"mirror-on":"mirror-off",false,true),
+    revealLog:()=>run("reveal-log",false,true),
     startIfStopped:()=>run("start",true),
     dismiss:()=>{if (!busy()){dismissed.set(notice()?.id ?? "");confirming.set("");failure.set("");}},
     cancel:()=>confirming.set(""),

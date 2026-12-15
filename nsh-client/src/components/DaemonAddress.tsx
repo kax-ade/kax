@@ -6,6 +6,7 @@ import type { KaxStore } from "../store";
 import { Icon } from "../ui/icons";
 import { RegistryUrl } from "./RegistryUrl";
 import { RelayOnlySwitch } from "./RelayOnlySwitch";
+import { DaemonControls } from "./DaemonControls";
 
 const t=settings.connection;
 
@@ -15,6 +16,7 @@ export function DaemonAddress(props:{store:KaxStore;setup?:boolean}) {
   const discovered=()=>store.lockSummary()?.found?"ws://127.0.0.1:"+store.lockSummary()!.port:
     store.daemonUrl() || "ws://127.0.0.1:7878";
   return <View class="gap-2">
+    <DaemonControls store={store}/>
     {props.setup?<Button testID="setup-address" class="flex-row gap-2 items-center self-start h-8 rounded-md hover:bg-accent"
       accessibilityState={{expanded:expanded()}} onPress={()=>expanded.set(!expanded())}>
       <Icon name="sliders" size={14} tone="muted"/>

@@ -4183,7 +4183,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
   const engine=engineControl((action,receipt)=>LocalDaemon.engine(action,receipt),async()=>{
     if (!settingsStore.settings().daemonAddress && connectionState()!=="connecting") await connect();
-  });
+  },()=>!settingsStore.settings().daemonAddress);
   const engineBlocked=computed(()=>connectionState()==="error" && !viewingRelay());
   const enrollment=machineEnrollment({
     engine,

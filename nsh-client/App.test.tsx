@@ -379,6 +379,68 @@ test("engine boot panel keeps startup free of retry actions and limits recovery 
   expect(app.texts()).toContain("Reconnected");
 });
 
+test("daemon settings distinguish a saved mirror preference from a running engine and restart to apply",async()=>{
+  const app=await open("./Engine.fixture.tsx",{platform:"windows",width:1100,height:870});
+  await app.press("id:controls");
+  expect(app.texts()).toContain("kaxd 1 · protocol 0.1.2");
+  await app.press("id:daemon-log");
+  await app.waitUntil(()=>app.texts().includes("Daemon is ready"));
+  await app.press("id:daemon-log");
+  await app.press("id:daemon-mirror");
+  await app.waitUntil(()=>app.texts().some(x=>x.startsWith("Saved as off.")));
+  await app.press("id:daemon-restart");
+  expect(app.texts().some(x=>x.startsWith("3 running sessions"))).toBe(true);
+  await app.press("id:daemon-confirm");
+  await app.waitUntil(()=>app.texts().includes("Off. Only sessions KAX started appear here."));
+  await app.press("id:daemon-mirror");
+  await app.waitUntil(()=>app.texts().some(x=>x.startsWith("Saved. This daemon is not mirroring")));
+  await app.press("id:daemon-stop");
+  await app.press("id:daemon-confirm");
+  await app.waitFor("id:daemon-start");
+  expect(app.texts().some(x=>x.startsWith("On. The next daemon"))).toBe(true);
+});
+
+test("daemon settings keep mirror changes when a concurrent probe reports another session",async()=>{
+  let release!:()=>void;
+  const probe=new Promise<void>(resolve=>{release=resolve;});
+  const engine=engineControl(async action=>{
+    if(action==="status") {
+      await probe;
+      return JSON.stringify({state:"running",receipt:"another-count",mirrorEnabled:true});
+    }
+    return JSON.stringify({enabled:action!=="mirror-off"});
+  },async()=>{});
+  const polling=engine.poll();
+  const saving=engine.setMirror(false);
+  release();
+  await Promise.all([polling,saving]);
+  expect(engine.status()?.mirrorEnabled).toBe(false);
+});
+
+test("daemon settings revalidate consent if running chat count changes and never reconnect on stop",async()=>{
+  let receipt="one", state="running", connects=0;
+  const actions:string[]=[];
+  const engine=engineControl(async(action,token)=>{
+    if (action!=="status") {
+      actions.push(action+":"+token);
+      if (action==="stop") state="stopped";
+    }
+    return JSON.stringify({state,receipt:state==="running"?receipt:undefined,appVersion:"1",canStart:true,
+      info:state==="running"?{kaxVersion:"1",nonce:"boot",activeSessions:receipt==="one"?1:2}:undefined});
+  },async()=>{connects++;});
+  await engine.poll();
+  expect(engine.notice()).toBeNull();
+  await engine.manage("stop");
+  receipt="two";
+  await engine.poll();
+  expect(engine.pending()).toBeNull();
+  await engine.manage("stop");
+  expect(actions.length).toBe(0);
+  await engine.manage("stop");
+  expect(actions).toEqual(["stop:two"]);
+  expect(connects).toBe(0);
+});
+
 test("engine notices reset after recovery, wait for a successful start and reattach once",async()=>{
   let state="stopped";
   let connects=0;
