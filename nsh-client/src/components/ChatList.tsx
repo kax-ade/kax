@@ -2,7 +2,7 @@ import { computed, effect, keymap, signal, Text, View, windowSize, type InputRef
 import { Button, Menu, MenuItem, MenuSeparator, Tooltip } from "nsh/base";
 import { Input } from "../ui/Input";
 import type { KaxStore } from "../store";
-import { activityTime, chatTitle, chatView, pinKey, sessionList, type ProjectGroup } from "../sessionView";
+import { activityTime, chatTitle, chatView, localBinding, pinKey, sessionList, type ProjectGroup } from "../sessionView";
 import { redactEndpoint } from "../../../packages/protocol/src/redactEndpoint";
 import { formatInstant, spawnSourceLine } from "../../../packages/client/src/components/sessionProvenanceText";
 import { session as catalog } from "../../../packages/client/src/i18n/catalogs/en/session";
@@ -324,8 +324,13 @@ export function ChatList(props: { store: KaxStore }) {
           const total = group.sessionCount;
           const more = () => remaining() === 1 ? "1 more chat" : `${remaining()} more chats`;
           const {entry} = group;
-          const folders = group.folders.map(p => ({path:p.path || p.repoRoot || "", machine:p.machineId,
-            label:(p.sharedId && p.machineId ? store.machineDisplayName(p.machineId,"relay") + " · " : "") + (p.path || p.repoRoot || "")}));
+          // The card describes the sidebar host; the shortcut prefers the
+          // computer the reader is using, even while browsing another host.
+          const bound = entry.root.sharedId ? localBinding(store) : undefined;
+          const target = bound && bound !== store.sidebarMachine()?.machineId
+            ? entry.folders.find(f=>f.machineId===bound) : group.folders[0];
+          const noLocalFolder = !target;
+          const shortcutLabel = noLocalFolder ? catalog.chatList.openProjectFolders : catalog.chatList.newChatIn;
           const edit = () => store.projectDialog.set({entry,section:"General"});
           const local = !entry.root.sharedId && entry.root.origin!=="relay" && !!entry.root.machineId && entry.root.machineId === store.daemonInfo()?.machineId;
           const actions=project.projectActions;
@@ -338,12 +343,6 @@ export function ChatList(props: { store: KaxStore }) {
             const label=actions[`${verb}_${broken.length===1?"one":"other"}`].replace("{{machine}}",name);
             return {label,retry:()=>store.reconnectProject(p)};
           });
-          const newChat = (folder: typeof folders[number]) => store.openNewChatDraft(folder.path, folder.machine, entry);
-          const newChatButton = <Button testID={`group-new-chat-${group.key}`} accessibilityLabel={`New chat in ${group.label}`}
-            class={`${ICON_BTN_24} opacity-0 group-hover:opacity-100 focus:opacity-100`}
-            onPress={folders.length > 1 ? undefined : () => folders.length ? newChat(folders[0]) : store.projectDialog.set({entry,section:"Folders"})}>
-            <Icon name={folders.length ? "squarePen" : "settings"} size={14} />
-          </Button>;
           return (
             <View>
               <View class="group px-2 py-1 flex-row items-center gap-1">
@@ -361,10 +360,10 @@ export function ChatList(props: { store: KaxStore }) {
                         </View>
                         <Text class="text-xs text-muted-foreground">{`${total} session${total === 1 ? "" : "s"}`+
                           (group.key===entry.key ? "" : " "+catalog.chatList.inProject.replace("{{name}}",entry.root.name))}</Text>
-                        {folders.map(folder => (
+                        {group.folders.map(folder => (
                           <View class="border-t border-border pt-1.5 flex-row items-center gap-2">
                             <Icon name="folderOpen" size={14} />
-                            <Text class="text-muted-foreground text-xs flex-1">{folder.label}</Text>
+                            <Text class="text-muted-foreground text-xs flex-1">{folder.path || folder.repoRoot}</Text>
                           </View>
                         ))}
                         {recovery.map(r=><Button onPress={r.retry} class="rounded hover:bg-accent p-1">
@@ -382,13 +381,16 @@ export function ChatList(props: { store: KaxStore }) {
                   }
                 >
                   <Icon
-                    name="folder"
+                    name={noLocalFolder ? "folderMinus" : "folder"}
                     size={12}
                     tone="muted"
                   />
                   <Text class="text-muted-foreground text-xs font-bold truncate min-w-0 shrink">
                     {group.label}
                   </Text>
+                  {noLocalFolder ? <Text class="rounded bg-muted px-1 text-[10px] text-muted-foreground shrink-0">
+                    {catalog.chatList.noLocalFolder}
+                  </Text> : null}
                   <Icon name={isCollapsed() ? "chevronRight" : "chevronDown"} size={12} />
                   {projectPinned(group) ? <Icon name="pin" size={10} /> : null}
                   {isCollapsed() && total > 0 ? (
@@ -420,11 +422,12 @@ export function ChatList(props: { store: KaxStore }) {
                       actions.permissionsLabel_other.replace("{{machine}}",store.machineDisplayName(id,"relay"))}</Text>
                   </MenuItem>)}
                 </Menu>
-                {folders.length > 1 ? <Menu placement="bottom" align="end" popupClass={MENU_POPUP_CLASS + " w-72"} trigger={newChatButton}>
-                  {folders.map(folder => <MenuItem class={MENU_ITEM_CLASS} onSelect={() => newChat(folder)}>
-                    <Icon name="folder" size={14} /><Text class="text-xs text-popover-foreground font-mono truncate flex-1">{folder.label}</Text>
-                  </MenuItem>)}
-                </Menu> : newChatButton}
+                <Button testID={`group-new-chat-${group.key}`} accessibilityLabel={shortcutLabel.replace("{{name}}",()=>group.label)}
+                  class={`${ICON_BTN_24} opacity-0 group-hover:opacity-100 focus:opacity-100`}
+                  onPress={()=>target ? store.openNewChatDraft(target.path || target.repoRoot || "", target.machineId, entry, entry.root.sharedId ? "relay" : target.origin)
+                    : store.projectDialog.set({entry,section:"Folders"})}>
+                  <Icon name={noLocalFolder ? "settings" : "squarePen"} size={14} />
+                </Button>
               </View>
 
               {!isCollapsed()

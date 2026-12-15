@@ -691,13 +691,19 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const listed = computed(() => listedSessions(sessions(), settingsStore.settings().showAutomatedSessions)
     .filter(s => shared.selected() ? s.origin === "relay" && registeredProject(s, projects()) :
       registeredProject(s, s.origin === "relay" ? relayProjects() : localProjects())));
+  function inSidebar(s:SessionSummary) {
+    if (shared.selected()) {
+      const host=sidebarMachine();
+      return !!host && s.origin==="relay" && s.machineId===host.machineId;
+    }
+    const filter=machineFilter();
+    return filter==="all" || (filter==="local"?s.origin==="local":s.origin==="relay" && s.machineId===filter);
+  }
   const filteredSessions = computed<SessionSummary[]>(() => {
-    const filter = machineFilter();
     const q = sessionSearch().trim().toLowerCase();
     return listed().filter((s) => {
       if (isSessionArchived(s)) return false;
-      if (filter === "local" && s.origin !== "local") return false;
-      if (filter !== "all" && filter !== "local" && s.machineId !== filter) return false;
+      if (!inSidebar(s)) return false;
       if (!q) return true;
       const haystack = `${s.title ?? ""} ${s.name ?? ""} ${s.vendor} ${s.cwd} ${s.sessionId}`.toLowerCase();
       return haystack.includes(q);
@@ -2489,15 +2495,15 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
 
   const filing=sessionFiling({
-    rows:()=>listed().filter(s=>machineFilter()==="all" ||
-      (machineFilter()==="local" ? s.origin==="local" : s.machineId===machineFilter())),
+    rows:()=>listed().filter(inSidebar),
     candidates:()=>{
       const local=boundLocalMachine({settings:settingsStore.settings,relayUrl,shared,remoteMachines,daemonInfo});
       if (!local) return listed();
       const visible=projects().filter(p=>p.machineId===local).map(p=>p.sharedId);
       return listed().filter(s=>visible.includes(registeredProject(s,projects())?.sharedId));
     },
-    scope:()=>JSON.stringify([namespace("relay"),shared.selected(),machineFilter(),daemonInfo()?.machineId]),
+    scope:()=>JSON.stringify([namespace("relay"),shared.selected(),machineFilter(),daemonInfo()?.machineId,
+      shared.selected() && sidebarMachine()?.machineId]),
     selected:selectedSessionId,
     key:transcriptKey,
     block:(s,rename)=>{

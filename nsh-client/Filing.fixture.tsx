@@ -33,16 +33,20 @@ mount(()=>{
   store.settings.set(DEFAULT_SETTINGS);
   store.connectionState.set("connected");
   store.draftMode.set(true);
-  receive(JSON.stringify({type:"project.list.result",projects:[{machineId:"local",projectId:"test",name:"Example project",path:"/repo"}]}));
+  receive(JSON.stringify({type:"project.list.result",projects:[
+    {machineId:"local",projectId:"test",name:"Example project",path:"/repo"},
+    {machineId:"local",projectId:"other",parentProjectId:"test",name:"Other",path:"/other"},
+  ]}));
   receive(JSON.stringify({type:"session.list.result",sessions:rows}));
-  function workspace() {
+  function workspace(localFolder=true) {
     store.settings.set({...store.settings(),remoteFeaturesExperiment:true});
     store.relayState.set("connected");
     const machines=["Alpha","Beta"].map(name=>({name,machineId:name,online:true,capabilities:[]}));
     store.remoteMachines.set(machines);
     const createdAt="2026-01-01";
-    const checkouts=machines.map(({machineId})=>({machineId,projectId:"demo",daemonProjectId:"checkout",
+    const checkouts=machines.filter(m=>localFolder || m.machineId!=="Alpha").map(({machineId})=>({machineId,projectId:"demo",daemonProjectId:"checkout",
       path:"/demo",checkoutId:machineId,createdAt}));
+    if (localFolder) checkouts.push({...checkouts[0],path:"/other",checkoutId:"other",daemonProjectId:"other"});
     store.shared.workspaces.set([{workspaceId:"team",role:"owner",name:"Team",projects:[
       {projectId:"demo",workspaceId:"team",name:"Example project",checkouts,createdAt}]}]);
     for (const {machineId} of machines) remote(JSON.stringify({type:"project.list.result",sourceMachineId:machineId,
@@ -58,7 +62,17 @@ mount(()=>{
       receive(JSON.stringify({type:"session.list.result",sessions:rows.map(row=>({...row,done:true}))}));
       store.openWorkspacePage("archived");
     }}><Text>File all</Text></Button>
-    <Button testID="switch-team" onPress={workspace}><Text>Team view</Text></Button>
+    <Button testID="switch-team" onPress={()=>workspace()}><Text>Team view</Text></Button>
+    <Button testID="remote-only" onPress={()=>workspace(false)}><Text>Remote only</Text></Button>
+    <Button testID="select-beta" onPress={()=>store.machineFilter.set("Beta")}><Text>Browse Beta</Text></Button>
+    <Button testID="browse-beta" onPress={()=>{
+      const relayUrl="https://example.com";
+      store.relayUrl.set(relayUrl);
+      store.daemonInfo.set({machineId:"Alpha",bindings:[{machineId:"Alpha",relayUrl,workspaceId:"team"}]});
+      store.machineFilter.set("Beta");
+    }}><Text>Browse Beta from Alpha</Text></Button>
+    {store.draftMode()?<Text>{[store.sidebarMachine()?.machineId,store.spawnOrigin(),store.draftMachine(),store.spawnCwd()].join(" ")}</Text>:null}
+    {store.projectDialog()?<Text>{store.projectDialog()?.section}</Text>:null}
     {store.selectedSessionId()?<Text>{"Selected "+store.selectedSessionId()}</Text>:null}
     {store.machineSettingsTarget()?<Text>{store.machineSettingsTarget()?.machineId+" "+store.machineSettingsTarget()?.section}</Text>:null}
   </View>;

@@ -6111,8 +6111,44 @@ test("bulk done and the project sidebar resolve a local checkout only for a uniq
   expect(store.filing.preview().length).toBe(1);
   store.daemonInfo.set({bindings:[{...binding,machineId:"b"}]});
   expect(store.filing.preview().length).toBe(0);
+  store.settings.set({...store.settings(),pinnedSessions:[JSON.stringify(["a","chat"])]});
+  expect(names()).toEqual(["b"]);
+  expect(sessionList(store,{}).pinned.map(s=>s.sessionId)).toEqual(["chat"]);
   store.daemonInfo.set({bindings:[binding,{...binding,machineId:"b"}]});
   expect(names()).toEqual(["a","b"]);
+});
+
+test("local sidebar shortcut opens the root of a multi-folder project directly",async()=>{
+  const app=await open("./Filing.fixture.tsx",{platform:"windows",width:970,height:820});
+  await app.press("id:session-row-test-0");
+  await app.press("id:group-new-chat-"+JSON.stringify(["local","test"]));
+  expect(app.texts()).toContain("local local local /repo");
+  expect(app.texts()).toContain("New chat");
+});
+
+test("workspace sidebar shortcut follows the selected host without a binding",async()=>{
+  const app=await open("./Filing.fixture.tsx",{platform:"windows",width:970,height:820});
+  await app.press("id:switch-team");
+  await app.press("id:select-beta");
+  await app.press("id:group-new-chat-"+JSON.stringify(["shared","team","demo"]));
+  expect(app.texts()).toContain("Beta relay Beta /demo");
+});
+
+test("workspace sidebar shortcut targets this computer while browsing a different machine",async()=>{
+  const app=await open("./Filing.fixture.tsx",{platform:"windows",width:970,height:820});
+  await app.press("id:switch-team");
+  await app.press("id:browse-beta");
+  await app.press("id:group-new-chat-"+JSON.stringify(["shared","team","demo"]));
+  expect(app.texts()).toContain("Beta relay Alpha /demo");
+});
+
+test("workspace sidebar shortcut opens folder settings when only the other machine has a checkout",async()=>{
+  const app=await open("./Filing.fixture.tsx",{platform:"windows",width:970,height:820});
+  await app.press("id:remote-only");
+  await app.press("id:browse-beta");
+  expect(app.texts()).toContain("No local folder");
+  await app.press("id:group-new-chat-"+JSON.stringify(["shared","team","demo"]));
+  expect(app.texts()).toContain("Folders");
 });
 
 test("sidebar actions distinguish broken checkouts and open the selected host's permissions",async()=>{
@@ -8678,6 +8714,57 @@ function sharedDraft(registered = true) {
   store.draftText.set("hello");
   return {...state,starts,replace:()=>roster("replacement")};
 }
+
+test("workspace sidebar orders headings by pins then activity even when older rows are hidden",()=>{
+  const {store,relay,summary}=sharedDraft();
+  store.selectedSessionId.set(null);
+  store.shared.workspaces.update(ws=>ws.map(w=>({...w,projects:[
+    {...w.projects[0],projectId:"idle",name:"Idle",checkouts:[]},...w.projects,
+  ]})));
+  store.settings.set({...store.settings(),machineSessionViews:{a:{sort:"created",window:"7d",groupBy:"project",pageSize:10}}});
+  relay.emit({type:"session.list.result",sourceMachineId:"a",sessions:[]});
+  expect(sessionList(store,{}).groups.map(g=>g.label)).toEqual(["Idle","My app"]);
+  relay.emit({type:"session.list.result",sourceMachineId:"a",sessions:[{...summary,modifiedAt:"2020-01-01"}]});
+  const groups=()=>sessionList(store,{}).groups;
+  expect(groups().map(g=>g.label)).toEqual(["My app","Idle"]);
+  expect(groups()[0].sessions.length).toBe(0);
+  const idle=groups()[1].entry.key;
+  store.settings.set({...store.settings(),pinnedProjects:[idle],machineSessionViews:{
+    a:{sort:"created",window:"7d",groupBy:"folder",pageSize:10},
+  }});
+  expect(groups().map(g=>g.label)).toEqual(["Idle","repo"]);
+  store.settings.set({...store.settings(),pinnedSessions:["first","second"].map(id=>JSON.stringify(["a",id]))});
+  relay.emit({type:"session.list.result",sourceMachineId:"a",sessions:[
+    {...summary,sessionId:"first",startedAt:"2019-01-01",modifiedAt:"2021-01-01"},
+    {...summary,sessionId:"second",startedAt:"2020-01-01",modifiedAt:"2020-01-01"},
+  ]});
+  expect(sessionList(store,{}).pinned.map(s=>s.sessionId)).toEqual(["first","second"]);
+});
+
+test("workspace sidebar scopes same-path folders, counts and bulk review to the selected machine",()=>{
+  const {store,relay,summary}=sharedDraft();
+  store.selectedSessionId.set(null);
+  const ended={...summary,state:"dead",modifiedAt:"2020-01-01"};
+  for (const id of ["a","b"]) relay.emit({type:"session.list.result",sourceMachineId:id,
+    sessions:[{...ended,machineId:id,sessionId:"chat-"+id}]});
+  const group=()=>sessionList(store,{}).groups[0];
+  expect(group().entry.folders.length).toBe(2);
+  expect(group().folders.map(f=>f.machineId)).toEqual(["a"]);
+  expect(group().sessionCount).toBe(1);
+  store.filing.open();
+  store.filing.days.set(7);
+  expect(store.filing.preview().map(s=>s.machineId)).toEqual(["a"]);
+  store.selectSidebarMachine("b");
+  expect(group().folders.map(f=>f.machineId)).toEqual(["b"]);
+  expect(group().sessionCount).toBe(1);
+  store.remoteMachines.update(ms=>ms.filter(m=>m.machineId!=="b"));
+  expect(group().folders.map(f=>f.machineId)).toEqual(["a"]);
+  expect(group().sessionCount).toBe(1);
+  store.remoteMachines.set([]);
+  expect(group().entry.folders.length).toBe(2);
+  expect(group().folders.length).toBe(0);
+  expect(group().sessionCount).toBe(0);
+});
 
 test("same-path machines keep late Git and mention suggestions with their original chat",async()=>{
   const {store,relay,summary}=connectedStore();

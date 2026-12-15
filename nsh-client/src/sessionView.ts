@@ -64,11 +64,11 @@ function folderKey(key: string, folder: ProjectEntry["root"]) {
   return JSON.stringify([key, folder.machineId, pathKey(folder.path || folder.repoRoot || "")]);
 }
 
-// In the combined sidebar, a shared project can span machines with different
-// preferences. Split only the checkouts whose machine requested folder mode.
-// Keep the original entry intact for editing and new-chat location changes.
+// Keep all checkouts in the project editor, but show only the selected
+// machine's folders. An empty workspace project still has a heading.
 export function sessionList(store: KaxStore, batches: Record<string, number>) {
   const projects = store.projects();
+  const machine=store.sidebarMachine()?.machineId;
   const local=boundLocalMachine(store);
   const hidden=new Set<string>();
   const map = new Map<string, ProjectGroup>();
@@ -84,40 +84,44 @@ export function sessionList(store: KaxStore, batches: Record<string, number>) {
       hidden.add(key);
       continue;
     }
-    const folders = entry.folders.filter(folder => !split(folder));
-    if (folders.length || !entry.folders.length) {
+    const here=root.sharedId ? entry.folders.filter(f=>machine && f.machineId===machine) : entry.folders;
+    const folders = here.filter(folder => !split(folder));
+    if (folders.length || !here.length) {
       const cwd = root.path || root.repoRoot || "";
       map.set(key, {entry, folders, key, id: root.projectId || root.id || cwd || key,
         label: root.name || basenameOf(cwd), sessions: [], sessionCount:0, remaining: 0, pages: 1});
     }
-    for (const folder of entry.folders.filter(split)) {
+    for (const folder of here.filter(split)) {
       const id = folderKey(key, folder);
       const name = basenameOf(folder.path || folder.repoRoot || "") || folder.name;
-      const label = folder.sharedId && folder.machineId
-        ? store.machineDisplayName(folder.machineId, "relay") + " · " + name : name;
-      map.set(id, {entry, folders: [folder], key: id, id, label, sessions: [], sessionCount:0, remaining: 0, pages: 1});
+      map.set(id, {entry, folders: [folder], key: id, id, label:name, sessions: [], sessionCount:0, remaining: 0, pages: 1});
     }
   }
   const times = new Map<SessionSummary, number>();
+  const newest = new Map<string,number>();
   const hiddenByWindow=new Set<string>();
   let naming=false;
   for (const s of store.filteredSessions()) {
     const folder = registeredFolder(s, projects);
     if (!folder) continue;
     const root = projectKey(projectRoot(folder, projects));
-    if (hidden.has(root)) continue;
+    const pin = pins.has(pinKey(s));
+    if (hidden.has(root) && !pin) continue;
     const group=map.get(split(folder) ? folderKey(root,folder) : root);
-    if (group) group.sessionCount++;
     const view = chatView(store, s.machineId);
     const span = machineSessionWindowSpan(view.window);
     const created = Date.parse(s.startedAt ?? "") || 0;
     const activity = activityTime(store,s);
-    const pin = pins.has(pinKey(s));
+    // The row sort and date horizon never change heading order or counts.
+    if (group) {
+      group.sessionCount++;
+      newest.set(group.key, Math.max(newest.get(group.key) ?? 0,activity));
+    }
     if (!pin && s.sessionId !== selected) {
       if (s.titlePending) { naming=true; continue; }
       if (span!==undefined && activity<now-span) { hiddenByWindow.add(s.machineId); continue; }
     }
-    times.set(s, view.sort === "created" ? created : activity);
+    times.set(s, !pin && view.sort === "created" ? created : activity);
     if (pin) {
       pinned.push(s);
       continue;
@@ -147,6 +151,9 @@ export function sessionList(store: KaxStore, batches: Record<string, number>) {
     group.sessions = visible;
   }
   const rank = (g: ProjectGroup) => Number(store.settings().pinnedProjects.includes(g.entry.key));
-  return {pinned: pinned.sort(compare), groups: [...map.values()].sort((a,b) => rank(b) - rank(a)),
+  const groups=[...map.values()].sort((a,b) => rank(b) - rank(a) ||
+    (newest.get(b.key) ?? 0) - (newest.get(a.key) ?? 0) ||
+    a.label.localeCompare(b.label,undefined,{sensitivity:"base"}) || a.label.localeCompare(b.label));
+  return {pinned: pinned.sort(compare), groups,
     naming:!times.size && naming, hiddenByWindow:times.size || naming?[]:[...hiddenByWindow]};
 }

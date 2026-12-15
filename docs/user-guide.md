@@ -2420,13 +2420,17 @@ folders, and a workspace **project** can have a folder on several machines. When
 under a workspace project, its path on that machine is registered on the relay, so that other
 people in the project can see where it lives (see [§6](#6-what-the-relay-can-see)).
 
-The sidebar groups conversations under the project each one belongs to.
+The workspace sidebar groups conversations on the selected machine by project.
+Switching machines updates the chat rows, counts and bulk archive preview. Project
+settings still list folders on every machine.
 Choose **Projects › ⋯ › Open projects list** in the session sidebar to see and edit all projects
 in the active workspace, including projects with no folders. Use **Hide projects with no local folder**
 to hide projects that have no folder on this machine. The filter applies when this machine is
 linked to the workspace. The full Projects page and pinned chats are unaffected.
 Hover over a project heading or its actions to see its details. The **New chat** icon beside
-the actions menu starts a chat in that project. Projects without a folder on this machine show
+the actions menu opens a draft in this computer's first linked folder for the project,
+even while you browse another machine. Without a local machine binding, the shortcut uses
+the selected machine. Projects without a folder on the target machine show
 **No local folder** and a shortcut to **Folders** in project settings instead. Changing a project
 folder updates the session list automatically.
 To add a project, press **+** beside the **Projects** heading. The **New project**
