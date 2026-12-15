@@ -32,7 +32,7 @@ export function pickerCatalog(store:KaxStore) {
   return catalogs[resolveLocale(store.settings().locale,localeSettings().languages)];
 }
 
-export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;model?:string;label:string;
+export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:string;
   rows:MachineModel[];working?:boolean}) {
   const store = props.store;
   const copy=()=>pickerCatalog(store);
@@ -59,9 +59,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;model?:st
   const listVendor=()=>other()??(unchosen()?undefined:vendor());
   const listDisabled = ()=>draft?store.spawning() || !listVendor() || !!store.draftVendorProblem(listVendor() as VendorName):
     other() ? !fork.canChoose(other()!) : modelDisabled();
-  const options = computed(()=>store.effortOptions(store.activeSession(),draft));
   const mirrored = () => !draft && store.activeSession()?.state==="occupied";
-  const present = computed(()=>!!options()?.levels.length || (options()?.choice ?? "default")!=="default");
   const modelDisabled = ()=>draft?store.spawning():store.modelPickerDisabled();
   const why=()=>draft?undefined:store.modelPickerReason();
   const hint=()=>why() ?? (options()?.offered===false?t().notOffered:undefined);
@@ -70,7 +68,9 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;model?:st
   const origin=()=>draft?store.spawnOrigin():store.activeSession()?.origin??"local";
   const machineId = ()=>draft?store.modelSettingsKey(store.spawnOrigin(),store.spawnMachineId()):
     store.modelSettingsKey(store.activeSession()?.origin ?? "local",store.activeSession()?.machineId ?? "local");
-  const modelId = ()=>draft?store.draftModel():props.model || store.activeSession()?.pendingModel || store.activeSession()?.model || "default";
+  const modelId = ()=>draft?store.draftModel():store.selectedModel();
+  const options = computed(()=>store.effortOptions(store.activeSession(),draft,modelId()));
+  const present = computed(()=>!!options()?.levels.length || (options()?.choice ?? "default")!=="default");
   const open = ()=>local() || (!draft && store.modelPickerOpen());
   // /model opens through the store, bypassing the trigger. Refresh once per
   // opening from either path, without subscribing to the response itself.

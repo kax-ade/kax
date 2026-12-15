@@ -3,7 +3,7 @@ import { modelFamily, optionFamily } from "../../packages/client/src/components/
 import type { AppSettings, MachineModel, VendorName } from "./types";
 
 export function vendorCatalog(models:MachineModel[],vendor:VendorName) {
-  return models.filter(m=>m.vendor===vendor).map(row=>({...row,vendor,
+  return models.filter(m=>m.vendor===vendor).map(row=>({...row,vendor,label:row.label ?? row.id,
     source:row.source==="custom"?"custom" as const:"vendor" as const}));
 }
 

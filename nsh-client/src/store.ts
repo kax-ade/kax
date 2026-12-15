@@ -3,7 +3,8 @@ import { setupActions } from "./locale";
 import { messageCoinState } from "./messageCoins";
 import { olderRounds, roundIndex, withEarlierRounds } from "./roundIndex";
 import {syncHost,syncId,type SyncTab} from "./sync";
-import { visibleModelOptions } from "./models";
+import { vendorCatalog, visibleModelOptions } from "./models";
+import { modelOptionFor, modelOptionsFor } from "../../packages/client/src/components/modelOptions";
 import { replyLanguageForMessage } from "../../packages/client/src/store/replyLanguage";
 import { askParentBlock, askParentDraft, subagentControls } from "../../packages/client/src/components/subagentActions";
 import { attachmentReference, foldAttachmentPaths, type PendingAttachment } from "./attachments";
@@ -3187,15 +3188,20 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   function pinEffort(chat:SessionSummary,effort:string) {
     chatEfforts.update(prev=>new Map(prev).set(transcriptKey(chat),effort));
   }
-  function effortOptions(chat:SessionSummary|null,draft:boolean) {
+  function effortOptions(chat:SessionSummary|null,draft:boolean,displayedId?:string) {
     if (draft && !recovery.hasProvider()) return null;
     const vendor = draft?spawnVendor():chat?.vendor;
     if (vendor!=="claude" && vendor!=="codex" && vendor!=="gemini") return null;
     const models = draft?machineModels().filter(m=>m.vendor===vendor):
       chat?.origin?modelsFor(chat.origin,chat.machineId,vendor):[];
-    const id = draft?draftModel():chat?.model ?? "default";
-    const model = models.find(m=>m.id===id || m.id===id.replace(/\[1m\]$/i,""));
-    const levels = effortLevelsFor(vendor,model,cliEffortLevels(models)).filter(isEffortWord);
+    // The dial uses the same folded rows as the menu, including when the
+    // pill shows a pending switch or a model recorded in the transcript.
+    const options=displayedId===undefined?undefined:modelOptionsFor(vendorCatalog(models,vendor),vendor);
+    // Delivery still follows the running binding, as in effortForMessage.
+    const id=draft?draftModel():chat?.model ?? "default";
+    const base=id.replace(/\[1m\]$/i,"");
+    const model=options?modelOptionFor(options,displayedId):models.find(m=>m.id===id || m.id===base);
+    const levels = effortLevelsFor(vendor,model,cliEffortLevels(options ?? models)).filter(isEffortWord);
     const choice = (draft ? recovery.effort() : chat ? chatEfforts().get(transcriptKey(chat)):undefined)
       ?? settingsStore.settings().effortByVendor[vendor];
     const defaultLevel = modelDefaultEffort(model);
@@ -3205,7 +3211,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
   function chooseEffort(level:string,draft:boolean) {
     const chat = activeSession();
-    const options = effortOptions(chat,draft);
+    const options = effortOptions(chat,draft,draft?draftModel():selectedModel());
     if (!options || (draft?spawning() || draftBlock():!chat || writeBlock(chat)) ||
         (level!=="default" && !options.levels.includes(level))) return;
     if (draft) recovery.effort.set(level);

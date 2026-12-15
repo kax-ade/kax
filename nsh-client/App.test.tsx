@@ -1358,9 +1358,9 @@ test("about opens release history, retries failed notices and shows the official
   await app.waitUntil(()=>app.texts().includes("1.0.0 · 2026-01-01"));
   await app.press("id:history-close");
   await app.press("id:about-issues");
-  await app.waitUntil(()=>app.texts().some(s=>s.includes("https://example.test/known-issues")));
+  await app.waitUntil(()=>app.texts().includes("Could not open your browser. The page is at https://example.test/known-issues"));
   await app.press("id:about-privacy");
-  await app.waitUntil(()=>app.texts().some(s=>s.includes("https://example.test/privacy")));
+  await app.waitUntil(()=>app.texts().includes("Could not open your browser. The page is at https://example.test/privacy"));
   await app.press("id:about-copy-url");
   expect(app.clipboardItem()?.text).toBe("https://example.test/privacy");
   await app.press("id:about-notices");
@@ -1700,6 +1700,8 @@ test("model picker shows the running 1M model using its base name",async()=>{
   await app.press("id:running-long");
   expect(app.texts()).toContain("Base · 1M");
   await app.press("id:composer-model-btn");
+  expect(app.layout("id:effort-stop-high")).not.toBeNull();
+  expect(app.layout("id:effort-stop-low")).toBeNull();
   await app.press("id:effort-models");
   expect(app.layout("id:composer-model-base-1m")).not.toBeNull();
   expect(app.layout("id:composer-model-base[1m]")).toBeNull();
@@ -8455,6 +8457,29 @@ test("busy chats explain unavailable model changes while keeping effort adjustab
   await app.press("id:effort-models");
   await app.waitUntil(()=>app.enabled("id:composer-model-next"));
   expect(app.texts().includes("Wait for the current turn to finish before changing the model.")).toBe(false);
+});
+
+test("reasoning effort picker follows the deferred model and accepts its highest level",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1100,height:950});
+  await app.press("id:stop");
+  await app.press("id:pending-effort");
+  await app.press("id:composer-model-btn");
+  expect(app.texts()).toContain("Next");
+  expect(app.texts()).toContain("The model's default: High");
+  expect(app.layout("id:effort-stop-medium")).toBeNull();
+  await app.keyboard.press("end");
+  expect(app.texts()).toContain("Ultra");
+  await app.keyboard.press("escape");
+  await app.type("id:composer-input","check effort");
+  await app.press("id:send-btn");
+  expect(app.texts()).toContain("Sent: medium");
+  await app.press("id:no-levels");
+  await app.press("id:composer-model-btn");
+  expect(app.texts()).toContain("Ultra");
+  await app.keyboard.press("escape");
+  await app.type("id:composer-input","check effort");
+  await app.press("id:send-btn");
+  expect(app.texts()).toContain("Sent: ultra");
 });
 
 test("reasoning effort picker resets stale levels and reports the model default", async () => {

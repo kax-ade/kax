@@ -80,7 +80,10 @@ mount(() => {
       reportLoop("active");
     },
     setLoopStatus(id:string,status:string) {if (id==="fixture") reportLoop(status);},
-    sendInput(_id:string,text:string) {store.workspaceNotice.set(text);return "sent";},
+    sendInput(_id:string,text:string,_attachments:unknown,_steer:boolean,_mentions:string,effort:string|null) {
+      store.workspaceNotice.set(text==="check effort"?"Sent: "+effort:text);
+      return "sent";
+    },
     onEvent(fn:typeof emit) {emit = fn;},
     renameSession(_id:string,name:string){childLog.set("renamed:"+name);return "rename";},
     rebindModel(_id:string,model:string) {store.workspaceNotice.set("Confirmed: "+model);},
@@ -237,6 +240,14 @@ mount(() => {
       }}><Text>Effort</Text></Button>
       <Button testID="no-levels" onPress={()=>emit(roster.replace('"state":"alive"',
         '"state":"alive","tracked":true,"model":"next"'))}><Text>None</Text></Button>
+      <Button testID="pending-effort" onPress={()=>{
+        store.connectionState.set("connected");
+        emit(roster.replace('"state":"alive"','"state":"alive","tracked":true,"model":"base","pendingModel":"next"'));
+        emit(JSON.stringify({type:"machine.models.result",models:[
+          {id:"base",label:"Base",vendor:"codex",efforts:["low","medium"],defaultEffort:"medium"},
+          {id:"next",label:"Next",vendor:"codex",efforts:["high","ultra"],defaultEffort:"high"},
+        ]}));
+      }}><Text>Pending</Text></Button>
       <Button testID="models" onPress={()=>{
         store.connectionState.set("connected");
         emit(JSON.stringify({type:"project.list.result",projects:[{projectId:"repo",machineId:"local",name:"Repo",path:"/repo"}]}));
@@ -255,7 +266,9 @@ mount(() => {
         push("status",{phase:"session_metadata",model:"base[1m]"});
         emit(roster.replace('"state":"alive"','"state":"alive","tracked":true,"model":"default"'));
         emit(JSON.stringify({type:"machine.models.result",models:[
-          {id:"base",label:"Base",vendor:"codex"},{id:"base[1m]",label:"base[1m]",vendor:"codex"},
+          {id:"default",label:"Default",vendor:"codex",efforts:["low"]},
+          {id:"base",label:"Base",vendor:"codex",efforts:["high"]},
+          {id:"base[1m]",label:"base[1m]",vendor:"codex"},
         ]}));
       }}><Text>Live 1M</Text></Button>
       <Button testID="missing-long" onPress={()=>{

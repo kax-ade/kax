@@ -455,7 +455,7 @@ export function ComposerCard(props: { store: KaxStore }) {
               <ApprovalPicker store={store}/>
               <View class="flex-1"/>
               {store.activeTranscriptDisplay().usage ? <ContextMeter store={store} narrow={()=>true}/> : null}
-              <ModelEffortPicker store={store} model={selectedModel()} label={modelLabel()} rows={store.activeVendorModels()}/>
+              <ModelEffortPicker store={store} label={modelLabel()} rows={store.activeVendorModels()}/>
             </View>
           </> : <>
           {store.coins.key()?<MessageCoins store={store}/>:null}
@@ -513,7 +513,7 @@ export function ComposerCard(props: { store: KaxStore }) {
                   <ApprovalPicker store={store}/>
                   <View class="flex-1" />
                   {/* Model picker pill (`ComposerModelPicker`) */}
-                  <ModelEffortPicker store={store} model={selectedModel()} label={modelLabel()} working={isRunning()} rows={store.activeVendorModels()}/>
+                  <ModelEffortPicker store={store} label={modelLabel()} working={isRunning()} rows={store.activeVendorModels()}/>
                 </>
               ) : null}
             </View>
