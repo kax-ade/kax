@@ -78,14 +78,86 @@ test("project Browse uses the native dialog only for the bound machine in a shar
   expect(app.texts()).toContain("Browse Beta");
 });
 
-test("project Browse uses the daemon folder tree when the Files editor is enabled on loopback",async()=>{
+test("project Browse uses the Files manager, filters without stale selection and only accepts directories",async()=>{
   const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1100,height:980});
   await app.press("id:manage");
   await app.press("id:projects-create");
   await app.press("id:files-editor");
   await app.press("id:project-browse");
-  await app.waitFor("id:open-dir-code");
+  await app.waitFor("id:entry-code");
   expect(app.value("id:picker-path")).toBe("/m");
+  expect(app.texts()).toContain("8 KB");
+  await app.press("id:entry-notes.txt");
+  expect(app.enabled("id:select-folder")).toBe(false);
+  await app.type("id:files-search","CODE");
+  expect(app.layout("id:entry-notes.txt")).toBeNull();
+  expect(app.enabled("id:select-folder")).toBe(false);
+  await app.press("id:files-grid");
+  await app.press("id:entry-code");
+  await app.press("id:select-folder");
+  expect(app.texts()).toContain("/m/code");
+});
+
+test("Files manager retries root discovery and never confirms a directory in file mode",async()=>{
+  const app=await open("./ManagedPicker.fixture.tsx",{platform:"windows",width:970,height:800});
+  await app.press("text:Retry");
+  await app.press("text:Code");
+  await app.waitFor("id:entry-src");
+  expect(app.enabled("id:files-parent")).toBe(false);
+  await app.press("id:entry-src");
+  expect(app.enabled("id:select-file")).toBe(false);
+  await app.press("id:entry-main.rs");
+  await app.press("id:select-file");
+  expect(app.texts()).toContain("/code/main.rs");
+});
+
+test("Files manager restores selection after reverting or abandoning an address edit",async()=>{
+  const app=await open("./ManagedPicker.fixture.tsx",{platform:"windows",width:970,height:800});
+  await app.press("text:Retry");
+  await app.press("id:entry-main.rs");
+  await app.type("id:picker-path","x");
+  expect(app.enabled("id:select-file")).toBe(false);
+  await app.keyboard.press("backspace");
+  expect(app.enabled("id:select-file")).toBe(true);
+  await app.type("id:picker-path","x");
+  await app.press("id:entry-src");
+  expect(app.value("id:picker-path")).toBe("/home");
+  expect(app.enabled("id:select-file")).toBe(false);
+  await app.press("id:entry-main.rs");
+  await app.press("id:select-file");
+  expect(app.texts()).toContain("/home/main.rs");
+});
+
+test("Files manager retries a failed address but refreshes the last working directory",async()=>{
+  const app=await open("./ManagedPicker.fixture.tsx",{platform:"windows",width:970,height:800});
+  await app.press("text:Retry");
+  await app.press("id:entry-src");
+  await app.keyboard.press("enter");
+  await app.type("id:picker-path"," ");
+  await app.keyboard.press("mod+a");
+  await app.type("id:picker-path","/missing");
+  await app.keyboard.press("enter");
+  await app.waitFor("text:Folder unavailable");
+  expect(app.value("id:picker-path")).toBe("/home/src");
+  expect(app.enabled("id:files-parent")).toBe(true);
+  await app.press("text:Retry");
+  await app.waitFor("text:Folder unavailable");
+  await app.press("id:files-refresh");
+  await app.waitFor("id:entry-main.rs");
+  await app.press("id:entry-main.rs");
+  await app.press("id:select-file");
+  expect(app.texts()).toContain("/home/src/main.rs");
+});
+
+test("Files manager cancels a typed folder lookup across a relay account change",async()=>{
+  const app=await open("./ManagedPicker.fixture.tsx",{platform:"windows",width:970,height:800});
+  await app.press("text:Retry");
+  await app.waitFor("id:picker-path");
+  await app.type("id:picker-path"," ");
+  await app.keyboard.press("mod+a");
+  await app.type("id:picker-path","/other");
+  await app.keyboard.press("enter");
+  await app.waitFor("text:Cancelled");
 });
 
 test("project Browse reports an unavailable native picker without clearing the typed path",async()=>{

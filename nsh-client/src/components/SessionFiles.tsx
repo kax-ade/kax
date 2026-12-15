@@ -8,14 +8,18 @@ import { REMOTE_FILES_ID } from "../../../packages/client/src/plugins/remoteFile
 import { Button } from "nsh/base";
 import { Input } from "../ui/Input";
 import { isUnderRoot, normalizePath } from "../../../packages/protocol/src/paths";
-import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
+import { session as sessionEn } from "../../../packages/client/src/i18n/catalogs/en/session";
+import { session as sessionJa } from "../../../packages/client/src/i18n/catalogs/ja/session";
+import { session as sessionZh } from "../../../packages/client/src/i18n/catalogs/zh-CN/session";
 import type { KaxStore } from "../store";
 import type { FsEntry } from "../types";
 import type { ReferenceTab } from "../workspace";
 import { Icon } from "../ui/icons";
 
 type Props={store:KaxStore;tab:Extract<ReferenceTab,{kind:"files"}>};
-const t=session.sessionHeader;
+export function filesLabels(store:KaxStore) {
+  return {en:sessionEn,ja:sessionJa,"zh-CN":sessionZh}[resolveLocale(store.settings().locale,localeSettings().languages)].sessionHeader;
+}
 
 export function SessionFiles(props:Props) {
   return <View class="flex-1">
@@ -99,10 +103,21 @@ function size(bytes:number|undefined) {
   return (bytes/1024**3).toFixed(1)+" GB";
 }
 
-function Browser(props:Props) {
-  const {store,tab}=props;
-  const {root,origin,machineId,windows}=tab;
+type Selection={
+  root:string;origin:"local"|"relay";machineId:string;windows:boolean;
+  places:{name:string;path:string}[];file:boolean;
+  active:()=>boolean;select:(path:string)=>void;cancel:()=>void;
+  labels:()=>{cancel:string;select:string};
+};
+
+export function Browser(props:Props|{store:KaxStore;picker:Selection}) {
+  const store=props.store;
+  const tab="tab" in props?props.tab:undefined;
+  const picker="picker" in props?props.picker:undefined;
+  const {root,origin,machineId,windows}=tab ?? picker!;
   const path=signal(root);
+  let requested=root;
+  const address=signal<string|undefined>(undefined);
   const parent=signal("");
   const busy=signal(false);
   const error=signal("");
@@ -119,23 +134,38 @@ function Browser(props:Props) {
     if (sort()==="Modified") return (b.mtime??-1)-(a.mtime??-1);
     return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
   }));
-  // Advisory navigation bounds. The daemon still authorizes every read.
+  // Session tabs stay rooted at their checkout. An explicit picker can
+  // navigate between places, with every listing authorized by the daemon.
   const key=(p:string)=>normalizePath(windows?p.toLowerCase():p);
-  const inside=(p:string)=>!!p && isUnderRoot(key(root),key(p));
+  const inside=(p:string)=>!!p && (!!picker || isUnderRoot(key(root),key(p)));
   const atRoot=()=>key(path())===key(root);
   let version=0;
   let disposed=false;
   cleanup(()=>{disposed=true;version++;});
-  const active=()=>!disposed && store.filesAvailable(tab) && store.activeReferenceTab()?.id===tab.id;
+  const active=()=>!disposed && (tab?store.filesAvailable(tab) && store.activeReferenceTab()?.id===tab.id:picker!.active());
+  const selectedEntry=computed(()=>visible().find(e=>e.path===selected()));
+  const tabStop=computed(()=>(selectedEntry()??visible()[0])?.path);
+  const chosen=computed(()=>{
+    if(!picker || busy() || error() || address()!==undefined)return "";
+    if(!selected())return !picker.file && !query()?path():"";
+    const item=selectedEntry();
+    return item && item.isDir===!picker.file?item.path:"";
+  });
   async function list(next:string,refresh=false) {
     if (!active() || !inside(next)) return;
     const ticket=++version;
     const previous=path();
     const fallback=refresh?parent():key(previous)!==key(next) && isUnderRoot(key(previous),key(next))?previous:"";
     busy.set(true);
-    path.set(next);
+    address.set(undefined);
+    requested=next;
+    // Retry targets the failed request. Refresh and Up belong to the
+    // last successful listing; session tabs also offer Up on denied children.
+    if (!picker) {
+      path.set(next);
+      parent.set(fallback);
+    }
     if (!refresh) query.set("");
-    parent.set(fallback);
     error.set("");
     openFailed.set(false);
     selected.set("");
@@ -145,10 +175,12 @@ function Browser(props:Props) {
       const answer=await store.browseRemote(machineId,next,origin);
       if (ticket!==version || !active()) return;
       const current=answer.path??next;
-      if (!inside(current)) throw Error(t.filesUnavailable);
+      if (!inside(current)) throw Error(filesLabels(store).filesUnavailable);
       path.set(current);
       const up=answer.parent;
-      parent.set(!atRoot() && up && inside(up) && isUnderRoot(key(up),key(current)) && key(up)!==key(current)?up:"");
+      const boundary=picker?picker.places.some(p=>key(p.path)===key(current)):atRoot();
+      parent.set(!boundary && up && inside(up) && key(up)!==key(current) &&
+        (picker || isUnderRoot(key(up),key(current)))?up:"");
       entries.set((answer.entries??[]).filter(e=>inside(e.path)));
       truncated.set(!!answer.truncated);
     } catch (cause) {
@@ -156,10 +188,17 @@ function Browser(props:Props) {
     } finally {if (ticket===version) busy.set(false);}
   }
   untracked(()=>void list(root));
+  function highlight(entry:FsEntry) {
+    address.set(undefined);
+    selected.set(entry.path);
+  }
   function activate(entry:FsEntry) {
     if (!active() || busy() || !visible().includes(entry)) return;
     if (entry.isDir) void list(entry.path);
-    else {
+    else if (picker) {
+      highlight(entry);
+      if(chosen())picker.select(entry.path);
+    } else {
       openFailed.set(false);
       void store.openFileInReference(entry.path,undefined,origin,machineId).catch(()=>{
         if (active()) openFailed.set(true);
@@ -175,7 +214,7 @@ function Browser(props:Props) {
     const move=(index:number)=>{
       const next=rows[index];
       if (!next) return;
-      selected.set(next.path);
+      highlight(next);
       refs.get(next.path)?.focus();
       refs.get(next.path)?.reveal({vertical:"nearest",animated:false});
     };
@@ -189,9 +228,17 @@ function Browser(props:Props) {
     <View class="px-2 py-1 flex-row items-center gap-1">
       <Button testID="files-parent" class={btn} accessibilityLabel="Parent folder" disabled={!parent() || busy()}
         onPress={()=>void list(parent())}><Text class="text-sm text-foreground">↑</Text></Button>
-      {!atRoot()?<Button class={btn} testID="files-root" accessibilityLabel="Working directory" onPress={()=>void list(root)}>
+      {!picker && !atRoot()?<Button class={btn} testID="files-root" accessibilityLabel="Working directory" onPress={()=>void list(root)}>
         <Icon name="folder" size={14}/></Button>:null}
-      <View selectable class="flex-1"><Text class="truncate text-xs font-mono text-foreground">{path()}</Text></View>
+      {picker?<Input testID="picker-path" accessibilityLabel="Folder path" placeholder="Folder path"
+        class="flex-1 h-7 text-xs font-mono text-foreground rounded border border-input px-2"
+        disabled={busy()} value={address()??path()} onChange={e=>address.set(e.value===path()?undefined:e.value)}
+        onSubmit={()=>{
+          const next=address()?.trim();
+          if (!next) address.set(undefined);
+          else if (!busy()) void list(next);
+        }}/>:
+        <View selectable class="flex-1"><Text class="truncate text-xs font-mono text-foreground">{path()}</Text></View>}
       <Button testID="files-refresh" accessibilityLabel="Refresh" class={btn} disabled={busy()}
         onPress={()=>void list(path(),true)}><Icon name="refresh" size={14}/></Button>
     </View>
@@ -201,21 +248,28 @@ function Browser(props:Props) {
         value={query()} onChange={e=>query.set(e.value)}/>
       {["Name","Modified","Size"].map(field=><Button class={btn+(sort()===field?" bg-accent":"")} onPress={()=>sort.set(field)}>
         <Text class="text-xs text-foreground">{field}</Text></Button>)}
-      <Button class={btn} onPress={()=>grid.set(!grid())}>
-        <Text class="text-xs text-foreground">{grid()?"List":"Grid"}</Text></Button>
+      {["List","Grid"].map(mode=><Button testID={"files-"+mode.toLowerCase()} accessibilityLabel={mode+" view"}
+        selected={grid()===(mode==="Grid")} class={btn+(grid()===(mode==="Grid")?" bg-accent":"")} onPress={()=>grid.set(mode==="Grid")}>
+        <Text class="text-xs text-foreground">{mode}</Text></Button>)}
     </View>
-    {openFailed()?<Text class="p-2 text-xs text-destructive">{t.filesOpenFailed}</Text>:null}
+    {picker?<View class="flex-row flex-wrap items-center gap-1 px-2 py-1">
+      <Text class="text-muted-foreground text-xs">{visible().length+(truncated()?"+":"")+" items"}</Text>
+      {picker.places.map(place=><Button class={btn+" flex-row items-center gap-1"} selected={key(place.path)===key(path())}
+        onPress={()=>void list(place.path)}><Icon name="folder" size={13}/><Text class="text-xs text-foreground">{place.name}</Text></Button>)}
+    </View>:null}
+    {openFailed()?<Text class="p-2 text-xs text-destructive">{filesLabels(store).filesOpenFailed}</Text>:null}
     {error()?<View class="p-3 gap-2">
       <Text class="text-xs text-destructive">{error()}</Text>
-      <Button class={btn+" self-start"} onPress={()=>void list(path(),true)}><Text class="text-sm text-foreground">{t.filesRetry}</Text></Button>
+      <Button class={btn+" self-start"} onPress={()=>void list(requested,true)}><Text class="text-sm text-foreground">{filesLabels(store).filesRetry}</Text></Button>
     </View>:busy() || !visible().length?<Text class="text-sm text-muted-foreground p-4">
       {busy()?"Loading files…":query()?"No matching files":"This folder is empty"}
-    </Text>:<Scroll class="flex-1" contentClass={grid()?"p-2 flex-row flex-wrap gap-2":"p-2"}>
-      {visible().map(entry=><View role="button" focusable testID={"entry-"+entry.name} accessibilityLabel={entry.name}
+    </Text>:<Scroll role="listbox" accessibilityLabel="Remote files" class="flex-1" contentClass={grid()?"p-2 flex-row flex-wrap gap-2":"p-2"}>
+      {visible().map(entry=><View role="option" focusable={entry.path===tabStop()}
+        accessibilityState={{selected:selected()===entry.path}} testID={"entry-"+entry.name} accessibilityLabel={entry.name}
         ref={node=>{if (node) refs.set(entry.path,node);else refs.delete(entry.path);}}
         onFocus={()=>focused.set(entry)} onBlur={()=>{if (focused()===entry) focused.set(null);}}
         onPress={e=>{
-          selected.set(entry.path);
+          highlight(entry);
           refs.get(entry.path)?.focus();
           if (e.clickCount===2 || e.clickCount===0) activate(entry);
         }}
@@ -228,5 +282,13 @@ function Browser(props:Props) {
       </View>)}
     </Scroll>}
     {truncated()?<Text class="text-xs text-muted-foreground p-2">Some files were omitted.</Text>:null}
+    {picker?<View class="mt-auto p-3 border-t border-divider flex-row items-center gap-2">
+      <Text class="flex-1 truncate text-xs text-muted-foreground">{chosen() || "Nothing selected"}</Text>
+      <Button class={btn} onPress={picker.cancel}><Text class="text-sm text-foreground">{picker.labels().cancel}</Text></Button>
+      <Button class={btn+" bg-primary"} testID={picker.file?"select-file":"select-folder"} disabled={!chosen()}
+        onPress={()=>{const value=chosen();if(value && active()) picker.select(value);}}>
+        <Text class="text-sm text-primary-foreground">{picker.labels().select}</Text>
+      </Button>
+    </View>:null}
   </View>;
 }

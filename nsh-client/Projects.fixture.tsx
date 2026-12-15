@@ -97,7 +97,8 @@ mount(() => {
         }},
       browseRemote: async (id,path,origin) => {
         if (id==="m" && origin!=="local") throw Error("Incorrect client");
-        return path ? {path,parent:"/"+id,entries:path === "/"+id ? [{name:"code",path:path+"/code",isDir:true}] : []} :
+        return path ? {path,parent:"/"+id,entries:path === "/"+id ? [{name:"code",path:path+"/code",isDir:true},
+          {name:"notes.txt",path:path+"/notes.txt",isDir:false,size:8192}] : []} :
           {home:"/"+id,roots:[{name:"Home",path:"/"+id}]};
       },
       previewFolder: async path => {

@@ -8,6 +8,7 @@ import { project as zh } from "../../../../packages/client/src/i18n/catalogs/zh-
 import type { KaxStore } from "../../store";
 import type { FsEntry, RemoteMachineInfo } from "../../types";
 import { Icon } from "../../ui/icons";
+import { Browser, filesLabels } from "../SessionFiles";
 
 export type RemoteTarget = {store:KaxStore; machine:RemoteMachineInfo;origin?:"local"|"relay"};
 
@@ -31,8 +32,10 @@ export function RemoteFolderPicker(props: {target: RemoteTarget; initial:string;
   const labels={en,ja,"zh-CN":zh};
   const t=()=>labels[resolveLocale(store.settings().locale,localeSettings().languages)].pathPicker;
   const title=()=>t().title.replace("{{machine}}",()=>machine.name);
-  const scope=()=>JSON.stringify([store.daemonUrl(),store.relayAccountId(),store.relayUrl(),store.shared.selected(),!!props.file]);
+  const scope=()=>JSON.stringify([store.daemonUrl(),store.relayAccountId(),store.relayUrl(),store.shared.selected(),!!props.file,
+    origin==="local"?[store.daemonInfo()?.machineId,store.daemonInfo()?.pid]:null]);
   const opened=untracked(scope);
+  const managed=untracked(()=>!!store.filesEditor(machine.machineId));
   type Listing = Awaited<ReturnType<KaxStore["browseRemote"]>>;
   const roots = signal<Listing["roots"]>(undefined);
   const listing = signal<Listing | null>(null);
@@ -45,7 +48,8 @@ export function RemoteFolderPicker(props: {target: RemoteTarget; initial:string;
   const selected=signal("");
   const loading = signal(false);
   const failure = signal("");
-  const active = () => opened===scope() && (props.target.origin ?? "relay") === origin && props.target.machine.machineId === machine.machineId &&
+  const active = () => opened===scope() && (!managed || !!store.filesEditor(machine.machineId)) &&
+    (props.target.origin ?? "relay") === origin && props.target.machine.machineId === machine.machineId &&
     (origin==="local" ? store.connectionState()==="connected" :
       store.relayState()==="connected" && store.remoteMachines().some(m => m.machineId === machine.machineId && m.online));
   const button = "px-3 h-8 rounded-md hover:bg-accent justify-center disabled:opacity-40";
@@ -60,6 +64,42 @@ export function RemoteFolderPicker(props: {target: RemoteTarget; initial:string;
     props.cancel();
   }
   effect(()=>{if (!active()) untracked(cancel);});
+  if (managed) {
+    const start=signal("");
+    async function places() {
+      if (closed || !active() || loading()) return;
+      failure.set("");
+      loading.set(true);
+      try {
+        const answer=await store.browseRemote(machine.machineId,undefined,origin);
+        if (closed || !active())return;
+        roots.set(answer.roots ?? []);
+        const home=props.initial.trim() || answer.home || answer.roots?.[0]?.path;
+        if (!home) throw Error(filesLabels(store).filesUnavailable);
+        start.set(home);
+      } catch {
+        if (!closed && active())failure.set(filesLabels(store).filesUnavailable);
+      } finally {if(!closed)loading.set(false);}
+    }
+    untracked(()=>void places());
+    return <Dialog open accessibilityLabel={title()} backdropClass="bg-black/50" onOpenChange={e=>{if(!e.open)cancel();}}
+      class="m-auto w-[896px] max-w-[90%] h-[680px] max-h-[85%] rounded-xl bg-background shadow-lg overflow-hidden">
+      <Text class="text-sm font-semibold text-foreground px-4 py-3 border-b border-divider">{title()}</Text>
+      {start()?<Browser store={store} picker={{
+        root:start(),places:roots()??[],file:!!props.file,origin,machineId:machine.machineId,labels:t,
+        windows:machine.pathStyle==="windows",active:()=>!closed && active(),cancel,
+        select:value=>{
+          if(closed || !active())return;
+          closed=true;
+          props.select(value);
+        },
+      }}/>:<View class="flex-1 justify-center items-center gap-3">
+        <Text class="text-sm text-muted-foreground">{failure() || t().listing}</Text>
+        {failure()?<Button class={button} onPress={()=>void places()}><Text class="text-sm text-foreground">{filesLabels(store).filesRetry}</Text></Button>:null}
+        <Button class={button} onPress={cancel}><Text class="text-sm text-foreground">{t().cancel}</Text></Button>
+      </View>}
+    </Dialog>;
+  }
   async function load(value?:string) {
     if (closed || !active()) return;
     const ticket = ++version;
