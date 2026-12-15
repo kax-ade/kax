@@ -4,6 +4,48 @@ import type { KaxStore } from "./src/store";
 
 const launch=()=>open("./Speakers.fixture.tsx",{platform:"windows",width:960,height:1300});
 
+test("a prompt gains and loses its disclosure as the same text wraps at different widths",async()=>{
+  const app=await launch();
+  await app.press("id:wrap");
+  await app.waitFor("id:prompt-body-u-4");
+  expect(app.layout("id:prompt-toggle-u-4")).toBeNull();
+  await app.setViewport(320,1300);
+  await app.waitFor("id:prompt-toggle-u-4");
+  await app.press("id:prompt-toggle-u-4");
+  await app.setViewport(960,1300);
+  await app.waitUntil(()=>!app.layout("id:prompt-toggle-u-4"));
+});
+
+test("a long prompt expands in place and collapses back to the measured preview",async()=>{
+  const app=await launch();
+  await app.press("id:long");
+  await app.waitFor("id:prompt-toggle-u-4");
+  expect(app.layout("id:prompt-toggle-u-1")).toBeNull();
+  const h=()=>app.layout("id:prompt-body-u-4")!.height;
+  const folded=h();
+  expect(folded).toBeGreaterThan(300);
+  await app.press("id:prompt-toggle-u-4");
+  expect(app.texts()).toContain("Show less");
+  expect(h()).toBeGreaterThan(folded+80);
+  await app.press("id:prompt-toggle-u-4");
+  expect(h()).toBe(folded);
+});
+
+test("a command result starts folded and opens as plain output, never as a runnable code block",async()=>{
+  const app=await launch();
+  await app.press("id:result");
+  await app.waitUntil(()=>app.texts().includes("Command result sent to agent"));
+  expect(app.texts().join(" ")).not.toContain("Command output");
+  await app.press("id:command-result-u-4");
+  expect(app.texts().join(" ")).toContain("Command output");
+  expect(app.layout("id:copy-fence-0")).toBeNull();
+  await app.press("id:long");
+  await app.waitFor("id:prompt-toggle-u-5");
+  expect(app.texts().join(" ")).toContain("Command output");
+  await app.press("id:command-result-u-4");
+  expect(app.texts().join(" ")).not.toContain("Command output");
+});
+
 test("local installs, tracked sessions and ownerless mirrors follow the Tauri viewer rules",()=>{
   const chat={origin:"relay",machineId:"host",tracked:false};
   const machine={machineId:"host",ownerName:"Alex",ownerUserId:""};

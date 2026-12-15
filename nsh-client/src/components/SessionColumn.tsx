@@ -27,7 +27,7 @@ import { WaitingAgents } from "./transcript/WaitingAgents";
 import { BackgroundTasks } from "./transcript/BackgroundTasks";
 import type { SessionSummary, VendorName } from "../types";
 import { PresenceAvatars } from "./ViewerCard";
-import { MentionedText } from "./transcript/MentionedText";
+import { CommandResult, PromptBubble } from "./transcript/PromptBubble";
 import { Speaker, speakerFor } from "./transcript/Speaker";
 import { Icon } from "../ui/icons";
 import { ProviderIcon, providerLabel } from "../ui/ProviderIcon";
@@ -290,6 +290,11 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
           const entry = cur.entry;
           if (entry.kind === "user") {
             const turn = computed(()=>speakerFor(store,entry));
+            if (entry.automationOrigin==="reply_command") return <View class="group w-full items-end gap-1 py-1">
+              <Speaker store={store} entry={entry} turn={turn()}/>
+              <CommandResult entry={entry}/>
+              <MessageActions store={store} entry={entry}/>
+            </View>;
             const held = !!entry.mentions?.length;
             const sent=held || !host() ? {text:entry.text,paths:[]} : splitAttachmentImages(entry.text);
             const cwd=store.activeSession()?.cwd??"";
@@ -317,26 +322,9 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
             return (
               <View class="group w-full items-end gap-0.5 py-1">
                 <Speaker store={store} entry={entry} turn={turn()}/>
+                {sent.text?<PromptBubble store={store} entry={entry} text={sent.text} mine={turn().mine}/>:null}
                 {images.length || files.length?<View class="max-w-[85%]" style={{width:Math.max(files.length?480:0,images.length*160-8)}}>
                   <ImageStrip store={store} id={"user-"+entry.id} images={images} files={files} label={session.images.attachments}/>
-                </View>:null}
-                {sent.text?<View
-                  selectable
-                  class={
-                    turn().mine && !held
-                      ? "max-w-[85%] px-3.5 py-2 rounded-2xl bg-primary"
-                      : "max-w-[85%] px-3.5 py-2 rounded-2xl bg-primary/25"
-                  }
-                >
-                  {held ? <MentionedText store={store} entry={entry}/> : <Text
-                    class={
-                      turn().mine
-                        ? "text-primary-foreground text-sm"
-                        : "text-foreground text-sm"
-                    }
-                  >
-                    {sent.text}
-                  </Text>}
                 </View>:null}
                 {held ? <Text class="text-xs italic text-muted-foreground">{session.mentions.heldNotice}</Text> : null}
                 <MessageActions store={store} entry={entry}/>

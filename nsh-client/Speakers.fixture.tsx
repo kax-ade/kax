@@ -35,6 +35,13 @@ mount(()=>{
         turn("Report build",{origin:"plugin",pluginOrigin:{pluginId:"dev.report",name:"Build report"}});
         turn("Follow up",{origin:"new_automation"});
       }}><Text>Automation</Text></Button>
+      <Button testID="long" onPress={()=>turn("**Instructions**\n\n"+Array.from({length:28},(_,i)=>"Line "+(i+1)).join("  \n"))}>
+        <Text>Long message</Text>
+      </Button>
+      <Button testID="wrap" onPress={()=>turn("Please check the branch before continuing. ".repeat(21))}><Text>Wrap</Text></Button>
+      <Button testID="result" onPress={()=>turn("Command output\n\n\u0060\u0060\u0060sh\npwd\n\u0060\u0060\u0060",{origin:"reply_command"})}>
+        <Text>Command result</Text>
+      </Button>
     </View>
     <SessionColumn store={store}/>
   </View>;

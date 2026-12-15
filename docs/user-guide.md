@@ -2746,6 +2746,8 @@ In NSH, click a name above a message to see the sender’s ID when available.
 Mirrored prompts without a sender use the machine owner’s name if known, or
 **Unknown user**. Your own prompts say **You**. An extra line identifies turns
 composed by a goal, loop, command or plugin.
+Long prompts have **Show more** and **Show less** controls. Open **Command result
+sent to agent** to read the original output, including any code fences, as plain text.
 
 In NSH, type `@` and choose a person to address a message to them. The composer
 shows who will receive it before you send. The transcript marks messages held

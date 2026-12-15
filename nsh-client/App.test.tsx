@@ -6332,7 +6332,9 @@ test("tool images keep documents as text and draw each staged or generated path 
   await app.press("id:settle");
   await app.waitFor("id:image-content-turn-u-2-0");
   await app.waitFor("id:image-content-user-u-2-0");
-  expect(app.texts()).toContain("Compare these\n\n/repo/.kax/attachments/notes.pdf");
+  // Markdown paragraphs and file targets render as separate nodes.
+  expect(app.texts()).toContain("Compare these");
+  expect(app.texts().filter(text=>text==="/repo/.kax/attachments/notes.pdf").length).toBe(1);
   expect(app.texts()).toContain("1 image");
   expect(app.layout("id:image-content-user-u-2-0")!.height).toBeGreaterThan(50);
   expect(app.layout("id:image-user-u-2-1")).toBeNull();
