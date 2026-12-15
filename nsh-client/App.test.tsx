@@ -6053,6 +6053,16 @@ test("rewind save failure prevents suspension and a reloaded pending input requi
   r.receive("local",{type:"session.inputAccepted",sessionId:"next",clientMsgId:"r"});
 });
 
+test("prompt actions reveal the full sent date on hover alongside rewind",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1050,height:930});
+  await app.press("id:rewind");
+  const fullDate=()=>app.texts().some(text=>text.includes("2025") && /\d{1,2}[:.]\d\d/.test(text));
+  expect(fullDate()).toBe(false);
+  await app.hover("id:message-sent-2");
+  await app.waitUntil(fullDate);
+  expect(app.enabled("id:message-rewind-2")).toBe(true);
+});
+
 test("rewind dialog leaves conflicted files untouched and recovers an editable draft",async()=>{
   const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1050,height:930});
   await app.press("id:rewind");

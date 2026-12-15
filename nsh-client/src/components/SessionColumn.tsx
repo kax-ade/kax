@@ -1,7 +1,8 @@
 import { PermissionPrompt } from "./transcript/PermissionPrompt";
+import { resolveLocale } from "../../../packages/client/src/i18n/locale";
 import { AgentTerminal, DiffSummary, SessionViewSwitch } from "./SessionViews";
 import { AgentQuestionCard } from "./transcript/AgentQuestionCard";
-import { Clipboard, computed, effect, List, reduceMotion, Scroll, signal, Text, View, type ListRef, type ViewRef } from "nsh";
+import { Clipboard, computed, effect, List, localeSettings, reduceMotion, Scroll, signal, Text, View, type ListRef, type ViewRef } from "nsh";
 import { terminalAvailability } from "../../../packages/client/src/components/terminalAvailability";
 import { spawn } from "../../../packages/client/src/i18n/catalogs/en/spawn";
 import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
@@ -199,11 +200,26 @@ function MessageActions(props:{store:KaxStore;entry:TranscriptEntry}) {
     try { state.set(await Clipboard.writeText(props.entry.text) === "failed" ? "failed" : "copied"); }
     catch { state.set("failed"); }
   };
-  const sent = new Date(props.entry.ts);
+  const sent = new Date(typeof props.entry.ts==="string"?Date.parse(props.entry.ts):NaN);
+  const stamp=(full:boolean)=>{
+    const locale=resolveLocale(props.store.settings().locale,localeSettings().languages);
+    if (typeof Intl!=="undefined" && typeof Intl.DateTimeFormat==="function") {
+      try {
+        return new Intl.DateTimeFormat(locale,full?{dateStyle:"medium",timeStyle:"short"}:{hour:"numeric",minute:"2-digit"}).format(sent);
+      } catch { /* Some native hosts only support basic time formats. */ }
+    }
+    const pad=(n:number)=>String(n).padStart(2,"0");
+    const time=pad(sent.getHours())+":"+pad(sent.getMinutes());
+    return full?sent.getFullYear()+"-"+pad(sent.getMonth()+1)+"-"+pad(sent.getDate())+" "+time:time;
+  };
+  const fullTime=computed(()=>user && Number.isFinite(sent.getTime())?stamp(true):"");
   return <View class={"flex-row flex-wrap items-center min-h-6 gap-0.5 "+(user ?
     "self-end opacity-0 group-hover:opacity-100 group-focus-within:opacity-100" : "")}>
-    {user && Number.isFinite(sent.getTime()) ?
-      <Text class="text-xs text-muted-foreground mr-1.5">{sent.toLocaleTimeString(undefined,{hour:"numeric",minute:"2-digit"})}</Text> : null}
+    {fullTime() ?
+      <View focusable testID={"message-sent-"+props.entry.seq} accessibilityLabel={fullTime()}
+        tooltip={<HeaderTooltip label={fullTime()}/>} class="mr-1.5 rounded focus-visible:bg-accent">
+        <Text class="text-xs text-muted-foreground">{stamp(false)}</Text>
+      </View> : null}
     {props.entry.text ? <Button class={ICON_BTN_24} accessibilityLabel={copyLabel()} onPress={copy}
       tooltip={<HeaderTooltip label={copyLabel()}/>}>
       <Icon name={state() === "copied" ? "check" : "copy"} size={14} tone="muted"/>

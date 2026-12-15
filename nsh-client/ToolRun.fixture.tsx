@@ -149,7 +149,7 @@ mount(() => {
       }}><Text>Gallery</Text></Button>
       <Button testID="rewind" onPress={()=>{
         store.connectionState.set("connected");
-        push("user_message",{text:"Check the changelog"});
+        push("user_message",{text:"Check the changelog"},"2025-02-12T02:45:00Z");
         emit(roster.replace('"state":"alive"','"state":"alive","tracked":true'));
       }}><Text>Rewind</Text></Button>
       <Button testID="cleanup" onPress={()=>{

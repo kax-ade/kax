@@ -1869,6 +1869,9 @@ did not answer in time, and **Retry** reads it again once it responds.
 
 ### Branching a chat into a new one
 
+In NSH, hover over a prompt to see its actions. Hover over the time beside
+those actions to see the full date and time in your local time zone.
+
 Hover your message or its action area to reveal its sent time, **Copy**, and **Branch in new chat**.
 Keyboard focus also reveals the actions; on touch devices they remain visible. Response actions
 remain visible, with tool-use count and completion time revealed on hover or focus.
