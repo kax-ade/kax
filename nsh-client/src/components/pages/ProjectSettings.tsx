@@ -23,7 +23,24 @@ export function ProjectSettings(props: {store: KaxStore}) {
   const section = signal(route.section);
   const frame = settingsFrame();
   const held = signal(route.entry);
-  const current = computed(() => projectEntries(store.projects()).find(p => p.key === held().key));
+  // A daemon can promote a former child when the root is removed. An
+  // unrelated project that merely received one of our folders is never it.
+  const entries=computed(()=>projectEntries(store.projects()));
+  const current = computed(() => {
+    const old=held();
+    const exact=entries().find(p=>p.key===old.key && p.root.origin===old.root.origin);
+    if (exact || old.root.sharedId || old.root.origin==="relay") return exact;
+    return entries().find(p=>!p.root.sharedId && !p.root.parentProjectId && p.root.origin!=="relay" &&
+      !!p.root.machineId && !!p.root.projectId && old.folders.some(f=>f.machineId===p.root.machineId && f.projectId===p.root.projectId));
+  });
+  effect(()=>{
+    const next=current();
+    const old=untracked(held);
+    if (next && (next.key!==old.key || next.root.name!==old.root.name ||
+        next.folders.length!==old.folders.length ||
+        next.folders.some((f,i)=>f.projectId!==old.folders[i]?.projectId || f.machineId!==old.folders[i]?.machineId)))
+      held.set(next);
+  });
   const entry = () => current() ?? held();
   const root = () => entry().root;
   const localProject = () => !root().sharedId && root().origin !== "relay";
@@ -117,6 +134,12 @@ export function ProjectSettings(props: {store: KaxStore}) {
     }
   });
   const confirm = signal<{text: string; label: string; run: () => Promise<void>} | null>(null);
+  let confirmedKey=entry().key;
+  effect(()=>{
+    const next=current()?.key;
+    if (next!==confirmedKey) confirm.set(null);
+    confirmedKey=next??"";
+  });
   function close() {
     if (!busy()) store.projectDialog.set(null);
   }
@@ -246,8 +269,24 @@ export function ProjectSettings(props: {store: KaxStore}) {
     }
     confirm.set({text:"Remove " + old.root.name + " and unregister all its folders? Files and chats stay on disk.",label:"Remove project",
       run: async () => {
-        for (const p of [...old.folders].reverse()) await store.changeProject({remove:p.projectId!});
-        store.projectDialog.set(null);
+        // The confirmation covers these registrations only. Recheck inside
+        // the daemon queue, after any earlier mutation has settled.
+        const pending=[...old.folders];
+        const valid=()=>{
+          const live=current();
+          return mounted && store.projectDialog()===route && local() && live?.key===old.key &&
+            live.folders.length===pending.length && pending.every(p=>p.projectId &&
+              live.folders.some(f=>f.projectId===p.projectId && f.path===p.path && f.machineId===p.machineId));
+        };
+        while (pending.length) {
+          await store.changeProject({remove:pending[pending.length-1].projectId!},valid);
+          pending.pop();
+        }
+        const names={...store.settings().projectNames};
+        if (Object.hasOwn(names,old.key)) {
+          delete names[old.key];
+          store.updateSettings({projectNames:names});
+        }
       }});
   }
   const choices = () => {
@@ -284,7 +323,9 @@ export function ProjectSettings(props: {store: KaxStore}) {
         <Icon name="x" size={16}/>
       </Button>
     </View>
-    {!current() ? <Text class="text-muted-foreground p-6 text-sm">This project is no longer registered.</Text> :
+    {!current() ? <Text accessibilityLiveRegion="polite" class="text-muted-foreground p-6 text-sm">
+      {labels.gone.replace("{{name}}",()=>held().root.name)}
+    </Text> :
     choosing() ? <View class="flex-1 px-4 py-2 gap-3">
       <Text class="text-xs text-muted-foreground">Choose a folder on this machine. A folder belongs to one project at a time, so adding it here moves it.</Text>
       <View class="flex-row gap-2">

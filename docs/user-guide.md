@@ -2920,6 +2920,8 @@ from the original tab.
 
 Open **Edit project** from **Projects**, the project's **⋯** menu, or its hover card. The settings
 dialog leaves your current page open. **General** holds the project's name and delete action. For
+local projects, deletion unregisters the child folders before the main folder and clears
+the saved name. If the folder list changes during deletion, check it again before retrying. For
 shared projects it also shows the owner. The owner can transfer ownership to a workspace member;
 the former explicit owner goes back to their workspace role. Older projects without an explicit
 owner use workspace ownership until the first transfer.
