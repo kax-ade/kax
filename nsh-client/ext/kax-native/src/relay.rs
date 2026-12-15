@@ -89,7 +89,10 @@ enum RelaySignal {
     Closed { code: u16, reason: String },
 }
 
+mod archive;
+
 struct ActiveRelayFleet {
+    archive: Arc<archive::Identity>,
     enrol_account: Option<String>,
     pool: Arc<MultiMachineTransport>,
     http: Arc<DaemonHttpTransport>,
@@ -648,11 +651,7 @@ impl RelayFleetClient {
     pub async fn delete_archive(
         this: Instance<Self>, session_id: String, expected_url: String, expected_user: String,
     ) -> Result<String, String> {
-        if session_id.is_empty() || matches!(session_id.as_str(), "." | "..") {
-            return Err("Invalid archive session id.".into());
-        }
-        let encoded = url::form_urlencoded::byte_serialize(session_id.as_bytes())
-            .collect::<String>().replace('+', "%20");
+        let encoded = archive::segment(&session_id)?;
         let result = Self::account_request(this, "DELETE", format!("/archives/{encoded}"), None,
             Some((&expected_url, &expected_user))).await?;
         let reply: kax_protocol::generated::ArchiveDeleteResponse = serde_json::from_str(&result)
@@ -661,6 +660,18 @@ impl RelayFleetClient {
             return Err("The relay did not confirm archive deletion.".into());
         }
         Ok(result)
+    }
+
+    /// Return the saved signing public key for an eligible fork target.
+    pub fn archive_machine_key(&self, machine: String) -> String {
+        self.active.as_ref().and_then(|fleet| fleet.archive.pin(&machine)).unwrap_or_default()
+    }
+
+    /// Request a new session, rewrapping a sealed archive key in Rust.
+    pub async fn fork_archive(
+        this: Instance<Self>, raw: String, expected_url: String, expected_user: String,
+    ) -> Result<String, String> {
+        archive::fork(this, &raw, &expected_url, &expected_user).await
     }
 
     /// Read effective grants; a null report indicates the owner-only refusal.
@@ -1256,6 +1267,7 @@ impl RelayFleetClient {
 
         this.with_mut(|c| {
             c.active = Some(ActiveRelayFleet {
+                archive: Arc::new(archive::Identity::new(&dir, &account)),
                 enrol_account: (dir == kaxd::paths::default_config_dir()).then_some(account.account_id),
                 pool,
                 http,

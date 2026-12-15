@@ -59,6 +59,14 @@ mount(() => {
       sessionId:"chat-"+ownerUserId,id:"row-"+ownerUserId,workspaceId:"studio",ownerUserId,
       vendor:"codex",status:"partial",hasRawChunks:true,hasSealedChunks:false,chunkCount:1,
       totalBytes:512,updatedAt:1735689600})),totalBytes:1024,quotaBytes:archive.archiveQuotaBytes}),
+    archiveMachineKey:(machine:string)=>machine==="other"?"saved-key":"",
+    forkArchive:async(raw:string,url:string,user:string)=>{
+      const req=JSON.parse(raw);
+      if(req.sessionId!=="chat-me" || req.workspaceId!=="studio" || url!=="https://workspace.invalid" || user!=="me")
+        throw Error("Wrong source");
+      log.set("fork:"+req.targetMachineId+":"+req.cwd);
+      return "forked";
+    },
     deleteArchive:async(sessionId:string,url:string,user:string)=>{
       if(sessionId!=="chat-me" || url!=="https://workspace.invalid" || user!=="me") throw Error("Wrong account or archive");
       log.set("deleted:"+sessionId);

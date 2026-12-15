@@ -3468,6 +3468,11 @@ read, refresh it before choosing raw storage. NSH shows each archive’s storage
 status, size, chunk count and last update. On your own archives, choose **Delete**,
 check the session ID and confirm **Delete permanently** to remove the relay copy.
 
+Choose **Fork** to request a new session from an archive. Pick a target machine
+and optionally enter a working directory on that machine. For encrypted or mixed
+archives, connect to the target first so Kax can verify its saved key. A successful
+request shows the new session ID. The target still has to restore the transcript.
+
 Owners can permanently delete any of their own archived sessions (including frozen archives) from
 **Workspace settings › Archives** or the archive viewer, and can set per-workspace retention
 (`archiveRetentionDays`) and byte quotas (`archiveQuotaBytes`). Decommissioning a machine seals

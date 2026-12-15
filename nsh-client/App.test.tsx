@@ -2540,6 +2540,40 @@ test("workspace archive delete rejects stale accounts and duplicate requests, an
   expect(policy.total()).toBe(123);
 });
 
+test("workspace archive fork restricts mixed archives to pinned targets, and stops on account change",async()=>{
+  const client={
+    relayUrl:"https://workspace.invalid",relayUserId:"me",
+    workspaceArchiveSettings:async()=>JSON.stringify({id:"w",archiveEnabled:false,archiveMode:"raw",archiveQuotaBytes:0}),
+    workspaceArchives:async()=>JSON.stringify({archives:[{
+      workspaceId:"w",sessionId:"a",ownerUserId:"me",hasSealedChunks:true,hasRawChunks:true,totalBytes:123,
+    }],totalBytes:123}),
+    archiveMachineKey:(machine:string)=>machine==="other"?"saved-key":"",
+    forkArchive:async()=>{calls++;return "new";},
+    deleteArchive:async()=>{throw Error("Unexpected delete");},
+  };
+  let calls=0;
+  const policy=workspaceArchives(client,"w",()=>true,()=>true,()=>["unknown","other"].map(machineId=>({machineId,name:machineId})));
+  await policy.load();
+  policy.requestFork(policy.inventory()!.archives[0]!);
+  expect(policy.forkTargets().map(m=>m.machineId)).toEqual(["other"]);
+  client.relayUserId="other";
+  await policy.confirmFork();
+  expect(calls).toBe(0);
+});
+
+test("workspace archive fork chooses a machine, trims the working folder and reports the new session",async()=>{
+  const app=await open("./Workspace.fixture.tsx",{platform:"windows",width:1020,height:1180});
+  await app.press("id:workspace-nav-archives");
+  await app.waitFor("id:fork-archive-chat-me");
+  await app.press("id:fork-archive-chat-me");
+  await app.press("id:fork-target");
+  await app.press("id:fork-target-other");
+  await app.type("id:fork-cwd"," /work/other ");
+  await app.press("id:fork-confirm");
+  await app.waitUntil(()=>app.texts().includes("Fork requested: forked"));
+  expect(app.texts()).toContain("fork:other:/work/other");
+});
+
 test("workspace archive delete requires owner confirmation and preserves other rows",async()=>{
   const app=await open("./Workspace.fixture.tsx",{platform:"windows",width:1020,height:1180});
   await app.press("id:workspace-nav-archives");

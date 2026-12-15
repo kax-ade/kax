@@ -1,9 +1,11 @@
-import { signal } from "nsh";
+import { computed, signal } from "nsh";
 import type { RelayFleetClient } from "kax-native";
 import type { WorkspaceArchiveSettingsRequest, WorkspaceArchiveSettingsResponse,
   WorkspaceArchiveSummary, WorkspaceArchivesResponse } from "../../packages/protocol/src/relay";
 
 type Client = Pick<RelayFleetClient,"workspaceArchiveSettings"|"workspaceArchives"|"deleteArchive"|"relayUrl"|"relayUserId">;
+type ForkClient=Pick<RelayFleetClient,"archiveMachineKey"|"forkArchive">;
+type Machine={machineId:string;name:string;online?:boolean};
 export type StorageChoice = "distributed"|"encrypted"|"raw";
 const MiB = 1024 * 1024;
 export function storageBytes(n:number) {
@@ -13,7 +15,8 @@ export function storageBytes(n:number) {
   return Number((n/MiB/1024).toFixed(2))+" GB";
 }
 
-export function workspaceArchives(client:Client,id:string,active:()=>boolean,canEdit:()=>boolean) {
+export function workspaceArchives(client:Client & Partial<ForkClient>,id:string,active:()=>boolean,canEdit:()=>boolean,
+  machines:()=>Machine[]=()=>[]) {
   const url = client.relayUrl;
   const user = client.relayUserId;
   const settings = signal<WorkspaceArchiveSettingsResponse | null>(null);
@@ -33,11 +36,55 @@ export function workspaceArchives(client:Client,id:string,active:()=>boolean,can
   const deleteError=signal("");
   let closed = false;
   const live = () => !closed && active() && !!url && !!user && client.relayUrl===url && client.relayUserId===user;
-  const editable = () => live() && canEdit() && !!settings() && !saving() && !loading() && !deleting();
+  const forking=signal<WorkspaceArchiveSummary|null>(null);
+  const forkBusy=signal(false),forkError=signal(""),forked=signal("");
+  const targetId=signal(""),cwd=signal("");
+  const pinRevision=signal(0);
+  const refreshPins=()=>pinRevision.update(n=>n+1);
+  const targets=computed(()=>{
+    pinRevision();
+    if(!inventory() || !live()) return [];
+    return machines().map(m=>({...m,key:client.archiveMachineKey?.(m.machineId)??""}));
+  });
+  const eligible=(row:WorkspaceArchiveSummary)=>row.hasSealedChunks?targets().filter(m=>m.key):targets();
+  const forkTargets=()=>forking()?eligible(forking()!):[];
+  const selected=()=>forkTargets().find(m=>m.machineId===targetId());
+  const occupied=()=>!!forking() || forkBusy() || !!deleting() || !!confirmation() || saving() || loading();
+  const editable = () => live() && canEdit() && !!settings() && !saving() && !loading() && !deleting() && !forking() && !forkBusy();
+  function requestFork(row:WorkspaceArchiveSummary) {
+    if(!live() || occupied() || !inventory()?.archives.includes(row)) return;
+    const first=eligible(row)[0];
+    if(!first) return;
+    targetId.set(first.machineId);
+    cwd.set("");
+    forked.set("");
+    forkError.set("");
+    forking.set(row);
+  }
+  function cancelFork(){if(!forkBusy() || !live()) forking.set(null);}
+  async function confirmFork() {
+    const row=forking(), machine=selected();
+    if(!row || !machine || !live() || forkBusy() || !client.forkArchive || !inventory()?.archives.includes(row)) return;
+    forkBusy.set(true);
+    forkError.set("");
+    try {
+      const result=await client.forkArchive(JSON.stringify({id:row.id,sessionId:row.sessionId,workspaceId:id,
+        machineId:row.machineId,targetMachineId:machine.machineId,targetKey:machine.key,cwd:cwd().trim()}),url!,user!);
+      if(live() && forking()===row) {
+        forked.set(result);
+        forking.set(null);
+      }
+    } catch(err) {
+      if(live() && forking()===row) forkError.set(err instanceof Error?err.message:String(err));
+    } finally {
+      if(!live()) forking.set(null);
+      forkBusy.set(false);
+    }
+  }
   const owns=(row:WorkspaceArchiveSummary)=>live() && row.ownerUserId===user && row.workspaceId===id &&
     !!row.sessionId && inventory()?.archives.includes(row);
   function requestDelete(row:WorkspaceArchiveSummary) {
-    if(!owns(row) || confirmation() || saving() || loading() || deleting()) return;
+    if(!owns(row) || occupied()) return;
     deleteError.set("");
     deleting.set(row);
   }
@@ -78,8 +125,9 @@ export function workspaceArchives(client:Client,id:string,active:()=>boolean,can
     changed.set(false);
   }
   async function load() {
-    if (!live() || loading() || saving() || confirmation() || deleting()) return;
+    if (!live() || occupied()) return;
     loading.set(true);
+    forked.set("");
     failure.set("");
     saved.set(false);
     inventory.set(null);
@@ -135,5 +183,6 @@ export function workspaceArchives(client:Client,id:string,active:()=>boolean,can
   }
   return {settings, inventory, mode, quota, days, changed, loading, saving, failure, inventoryError, saved,
     owns,deleting,deleteBusy,deleteError,requestDelete,cancelDelete,confirmDelete,
+    live,occupied,forking,forkBusy,forkError,forked,targetId,cwd,eligible,forkTargets,selected,refreshPins,requestFork,cancelFork,confirmFork,
     confirmation, editable, current, rawBlocked, total, bytes, load, valid, save, close:()=>{closed=true;}};
 }

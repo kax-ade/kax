@@ -1,5 +1,7 @@
 import { cleanup, effect, Text, untracked, View } from "nsh";
-import { Button, Dialog } from "nsh/base";
+import { Button, Dialog, Menu, MenuItem, Tooltip } from "nsh/base";
+import { MENU_ITEM_CLASS, MENU_POPUP_CLASS, TOOLTIP_CLASS } from "../../ui/tokens";
+import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import { Input } from "../../ui/Input";
 import type { KaxStore } from "../../store";
 import { storageBytes, type StorageChoice } from "../../workspaceArchives";
@@ -12,6 +14,12 @@ function updatedAt(seconds:number) {
 
 export function WorkspaceArchives(props:{store:KaxStore}) {
   const policy = untracked(props.store.archiveManager);
+  const t=session.forkSessionDialog;
+  const name=(m:{name:string;online?:boolean})=>m.online===false?t.machineOffline.replace("{{name}}",()=>m.name):m.name;
+  effect(()=>{
+    if(!policy.live()) policy.cancelFork();
+    else if(policy.forking() && !policy.selected() && !policy.forkBusy()) policy.targetId.set(policy.forkTargets()[0]?.machineId??"");
+  });
   cleanup(policy.close);
   effect(()=>{if (!policy.editable()) policy.confirmation.set(null);});
   effect(()=>{
@@ -60,7 +68,7 @@ export function WorkspaceArchives(props:{store:KaxStore}) {
         (policy.valid() && policy.bytes()>0?" / "+storageBytes(policy.bytes()):"")}</Text> : null}
       <Button testID="archive-save" disabled={disabled() || !policy.valid()} class={smallButton+" self-start"}
         onPress={()=>void policy.save()}><Text class="text-xs text-foreground">{policy.saving()?"Saving…":"Save archive settings"}</Text></Button>
-      {!policy.editable() && !policy.loading() && !policy.saving() && !policy.deleting() ? <Text class="text-xs text-muted-foreground">Only workspace owners and admins can change archive settings.</Text>:null}
+      {!policy.editable() && !policy.occupied() ? <Text class="text-xs text-muted-foreground">Only workspace owners and admins can change archive settings.</Text>:null}
       {policy.saved()?<Text class="text-xs text-muted-foreground">Archive settings saved.</Text>:null}
       {policy.current()==="encrypted" ? <View class="gap-1 border-t border-divider pt-3">
         <Text class="text-xs font-medium text-foreground">Recovery posture</Text>
@@ -71,11 +79,12 @@ export function WorkspaceArchives(props:{store:KaxStore}) {
     {policy.failure()?<Text class="text-xs text-destructive">{policy.failure()}</Text>:null}
     <View class="flex-row items-center gap-2 border-t border-divider pt-3">
       <Text class="text-xs font-medium text-foreground flex-1">{"Archived sessions"+(policy.inventory()?" ("+policy.inventory()!.archives.length+")":"")}</Text>
-      <Button testID="archive-refresh" class={smallButton} disabled={policy.loading() || policy.saving() || !!policy.confirmation() || !!policy.deleting()}
+      <Button testID="archive-refresh" class={smallButton} disabled={policy.occupied()}
         onPress={()=>void policy.load()}><Text class="text-xs text-foreground">Refresh</Text></Button>
     </View>
     {policy.inventoryError()?<Text class="text-xs text-destructive">{"Could not list archived sessions: "+policy.inventoryError()}</Text>:null}
     {policy.inventory()?.archives.length===0?<Text class="text-xs text-muted-foreground">No archived sessions in this workspace yet.</Text>:null}
+    {policy.forked()?<Text class="text-xs text-foreground">{t.forkRequested.replace("{{sessionId}}",()=>policy.forked())}</Text>:null}
     {policy.inventory()?.archives.map(row=><View class="flex-row items-center gap-2 p-2 border border-divider rounded-md">
       <View class="flex-1 gap-1">
         <Text class="text-xs font-mono text-foreground truncate">{row.sessionId}</Text>
@@ -88,10 +97,40 @@ export function WorkspaceArchives(props:{store:KaxStore}) {
         </View>
         <Text class="text-xs text-muted-foreground">{storageBytes(row.totalBytes)+" · "+row.chunkCount+" chunks"+updatedAt(row.updatedAt)}</Text>
       </View>
+      <View onMouseEnter={policy.refreshPins} onFocus={policy.refreshPins} tooltip={row.hasSealedChunks && !policy.eligible(row).length?<Tooltip class={TOOLTIP_CLASS}>
+        <Text class="text-xs text-popover-foreground max-w-64">Connect to a target machine first so its signing key is pinned before forking an encrypted archive.</Text>
+      </Tooltip>:undefined}>
+        <Button testID={"fork-archive-"+row.sessionId} accessibilityLabel={"Fork archive "+row.sessionId}
+          class={smallButton} disabled={policy.occupied() || !policy.eligible(row).length} onPress={()=>policy.requestFork(row)}>
+          <Text class="text-xs text-foreground">{t.fork}</Text>
+        </Button>
+      </View>
       {policy.owns(row)?<Button testID={"delete-archive-"+row.sessionId} accessibilityLabel={"Delete archive "+row.sessionId}
-        class={smallButton} disabled={policy.saving() || policy.loading() || !!policy.deleting() || !!policy.confirmation()}
+        class={smallButton} disabled={policy.occupied()}
         onPress={()=>policy.requestDelete(row)}><Text class="text-xs text-destructive">Delete</Text></Button>:null}
     </View>)}
+    {policy.forking() && policy.live()?<Dialog open class="m-auto max-w-[90%] w-[448px] p-5 gap-3 bg-background rounded-xl"
+      backdropClass="bg-black/50" accessibilityLabel={t.title} onOpenChange={e=>{if(!e.open) policy.cancelFork();}}>
+      <Text class="text-base text-foreground font-semibold">{t.title}</Text>
+      <Text class="text-xs text-foreground">{t.targetMachineLabel}</Text>
+      <Menu placement="bottom" align="start" popupClass={MENU_POPUP_CLASS+" w-72"}
+        trigger={<Button testID="fork-target" class={field} accessibilityLabel={t.targetMachineAria} disabled={policy.forkBusy() || !policy.forkTargets().length}>
+          <Text class="text-xs text-foreground">{policy.selected()?name(policy.selected()!):t.noMachines}</Text>
+        </Button>}>
+        {policy.forkTargets().map(m=><MenuItem testID={"fork-target-"+m.machineId} class={MENU_ITEM_CLASS} onSelect={()=>policy.targetId.set(m.machineId)}>
+          <Text class="text-xs text-popover-foreground">{name(m)}</Text>
+        </MenuItem>)}
+      </Menu>
+      <Text class="text-xs text-foreground">{t.cwdLabel}</Text>
+      <Input class={field} testID="fork-cwd" accessibilityLabel={t.cwdAria} disabled={policy.forkBusy()} value={policy.cwd()} onChange={e=>policy.cwd.set(e.value)}/>
+      {policy.forkError()?<Text role="alert" class="text-xs text-destructive">{policy.forkError()}</Text>:null}
+      <View class="flex-row justify-end gap-2">
+        <Button class={smallButton} disabled={policy.forkBusy()} onPress={policy.cancelFork}><Text class="text-xs text-foreground">Cancel</Text></Button>
+        <Button class={smallButton} testID="fork-confirm" disabled={policy.forkBusy() || !policy.selected()} onPress={()=>void policy.confirmFork()}>
+          <Text class="text-xs text-foreground">{policy.forkBusy()?t.forking:t.fork}</Text>
+        </Button>
+      </View>
+    </Dialog>:null}
     {policy.deleting() && policy.owns(policy.deleting()!)?<Dialog open class="m-auto max-w-[90%] w-[448px] p-5 gap-4 bg-background rounded-xl"
       backdropClass="bg-black/50" accessibilityLabel="Delete archived session?"
       onOpenChange={e=>{if(!e.open) policy.cancelDelete();}}>

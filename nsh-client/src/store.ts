@@ -258,7 +258,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     return workspaceArchives(relayClient,target.workspace,
       ()=>!!current() && workspaceTarget()===target && target.workspace===shared.selected() &&
         target.url===relayUrl() && target.accountId===relayAccountId() && relayState()==="connected",
-      ()=>!!current() && canManageWorkspace(current()!));
+      ()=>!!current() && canManageWorkspace(current()!),remoteMachines);
   }
   function inviteManager() {
     const target = workspaceTarget();
