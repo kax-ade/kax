@@ -6,6 +6,8 @@ import { MachineAccessMark, MachineAccessNotice } from "../MachineAccess";
 import { RemoteFolderPicker, type RemoteTarget } from "./RemoteFolderPicker";
 import { draftField, type KaxStore } from "../../store";
 import { project as projectLabels } from "../../../../packages/client/src/i18n/catalogs/en/project";
+import { machine as machineLabels } from "../../../../packages/client/src/i18n/catalogs/en/machine";
+import { basenameOf } from "../../workspace";
 import { settings as settingsLabels } from "../../../../packages/client/src/i18n/catalogs/en/settings";
 import { workspace as workspaceLabels } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
 import { pathKey, projectKey, writable } from "../../projects";
@@ -120,6 +122,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
   type Folder = {machineId:string; name:string; path:string; key:string};
   const staged = signal<Folder[]>([]);
   const added = signal<string[]>([]);
+  const notices = signal<string[]>([]);
   const failure = signal<{folder:Folder; message:string} | null>(null);
   // A typed path belongs to the machine it was entered for. Never offer it
   // as an unstaged checkout on a different host after a disconnect.
@@ -146,6 +149,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
     return extra && !includes(extra.path) ? [...staged(),extra] : staged();
   };
   const remaining = () => plan().filter(row=>!added().includes(row.key)).length;
+  const finished = () => notices().length>0 && !remaining() && !path().trim();
   const canStage = () => shared() ? !!machine() && store.shared.writableMachine(machine()!.machineId)
     : !!store.daemonInfo()?.machineId;
   const blocked = () => busy() || (shared()
@@ -159,14 +163,24 @@ export function NewProjectPage(props: {store: KaxStore}) {
     staged.update(prev => [...prev, row]);
     if (p === path().trim()) path.set("");
   }
+  function finish() {
+    if (!current()) return;
+    if (draft && rootId()) {
+      store.finishDraftProject(draft,rootId()!);
+    } else {
+      store.switchWorkspace(shared() ? "all" : "local", workspaceId());
+      store.openWorkspacePage("projects");
+    }
+  }
   async function create() {
-    if (!current() || blocked()) return;
+    if (!current() || blocked() || finished()) return;
     const paths = plan();
     staged.set(paths);
     path.set("");
     busy.set(true);
     error.set("");
     failure.set(null);
+    notices.set([]);
     let adding:Folder | undefined;
     try {
       if (shared() && !rootId()) rootId.set(await store.shared.create(workspaceId(),name().trim()));
@@ -174,6 +188,8 @@ export function NewProjectPage(props: {store: KaxStore}) {
         if (added().includes(row.key)) continue;
         if (!current()) return;
         adding=row;
+        const known=store.fileProjects(shared()?"relay":"local",row.machineId);
+        let resolved:string|undefined;
         if (shared()) {
           if (!online().some(m=>m.machineId===row.machineId)) {
             throw new Error(projectLabels.panel.machineGone.replace("{{machine}}",()=>row.name));
@@ -184,6 +200,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
           }
           const completed = await store.shared.add(workspaceId(),rootId()!,row.machineId,row.path,holder => move.ask(row.path,holder));
           if (completed === false || !current()) return;
+          if (typeof completed==="string") resolved=completed;
         } else {
           const valid = () => current() && row.machineId === store.daemonInfo()?.machineId;
           if (!valid()) throw new Error("Local machine changed. Reopen this panel.");
@@ -193,6 +210,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
           const existing = store.localProjects().find(p => p.machineId === store.daemonInfo()?.machineId && pathKey(p.path || "") === pathKey(root));
           if (existing) throw new Error("Already registered. Use Edit project → Folders to move this folder.");
           const result = await store.changeProject({path: row.path, parent: rootId()},valid);
+          resolved=result.path??root;
           if (!current()) return;
           if (!valid()) throw new Error("Local machine changed. Reopen this panel.");
           if (!rootId()) {
@@ -201,16 +219,17 @@ export function NewProjectPage(props: {store: KaxStore}) {
             if (name().trim()) store.updateSettings({projectNames:{...store.settings().projectNames,[projectKey(result)]:name().trim()}});
           }
         }
+        if (resolved && pathKey(resolved)!==pathKey(row.path)) {
+          const held=known.find(p=>p.path && pathKey(p.path)===pathKey(resolved));
+          const labels=machineLabels.folders;
+          const message=held?labels.belongsToRegistered:labels.registeredRoot;
+          const values:Record<string,string>={path:row.path,root:resolved,name:held?.name?.trim()||basenameOf(resolved)};
+          notices.update(rows=>[...rows,message.replace(/{{(path|root|name)}}/g,(_,key)=>values[key])]);
+        }
         added.update(prev => [...prev,row.key]);
         adding=undefined;
       }
-      if (!current()) return;
-      if (draft && rootId()) {
-        store.finishDraftProject(draft,rootId()!);
-      } else if (store.activeWorkspacePage() === "newProject" && !store.projectFromDraft()) {
-        store.switchWorkspace(shared() ? "all" : "local", workspaceId());
-        store.openWorkspacePage("projects");
-      }
+      if (!notices().length) finish();
     } catch (err) {
       if (!current()) return;
       const message=err instanceof Error ? err.message : String(err);
@@ -289,11 +308,15 @@ export function NewProjectPage(props: {store: KaxStore}) {
         </View> : null}
       </View>
       {error() ? <Text class="text-xs text-destructive">{error()}</Text> : null}
+      {notices().map(message=><Text class="text-xs text-muted-foreground">{message}</Text>)}
       <View class="flex-row items-center justify-end gap-2">
-        <Button class="px-4 h-9 rounded-md justify-center hover:bg-accent" disabled={busy()} onPress={() => store.closeWorkspacePage()}>
-          <Text class="text-sm font-medium text-foreground">Cancel</Text>
+        <Button testID="projects-finish" class="px-4 h-9 rounded-md justify-center hover:bg-accent" disabled={busy()} onPress={() => {
+          if (!finished()) return store.closeWorkspacePage();
+          try { finish(); } catch(err) { error.set(err instanceof Error?err.message:String(err)); }
+        }}>
+          <Text class="text-sm font-medium text-foreground">{finished()?projectLabels.panel.done:projectLabels.panel.cancel}</Text>
         </Button>
-        <Button testID="projects-submit" class={primaryButton} disabled={blocked()} onPress={() => void create()}>
+        <Button testID="projects-submit" class={primaryButton} disabled={blocked() || finished()} onPress={() => void create()}>
           <Text class="text-sm font-semibold text-primary-foreground">{busy() ? "Creating…" : remaining() > 1 ?
             projectLabels.panel.createWithFolders.replace("{{count}}",String(remaining())) : "Create"}</Text>
         </Button>

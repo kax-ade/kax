@@ -1713,6 +1713,43 @@ test("moving a shared folder asks before changing the relay and leaves other mac
   expect(app.texts()).toContain("/app");
 });
 
+test("project folder already attached on the selected machine does not report a new add", async () => {
+  const app = await open("./Projects.fixture.tsx", {platform:"windows",width:930,height:850});
+  await app.press("id:existing-projects");
+  await app.press("id:edit-q");
+  await app.press("id:project-nav-Folders");
+  await app.wait(60);
+  await app.type("id:project-path","/app");
+  await app.press("id:stage-folder");
+  await app.wait(60);
+  expect(app.texts()).toContain("/app is already in Existing.");
+  expect(app.texts().filter(t=>t==="/app").length).toBe(2);
+});
+
+test("project folder registered at its repository root stays open until Done without resubmission",async()=>{
+  const app = await open("./Projects.fixture.tsx", {platform:"windows",width:930,height:850});
+  await app.press("id:manage");
+  await app.press("id:projects-create");
+  await app.type("id:project-path","C:/Repo/src");
+  await app.press("id:projects-submit");
+  await app.wait(50);
+  expect(app.texts()).toContain("Registered Repo (C:/Repo), the repository that contains C:/Repo/src.");
+  expect(app.enabled("id:projects-submit")).toBe(false);
+  expect(app.texts()).toContain("Done");
+  await app.press("id:projects-finish");
+  await app.wait(50);
+  expect(app.texts()).toContain("Submitted: Repo");
+  expect(app.layout("id:edit-Repo")).not.toBeNull();
+  await app.press("id:edit-Repo");
+  await app.press("id:project-nav-Folders");
+  await app.type("id:project-path","C:/Repo/src");
+  await app.press("id:stage-folder");
+  await app.wait(40);
+  expect(app.texts()).toContain("C:/Repo/src is already in Repo.");
+  expect(app.value("id:project-path")).toBe("");
+  expect(app.texts()).toContain("Submitted: Repo");
+});
+
 test("project folders respect the selected machine even if its roster arrives after opening", async () => {
   const app = await open("./Projects.fixture.tsx", {platform:"windows",width:930,height:850});
   await app.press("id:existing-projects");

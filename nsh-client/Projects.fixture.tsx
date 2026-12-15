@@ -96,6 +96,7 @@ mount(() => {
       browseRemote: async (id,path) => path ? {path,parent:"/"+id,entries:path === "/"+id ? [{name:"code",path:path+"/code",isDir:true}] : []} :
         {home:"/"+id,roots:[{name:"Home",path:"/"+id}]},
       previewFolder: async path => {
+        if (path==="C:/Repo/src") return "C:/Repo";
         if (path === "C:/Rejected") throw Error("Access denied");
         if (path === "C:/Delayed") await new Promise<void>(resolve=>{complete=resolve;});
         return path;
@@ -109,7 +110,8 @@ mount(() => {
           managed.importableFolders.set(detected.filter(f => !projects().some(p => p.path === f.path)));
           return folder;
         }
-        const name = action.path.split("/").pop()!;
+        const root = action.path==="C:/Repo/src" ? "C:/Repo" : action.path;
+        const name = root.split("/").pop()!;
         requests.update(rows=>[...rows,name]);
         if (name === "Delayed") actions.update(prev=>[...prev,"registered:Delayed"]);
         if (store.activeWorkspacePage() === "importProjects") {
@@ -120,7 +122,7 @@ mount(() => {
           failNext=false;
           throw new Error("Folder unavailable");
         }
-        const project = { projectId: name, name, machineId:"m", path: action.path, parentProjectId: action.parent };
+        const project = { projectId: name, name, machineId:"m", path: root, parentProjectId: action.parent };
         projects.update(ps => [...ps.filter(p => p.projectId !== name), project]);
         managed.importableFolders.set(detected.filter(f => !projects().some(p => p.path === f.path)));
         if (withdraw) managed.importableFolders.set([]);

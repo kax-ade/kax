@@ -160,7 +160,9 @@ export function ProjectSettings(props: {store: KaxStore}) {
         const completed = await store.shared.add(workspaceId,sharedId,target.machineId,folder,holder => move.ask(folder,holder));
         if (completed === false || !valid()) return;
         clearSubmitted();
-        notice.set("Added " + folder);
+        const message=completed===true?labels.alreadyInProject:project.addFolder.added;
+        notice.set(message.replace(/{{(path|project)}}/g,(_,key)=>
+          key==="project"?root().name:completed===true?folder:completed));
       });
       return;
     }
@@ -174,14 +176,16 @@ export function ProjectSettings(props: {store: KaxStore}) {
   async function fileFolder(folder: string, registeredPath: string, valid:()=>boolean, clearSubmitted:()=>void) {
     const owner = store.projects().find(p => p.machineId === root().machineId && pathKey(p.path ?? "") === pathKey(registeredPath));
     if (owner && entry().folders.includes(owner)) {
-      error.set("This folder is already in the project.");
+      clearSubmitted();
+      notice.set(labels.alreadyInProject.replace(/{{(path|project)}}/g,(_,key)=>key==="path"?folder:root().name));
       return;
     }
     const work = async () => {
-      await store.changeProject({path: folder, parent: root().projectId},valid);
+      const result=await store.changeProject({path: folder, parent: root().projectId},valid);
       if (!valid()) return;
       clearSubmitted();
       switchTo("Folders");
+      notice.set(project.addFolder.added.replace(/{{(path|project)}}/g,(_,key)=>key==="path"?result.path??registeredPath:root().name));
     };
     if (owner) {
       const from = store.projects().find(p => p.machineId === owner.machineId && p.projectId === owner.parentProjectId) ?? owner;

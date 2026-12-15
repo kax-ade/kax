@@ -2492,6 +2492,8 @@ If NSH cannot confirm access, choose **Check again**. Adding a folder requires
 write access to its machine. If a machine disconnects during creation, the
 failed folder shows the reason. Reconnect or remove that row, then choose
 **Create** again. NSH skips folders already marked as added.
+If the machine registers a repository root instead of the subfolder you entered,
+NSH shows both paths. Choose **Done** to continue without submitting the folder again.
 Each machine has its own folder input. Press **Enter** or **Add to list** to stage
 a typed path before switching machines. **Browse…** stages the selected folder
 immediately. If you change destinations while the picker is open, pick again
