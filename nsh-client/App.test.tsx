@@ -545,6 +545,7 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
     pinnedSessions: [],
     pinnedProjects: [],
     pinnedPlugins:{'["east","plugin:editor"]':true},
+    pluginWidgets:{},
     hideProjectsWithoutLocalFolder: false,
     turnLockExperiment: false,
     remoteFeaturesExperiment: false,

@@ -131,6 +131,64 @@ pub(crate) async fn package(
     if !valid(&plugin_id) || !matches!(path.as_str(), "icon.png" | "icon.svg") {
         return None;
     }
+    let bytes = read_asset(client, remote, machine_id, plugin_id, path.clone()).await?;
+    tokio::task::spawn_blocking(move || pixels(&bytes, Some(&path)))
+        .await
+        .ok()?
+}
+
+// Desktop Pet ships its sheet inside a self-contained frame. The NSH widget
+// only consumes pixels, never the package's scripts, markup or external URLs.
+fn pet_pixels(bytes: &[u8]) -> Option<String> {
+    let (_, data) = std::str::from_utf8(bytes)
+        .ok()?
+        .split_once("data:image/webp;base64,")?;
+    let end = data.find(['"', '\'', '`', ')'])?;
+    let webp = kax_transport::base64_decode(&data[..end])?;
+    let mut reader =
+        image::ImageReader::with_format(std::io::Cursor::new(webp), image::ImageFormat::WebP);
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(32 * 1024 * 1024);
+    limits.max_image_width = Some(1584);
+    limits.max_image_height = Some(1024);
+    reader.limits(limits);
+    let sheet = reader.decode().ok()?;
+    if (sheet.width(), sheet.height()) != (1584, 1024) {
+        return None;
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    sheet.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(format!(
+        "data:image/png;base64,{}",
+        kax_transport::base64_encode(&out.into_inner())
+    ))
+}
+
+pub(crate) async fn pet_sheet(
+    client: &dyn SessionTransport,
+    remote: bool,
+    machine_id: String,
+) -> Option<String> {
+    let bytes = read_asset(
+        client,
+        remote,
+        machine_id,
+        "kax.desktop-pet".into(),
+        "frame/desktop-pet.widget.html".into(),
+    )
+    .await?;
+    tokio::task::spawn_blocking(move || pet_pixels(&bytes))
+        .await
+        .ok()?
+}
+
+async fn read_asset(
+    client: &dyn SessionTransport,
+    remote: bool,
+    machine_id: String,
+    plugin_id: String,
+    path: String,
+) -> Option<Vec<u8>> {
     let slots = if remote { &REMOTE } else { &LOCAL };
     let _slot = tokio::time::timeout(TIMEOUT, slots.acquire())
         .await
@@ -143,10 +201,7 @@ pub(crate) async fn package(
     let pending = Arc::new(Mutex::new((Some(tx), 0i64, Vec::new())));
     let sub = client.on_binary(Arc::new(move |chunk| {
         let h = &chunk.header;
-        if h.r#type != "plugin.asset.chunk"
-            || h.request_id != key
-            || h.machine_id.as_ref() != Some(&host)
-        {
+        if h.r#type != "plugin.asset.chunk" || h.request_id != key {
             return;
         }
         let Ok(mut state) = pending.lock() else {
@@ -154,7 +209,8 @@ pub(crate) async fn package(
         };
         let (sender, seq, bytes) = &mut *state;
         let Some(tx) = sender.take() else { return };
-        if h.seq != Some(*seq)
+        if h.machine_id.as_ref() != Some(&host)
+            || h.seq != Some(*seq)
             || h.error.is_some()
             || h.truncated == Some(true)
             || bytes.len() + chunk.payload.len() > LIMIT
@@ -176,19 +232,37 @@ pub(crate) async fn package(
             machine_id,
             plugin_id,
             request_id,
-            path: path.clone(),
+            path,
         },
     ));
     let bytes = tokio::time::timeout(TIMEOUT, rx).await.ok()?.ok()?;
     drop(sub);
-    tokio::task::spawn_blocking(move || pixels(&bytes, Some(&path)))
-        .await
-        .ok()?
+    Some(bytes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pet_sheet_is_only_pixels_at_the_contract_size() {
+        let document = |width| {
+            let image = image::RgbaImage::new(width, 1024);
+            let mut out = std::io::Cursor::new(Vec::new());
+            image.write_to(&mut out, image::ImageFormat::WebP).unwrap();
+            format!(
+                "<script>throw 0</script>\"data:image/webp;base64,{}\"",
+                kax_transport::base64_encode(&out.into_inner())
+            )
+        };
+        assert!(pet_pixels(b"data:image/webp;base64,VGhpcyBpcyB0ZXh0").is_none());
+        assert!(pet_pixels(document(512).as_bytes()).is_none());
+        let pixels = pet_pixels(document(1584).as_bytes()).unwrap();
+        let png =
+            kax_transport::base64_decode(pixels.strip_prefix("data:image/png;base64,").unwrap())
+                .unwrap();
+        let decoded = image::load_from_memory(&png).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (1584, 1024));
+    }
     #[test]
     fn only_decoded_icon_pixels_cross_the_bridge() {
         assert!(!valid("../icon"));

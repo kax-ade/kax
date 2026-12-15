@@ -1151,6 +1151,11 @@ plugin only on that machine. **Uninstall** removes a non-bundled plugin from
 this client's installed list across machines; it leaves the package on disk.
 Choose **Install** to offer it again. App-only switches are saved in this client.
 
+With **Desktop Pet** installed, NSH displays the companion when a connected
+machine supplies its artwork. Drag it to move it, or hover and choose **Hide
+the pet**. Use **Desktop Pet** in the chat’s **⋯** menu or the Plugin Store
+to bring it back. Hiding it keeps the position and the installation.
+
 NSH shows built-in provider logos and named plugin icons directly. For other
 plugins it loads a PNG or simple SVG from the selected machine or the catalog.
 If the image is unavailable or unsupported, the card shows the plugin type

@@ -101,7 +101,7 @@ export function RunningPlan(props: {store:KaxStore}) {
 
 const labels = session.agent;
 
-function describe(activity: SessionActivity) {
+export function describe(activity: SessionActivity) {
   if (activity.kind !== "running") return activity.kind === "idle" ? "" : labels.waiting;
   const {verb,target} = activity;
   if (target !== undefined) return labels[verb].replace("{{target}}",()=>target);

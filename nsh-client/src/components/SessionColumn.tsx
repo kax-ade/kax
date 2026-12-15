@@ -42,6 +42,7 @@ import {
 } from "../ui/tokens";
 import { DragSpacer, WindowControls } from "./chrome/WindowControls";
 import { SummaryCard } from "./summary/SummaryCard";
+import { petInstalled,petShown,togglePet } from "./DesktopPet";
 import { ComposerCard } from "./transcript/ComposerCard";
 import { KeyboardLease } from "./KeyboardLease";
 import { DraftPanel } from "./transcript/DraftPanel";
@@ -681,6 +682,10 @@ export function SessionColumn(props: { store: KaxStore }) {
                 disabled={!!tree.reason() || tree.busy()} onSelect={action.run}>
                 <Text class="text-xs text-popover-foreground">{action.label}</Text>
               </MenuItem>):null}
+            {petInstalled(store)?<MenuItem testID="pet-visibility" class={MENU_ITEM_CLASS} onSelect={()=>togglePet(store)}>
+              <Icon name={petShown(store)?"check":"circle"} size={14}/>
+              <Text class="text-xs text-popover-foreground">Desktop Pet</Text>
+            </MenuItem>:null}
             {compactHeader() && store.workspaceFiles() ? (
               <MenuItem
                 testID="open-files-menu"

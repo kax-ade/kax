@@ -6,6 +6,7 @@ import { MachineSettingsDialog } from "./src/components/MachineSettingsDialog";
 import { WorkspaceDialogHost, WorkspacePageHost } from "./src/components/pages/WorkspacePageHost";
 import { PluginsModal } from "./src/components/PluginsModal";
 import { ReferenceColumn } from "./src/components/ReferenceColumn";
+import { DesktopPet } from "./src/components/DesktopPet";
 import { SessionColumn } from "./src/components/SessionColumn";
 import { SettingsModal } from "./src/components/SettingsModal";
 import { LaunchNotes } from "./src/components/ReleaseNotes";
@@ -176,6 +177,7 @@ function Workspace(props:{store:ReturnType<typeof createKaxStore>}) {
       )}
 
       {/* Native Dialog Overlays */}
+      <DesktopPet store={store}/>
       <WorkbenchProblems problems={store.problems}/>
       <WorkspaceDialogHost store={store}/>
       <CommandPalette store={store} />

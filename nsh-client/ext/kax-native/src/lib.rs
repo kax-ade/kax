@@ -1130,6 +1130,12 @@ impl KaxClient {
         plugins::icons::package(client.as_ref(), false, machine_id, plugin_id, path).await
     }
 
+    /// Fetch only the validated sprite pixels from the local widget package.
+    pub async fn desktop_pet_sheet(this: Instance<Self>, machine_id: String) -> Option<String> {
+        let client = this.with(|c| c.active_transport()).ok()?;
+        plugins::icons::pet_sheet(client.as_ref(), false, machine_id).await
+    }
+
     /// Requests the loaded plugin roster for `machine_id` (`machine.plugins.read`).
     pub fn read_plugins(&self, machine_id: String) -> Result<(), String> {
         let client = self.active_transport()?;

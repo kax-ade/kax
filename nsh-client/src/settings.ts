@@ -3,6 +3,7 @@ import { applyKaxTheme, isKaxThemeId } from "./theme";
 import type { AppSettings, DiffLayoutPreference, ThemePreference } from "./types";
 import { loadMachineSessionViews } from "../../packages/client/src/store/machineSessionView";
 import { loadPluginPins } from "../../packages/client/src/store/pins";
+import { readPluginWidgetPrefs } from "../../packages/client/src/workbench/pluginWidgets";
 import { loadDraftLocations } from "../../packages/client/src/store/draftLocations";
 import { emptySelectionMemory, loadSelectionMemory } from "../../packages/client/src/store/selectionMemory";
 import { parseQuickSetup } from "../../packages/client/src/store/quickSetup";
@@ -49,6 +50,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   pinnedSessions: [],
   pinnedProjects: [],
   pinnedPlugins: {},
+  pluginWidgets: {},
   hideProjectsWithoutLocalFolder: false,
   turnLockExperiment: false,
   remoteFeaturesExperiment: false,
@@ -133,6 +135,7 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
       ? raw.pinnedSessions.filter(key => typeof key === "string")
       : [],
     pinnedPlugins: loadPluginPins(raw.pinnedPlugins),
+    pluginWidgets: readPluginWidgetPrefs(raw.pluginWidgets),
     pinnedProjects: Array.isArray(raw.pinnedProjects)
       ? raw.pinnedProjects.filter(key => typeof key === "string") : [],
     projectNames: Object.fromEntries(Object.entries(raw.projectNames ?? {})

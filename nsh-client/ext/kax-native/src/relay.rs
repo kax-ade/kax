@@ -2160,6 +2160,12 @@ impl RelayFleetClient {
         crate::plugins::icons::package(client.as_ref(), true, machine_id, plugin_id, path).await
     }
 
+    /// Fetch only the validated sprite pixels from the selected machine.
+    pub async fn desktop_pet_sheet(this: Instance<Self>, machine_id: String) -> Option<String> {
+        let (client, _) = this.with(|c| c.pool()).ok()?;
+        crate::plugins::icons::pet_sheet(client.as_ref(), true, machine_id).await
+    }
+
     /// Requests the plugin roster from a remote machine (`machine.plugins.read`).
     pub fn read_plugins(&self, machine_id: String) -> Result<(), String> {
         let (pool, _) = self.pool()?;

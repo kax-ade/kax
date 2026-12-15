@@ -5,6 +5,7 @@ import { Button, Menu, MenuItem, Tooltip } from "nsh/base";
 import { REMOTE_FILES_ID } from "../../../../packages/client/src/plugins/remoteFilesEditor";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import { filesChooser } from "../PluginFiles";
+import { petId,petInstalled,petShown,togglePet } from "../DesktopPet";
 import { Input } from "../../ui/Input";
 import type { KaxStore } from "../../store";
 import { packageActions } from "../../pluginInstall";
@@ -264,6 +265,12 @@ export function PluginStorePage(props: { store: KaxStore }) {
                     {t.permissions+": "+(plugin.manifest.permissions?.join(", ") || t.permissionsNone)}
                   </Text>:null}
                   <View class="flex-row flex-wrap gap-2">
+                    {id===petId && petInstalled(store) && enabled()?<Button testID="plugin-pet-visible"
+                      role="checkbox" accessibilityState={{checked:petShown(store)}} disabled={actions.switchingBlocked()}
+                      class="flex-row items-center gap-2 h-7" onPress={()=>togglePet(store)}>
+                      <Icon name={petShown(store)?"check":"circle"} size={14}/>
+                      <Text class="text-xs text-foreground">Desktop Pet</Text>
+                    </Button>:null}
                     {id===REMOTE_FILES_ID && store.filesEditor(machine())?<Button testID="plugin-open-files"
                       accessibilityLabel={t.openAria.replace("{{plugin}}",()=>store.filesEditor(machine())?.title || plugin.manifest.name)}
                       class="rounded-full px-3 h-7 justify-center bg-primary disabled:opacity-50"
