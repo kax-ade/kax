@@ -5776,6 +5776,11 @@ function connectedStore(draftStorage?:Parameters<typeof createKaxStore>[2]) {
       recoveryId:()=>"operation-"+(rewinds.length+1),
       studioRead(...args:string[]) {calls.push([origin,"studio",...args].join(":"));return "studio-request";},
       studioTask(id:string,text:string,name:string){calls.push([origin,"studio-task",id,text,name].join(":"));return "turn";},
+      messageCoins(machine:string,id:string,root:string,action:string) {
+        const key=[origin,machine,id,root,action,calls.length].join(":");
+        calls.push(key);
+        return key;
+      },
       readProviders:()=>"provider-config",
       probeProviders(machine:string) {calls.push(origin+":probe:"+machine);return "probe-"+calls.length;},
       switchProfile(id:string,profile:string) {calls.push(origin+":profile:"+id+":"+profile);},
@@ -7568,6 +7573,73 @@ test("reasoning effort picker resets stale levels and reports the model default"
   expect(app.texts()).toContain("This model does not take this level, so the agent's own applies");
   await app.press("id:effort-reset");
   expect(app.texts().includes("High")).toBe(false);
+});
+
+test("message coins cancel restores the exact draft for an ordinary send",async()=>{
+  const app=await open("./MessageCoins.fixture.tsx",{platform:"windows",width:860,height:800});
+  await app.press("id:message-coins");
+  await app.press("id:review-coins");
+  await app.press("id:send");
+  await app.waitFor("id:coin-approve");
+  expect(app.texts()).toContain("Create the moonlit courtyard.");
+  await app.keyboard.press("escape");
+  expect(app.texts()).toContain("No changes");
+  await app.press("id:coin-ordinary");
+  expect(app.texts()).toContain("Ordinary: Create the moonlit courtyard.");
+});
+
+test("message coins preserve uncertain submissions and reject mismatched reviews",async()=>{
+  const {store,local,calls,summary}=connectedStore();
+  store.draftMode.set(false);
+  local.emit({type:"daemon.info.result",machineId:"desk"});
+  store.machinePlugins.set({desk:[{enabled:true,manifest:{id:"kax.gear-zero-assets",name:"Assets",version:"1"}}]});
+  local.emit({type:"session.list.result",sessions:["game","other"].map(sessionId=>({...summary,sessionId,machineId:"desk"}))});
+  store.selectedSessionId.set("game");
+  const c=store.coins;
+  c.selected.set(true);
+  c.limit.set("25");
+  const answer=(value:unknown)=>local.emit({type:"plugin.result",requestId:calls.at(-1),pluginId:"kax.gear-zero-assets",
+    contributionId:"kax.gear-zero-assets.editor",instanceId:"composer-game",
+    context:{machineId:"desk",sessionId:"game",workspacePath:"/repo"},result:{ok:true,value}});
+  const quote={machineId:"desk",sessionId:"game",project:"/repo",kind:"send",words:null,token:"e".repeat(32),
+    server:"https://gearzero.ai",accountId:"Demo",coins:100,spent:0,held:0,remaining:25,limit:25,text:"Sky"};
+  await store.sendMessage("Sky");
+  answer({...quote,text:"Different"});
+  expect(c.quote()).toBeNull();
+  expect(c.retained()[0].text).toBe("Sky");
+  await store.sendMessage("Sky");
+  answer(quote);
+  const reviewed=c.quote()!;
+  expect(reviewed.limit).toBe(25);
+  c.approve(reviewed);
+  c.approve(reviewed);
+  expect(calls.filter(x=>x.includes(":confirm:")).length).toBe(1);
+  store.selectedSessionId.set("other");
+  expect(c.retained()).toEqual([]);
+  store.selectedSessionId.set("game");
+  expect(c.retained()[1].uncertain).toBe(true);
+  c.forget(c.retained()[1],true);
+  expect(calls.includes("local:Sky")).toBe(false);
+  c.selected.set(true);
+  c.limit.set("0");
+  await store.sendMessage("Sky");
+  answer({...quote,limit:0,remaining:0});
+  expect(c.quote()).toBeNull();
+  expect(calls.filter(x=>x.includes(":confirm:")).length).toBe(2);
+  answer({submitted:true});
+  answer({mode:"message",paused:false,pendingDeliveries:0,
+    receipt:{id:"receipt",accountId:"Demo",server:quote.server,text:"Sky"}});
+  c.words.set("Sky");
+  c.spoken.set("25");
+  c.grant();
+  answer({...quote,words:"Sky",kind:"spoken",accountId:"other"});
+  expect(c.quote()).toBeNull();
+  c.grant();
+  answer({...quote,words:"Sky",kind:"spoken"});
+  expect(c.quote()?.kind).toBe("spoken");
+  c.cancel(c.quote()!);
+  c.revoke();
+  expect(calls.at(-1)).toContain(":revoke:");
 });
 
 test("automatic spending requires local approval for the selected account and environment",async()=>{

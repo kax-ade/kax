@@ -3963,6 +3963,13 @@ balance and environment before enabling spending without a total coin limit.
 The decision survives restarts for that login. Disabling it stops new spending;
 requests already accepted may still charge.
 
+In a local NSH chat with Gear Zero Assets enabled, open **Message coins** to
+review a proposed 0–200 coins per message. Each nonzero amount requires
+approval. Zero records the accepted text for a later grant using exact words
+from the message. Cancelling keeps the text available for an ordinary send.
+If the result is uncertain, check the chat and receipt before trying again.
+Attachments, mentions and terminal input use ordinary Send.
+
 ## Gear Zero generation allowances
 
 Open Asset Library from the target chat or project on the local macOS desktop and connect your existing Gear Zero account. The server must advertise asset generation and coin billing. For a chat, expand **Generation allowance**, set a finite total from 0 to 200 coins, and choose **Review allowance** or **Review +50 coins**. A native build can be selected from its project under **Generation budget**. The host confirmation names the native chat, account, environment, existing spending, pending holds and resulting remainder. This grants a local spending limit; it does not buy coins or submit a job. The default is zero.

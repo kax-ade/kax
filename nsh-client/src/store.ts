@@ -1,5 +1,6 @@
 import { batch, computed, effect, localeSettings, openUrl, signal, untracked } from "nsh";
 import { setupActions } from "./locale";
+import { messageCoinState } from "./messageCoins";
 import { visibleModelOptions } from "./models";
 import { replyLanguageForMessage } from "../../packages/client/src/store/replyLanguage";
 import { askParentBlock, askParentDraft, subagentControls } from "../../packages/client/src/components/subagentActions";
@@ -3224,7 +3225,13 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       if (!current || composerBlock() || chatKey() !== target || current.cwd !== sess.cwd || files !== composerFiles() || original !== composerDraft()) {
         throw new Error("The chat or message changed. Review your draft and try again.");
       }
-      const sent = writeSession(current, () => dispatchInput(current, text,resolveDraftMentions(text,picked())));
+      const mentions=resolveDraftMentions(text,picked());
+      const sent = writeSession(current, () => {
+        if (!files.length && !mentions.length && coins.intercept(text,{
+          steer:queue.canSteer(current),effort:effortOptions(current,false)?.send,replyLanguage:replyLanguage()
+        })) return;
+        dispatchInput(current,text,mentions);
+      });
       if (sent) {
         picked.update(()=>[],target);
         composerDraft.update(() => "",target);
@@ -3578,6 +3585,18 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     return !!row && row.enabled && !row.blocked?.length && !row.question &&
       !settingsStore.settings().disabledAppPlugins?.includes(id) && connectionState()==="connected";
   });
+  const coins=messageCoinState({
+    chat:()=>{
+      const chat=activeSession();
+      return !draftMode() && !activeWorkspacePage() && !providerFork.draft() && !shared.selected() &&
+        chat?.origin==="local" && chat.machineId===daemonInfo()?.machineId && chat.cwd && chat.mode!=="pty" &&
+        !chat.parentSessionId && spendingAvailable()?chat:null;
+    },
+    blocked:()=>!!composerBlock(),
+    call:(s,action,params)=>localClient.messageCoins(s.machineId,s.sessionId,s.cwd,action,JSON.stringify(params)),
+    ordinary:(s,text)=>!sending() && writeSession(s,()=>dispatchInput(s,text)),
+  });
+  pluginListeners.add(coins.receive);
   function studioTargets(host:string):StudioTab[] {
     const settings=settingsStore.settings();
     const id="kax.ui-studio";
@@ -4648,6 +4667,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       return ()=>{pluginListeners.delete(listener);};
     },
     spendingAvailable,
+    coins,
     spendingSettings:(machine:string,action:string,server:string,value:string)=>{
       if (!settingsOpen() || settingsSection()!=="account" || machine!==daemonInfo()?.machineId ||
           !spendingAvailable()) throw Error("Local Settings are unavailable.");

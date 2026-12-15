@@ -1135,6 +1135,13 @@ impl KaxClient {
         plugins::icons::package(client.as_ref(), false, machine_id, plugin_id, path).await
     }
 
+    /// Local SDK chat only. The service owns acceptance and the one-use review.
+    pub fn message_coins(&self, machine: String, session: String, root: String, action: String, raw: String) -> Result<String, String> {
+        let (id, cmd) = plugins::spending::message(machine, session, root, action, raw)?;
+        self.active_transport()?.send(&cmd);
+        Ok(id)
+    }
+
     /// Local owner Settings operations for Gear Zero.
     pub fn spending_settings(&self, machine: String, action: String, environment: String, value: String) -> Result<String, String> {
         let (id, cmd) = plugins::spending::command(machine, action, environment, value)?;

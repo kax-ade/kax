@@ -20,6 +20,7 @@ import type { KaxStore } from "../../store";
 import { ApprovalPicker } from "./ApprovalPicker";
 import { Icon } from "../../ui/icons";
 import { ModelEffortPicker } from "./ModelEffortPicker";
+import { MessageCoins } from "./MessageCoins";
 import { providerLabel } from "../../ui/ProviderIcon";
 import {
   COMPOSER_CARD,
@@ -336,7 +337,7 @@ export function ComposerCard(props: { store: KaxStore }) {
     return ()=>{up();down();tab();};
   });
   const canSend = () =>
-    !store.composerBlock() &&
+    !store.composerBlock() && !store.coins.busy() &&
     (store.composerDraft().trim().length > 0 || attachments().length > 0) &&
     !store.sending();
 
@@ -457,6 +458,7 @@ export function ComposerCard(props: { store: KaxStore }) {
               <ModelEffortPicker store={store} label={modelLabel()} rows={store.activeVendorModels()}/>
             </View>
           </> : <>
+          {store.coins.key()?<MessageCoins store={store}/>:null}
           <AttachmentChips files={attachments} disabled={store.sending}/>
           <AssistanceCard store={store} send={text=>void store.sendMessage(text)}/>
           {store.activeSession()?.suspension ? <SuspensionNotice store={store}/> : <View class="px-3 pt-3 pb-1">
