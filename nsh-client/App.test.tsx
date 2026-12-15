@@ -7789,6 +7789,36 @@ test("provider switch honors explicit local launch failures but accepts an older
   expect(store.providerFork.available()).toBe(false);
 });
 
+test("provider switch resolves a removed model before export and pins that choice until launch",async()=>{
+  const {store,roster,relay,branches}=connectedStore();
+  store.draftMode.set(false);
+  roster({tracked:true});
+  const f=store.providerFork;
+  const catalog=new Map([["relay:a",[{vendor:"claude" as const,id:"sonnet",label:"Sonnet"}]]]);
+  store.catalogs.set(catalog);
+  f.prepare("claude","sonnet");
+  f.confirm();
+  f.edit("Continue");
+  store.catalogs.set(new Map());
+  await f.send();
+  expect(branches[0].model).toBeUndefined();
+  store.catalogs.set(catalog);
+  relay.emit({type:"session.branchExport.result",sessionId:"chat",machineId:"a",requestId:"branch-1",
+    sourceMachineId:"a",seed:{text:"previous turn"},deferInputSupported:true,providerSwitchSupported:true});
+  await f.settled();
+  expect(branches.length).toBe(2);
+  expect(branches[1].model).toBeUndefined();
+  relay.emit({type:"session.event",sessionId:"chat",sourceMachineId:"a",requestId:branches[1].requestId,
+    event:{kind:"error",data:{message:"Retry"}}});
+  await f.send();
+  await f.settled();
+  expect(branches[2].requestId).toBe(branches[1].requestId);
+  expect(branches[2].model).toBeUndefined();
+  relay.emit({type:"session.event",sessionId:"chat",sourceMachineId:"a",requestId:branches[2].requestId,
+    event:{kind:"error",data:{message:"Stopped"}}});
+  f.cancel();
+});
+
 test("provider switch waits for Send and requires a deferred switch on the source machine",async()=>{
   const {store,roster,relay,branches,calls,summary}=connectedStore();
   store.draftMode.set(false);

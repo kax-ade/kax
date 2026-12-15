@@ -1994,6 +1994,9 @@ Closing an unsent draft discards it without affecting the original. Mirrored ses
 model or provider; take over the conversation first if you need to manage it in KAX.
 
 In NSH, the fork draft replaces the composer beneath the original conversation.
+If the machine stops listing the draft’s model before you send, the picker
+returns to **Default**. Once the machine receives a launch request, retries
+of that request keep the same model choice.
 Choose **Send** or press Ctrl+Enter (Cmd+Enter on macOS) to create the fork. To change
 credentials without forking, pick a configured profile under the current provider.
 

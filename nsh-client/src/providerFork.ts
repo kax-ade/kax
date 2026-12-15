@@ -2,6 +2,8 @@ import { computed, effect, signal, Storage } from "nsh";
 import type { MachineProvider } from "../../packages/protocol/src/binding";
 import { providerCan } from "../../packages/protocol/src/providers";
 import { vendorSelectable } from "../../packages/client/src/components/draft/vendorSelectable";
+import { contextRows } from "../../packages/client/src/components/modelIdentity";
+import { modelOptionFor } from "../../packages/client/src/components/modelOptions";
 import type { MachineAdvertisement } from "../../packages/client/src/components/terminalAvailability";
 import { session } from "../../packages/client/src/i18n/catalogs/en/session";
 import type { MachineModel, SessionSummary, VendorName } from "./types";
@@ -57,6 +59,20 @@ export function providerForkState(host:{
   const intent=signal<Choice|null>(null);
   const drafts=signal(new Map<string,Draft>());
   const draft=computed(()=>drafts().get(key()) ?? null);
+  const choices=computed(()=>{
+    const d=draft();
+    return d?contextRows(models(d.vendor)):[];
+  });
+  // Send freezes the displayed choice across export, persistence and launch.
+  // A retry with an existing request ID must replay the same arguments.
+  const exporting=signal<{draft:Draft;model:string}|null>(null);
+  const selectedModel=computed(()=>{
+    const d=draft();
+    if (!d || d.requestId) return d?.model;
+    const frozen=exporting();
+    if (frozen?.draft===d) return frozen.model;
+    return modelOptionFor(choices(),d.model)?d.model:"default";
+  });
   const error=signal("");
   const busy=signal(false);
   let writes:Promise<unknown>=Promise.resolve();
@@ -65,6 +81,7 @@ export function providerForkState(host:{
   function finish(reason="") {
     if (pending) clearTimeout(pending.timer);
     pending=undefined;
+    exporting.set(null);
     busy.set(false);
     error.set(reason);
   }
@@ -177,7 +194,9 @@ export function providerForkState(host:{
     error.set("");
     if (d.target) return deliver(d);
     if (d.requestId) return launch(d);
-    try {wait(d,host.check(source()!,args(d)),"export");}
+    const model=selectedModel()!;
+    exporting.set({draft:d,model});
+    try {wait(d,host.check(source()!,args({...d,model})),"export");}
     catch(e) {failure(e);}
   }
   function inspect() {
@@ -234,7 +253,7 @@ export function providerForkState(host:{
       if (!msg.seed || msg.error) finish(String(msg.error || session.branch.errorNoReason));
       else if (msg.deferInputSupported!==true || msg.providerSwitchSupported!==true) finish(labels.upgradeRequired);
       else if (!valid(d)) finish(labels.contextChanged);
-      else {clearTimeout(p.timer);pending=undefined;work=launch(d);}
+      else {clearTimeout(p.timer);pending=undefined;work=launch({...d,model:selectedModel()!});}
       return true;
     }
     if (p.phase==="launch" && msg.type==="session.lifecycle" && msg.change==="created") {
@@ -258,6 +277,6 @@ export function providerForkState(host:{
     }
     return false;
   }
-  return {available,canChoose,models,profiles,read,profile,prepare,confirm,intent,draft,busy,error,edit,cancel,
+  return {available,canChoose,models,choices,selectedModel,profiles,read,profile,prepare,confirm,intent,draft,busy,error,edit,cancel,
     canSend,send,inspect,prepareResend,receive,settled:async()=>{await work;await writes;}};
 }

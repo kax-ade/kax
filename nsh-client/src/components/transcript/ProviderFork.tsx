@@ -2,6 +2,7 @@ import { effect, keymap, Text, View } from "nsh";
 import { Button, Dialog, Menu, MenuItem } from "nsh/base";
 import { Input } from "../../ui/Input";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
+import { modelOptionFor } from "../../../../packages/client/src/components/modelOptions";
 import type { KaxStore } from "../../store";
 import { ProviderIcon, providerLabel } from "../../ui/ProviderIcon";
 import { Icon } from "../../ui/icons";
@@ -28,7 +29,12 @@ export function ProviderDraft(props:{store:KaxStore}) {
   const f=props.store.providerFork;
   const d=f.draft;
   const locked=()=>f.busy() || !!d()?.pending;
-  const models=()=>d()?f.models(d()!.vendor):[];
+  const modelLabel=()=>{
+    const model=f.selectedModel();
+    const row=modelOptionFor(f.choices(),model);
+    if (!row) return model;
+    return model===row.longContextId?session.transcript.longContextPill.replace("{{model}}",()=>row.label):row.label;
+  };
   effect(()=>{
     if (d() && f.canSend()) return keymap.bind("mod+enter",()=>void f.send(),{when:"always",overFocused:true});
   });
@@ -45,10 +51,12 @@ export function ProviderDraft(props:{store:KaxStore}) {
     <Input testID="provider-text" accessibilityLabel={t.message} multiline disabled={locked()} value={d()?.text ?? ""}
       onChange={e=>f.edit(e.value)} placeholder={t.message} class="p-2 h-[76px] text-sm text-foreground"/>
     <View class="flex-row flex-wrap gap-2 items-center">
-      <Menu placement="top" popupClass={MENU_POPUP_CLASS} trigger={<Button class={action} disabled={locked() || !!d()?.requestId}>
-        <Text class="text-xs text-foreground">{models().find(m=>m.id===d()?.model)?.label || d()?.model}</Text>
+      <Menu placement="top" popupClass={MENU_POPUP_CLASS} trigger={<Button class={action+" flex-row items-center gap-1 shrink"}
+        testID="provider-draft-model" accessibilityLabel={session.transcript.modelAria} disabled={locked() || !!d()?.requestId}>
+        <Text class="text-xs text-foreground shrink truncate">{modelLabel()}</Text>
+        <Icon name="chevronUp" size={12} tone="muted"/>
       </Button>}>
-        {models().map(m=><MenuItem class={MENU_ITEM_CLASS} onSelect={()=>f.edit(d()?.text ?? "",m.id)}>
+        {f.choices().map(m=><MenuItem class={MENU_ITEM_CLASS} onSelect={()=>f.edit(d()?.text ?? "",m.id)}>
           <Text class="text-xs text-foreground">{m.label}</Text>
         </MenuItem>)}
       </Menu>
