@@ -1017,7 +1017,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (key !== waitingKey) waitingExpanded.set(false);
     waitingKey = key;
   });
+  // Watching a live turn is temporary. A reader reopening finished work
+  // should keep it open across subsequent events and list remounts.
   const expandedRounds = new WeakSet<TranscriptEntry>();
+  const watching = new WeakMap<TranscriptEntry,number>();
   // A virtualized prompt can remount on every chunk. Keep the disclosure
   // with its turn, but forget open payloads when leaving diagnostic levels.
   const sentState=()=>signal(false);
@@ -1032,8 +1035,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     return open;
   }
   const roundRevision = signal(0);
-  function toggleRound(prompt: TranscriptEntry) {
-    if (!expandedRounds.delete(prompt)) expandedRounds.add(prompt);
+  function toggleRound(prompt: TranscriptEntry, running:boolean) {
+    if (running) {
+      const revision=activeTranscript().completionRevision??0;
+      if(watching.get(prompt)===revision) watching.delete(prompt);
+      else watching.set(prompt,revision);
+    } else if (!expandedRounds.delete(prompt)) expandedRounds.add(prompt);
     roundRevision.update(value => value + 1);
   }
   const history=roundIndex(()=>{
@@ -1047,7 +1054,17 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const liveDisplay = computed(() => {
     roundRevision();
     const prefs=settingsStore.settings();
-    return buildTranscriptDisplay(activeTranscript(), expandedRounds, activeSession(),prefs.stallMinutes,prefs.logLevel);
+    const state=activeTranscript();
+    return buildTranscriptDisplay(state, {
+      has:(prompt,active)=>active ? watching.get(prompt)===(state.completionRevision??0) : expandedRounds.has(prompt),
+    }, activeSession(),prefs.stallMinutes,prefs.logLevel);
+  });
+  effect(()=>{
+    const display=liveDisplay();
+    if(display.roundOpen || !activeSession()) return;
+    const index=display.roundDisplayIndices.at(-1);
+    const row=index===undefined ? undefined : display.items[index];
+    if(row?.kind==="entry") watching.delete(row.entry);
   });
   const activeTranscriptDisplay=computed(()=>withEarlierRounds(liveDisplay(),olderRounds(history.index(),liveDisplay())));
   // Resolve all visible delegation buttons in one pass when the roster changes.

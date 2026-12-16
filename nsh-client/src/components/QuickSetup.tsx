@@ -1,7 +1,10 @@
-import { cleanup, effect, keymap, platform, Scroll, signal, Text, untracked, View } from "nsh";
+import { cleanup, effect, keymap, windowSize, type ScrollRef, platform, Scroll, signal, Text, untracked, View } from "nsh";
 import { SandboxSection } from "./SandboxSection";
 import { DaemonAddress } from "./DaemonAddress";
-import { Button, Dialog } from "nsh/base";
+import { Button, Dialog, Tooltip } from "nsh/base";
+import { Icon } from "../ui/icons";
+import { TOOLTIP_CLASS } from "../ui/tokens";
+import { WindowControls } from "./chrome/WindowControls";
 import { MachineProvidersResult, type MachineProvidersResultMsg } from "../../../packages/protocol/src/events";
 import { MachineNodeResult, type NodeRuntimeResolutionMsg } from "../../../packages/protocol/src/node-runtime";
 import { agentStatus } from "../../../packages/client/src/components/home/setupSteps";
@@ -94,6 +97,7 @@ export function QuickSetup(props:{store:KaxStore}) {
     checking.set(false);
   }
   cleanup(cancel);
+  // Consume Escape before the native dialog tears down the active step during a write.
   cleanup(keymap.bind("escape",()=>close(),{when:"always",forFocus:true}));
   function check(finish=false,chat=false) {
     cancel();
@@ -160,19 +164,44 @@ export function QuickSetup(props:{store:KaxStore}) {
   });
   effect(()=>{if (store.shared.selected()) store.setupOpen.set(false);});
 
-  return <Dialog open testID="quick-setup" accessibilityLabel={t().full} backdropClass="bg-black/50"
-    class="m-auto w-[900px] max-w-[96%] h-[680px] max-h-[94%] rounded-lg bg-background border border-border overflow-hidden">
-    <View class="p-3 border-b border-divider flex-row items-center gap-2 flex-wrap">
-      {pages.map((p,i)=><Button testID={"setup-step-"+p} class={smallButton+(page()===p?" bg-row-selected":"")}
-        disabled={busy() || !selectable(p)} selected={page()===p} onPress={()=>navigate(p)}>
-        <Text class="text-xs text-foreground">{(done()[p] && (p!=="import" || visited())?"✓":i+1)+"  "+t()[p]}</Text>
-      </Button>)}
-      <View class="flex-1"/>
-      <Button testID="setup-later" class={smallButton} disabled={mutating()} onPress={()=>close()}>
-        <Text class="text-xs text-foreground">{t().later}</Text>
+  const widths=signal<Record<string,number>>({});
+  const stripWidth=signal(0);
+  let steps:ScrollRef|undefined;
+  let offset=0;
+  effect(()=>{
+    const active=page();
+    const width=stripWidth();
+    const sizes=widths();
+    if(!steps || !width || !sizes[active])return;
+    const left=pages.slice(0,pages.indexOf(active)).reduce((x,p)=>x+(sizes[p]??0)+8,0);
+    const right=left+sizes[active]+16;
+    if(left<offset || right>offset+width)
+      steps.scrollTo({x:left<offset?left:Math.max(0,right-width),animated:false});
+  });
+  const sideBySide=()=>windowSize().width>=768;
+  const wide=()=>windowSize().width>=640;
+  const column=()=>wide()?"w-full max-w-[1024px] self-center px-10":"w-full px-6";
+  return <Dialog open testID="quick-setup" accessibilityLabel={t().full} animation="none"
+    onOpenChange={event=>{if(!event.open)close();}} class="w-full h-full bg-background overflow-hidden">
+    <View testID="setup-toolbar" desktop={{windowDrag:true}} class="h-14 bg-card border-b border-divider flex-row items-center">
+      {wide()?<Text class="mx-10 text-sm text-foreground font-semibold">{t().heading}</Text>:null}
+      <Scroll horizontal ref={node=>{steps=node??undefined;}} testID="setup-steps"
+        onLayout={e=>stripWidth.set(e.bounds.size.width)} onScroll={e=>{offset=e.offset.x;}}
+        class="flex-1 h-full" contentClass="flex-row items-center gap-2 px-2" accessibilityLabel={t().title}>
+        {pages.map((p,i)=><Button testID={"setup-step-"+p} class={smallButton+(page()===p?" bg-row-selected":"")}
+          onLayout={e=>widths.update(prev=>({...prev,[p]:e.bounds.size.width}))}
+          accessibilityLabel={t()[p]} disabled={busy() || !selectable(p)} selected={page()===p} onPress={()=>navigate(p)}>
+          <Text class="text-xs text-foreground">{(done()[p] && (p!=="import" || page()==="import" || saved.state==="completed")?"✓":i+1)+"  "+t()[p]}</Text>
+        </Button>)}
+      </Scroll>
+      <Button testID="setup-later" class="mx-4 h-8 w-8 rounded-md hover:bg-accent items-center justify-center"
+        disabled={mutating()} onPress={()=>close()} accessibilityLabel={t().later}
+        tooltip={<Tooltip placement="bottom" class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{t().later}</Text></Tooltip>}>
+        <Icon name="x" size={16} tone="foreground"/>
       </Button>
+      <View class="h-10 self-start"><WindowControls store={store}/></View>
     </View>
-    <View class="px-6 pt-4 gap-1">
+    <View class={column()+" pt-8 gap-1"}>
       <Text class="text-foreground text-lg font-semibold">{t()[page()]}</Text>
       <Text class="text-muted-foreground text-xs">{t()[`${page()}Lead` as const]}</Text>
       {checking()?<Text class="text-xs text-muted-foreground">{t().checking}</Text>:null}
@@ -181,7 +210,7 @@ export function QuickSetup(props:{store:KaxStore}) {
         <Button class={smallButton} disabled={busy()} onPress={()=>check()}><Text class="text-xs text-foreground">{t().refresh}</Text></Button>
       </View>:null}
     </View>
-    {page()!=="import"?<Scroll class="flex-1" contentClass="gap-4 p-6">
+    {page()!=="import"?<Scroll class="flex-1" contentClass={column()+" gap-4 py-6"}>
       {page()==="appearance"?<AppearanceOptions store={store}/>:null}
       {page()==="engine"?<View class="gap-3">
         <Text class="text-sm text-foreground">{machineId()?actions().local+" · "+(store.daemonInfo()?.kaxVersion??""):store.connectionError()||settingsLabels(store.settings().locale).connection.nodeNoEngine}</Text>
@@ -195,29 +224,35 @@ export function QuickSetup(props:{store:KaxStore}) {
       </View>:null}
       {page()==="node"?<NodeRuntimeSettings store={store} request={{machineId:"local",machineName:"Local",section:"node"}}
         onChange={(resolution,pending)=>{if (resolution || !pending) node.set(resolution);nodeBusy.set(pending);}}/>:null}
-      {page()==="agent"?<View class="gap-3">
-        <View class="gap-2 flex-row flex-wrap" role="radiogroup">
+      {page()==="agent"?<View class={sideBySide()?"gap-4 flex-row":"gap-4"}>
+        <View class={sideBySide()?"w-[176px] gap-2":"gap-2"}>
+        <View class="gap-1" role="radiogroup" accessibilityLabel={t().agent}>
         {vendors.map(v=><Button role="radio" accessibilityState={{checked:vendor()===v}} disabled={busy()}
-          testID={"setup-agent-"+v} class={"rounded-md flex-row gap-2 p-3 flex-1 items-center border border-border hover:bg-accent "+(vendor()===v?"bg-row-selected":"")}
+          testID={"setup-agent-"+v} class={"rounded-md flex-row gap-2 p-2 items-start hover:bg-accent "+(vendor()===v?"bg-row-selected":"")}
           onPress={()=>vendor.set(v)}>
           <ProviderIcon vendor={v} working={store.providerWorking("local",machineId(),v)}/>
-          <View class="gap-0.5 items-start">
+          <View class="gap-0.5 flex-1 items-start">
             <Text class="text-sm text-foreground">{providerLabel(v)}</Text>
             {EXPERIMENTAL_VENDORS.has(v)?<ExperimentalBadge store={store}/>:null}
-          </View>
-          <Text class="text-xs text-muted-foreground flex-1">{status(v).reason || ({
+          <Text class="text-xs text-muted-foreground">{status(v).reason || ({
             verified:t().authenticated,configured:t().installed,missing:t().missing,unknown:machine().capabilities.includes(v)?t().unknown:t().missing,
             broken:actions().failed,"no-credential":actions().missing,
           })[status(v).state]}</Text>
+          </View>
         </Button>)}
         </View>
         <Button class={smallButton+" self-start"} disabled={busy()} onPress={()=>refresh.update(n=>n+1)}><Text class="text-xs text-foreground">{t().refresh}</Text></Button>
-        {machineId()?<ProviderModels store={store} setup={setup}/>:null}
+        </View>
+        <View class={sideBySide()?"flex-1 gap-4 border-l border-divider pl-4":"gap-4"}>
+          <Text class="text-sm font-semibold text-foreground">{providerLabel(vendor())}</Text>
+          {machineId()?<ProviderModels store={store} setup={setup}/>:null}
+        </View>
       </View>:null}
     </Scroll>:null}
-    {visited()?<View class={page()==="import"?"flex-1":"hidden"}><LocalImport store={store} setup
+    {visited()?<View class={page()==="import"?column()+" flex-1":"hidden"}><LocalImport store={store} setup
       locked={()=>checking() || page()!=="import" || !machineId()}/></View>:null}
-    <View class="flex-row gap-2 items-center p-4 border-t border-divider">
+    <View class="border-t border-divider">
+    <View class={column()+" flex-row flex-wrap gap-2 items-center py-4"}>
       {page()!=="appearance"?<Button testID="setup-back" class={smallButton} disabled={busy()}
         onPress={()=>navigate(pages[pages.indexOf(page())-1])}><Text class="text-xs text-foreground">{t().back}</Text></Button>:null}
       <View class="flex-1"/>
@@ -230,6 +265,7 @@ export function QuickSetup(props:{store:KaxStore}) {
         </Button>:null}
       </>:<Button testID="setup-next" class={smallButton} disabled={busy() || !done()[page()] || !selectable(page())}
         onPress={()=>navigate(pages[pages.indexOf(page())+1])}><Text class="text-xs text-foreground">{t().next}</Text></Button>}
+    </View>
     </View>
   </Dialog>;
 }

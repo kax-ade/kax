@@ -80,6 +80,8 @@ export interface SessionTranscriptState {
   activity: string | null;
   /** Latest lifecycle edge, independent of short-lived tool and text activity. */
   providerWorking?: boolean;
+  /** Invalidates temporary work disclosure even when this chat is off screen. */
+  completionRevision?: number;
   lastSeq: number;
 }
 
@@ -103,7 +105,7 @@ export type TranscriptDisplayItem =
   | { kind: "screen"; id: string; tool: string }
   | { kind: "turn_edits"; id: string; turn: TurnEdits; anchor: TranscriptEntry }
   | { kind:"turn_images"; id:string; images:TurnImage[] }
-  | { kind: "response"; id: string; anchor: TranscriptEntry; span?: KaxRoundSpan; identity?: ResponseIdentity; end?: string; latest: boolean; collapsible: boolean; expanded: boolean }
+  | { kind: "response"; id: string; anchor: TranscriptEntry; span?: KaxRoundSpan; outcome?: KaxRoundSpan["outcome"]; identity?: ResponseIdentity; end?: string; latest: boolean; collapsible: boolean; expanded: boolean }
   | { kind: "entry"; id: string; entry: TranscriptEntry; roundIndex?: number; sent?:KaxSentPayload }
   | { kind: "tool_run"; id: string; calls: TranscriptEntry[]; results: Record<string, ToolResultDetail> };
 
@@ -627,6 +629,8 @@ export function reduceSessionEvent(
     inboxPlan: typeof data.subagentId==="string"?prev.inboxPlan:
       kind==="user_message" || kind==="binding_changed"?undefined:
       kind==="plan" && Array.isArray(data.entries)?wire:prev.inboxPlan,
+    completionRevision: (kind==="state_update" && data.state==="idle") ||
+      (kind==="status" && lifecycleKnown([wire])) ? (prev.completionRevision??0)+1 : prev.completionRevision,
     providerWorking: kind==="state_update"?sessionActivity([wire]).kind==="running":prev.providerWorking,
     // Zero is both a valid first sequence and our empty watermark. A replay
     // of it must not revive controls on a loop that has since been cleared.
@@ -795,7 +799,7 @@ function projectRows(state: SessionTranscriptState, roundEnds: string[], events:
  * - Consecutive tool_calls grouped into a single quiet `tool_run` block
  * - Round index metadata for `RoundNav` dot rail
  */
-export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?: Pick<ReadonlySet<TranscriptEntry>, "has">,
+export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?: {has(prompt:TranscriptEntry, active:boolean):boolean},
   session?: SessionSummary|null, stallMinutes=DEFAULT_STALL_MINUTES,level:LogLevel=DEFAULT_LOG_LEVEL) {
   const items: TranscriptDisplayItem[] = [];
   const rounds: TranscriptRound[] = [];
@@ -852,6 +856,9 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
   const turn = live ? sessionActivity(events) : {kind:"idle" as const};
   const activity = dead ? {kind:"idle" as const} : turn;
   const unsettled = live && !lifecycleKnown(events);
+  // A missing roster is not evidence that an agent has stopped.
+  const settled = session ? !unsettled && turn.kind==="idle"
+    : lifecycleKnown(events) && sessionActivity(events).kind==="idle";
   const roundOpen = live && (turn.kind !== "idle" || unsettled);
   const plan = live && (turn.kind !== "idle" || (session.state !== "alive" && unsettled))
     ? runningPlan(events) : undefined;
@@ -990,14 +997,19 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
     const tail = body.at(-1);
     if (tail) {
       const active = i === roundDisplayIndices.length - 1 && roundOpen;
-      const open = active || expanded.has(prompt.entry);
+      const open = expanded.has(prompt.entry,active);
       // Errors and unmatched results stay visible even if they arrive after
       // the answer. A closing thought shouldn't displace the answer either.
-      const final = body.findLast(row => row.kind === "tool_run" ||
-        (row.kind === "entry" && row.entry.kind === "assistant")) ?? tail;
+      const lastTool = body.findLastIndex(row=>row.kind==="tool_run");
+      // The answer is the entire run of paragraphs since the last tool,
+      // even when a notice or thought separates two text blocks.
+      const answer = new Set(body.slice(lastTool+1).filter(row=>
+        row.kind==="entry" && row.entry.kind==="assistant" && row.entry.text.trim()));
+      const closing = answer.size ? undefined : body[lastTool] ?? tail;
       const keep = (row: TranscriptDisplayItem) => {
-        if(row===final)return true;
+        if(row===closing || answer.has(row))return true;
         if(row.kind!=="entry")return false;
+        if(row.entry.kind==="assistant" && !row.entry.text.trim())return true;
         if(row.entry.kind==="error" || row.entry.kind==="tool_result")return true;
         if(!row.entry.log)return false;
         const [slot]=planAgentRun([{type:DATA_PART.log,data:row.entry.log}],false);
@@ -1006,8 +1018,10 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
       const span=projection.spans.get(prompt.entry.seq);
       const identity=span?.promptIndex===undefined?undefined:identities.get(span.promptIndex);
       visible.push({
-        kind: "response", span, identity, id: `response-${prompt.id}`, anchor: prompt.entry, end: roundEnds[i],
-        latest: i === roundDisplayIndices.length - 1, collapsible: !active && body.some(row => !keep(row)), expanded: open,
+        kind: "response", span, identity,
+        outcome: span?.outcome ?? ((i < roundDisplayIndices.length-1 || settled) && !answer.size ? "cancelled" : undefined),
+        id: `response-${prompt.id}`, anchor: prompt.entry, end: roundEnds[i],
+        latest: i === roundDisplayIndices.length - 1, collapsible: body.some(row => !keep(row)), expanded: open,
       });
       for (const row of body) {
         if (open || keep(row)) visible.push(row);

@@ -148,7 +148,7 @@ function ResponseHeader(props: { store: KaxStore; row: Extract<TranscriptDisplay
   });
   const copy=()=>sessionCatalog(store.settings().locale);
   const vendor=()=>row.identity?.vendor ?? store.activeSession()?.vendor;
-  const outcome=()=>running()?undefined:row.span?.outcome;
+  const outcome=()=>running()?undefined:row.outcome;
   const verdict=()=>outcome()==="failed"?copy().round.outcomeFailed:outcome()==="cancelled"?copy().round.outcomeCancelled:"";
   const label = () => {
     const ms = row.anchor.kind !== "user" ? undefined : running()
@@ -171,7 +171,7 @@ function ResponseHeader(props: { store: KaxStore; row: Extract<TranscriptDisplay
       {row.collapsible?<Button testID={id} class="group flex-row items-center gap-1.5"
         accessibilityState={{expanded:row.expanded}}
         accessibilityLabel={[label(),verdict(),row.expanded?copy().round.hideWork:copy().round.showWork].filter(Boolean).join(" · ")}
-        onPress={() => store.toggleRound(row.anchor)}>{text()}</Button>
+        onPress={() => store.toggleRound(row.anchor,running())}>{text()}</Button>
         :<View testID={id} class="flex-row items-center gap-1.5">{text()}</View>}
     </View>
   );

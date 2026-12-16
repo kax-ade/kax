@@ -1206,6 +1206,10 @@ test("history summary stops calling an intermediate progress note the final answ
   expect(answer()).toBeUndefined();
   send("assistant_text",{text:"**Clean**"});
   expect(answer()).toBe("Clean");
+  send("assistant_text",{text:"\n\n# Summary"});
+  const folded=buildTranscriptDisplay(state,new WeakSet()).items;
+  expect(folded.flatMap(row=>row.kind==="entry" && row.entry.kind==="assistant"?[row.entry.text]:[]))
+    .toEqual(["**Clean**","\n\n# Summary"]);
 });
 
 test("history shows the opening reply without inventing its missing prompt",async()=>{
@@ -1442,11 +1446,41 @@ test("a completed turn stays idle across metadata replay", () => {
   expect(state.entries).toEqual([]);
 });
 
+test("watching intermediate work survives switching chats but ends when the reply finishes off screen",()=>{
+  const {store,relay,roster}=connectedStore();
+  let seq=0;
+  const send=(kind:string,data:Record<string,unknown>)=>relay.emit({
+    type:"session.event",sourceMachineId:"a",sessionId:"chat",seq:++seq,event:{kind,data},
+  });
+  send("user_message",{text:"Review"});
+  send("state_update",{state:"running"});
+  send("tool_call",{id:"run",name:"Bash",input:{command:"git status"}});
+  send("assistant_text",{text:"Clean"});
+  roster();
+  const visible=()=>store.activeTranscriptDisplay().items.some(row=>row.kind==="tool_run");
+  expect(visible()).toBe(false);
+  store.toggleRound(store.activeTranscript().entries[0],true);
+  expect(visible()).toBe(true);
+  store.selectedSessionId.set(null);
+  store.selectedSessionId.set("chat");
+  expect(visible()).toBe(true);
+  store.selectedSessionId.set(null);
+  send("state_update",{state:"idle"});
+  send("state_update",{state:"running"});
+  roster();
+  store.selectedSessionId.set("chat");
+  expect(visible()).toBe(false);
+});
+
 test("response header folds the work while retaining the answer", async () => {
   const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 1100, height: 800 });
   await app.press("id:round");
+  expect(app.texts()).toContain("One change");
+  expect(app.texts()).not.toContain("git log");
+  await app.press("id:round-header-u-2");
   expect(app.texts()).toContain("git log");
   await app.press("id:settle");
+  expect(app.texts()).not.toContain("git log");
   await app.press("id:error");
   expect(app.texts()).toContain("Late error");
   expect(app.texts()).toContain("One change");
@@ -3125,7 +3159,7 @@ test("appearance language follows system changes until an explicit choice overri
   await app.press("id:setup-launch-home");
   await app.wait(80);
   await app.setLocaleSettings({languages:["ja-JP"]});
-  expect(app.texts()).toContain("後で設定");
+  expect(app.accessibility("id:setup-later")?.name).toBe("後で設定");
   expect(app.texts()).toContain("システム (日本語)");
   expect(app.texts()).toContain("テーマ");
   expect(app.texts()).toContain("表示モード");
@@ -3133,7 +3167,7 @@ test("appearance language follows system changes until an explicit choice overri
   await app.setLocaleSettings({languages:["en-GB"]});
   expect(app.texts()).toContain("System (English)");
   await app.press("id:language-zh-CN");
-  expect(app.texts()).toContain("稍后设置");
+  expect(app.accessibility("id:setup-later")?.name).toBe("稍后设置");
   await app.setLocaleSettings({languages:["en-US"]});
   expect(app.texts()).toContain("语言");
   await app.press("id:setup-later");
@@ -3142,7 +3176,7 @@ test("appearance language follows system changes until an explicit choice overri
   await app.wait(80);
   await app.press("id:settings-language");
   await app.press("id:language-system");
-  expect(app.texts()).toContain("Set up later");
+  expect(app.accessibility("id:setup-later")?.name).toBe("Set up later");
 });
 
 test("first run quick setup distinguishes a missing settings file from an upgrade and never interrupts existing work",async()=>{
@@ -3184,6 +3218,23 @@ test("first run quick setup opens appearance even before the local daemon connec
   await app.wait(400);
   expect(app.layout("id:setup-back")).toBeNull();
   await app.press("id:setup-later");
+  expect(app.texts()).toContain("Resume setup");
+});
+
+test("quick setup keeps exit and navigation on screen after resizing and defers on Escape",async()=>{
+  const app=await open("./QuickSetup.fixture.tsx",{platform:"windows",width:1100,height:920,clock:{},locale:"en-US"});
+  await app.press("id:first-launch");
+  await app.waitFor("id:setup-later");
+  expect(app.texts()).toContain("Setup this machine");
+  expect(app.layout("id:setup-toolbar")?.width).toBe(1100);
+  await app.setViewport(560,660);
+  expect(app.layout("id:setup-toolbar")?.width).toBe(560);
+  for(const target of ["setup-later","setup-next"]){
+    const {x,y,width,height}=app.layout("id:"+target)!;
+    expect(x>=0 && y>=0 && x+width<=560 && y+height<=660).toBe(true);
+  }
+  await app.keyboard.press("escape");
+  await app.waitUntil(()=>!app.layout("id:quick-setup"));
   expect(app.texts()).toContain("Resume setup");
 });
 
