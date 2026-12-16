@@ -886,6 +886,23 @@ test("turn edits fold VCS ignored directories and files but retain dotfiles and 
   expect(app.texts().filter(text=>text==="ignored").length).toBe(2);
 });
 
+test("Review clears old commits while loading history for a changed checkout",async()=>{
+  const app=await open("./GitSession.fixture.tsx",{platform:"windows",width:1280,height:950});
+  await app.press("id:switch");
+  await app.press("id:review");
+  await app.press("id:review-scope");
+  await app.press("id:review-commits");
+  await app.waitFor("text:Commit row");
+  await app.keyboard.press("escape");
+  await app.keyboard.press("escape");
+  await app.press("id:move-checkout");
+  await app.press("id:review-scope");
+  await app.press("id:review-commits");
+  await app.waitFor("text:Reading git…");
+  expect(app.texts().includes("Commit row")).toBe(false);
+  expect(app.texts().includes("No commits to show")).toBe(false);
+});
+
 test("Review selects Git scopes, ignores a late diff and compares searched branches",async()=>{
   const app=await open("./GitSession.fixture.tsx",{platform:"windows",width:1280,height:950});
   await app.press("id:switch");
@@ -903,6 +920,10 @@ test("Review selects Git scopes, ignores a late diff and compares searched branc
   await app.press("id:review-scope");
   await app.press("id:review-commits");
   await app.waitFor("text:Commit row");
+  await app.hover("text:Commit row");
+  await app.waitUntil(()=>app.texts().filter(t=>t==="Commit row").length===2);
+  await app.hover("id:review-date-"+"a".repeat(40));
+  await app.waitFor("text:2026-08-01T00:00:00Z");
   await app.press("id:review-commit-"+"a".repeat(40));
   await app.waitFor("text:saved line");
   expect(app.texts()).toContain("Only part of this diff is shown.");
@@ -990,8 +1011,10 @@ test("turn edits separate scratch files and expand the fourth workspace file", a
   expect(app.texts()).toContain("/tmp/scratch.ts");
   expect(app.texts()).toContain("temp");
   await app.press("id:turn-file-many-/tmp/scratch.ts");
-  expect(app.texts().indexOf("scratch code") < app.texts().indexOf("workspace code")).toBe(true);
-  expect(app.texts()).toContain("scratch code");
+  const files=app.layout("id:review-files")!;
+  const scratch=app.layout("text:scratch code")!;
+  expect(app.texts().lastIndexOf("workspace code") < app.texts().indexOf("scratch code")).toBe(true);
+  expect(scratch.y>=files.y && scratch.y+scratch.height<=files.y+files.height).toBe(true);
 });
 
 test("edit tools show a proposed diff and preserve its disclosure when refused", async () => {
@@ -12892,7 +12915,7 @@ test("draft Add folder keeps the prompt and candidate after declining a move fro
 
 test("draft Add folder can correct the location despite an unavailable saved provider and names failed paths",async()=>{
   const app=await open("./Controls.fixture.tsx",{platform:"windows",width:930,height:860});
-  await app.press("id:unknown-provider");
+  await app.keyboard.press("f5");
   await app.press("id:zh");
   await app.press("id:draft-folder-btn");
   await app.press("id:draft-add-folder");

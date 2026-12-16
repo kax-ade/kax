@@ -11,6 +11,7 @@ mount(()=>{
   let emit!:(raw:string)=>void;
   let seq=0;
   let late=()=>{};
+  let moved=false;
   const store=createKaxStore({onEvent:()=>{}} as unknown as KaxClient,{
     onEvent:(listen:typeof emit)=>{emit=listen;},
     vcsStatus:async()=>JSON.stringify({available:true,files:[]}),
@@ -54,7 +55,7 @@ mount(()=>{
           sessionCommits:[{sha:"a".repeat(40),shortSha:"aaaaaaa",subject:"Commit row",author:"Ada",at:"2026-08-01T00:00:00Z"}],
           changes:[{path:"src/foo.ts",status:"modified",added:7,removed:3}]},
       }));
-      if(sessionId==="old") late=()=>reply("worker","old branch");
+      if(sessionId==="old" || moved) late=()=>reply("worker","old branch");
       else setTimeout(()=>{reply("other","wrong machine");reply("worker","current branch");},10);
       return requestId;
     },
@@ -97,6 +98,11 @@ mount(()=>{
   return <Window id="git" defaultSize={{width:850,height:860}}><View class="flex-1 bg-background flex-row">
     <View class="flex-1 p-2 gap-2">
       <Button testID="review" onPress={()=>store.openReview({kind:"last"})}><Text>Review</Text></Button>
+      <Button testID="move-checkout" onPress={()=>{
+        moved=true;
+        emit(JSON.stringify({type:"session.list.result",sourceMachineId:"worker",sessions:[
+          {sessionId:"current",machineId:"worker",vendor:"codex",cwd:"/repo/sub",state:"alive",lastSeq:0}]}));
+      }}><Text>Change directory</Text></Button>
       <Button testID="previous-chat" onPress={()=>store.selectedSessionId.set("old")}><Text>Previous</Text></Button>
       <Button testID="switch" onPress={()=>store.selectedSessionId.set("current")}><Text>Switch</Text></Button>
       <Button testID="broker" onPress={broker}><Text>Broker</Text></Button>
