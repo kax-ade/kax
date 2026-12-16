@@ -4,6 +4,7 @@ import { buildRows } from "../../../../packages/client/src/diff/diffRows";
 import type { DiffLine } from "../../../../packages/client/src/diff/lineDiff";
 import { aggregateEdits, displayPath, type FileDiff, type ToolFileEdit } from "../../../../packages/client/src/diff/fileEdits";
 import type { sessionCatalog } from "../../locale";
+import { Icon } from "../../ui/icons";
 import { monoFamily } from "../../fonts";
 import { TOOLTIP_CLASS } from "../../ui/tokens";
 
@@ -46,9 +47,10 @@ export function FilePreview(props:{file:FileDiff; labels:ReviewLabels}) {
   </View>;
 }
 
-export function FileBlock(props:{edit:FileDiff; labels:ReviewLabels; cwd?:string; review?:boolean}) {
+export function FileBlock(props:{edit:FileDiff; labels:ReviewLabels; cwd?:string; review?:boolean; locate?:(path:string,y:number)=>void}) {
   const edit = props.edit;
   const t = props.labels;
+  const folded=signal(false);
   const batch = props.review ? 400 : 60;
   const limit = signal(batch);
   const revealed = signal(new Set<string>());
@@ -60,15 +62,22 @@ export function FileBlock(props:{edit:FileDiff; labels:ReviewLabels; cwd?:string
   const remaining = () => rows().length-limit();
   const suffix = () => edit.rewritten ? t().rewritten : edit.change==="renamed" ?
     t().renamedFrom.replace("{{path}}",()=>displayPath(edit.oldPath ?? "", props.cwd)) : edit.change==="modified" ? "" : t()[edit.change];
-  return <View class="rounded-md border border-divider bg-background overflow-hidden">
-    <View class="flex-row items-center px-2 py-1 gap-1 border-b border-divider">
+  const heading=()=> <>
+      {props.review?<Icon name={folded()?"chevronRight":"chevronDown"} size={14}/>:null}
       <View class="flex-1" tooltip={<Tooltip class={TOOLTIP_CLASS}>
         <View selectable><Text class="text-xs text-popover-foreground">{edit.path}</Text></View></Tooltip>}>
         <Text class="text-xs text-foreground truncate" style={{fontFamily: monoFamily()}}>{displayPath(edit.path, props.cwd)}</Text>
       </View>
       {suffix() ? <Text class="text-xs text-muted-foreground shrink truncate">{suffix()}</Text> : null}
       <DiffCounts added={edit.added} removed={edit.removed}/>
-    </View>
+    </>;
+  return <View class={props.review?"border-b border-divider bg-background":"rounded-md border border-divider bg-background overflow-hidden"}
+    onLayout={e=>props.locate?.(edit.path,e.bounds.origin.y)}>
+    {props.review ? <Button testID={"review-file-"+edit.path} accessibilityLabel={edit.path} expanded={!folded()}
+      class="sticky top-0 z-20 bg-background group" onPress={()=>folded.update(value=>!value)}>
+      <View class="flex-row items-center px-3 py-1.5 gap-1.5 group-hover:bg-accent">{heading()}</View>
+    </Button> : <View class="flex-row items-center px-2 py-1 gap-1 border-b border-divider">{heading()}</View>}
+    {folded() ? null : <>
     {edit.binary || !rows().length ? <Text class="text-xs text-muted-foreground px-2 py-1">{edit.binary?t().binary:t().noLines}</Text> :
       <Scroll horizontal focusable testID={"diff-"+edit.path} accessibilityLabel={edit.path} class="w-full">
         <View class="min-w-full">
@@ -85,18 +94,17 @@ export function FileBlock(props:{edit:FileDiff; labels:ReviewLabels; cwd?:string
     {remaining()>0 ? <Button class="px-2 py-1 bg-muted hover:bg-accent" onPress={()=>limit.update(n=>n+batch)}>
       <Text class="text-xs text-muted-foreground">{(remaining()===1?t().showMore_one:t().showMore_other).replace("{{count}}",String(remaining()))}</Text>
     </Button> : null}
+    </>}
   </View>;
 }
 
-export function ToolDiff(props:{edits:readonly ToolFileEdit[]; labels:ReviewLabels; cwd?:string; review?:boolean; focus?:string}) {
+export function ToolDiff(props:{edits:readonly ToolFileEdit[]; labels:ReviewLabels; cwd?:string; review?:boolean; locate?:(path:string,y:number)=>void}) {
   const t = props.labels;
   const unapplied = props.edits.find(e=>e.status!=="applied");
   const files = aggregateEdits(props.edits);
-  if (!files.length) return <Text class="text-sm text-muted-foreground">{t().empty}</Text>;
-  const selected = files.find(f => f.path === props.focus);
-  const ordered = selected ? [selected,...files.filter(f => f !== selected)] : files;
+  if (!files.length) return <Text class={props.review?"p-4 text-sm text-muted-foreground":"text-sm text-muted-foreground"}>{t().empty}</Text>;
   return <View class="gap-2">
-    {unapplied ? <Text class="text-xs text-warn">{unapplied.status==="failed"?t().toolFailed:t().toolPending}</Text> : null}
-    {ordered.map(edit=><FileBlock labels={t} edit={edit} cwd={props.cwd} review={props.review}/>)}
+    {unapplied ? <Text class={props.review?"px-3 py-1 text-xs text-warn":"text-xs text-warn"}>{unapplied.status==="failed"?t().toolFailed:t().toolPending}</Text> : null}
+    {files.map(edit=><FileBlock locate={props.locate} labels={t} edit={edit} cwd={props.cwd} review={props.review}/>)}
   </View>;
 }

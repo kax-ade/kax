@@ -849,7 +849,7 @@ test("turn edits and an open Review follow language changes without losing the s
   expect(app.texts()).toContain("最後のターン");
   expect(app.texts()).toContain("変更");
   expect(app.texts()).toContain("新規ファイル");
-  expect(app.texts().indexOf("scratch code") < app.texts().indexOf("workspace code")).toBe(true);
+  expect(app.texts().indexOf("scratch code") > app.texts().indexOf("workspace code")).toBe(true);
   await app.press("id:review-scope");
   await app.press("id:review-turns");
   expect(app.texts()).toContain("セッション全体");
@@ -916,6 +916,27 @@ test("Review selects Git scopes, ignores a late diff and compares searched branc
   await app.waitFor("text:branch:refs/heads/main:refs/heads/secondary");
   await app.press("id:previous-chat");
   expect(app.texts().includes("branch:refs/heads/main:refs/heads/secondary")).toBe(false);
+});
+
+test("Review opens a later file in place, keeps the toolbar fixed and folds just that file",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:920,height:1000});
+  await app.press("id:long-files");
+  await app.press("id:turn-file-long-files-second.ts");
+  await app.waitFor("text:second file content");
+  const y=()=>app.layout("text:second file content")!.y;
+  expect(app.texts().indexOf("const n0 = 0;") < app.texts().indexOf("second file content")).toBe(true);
+  await app.waitUntil(()=>y()>0 && y()<1000);
+  const list=app.layout("id:review-files")!;
+  expect(Math.abs(app.layout("id:review-file-second.ts")!.y-list.y)<2).toBe(true);
+  const toolbar=app.layout("id:review-scope")!.y;
+  await app.press("id:review-file-second.ts");
+  expect(app.accessibility("id:review-file-second.ts")?.expanded).toBe(false);
+  expect(app.layout("text:second file content")).toBeNull();
+  expect(app.layout("text:const n0 = 0;")).not.toBeNull();
+  await app.press("id:review-file-second.ts");
+  expect(app.layout("id:review-scope")!.y).toBe(toolbar);
+  await app.scroll("id:review-files",-1000);
+  expect(y()>1000).toBe(true);
 });
 
 test("wide diffs keep code on one line and scroll without moving the file header", async () => {
@@ -1012,7 +1033,7 @@ test("edit tools show independent files and focus the selected patch in Review",
   await app.press("id:tool-review-tc-3-1");
   expect(app.texts()).toContain("first line");
   expect(app.texts()).toContain("second line");
-  expect(app.texts().indexOf("second line") < app.texts().indexOf("first line")).toBe(true);
+  expect(app.texts().indexOf("second line") > app.texts().indexOf("first line")).toBe(true);
 });
 
 test("streaming tool runs stay open through partial results and fold on idle", async () => {

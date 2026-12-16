@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, List, Scroll, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, List, Scroll, signal, Text, View, type ScrollRef } from "nsh";
 import {
   Button,
   DiffView,
@@ -101,6 +101,14 @@ function ReviewTabView(props: { store: KaxStore; tab: ReviewReferenceTab }) {
   const current = signal<Edits["turns"][number]["edits"] | undefined>(undefined);
   const turnName = (n: number) => t().turn.replace("{{number}}",String(n));
   const label = signal("");
+  let list:ScrollRef|undefined;
+  let pending=tab.focus;
+  function locate(path:string,y:number){
+    if (list && path===pending) {
+      pending=undefined;
+      list.scrollTo({y});
+    }
+  }
   const git=reviewGit(store,tab,t);
   const status=()=>summaryCatalog(store.settings().locale).git;
   const files=computed(()=>git.target ? git.files() : aggregateEdits(current()??[]));
@@ -165,20 +173,20 @@ function ReviewTabView(props: { store: KaxStore; tab: ReviewReferenceTab }) {
       <Text class="ml-auto text-xs text-muted-foreground">{(files().length===1?t().fileCount_one:t().fileCount_other).replace("{{count}}",String(files().length))}</Text>
     </View>
     {git.result()?.truncated?<Text class="text-xs text-warn px-3 py-1">{t().partialDiff}</Text>:null}
-    <Scroll class="flex-1" contentClass="p-3">
+    <Scroll testID="review-files" ref={node=>{list=node;}} class="flex-1">
       <View selectable class="gap-2">
         {(() => {
           if (git.target) {
-            if (!git.owner()) return <Text class="text-sm text-muted-foreground">{t().noGitChanges}</Text>;
-            if (git.error()) return <Text class="text-xs text-destructive">{status().failed.replace("{{reason}}",()=>git.error())}</Text>;
-            if (!git.result()) return <Text class="text-xs text-muted-foreground">{status().loading}</Text>;
-            if (!files().length) return <Text class="text-xs text-muted-foreground">{t().noGitChanges}</Text>;
+            if (!git.owner()) return <Text class="p-4 text-sm text-muted-foreground">{t().noGitChanges}</Text>;
+            if (git.error()) return <Text class="p-4 text-xs text-destructive">{status().failed.replace("{{reason}}",()=>git.error())}</Text>;
+            if (!git.result()) return <Text class="p-4 text-xs text-muted-foreground">{status().loading}</Text>;
+            if (!files().length) return <Text class="p-4 text-xs text-muted-foreground">{t().noGitChanges}</Text>;
             return files().map(file=><FileBlock labels={t} edit={file} cwd={cwd} review/>);
           }
           const edits = current();
           if (!edits) return null;
-          if (!edits.length) return <Text class="text-sm text-muted-foreground">{t().empty}</Text>;
-          return <ToolDiff labels={t} edits={edits} cwd={cwd} review focus={tab.focus}/>;
+          if (!edits.length) return <Text class="p-4 text-sm text-muted-foreground">{t().empty}</Text>;
+          return <ToolDiff labels={t} edits={edits} cwd={cwd} review locate={locate}/>;
         })()}
       </View>
     </Scroll>

@@ -428,6 +428,16 @@ mount(() => {
         push("tool_result",{id:"nested",output:"completed"});
         push("state_update",{state:"idle"});
       }}><Text>Nested edits</Text></Button>
+      <Button testID="long-files" onPress={()=>{
+        push("user_message",{text:"Review three files"});
+        push("tool_call",{id:"long-files",name:"fileChange",input:{changes:[
+          {path:"first.ts",kind:{type:"add"},diff:Array.from({length:80},(_,i)=>"const n"+i+" = "+i+";").join("\n")},
+          {path:"second.ts",kind:{type:"add"},diff:"second file content"},
+          {path:"third.ts",kind:{type:"add"},diff:Array.from({length:50},(_,i)=>"last "+i).join("\n")},
+        ]}});
+        push("tool_result",{id:"long-files",output:"completed"});
+        push("state_update",{state:"idle"});
+      }}><Text>Long files</Text></Button>
       <Button testID="wide" onPress={()=>{
         push("user_message",{text:"Long lines"});
         push("tool_call",{id:"wide",name:"fileChange",input:{changes:[
