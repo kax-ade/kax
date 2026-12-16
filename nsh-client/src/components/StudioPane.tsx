@@ -1,6 +1,7 @@
 import { cleanup, effect, signal, Text, View, WebView, type WebViewRef } from "nsh";
 import type { KaxStore } from "../store";
 import type { ReferenceTab } from "../workspace";
+import { sidebarCatalog } from "../locale";
 import { StudioTask } from "./StudioTask";
 import {syncId,type SyncTab} from "../sync";
 import {assetsId,type AssetTab} from "../assetLibrary";
@@ -8,9 +9,32 @@ import {assetsId,type AssetTab} from "../assetLibrary";
 type StudioTab=Extract<ReferenceTab,{kind:"studio"}>;
 const pluginId="kax.ui-studio";
 
+// A language switch must not reload a frame holding unsaved work. Wait for
+// the child port before forwarding changes, including changes during startup.
+export function pluginLanguage(store:KaxStore,instanceId:string,current:()=>boolean,post:(data:string)=>void) {
+  const language=()=>sidebarCatalog(store.settings().locale).language;
+  const ready=signal(false);
+  let sent="";
+  effect(()=>{
+    if (!ready() || !current()) return;
+    const locale=language();
+    if(locale===sent)return;
+    sent=locale;
+    post(JSON.stringify({instanceId,type:"kax-plugin-bridge.locale.changed",locale}));
+  });
+  return {
+    initial(){sent=language();return sent;},
+    receive(message:{instanceId?:unknown;languageReady?:unknown}){
+      if(message.instanceId!==instanceId || message.languageReady!==true)return false;
+      ready.set(true);
+      return true;
+    },
+  };
+}
+
 // Never interpolate a package document into the host markup. Only the
 // sandboxed child sees it, and only its first document receives a port.
-export function studioPage(source:string,tab:StudioTab|SyncTab|AssetTab,instanceId:string) {
+export function studioPage(source:string,tab:StudioTab|SyncTab|AssetTab,instanceId:string,locale:string) {
   const id=tab.kind==="sync"?syncId:tab.kind==="assets"?assetsId:pluginId;
   const identity={pluginId:id,contributionId:id+".editor",instanceId,machineId:tab.machineId,workspacePath:tab.root};
   const literal=(value:unknown)=>JSON.stringify(value).replaceAll("<","\\u003c");
@@ -38,13 +62,18 @@ frame.onload=()=>{
     if(m.method==="host.sendAgent" && (typeof payload!=="string" || new TextEncoder().encode(payload).length>65536)) payload=null;
     window.nsh.postMessage(JSON.stringify({instanceId:identity.instanceId,nonce:m.nonce,ts:m.ts,method:m.method,payload}));
   };
-  frame.contentWindow.postMessage({...identity,type:"kax-plugin-bridge.init",locale:"en"},"*",[channel.port2]);
+  frame.contentWindow.postMessage({...identity,type:"kax-plugin-bridge.init",locale:${literal(locale)}},"*",[channel.port2]);
+  window.nsh.postMessage(JSON.stringify({instanceId:identity.instanceId,languageReady:true}));
 };
 addEventListener("message",event=>{
   if((event.source && event.source!==window) || typeof event.data!=="string")return;
   let reply;
   try {reply=JSON.parse(event.data)} catch {return}
   if(reply?.instanceId!==identity.instanceId)return;
+  if(reply.type==="kax-plugin-bridge.locale.changed"){
+    port?.postMessage({type:reply.type,locale:reply.locale});
+    return;
+  }
   if(identity.pluginId==="kax.gear-zero-assets" && typeof reply.result?.assetBytes==="string"){
     const raw=atob(reply.result.assetBytes);
     const bytes=new Uint8Array(raw.length);
@@ -77,6 +106,7 @@ export function StudioPane(props:{store:KaxStore;tab:StudioTab}) {
     reply(request.nonce,{sent});
   }
   const active=()=>!disposed && store.studioCurrent(tab);
+  const language=pluginLanguage(store,instanceId,active,data=>view?.postMessage(data));
   function revoke() {
     if (disposed) return;
     disposed=true;
@@ -97,6 +127,7 @@ export function StudioPane(props:{store:KaxStore;tab:StudioTab}) {
     let request;
     try {request=JSON.parse(data);} catch {return;}
     if (!request || request.instanceId!==instanceId) return;
+    if (language.receive(request)) return;
     if (request.ended===true) return revoke();
     const {nonce,method,payload,ts}=request;
     if (typeof nonce!=="string" || !nonce || nonce.length>128 || seen.has(nonce) ||
@@ -137,7 +168,7 @@ export function StudioPane(props:{store:KaxStore;tab:StudioTab}) {
   cleanup(revoke);
   effect(()=>{if (!store.studioCurrent(tab)) revoke();});
   void WebView.available().then(ok=>ok && active()?store.studioDocument(tab):null).then(html=>{
-    if (active() && html) document.set(studioPage(html,tab,instanceId));
+    if (active() && html) document.set(studioPage(html,tab,instanceId,language.initial()));
     else revoke();
   },revoke);
   return <View class="flex-1">

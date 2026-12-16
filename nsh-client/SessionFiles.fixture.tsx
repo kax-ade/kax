@@ -81,6 +81,7 @@ mount(()=>{
     <View class="flex-row flex-wrap gap-4">
       <Button testID="shop" onPress={shop}><Text>Store</Text></Button>
       <Button testID="team" onPress={team}><Text>Team</Text></Button>
+      <Button testID="zh-files" onPress={()=>store.settings.update(s=>({...s,locale:"zh-CN"}))}><Text>中文</Text></Button>
       <Button testID="sidebar" onPress={()=>sidebar.set(true)}><Text>Sidebar</Text></Button>
       {["west","east"].map(host=><Button testID={"sidebar-"+host}
         onPress={()=>store.selectSidebarMachine(host)}><Text>{host}</Text></Button>)}

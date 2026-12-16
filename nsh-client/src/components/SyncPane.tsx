@@ -3,7 +3,7 @@ import {Button} from "nsh/base";
 import type {KaxStore} from "../store";
 import type {SyncTab} from "../sync";
 import type {AssetTab} from "../assetLibrary";
-import {studioPage} from "./StudioPane";
+import {pluginLanguage,studioPage} from "./StudioPane";
 import type {SyncNotice} from "../../../packages/client/src/plugins/gearZeroSyncTasks";
 
 export function SyncPane(props:{store:KaxStore;tab:SyncTab|AssetTab}){
@@ -12,6 +12,7 @@ export function SyncPane(props:{store:KaxStore;tab:SyncTab|AssetTab}){
   const seen=new Set<string>();
   let view:WebViewRef|undefined,closed=false;
   const current=()=>!closed && (tab.kind==="sync"?store.sync.current(tab):store.assetsCurrent(tab));
+  const language=pluginLanguage(store,instanceId,current,data=>view?.postMessage(data));
   let receipt:{path:string;generation:number}|undefined;
   let viewGeneration:number|undefined;
   let revision=0;
@@ -76,6 +77,7 @@ export function SyncPane(props:{store:KaxStore;tab:SyncTab|AssetTab}){
     let m;
     try{m=JSON.parse(data);}catch{return;}
     if(m?.instanceId!==instanceId)return;
+    if(language.receive(m))return;
     if(m.ended || seen.size>=10000)return revoke();
     const {nonce,method,ts,payload}=m;
     if(typeof nonce!=="string" || !nonce || nonce.length>128 || seen.has(nonce) ||
@@ -94,7 +96,7 @@ export function SyncPane(props:{store:KaxStore;tab:SyncTab|AssetTab}){
   cleanup(dispose);
   effect(()=>{if(!current())revoke();});
   void WebView.available().then(ok=>ok && current()?(tab.kind==="sync"?store.syncDocument(tab):store.assetsDocument(tab)):null).then(source=>{
-    if(source && current())html.set(studioPage(source,tab,instanceId));
+    if(source && current())html.set(studioPage(source,tab,instanceId,language.initial()));
     else revoke();
   },revoke);
   return <View class="flex-1">

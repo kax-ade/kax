@@ -15,7 +15,10 @@ test("pinned Files offers registered folders on the sidebar machine, independent
   expect(app.texts()).toContain("/other");
   await app.keyboard.press("escape");
   expect(app.layout("id:plugin-target-0")).toBeNull();
+  await app.press("id:zh-files");
+  expect(app.texts()).toContain("插件");
   await app.press("id:pinned-files");
+  expect(app.texts()).toContain("选择机器和目录");
   await app.press("id:plugin-target-1");
   await app.waitFor("id:entry-main.ts");
   expect(app.texts()).toContain("local:local:/docs");

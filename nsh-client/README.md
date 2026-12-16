@@ -23,6 +23,7 @@ Kax uses one default Session + Reference layout with no separate Workstation/Wor
   - `NativePlugins`: inspects local `~/.kax/plugins` daemon manifests and `.nshpkg` native UI extension bundles.
 - **`src/` & `App.tsx`** — Native `nsh` TSX UI. The transcript converter, tool descriptions, command parsing and English tool labels are shared with `packages/client`; its Acorn dependency parses Codex wrapper scripts without executing them.
   - Script and agent sessions are hidden by default. Choose **Workspace settings → Show sessions started by scripts and agents** to include them. Sessions you take over in Kax stay visible.
+  - UI Studio, Sync and Asset Library receive the app language on open and when it changes, without reloading the panel. The pinned Files heading and folder chooser also follow the app language.
   - Projects uses the app language for counts, settings, roles and folder moves. Shared project cards count locations and chats across machines; edit a project to inspect its folders by machine.
   - Hover a session for its provider, model, machine and folder. Pin and Archive appear in the time slot. Archived chats can be pinned or unpinned there or from the menu; they stay archived until restored or messaged. Hover a project for its folders, a round dot for the question and final answer, or a tool's file target for its full path.
   - The response header stays at the top of long answers. Click it to inspect intermediate work. Click a tool group and then a step to inspect its input and output.
