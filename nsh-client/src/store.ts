@@ -3241,7 +3241,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }
   });
 
-  const draftBlock = computed(() => machineWriteBlock(spawnOrigin(), spawnMachineId()) ??
+  const draftWriteBlock = computed(() => machineWriteBlock(spawnOrigin(), spawnMachineId()));
+  const draftBlock = computed(() => draftWriteBlock() ??
     (recovery.unsupported() ? "The saved provider is unavailable. Choose a provider to continue." : null));
   function providerMachine(origin:"local"|"relay",id:string) {
     const machine=origin==="local"?daemonInfo():remoteMachines().find(m=>m.machineId===id);
@@ -5108,6 +5109,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     branch,
     rewind,
     providerFork,
+    draftWriteBlock,
     draftBlock,
     draftProviderProblem,
     draftHasProvider:recovery.hasProvider,

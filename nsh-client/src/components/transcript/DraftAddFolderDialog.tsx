@@ -29,7 +29,7 @@ export function DraftAddFolderDialog(props: { store: KaxStore; close: (picked: b
     return host ? {store,machine:host} : null;
   };
   function check() {
-    if (!sameDraft() || store.draftBlock() ||
+    if (!sameDraft() || store.draftWriteBlock() ||
         (workspace && !store.shared.workspaces().some(w => w.workspaceId === workspace && writable(w)))) {
       throw new Error("This project is no longer writable on the selected machine.");
     }
@@ -55,7 +55,7 @@ export function DraftAddFolderDialog(props: { store: KaxStore; close: (picked: b
         if (workspace || store.spawnOrigin() !== "local" || !project.root.projectId) throw new Error("Choose a local project.");
         registered = await store.previewFolder(candidate);
         check();
-        const filing=localFiling(store,machine,registered,project.root.projectId,()=>sameDraft() && !store.draftBlock());
+        const filing=localFiling(store,machine,registered,project.root.projectId,()=>sameDraft() && !store.draftWriteBlock());
         if (filing.moveFrom!==undefined && !await move.ask(registered,filing.moveFrom)) return;
         check();
         if (!filing.already) {
@@ -69,7 +69,8 @@ export function DraftAddFolderDialog(props: { store: KaxStore; close: (picked: b
       store.chooseDraftLocation(store.draftProject(),folder.path);
       props.close(true);
     } catch (err) {
-      if (alive) error.set(err instanceof Error ? err.message : String(err));
+      if (alive) error.set(copy().addFolder.failed.replace(/{{(path|message)}}/g,(_,key)=>
+        key==="path"?candidate:err instanceof Error ? err.message : String(err)));
     } finally {
       if (alive) busy.set(false);
     }
@@ -83,7 +84,7 @@ export function DraftAddFolderDialog(props: { store: KaxStore; close: (picked: b
       <Text class="text-base font-semibold text-foreground">{title()}</Text>
       <Text class="text-sm text-muted-foreground">{store.machineDisplayName(machine,origin)}</Text>
       <FolderAdder store={store} destination={project.key} value={path()} change={v => path.set(v)} busy={busy()} remote={remote()} add={p => void add(p)} />
-      {error() ? <Text class="text-xs text-destructive">{error()}</Text> : null}
+      {error() ? <Text accessibilityLiveRegion="assertive" class="text-sm text-destructive">{error()}</Text> : null}
       <View class="flex-row justify-end">
         <Button testID="draft-cancel-add" class="px-3 h-8 rounded-md hover:bg-accent" disabled={busy()} onPress={() => props.close(false)}>
           <Text class="text-sm text-foreground">{copy().panel.cancel}</Text>

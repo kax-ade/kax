@@ -24,10 +24,14 @@ mount(() => {
     {vendor:"claude",id:"sonnet[1m]",label:"Sonnet (1M context)"},
     {vendor:"claude",id:"opus[1m]",label:"Opus (1M context)",origin:"cli"},
   ]]]));
+  keymap.bind("f9",()=>store.spawnMachineId.set("previous-local"),{when:"always",forFocus:true});
   keymap.bind("f8",()=>store.remoteMachines.set([{machineId:"worker-west-0135",name:"West laptop",online:true,capabilities:[]}]),{when:"always",forFocus:true});
   const fixture: typeof store = {
     ...store,
-    previewFolder: async path => path.replace(/\/subfolder$/, ""),
+    previewFolder: async path => {
+      if(path.startsWith("C:/denied")) throw Error("Access denied");
+      return path.replace(/\/subfolder$/, "");
+    },
     updateSettings: () => store.settings(),
     changeProject: async action => {
       if ("remove" in action) throw new Error("not supported");
@@ -54,6 +58,7 @@ mount(() => {
           store.openNewChatDraft("C:/work/kax","local");
         }}><Text>Fresh draft</Text></Button>
         <View class="flex-row gap-2">
+          <Button testID="unknown-provider" onPress={()=>store.spawnVendor.set("future" as ReturnType<typeof store.spawnVendor>)}><Text>Unavailable</Text></Button>
           <Button testID="zh" onPress={()=>store.settings.update(s=>({...s,locale:"zh-CN"}))}><Text>中文</Text></Button>
           <Button testID="large-catalog" onPress={()=>store.catalogs.set(new Map([["local",
             Array.from({length:30},(_,i)=>({vendor:"claude" as const,id:"choice-"+i,label:"Choice "+i,description:"Model "+i})),

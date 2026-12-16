@@ -252,7 +252,7 @@ export function DraftPanel(props: { store: KaxStore }) {
                   </MenuItem>;
                 })}
                 {!project()?.folders.length ? <Text class="px-2 py-1 text-xs text-muted-foreground">{copy().project.panel.noFoldersHere}</Text> : null}
-                {canAdd() && !store.draftBlock() ? <MenuItem testID="draft-add-folder" class={MENU_ITEM_CLASS}
+                {canAdd() && !store.draftWriteBlock() ? <MenuItem testID="draft-add-folder" class={MENU_ITEM_CLASS}
                   onSelect={() => adding.set(true)}>
                   <Icon name="plus" size={14}/><Text class="text-xs text-popover-foreground">{labels().addFolder}</Text>
                 </MenuItem> : null}

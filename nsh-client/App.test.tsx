@@ -12864,6 +12864,33 @@ test("draft Add folder keeps the prompt and candidate after declining a move fro
   expect(app.texts()).toContain("C:/work/kax");
 });
 
+test("draft Add folder can correct the location despite an unavailable saved provider and names failed paths",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:930,height:860});
+  await app.press("id:unknown-provider");
+  await app.press("id:zh");
+  await app.press("id:draft-folder-btn");
+  await app.press("id:draft-add-folder");
+  await app.type("id:project-path","C:/denied/{{message}}");
+  await app.press("id:stage-folder");
+  await app.waitFor("text:无法添加 C:/denied/{{message}}：Access denied");
+  expect(app.value("id:project-path")).toBe("C:/denied/{{message}}");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:draft-folder-0");
+  await app.press("id:draft-add-folder");
+  await app.type("id:project-path","C:/correct");
+  await app.press("id:stage-folder");
+  await app.waitFor("text:C:/correct");
+  expect(app.texts()).toContain("The saved provider is unavailable. Choose a provider to continue.");
+});
+
+test("draft Add folder stays blocked when a different daemon takes over the endpoint",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:930,height:860});
+  await app.keyboard.press("f9");
+  await app.waitFor("text:The local machine has changed.");
+  await app.press("id:draft-folder-btn");
+  expect(app.layout("id:draft-add-folder")).toBeNull();
+});
+
 test("draft Add folder returns to the same project and selects the confirmed registration", async () => {
   const app = await open("./Controls.fixture.tsx", {platform:"windows",width:930,height:860});
   await app.type("id:draft-prompt-input","Keep this prompt");
