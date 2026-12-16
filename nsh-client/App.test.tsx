@@ -825,6 +825,25 @@ test("turn edits wait for completion and switch from that turn to all applied ch
   expect(app.texts()).toContain("second line");
 });
 
+test("turn edits and an open Review follow language changes without losing the selected file", async () => {
+  const app = await open("./ToolRun.fixture.tsx", {platform:"windows",width:1100,height:1100});
+  await app.press("id:many");
+  await app.press("id:turn-more-many");
+  await app.press("id:bound-default");
+  for(const label of ["已修改 4 个文件","显示更少文件","d.ts","查看更改"]) expect(app.texts()).toContain(label);
+  await app.press("id:turn-outside-many");
+  await app.press("id:turn-file-many-/tmp/scratch.ts");
+  expect(app.texts()).toContain("第 1 轮");
+  expect(app.texts()).toContain("新文件");
+  await app.press("id:running-long");
+  expect(app.texts()).toContain("ターン 1");
+  expect(app.texts()).toContain("変更");
+  expect(app.texts()).toContain("新規ファイル");
+  expect(app.texts().indexOf("scratch code") < app.texts().indexOf("workspace code")).toBe(true);
+  await app.press("id:review-scope");
+  expect(app.texts()).toContain("セッション全体");
+});
+
 test("turn edits separate scratch files and expand the fourth workspace file", async () => {
   const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 1000, height: 1100 });
   await app.press("id:many");
@@ -1072,6 +1091,9 @@ test("command preview preserves uncapped output and the failure code", async () 
   await app.press("id:command-preview-tc-1");
   expect(app.texts()).toContain("$ git status");
   expect(app.texts()).toContain("Exit code 2");
+  expect(app.texts()).toContain("message\n".repeat(14)+"last");
+  await app.press("id:bound-default");
+  expect(app.texts()).toContain("退出码 2");
   expect(app.texts()).toContain("message\n".repeat(14)+"last");
 });
 

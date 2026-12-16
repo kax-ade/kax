@@ -3,13 +3,13 @@ import { Button, Tooltip } from "nsh/base";
 import { buildRows } from "../../../../packages/client/src/diff/diffRows";
 import type { DiffLine } from "../../../../packages/client/src/diff/lineDiff";
 import { aggregateEdits, displayPath, type FileDiff, type ToolFileEdit } from "../../../../packages/client/src/diff/fileEdits";
-import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
+import type { sessionCatalog } from "../../locale";
 import { monoFamily } from "../../fonts";
 import { TOOLTIP_CLASS } from "../../ui/tokens";
 
-const t = session.review;
-function unmodified(count: number) {
-  return (count === 1 ? t.unmodified_one : t.unmodified_other).replace("{{count}}", String(count));
+type ReviewLabels = () => ReturnType<typeof sessionCatalog>["review"];
+function unmodified(t: ReviewLabels, count: number) {
+  return (count === 1 ? t().unmodified_one : t().unmodified_other).replace("{{count}}", String(count));
 }
 
 export function DiffCounts(props:{added:number;removed:number}) {
@@ -33,19 +33,20 @@ function Line(props:{line:DiffLine; positioned:boolean}) {
   </View>;
 }
 
-export function FilePreview(props:{file:FileDiff}) {
+export function FilePreview(props:{file:FileDiff; labels:ReviewLabels}) {
   const file = props.file;
   return <View selectable class="max-w-[420px] gap-1">
     <Text class="text-xs text-popover-foreground">{file.path}</Text>
     {file.binary ? null : buildRows(file.edits,2).rows.slice(0,12).map(row =>
       row.type === "line" ? <Line line={row.line} positioned={row.line.oldNo !== undefined || row.line.newNo !== undefined}/> :
         row.type === "break" ? <View class="border-t border-divider"/> :
-        <Text class="text-xs text-muted-foreground">{unmodified(row.type === "gap" ? row.count : row.lines.length)}</Text>)}
+        <Text class="text-xs text-muted-foreground">{unmodified(props.labels,row.type === "gap" ? row.count : row.lines.length)}</Text>)}
   </View>;
 }
 
-function FileBlock(props:{edit:FileDiff; cwd?:string; review?:boolean}) {
+function FileBlock(props:{edit:FileDiff; labels:ReviewLabels; cwd?:string; review?:boolean}) {
   const edit = props.edit;
+  const t = props.labels;
   const batch = props.review ? 400 : 60;
   const limit = signal(batch);
   const revealed = signal(new Set<string>());
@@ -55,40 +56,41 @@ function FileBlock(props:{edit:FileDiff; cwd?:string; review?:boolean}) {
     row.type === "fold" && revealed().has(row.id)
       ? row.lines.map(entry => ({type: "line" as const, ...entry})) : [row]));
   const remaining = () => rows().length-limit();
-  const suffix = edit.rewritten ? t.rewritten : edit.change==="renamed" ?
-    t.renamedFrom.replace("{{path}}",displayPath(edit.oldPath ?? "", props.cwd)) : edit.change==="modified" ? "" : t[edit.change];
+  const suffix = () => edit.rewritten ? t().rewritten : edit.change==="renamed" ?
+    t().renamedFrom.replace("{{path}}",()=>displayPath(edit.oldPath ?? "", props.cwd)) : edit.change==="modified" ? "" : t()[edit.change];
   return <View class="rounded-md border border-divider bg-background overflow-hidden">
     <View class="flex-row items-center px-2 py-1 gap-1 border-b border-divider">
       <View class="flex-1" tooltip={<Tooltip class={TOOLTIP_CLASS}>
         <View selectable><Text class="text-xs text-popover-foreground">{edit.path}</Text></View></Tooltip>}>
         <Text class="text-xs text-foreground truncate" style={{fontFamily: monoFamily()}}>{displayPath(edit.path, props.cwd)}</Text>
       </View>
-      {suffix ? <Text class="text-xs text-muted-foreground shrink truncate">{suffix}</Text> : null}
+      {suffix() ? <Text class="text-xs text-muted-foreground shrink truncate">{suffix()}</Text> : null}
       <DiffCounts added={edit.added} removed={edit.removed}/>
     </View>
-    {edit.binary || !rows().length ? <Text class="text-xs text-muted-foreground px-2 py-1">{edit.binary?t.binary:t.noLines}</Text> :
+    {edit.binary || !rows().length ? <Text class="text-xs text-muted-foreground px-2 py-1">{edit.binary?t().binary:t().noLines}</Text> :
       rows().slice(0,limit()).map(row => {
         if (row.type === "break") return <View class="h-2 border-t border-divider"/>;
-        if (row.type === "gap") return <Text class="text-xs text-muted-foreground px-2 bg-muted">{unmodified(row.count)}</Text>;
+        if (row.type === "gap") return <Text class="text-xs text-muted-foreground px-2 bg-muted">{unmodified(t,row.count)}</Text>;
         if (row.type === "line") return <Line line={row.line} positioned={positioned}/>;
         return <Button testID={"diff-fold-"+row.id} class="px-2 py-1 bg-muted hover:bg-accent" onPress={()=>revealed.update(prev=>new Set([...prev,row.id]))}>
-          <Text class="text-xs text-muted-foreground">{unmodified(row.lines.length)}</Text>
+          <Text class="text-xs text-muted-foreground">{unmodified(t,row.lines.length)}</Text>
         </Button>;
       })}
     {remaining()>0 ? <Button class="px-2 py-1 bg-muted hover:bg-accent" onPress={()=>limit.update(n=>n+batch)}>
-      <Text class="text-xs text-muted-foreground">{(remaining()===1?t.showMore_one:t.showMore_other).replace("{{count}}",String(remaining()))}</Text>
+      <Text class="text-xs text-muted-foreground">{(remaining()===1?t().showMore_one:t().showMore_other).replace("{{count}}",String(remaining()))}</Text>
     </Button> : null}
   </View>;
 }
 
-export function ToolDiff(props:{edits:readonly ToolFileEdit[]; cwd?:string; review?:boolean; focus?:string}) {
+export function ToolDiff(props:{edits:readonly ToolFileEdit[]; labels:ReviewLabels; cwd?:string; review?:boolean; focus?:string}) {
+  const t = props.labels;
   const unapplied = props.edits.find(e=>e.status!=="applied");
   const files = aggregateEdits(props.edits);
-  if (!files.length) return <Text class="text-sm text-muted-foreground">{t.empty}</Text>;
+  if (!files.length) return <Text class="text-sm text-muted-foreground">{t().empty}</Text>;
   const selected = files.find(f => f.path === props.focus);
   const ordered = selected ? [selected,...files.filter(f => f !== selected)] : files;
   return <View class="gap-2">
-    {unapplied ? <Text class="text-xs text-warn">{unapplied.status==="failed"?t.toolFailed:t.toolPending}</Text> : null}
-    {ordered.map(edit=><FileBlock edit={edit} cwd={props.cwd} review={props.review}/>)}
+    {unapplied ? <Text class="text-xs text-warn">{unapplied.status==="failed"?t().toolFailed:t().toolPending}</Text> : null}
+    {ordered.map(edit=><FileBlock labels={t} edit={edit} cwd={props.cwd} review={props.review}/>)}
   </View>;
 }

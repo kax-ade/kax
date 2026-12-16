@@ -2,7 +2,7 @@ import { signal, Text, View } from "nsh";
 import { Button, HoverCard } from "nsh/base";
 import { scopeTurnFiles, type ScopedFile } from "../../../../packages/client/src/diff/editScope";
 import { splitDisplayPath, totals, type TurnEdits } from "../../../../packages/client/src/diff/fileEdits";
-import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
+import { sessionCatalog } from "../../locale";
 import type { KaxStore } from "../../store";
 import type { TranscriptEntry } from "../../types";
 import { monoFamily } from "../../fonts";
@@ -10,7 +10,6 @@ import { Icon } from "../../ui/icons";
 import { TOOLTIP_CLASS } from "../../ui/tokens";
 import { DiffCounts, FilePreview } from "./ToolDiff";
 
-const t = session.review;
 const choices = new WeakMap<TranscriptEntry, ReturnType<typeof disclosure>>();
 function disclosure() {
   return { more: signal(false), outside: signal(false) };
@@ -27,6 +26,7 @@ export function TurnEditsCard(props: {store: KaxStore; turn: TurnEdits; anchor: 
   const choice = choices.get(anchor) ?? disclosure();
   choices.set(anchor, choice);
   return <View>{(() => {
+    const t = sessionCatalog(store.settings().locale).review;
     const chat = store.activeSession();
     const local = chat?.origin === "local";
     const projects = (local ? store.localProjects() : store.projects()).flatMap(p =>
@@ -54,7 +54,7 @@ export function TurnEditsCard(props: {store: KaxStore; turn: TurnEdits; anchor: 
         {file.change === "added" || file.change === "deleted" ? <Text class={"text-xs "+color}>{t[file.change]}</Text> : null}
         {file.binary ? <Text class="text-xs text-muted-foreground">{t.card.binary}</Text> :
           <DiffCounts added={file.added} removed={file.removed}/>}
-      </Button>}><FilePreview file={file}/></HoverCard>;
+      </Button>}><FilePreview file={file} labels={()=>t}/></HoverCard>;
     };
     return <View class="rounded-md border border-border bg-card overflow-hidden">
       <View class="flex-row items-center gap-3 px-3 py-2 border-b border-divider">

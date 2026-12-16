@@ -226,7 +226,7 @@ function QuietToolCallRow(props: {
                 onPress={() => store.openToolReview(callId, index)}><Icon name="split" size={14}/></Button> : null}
             </View>
             {open() ? <View selectable class="mt-1 mb-1.5 gap-2">
-              <ToolDiff edits={[edit]} cwd={store.activeSession()?.cwd}/>
+              <ToolDiff labels={()=>session().review} edits={[edit]} cwd={store.activeSession()?.cwd}/>
               {index===0?images():null}
               {keepInput && input ? <CappedText store={store} entry={entry} text={input}/> : null}
               {outcome.failed && !result?.batch && outcome.output ? <CappedText store={store} entry={entry} text={outcome.output} output/> : null}

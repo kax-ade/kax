@@ -48,31 +48,31 @@ import { McpPanel } from "./McpPanel";
 import { ShellPanel } from "./ShellPanel";
 import { MarkdownDocument, MarkdownModes } from "./MarkdownDocument";
 
-function CommandPreview(props: {details: Extract<ReviewReferenceTab["scope"], {kind:"command"}>["details"]}) {
+function CommandPreview(props: {store:KaxStore; details: Extract<ReviewReferenceTab["scope"], {kind:"command"}>["details"]}) {
   const d = props.details;
-  const t = session.tool;
-  const output = (label:string, text:string) => <View class="gap-1.5 pt-3 border-t border-divider">
-    <Text class="text-[11px] text-muted-foreground font-medium">{label}</Text>
-    {text ? <Scroll horizontal focusable accessibilityLabel={label} class="w-full">
+  const t = () => sessionCatalog(props.store.settings().locale).tool;
+  const output = (label:()=>string, text:string) => <View class="gap-1.5 pt-3 border-t border-divider">
+    <Text class="text-[11px] text-muted-foreground font-medium">{label()}</Text>
+    {text ? <Scroll horizontal focusable accessibilityLabel={label()} class="w-full">
       <Text class="text-xs text-foreground" style={{fontFamily: monoFamily()}}>{outputLines(text).join("\n")}</Text>
-    </Scroll> : <Text class="text-xs text-muted-foreground italic">{d.sharedOutput && !d.combinedOutput ? t.sharedOutput : t.noOutput}</Text>}
+    </Scroll> : <Text class="text-xs text-muted-foreground italic">{d.sharedOutput && !d.combinedOutput ? t().sharedOutput : t().noOutput}</Text>}
   </View>;
   return <View class="flex-1 bg-background">
-    <Text class="px-3 py-1.5 border-b border-divider text-xs text-foreground font-medium">{t.shell}</Text>
+    <Text class="px-3 py-1.5 border-b border-divider text-xs text-foreground font-medium">{t().shell}</Text>
     <Scroll class="flex-1" contentClass="p-3">
       <View selectable class="gap-3">
         <View class="gap-1.5">
-          <Text class="text-[11px] text-muted-foreground font-medium">{t.agentInput}</Text>
+          <Text class="text-[11px] text-muted-foreground font-medium">{t().agentInput}</Text>
           <Text class="text-xs text-foreground" style={{fontFamily: monoFamily()}}>{"$ " + d.command}</Text>
         </View>
-        {output(t.cliOutput,d.output)}
+        {output(()=>t().cliOutput,d.output)}
         {d.combinedOutput || d.batchFailed ? <View class="gap-1">
-          {output(t.combinedOutput,d.combinedOutput ?? "")}
-          {d.batchFailed ? <Text class="text-xs text-destructive">{t.failed}</Text> : null}
+          {output(()=>t().combinedOutput,d.combinedOutput ?? "")}
+          {d.batchFailed ? <Text class="text-xs text-destructive">{t().failed}</Text> : null}
         </View> : null}
         {d.failed || d.exitCode !== undefined ?
           <Text class={"border-t border-divider pt-2 text-[11px] "+(d.failed?"text-destructive":"text-muted-foreground")}>
-            {d.exitCode === undefined ? t.failed : t.exitCode.replace("{{code}}",String(d.exitCode))}
+            {d.exitCode === undefined ? t().failed : t().exitCode.replace("{{code}}",String(d.exitCode))}
           </Text> : null}
       </View>
     </Scroll>
@@ -86,26 +86,26 @@ function ReviewTabView(props: { store: KaxStore; tab: ReviewReferenceTab }) {
   if (scope.kind === "command") {
     const visible = signal(false);
     effect(() => visible.set(store.reviewIsCurrent(tab)));
-    return <View class="flex-1">{visible() ? <CommandPreview details={scope.details}/> : null}</View>;
+    return <View class="flex-1">{visible() ? <CommandPreview store={store} details={scope.details}/> : null}</View>;
   }
-  const t = session.review;
+  const t = () => sessionCatalog(store.settings().locale).review;
   const cwd = store.activeSession()?.cwd;
   type Edits = NonNullable<ReturnType<KaxStore["reviewEdits"]>>;
   const turns = signal<Edits["turns"]>([]);
   const current = signal<Edits["turns"][number]["edits"] | undefined>(undefined);
-  const turnName = (n: number) => t.turn.replace("{{number}}",String(n));
+  const turnName = (n: number) => t().turn.replace("{{number}}",String(n));
   const label = signal("");
   effect(() => {
     const data = store.reviewEdits(tab);
     turns.set(data?.turns ?? []);
     if (!data) { current.set(undefined); return; }
     if (scope.kind === "tool") {
-      label.set(t.toolCall);
+      label.set(t().toolCall);
       current.set(data.byToolCall.get(scope.callId) ?? []);
       return;
     }
     const turn = scope.kind === "turn" ? data.turns.find(turn => turn.key === scope.key) ?? data.turns.at(-1) : undefined;
-    label.set(turn ? turnName(turn.number) : t.wholeSession);
+    label.set(turn ? turnName(turn.number) : t().wholeSession);
     // Keep disclosure and scroll while unrelated activity comes in.
     const next = turn?.edits ?? data.turns.flatMap(turn => turn.edits);
     current.update(prev => prev && prev.length === next.length && prev.every((e,i)=>e===next[i]) ? prev : next);
@@ -113,12 +113,12 @@ function ReviewTabView(props: { store: KaxStore; tab: ReviewReferenceTab }) {
   return <View class="flex-1 bg-background">
     <View class="px-3 py-2 border-b border-divider">
       <Menu placement="bottom" align="start" popupClass={MENU_POPUP_CLASS+" w-64"}
-        trigger={<Button testID="review-scope" accessibilityLabel={t.scopeAria}
+        trigger={<Button testID="review-scope" accessibilityLabel={t().scopeAria}
           class="self-start flex-row items-center gap-2 px-2 py-1 rounded hover:bg-accent">
           <Text class="text-xs text-foreground">{label()}</Text><Icon name="chevronDown" size={14}/>
         </Button>}>
         <MenuItem testID="review-session" class={MENU_ITEM_CLASS} onSelect={()=>store.openReview({kind:"session"})}>
-          <Text class="text-xs text-popover-foreground">{t.wholeSession}</Text>
+          <Text class="text-xs text-popover-foreground">{t().wholeSession}</Text>
         </MenuItem>
         {turns().slice().reverse().map(turn =>
           <MenuItem testID={"review-turn-"+turn.key} class={MENU_ITEM_CLASS}
@@ -132,8 +132,8 @@ function ReviewTabView(props: { store: KaxStore; tab: ReviewReferenceTab }) {
         {(() => {
           const edits = current();
           if (!edits) return null;
-          if (!edits.length) return <Text class="text-sm text-muted-foreground">{t.empty}</Text>;
-          return <ToolDiff edits={edits} cwd={cwd} review focus={tab.focus}/>;
+          if (!edits.length) return <Text class="text-sm text-muted-foreground">{t().empty}</Text>;
+          return <ToolDiff labels={t} edits={edits} cwd={cwd} review focus={tab.focus}/>;
         })()}
       </View>
     </Scroll>
@@ -549,6 +549,7 @@ export function ReferenceColumn(props: { store: KaxStore }) {
                     }
                   >
                     {tab.kind==="image" && tab.owner!==store.imageOwner() ? sessionCatalog(store.settings().locale).images.unavailable :
+                      tab.kind==="review" ? sessionCatalog(store.settings().locale).review.tabTitle :
                       dirty() ? `${tab.title} *` : tab.title}
                   </Text>
                   {folder()?<Text class="text-xs text-muted-foreground max-w-40 truncate">{folder()}</Text>:null}
