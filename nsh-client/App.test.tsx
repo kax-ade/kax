@@ -939,6 +939,32 @@ test("Review opens a later file in place, keeps the toolbar fixed and folds just
   expect(y()>1000).toBe(true);
 });
 
+test("Review keeps rename details on rewritten files and reveals the full old path on hover",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:730,height:1100});
+  await app.press("id:rewrite-move");
+  await app.press("id:turn-review-rewrite");
+  const from="renamed from previously/under/a/very/long/directory/name/original.ts";
+  expect(app.texts()).toContain("rewritten; earlier contents not reported");
+  expect(app.texts()).toContain(from);
+  expect(app.layout("text:"+from)!.width<=160).toBe(true);
+  await app.hover("text:"+from);
+  await app.waitUntil(()=>app.texts().filter(t=>t===from).length===2);
+});
+
+test("Review pages a generated file, keeps literal code and announces the changed side",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:920,height:1100});
+  await app.press("id:large-diff");
+  await app.press("id:turn-review-large");
+  const last='const source400 = "<tag>&";';
+  expect(app.texts()).toContain('const source399 = "<tag>&";');
+  expect(app.texts().includes(last)).toBe(false);
+  await app.press("text:Show 1 more line");
+  expect(app.texts()).toContain(last);
+  expect(app.texts()).toContain("  <raw>&");
+  expect(app.texts().includes("Show 1 more line")).toBe(false);
+  expect(app.accessibility("label:Added: "+last)?.label).toBe("Added: "+last);
+});
+
 test("wide diffs keep code on one line and scroll without moving the file header", async () => {
   const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:850,height:1050});
   await app.press("id:wide");

@@ -438,6 +438,26 @@ mount(() => {
         push("tool_result",{id:"long-files",output:"completed"});
         push("state_update",{state:"idle"});
       }}><Text>Long files</Text></Button>
+      <Button testID="rewrite-move" onPress={()=>{
+        const path="/repo/previously/under/a/very/long/directory/name/original.ts";
+        push("user_message",{text:"Move rewritten file"});
+        push("tool_call",{id:"rewrite",name:"Write",input:{file_path:path,content:"const value = 42;"}});
+        push("tool_result",{id:"rewrite",output:"File updated."});
+        push("tool_call",{id:"move",name:"fileChange",input:{changes:[
+          {path,kind:{type:"update",move_path:"/repo/src/final.ts"},diff:"@@ -1 +1 @@\n-const value = 42;\n+const value = 43;"},
+        ]}});
+        push("tool_result",{id:"move",output:"completed"});
+        push("state_update",{state:"idle"});
+      }}><Text>Move</Text></Button>
+      <Button testID="large-diff" onPress={()=>{
+        push("user_message",{text:"Generated source"});
+        push("tool_call",{id:"large",name:"fileChange",input:{changes:[
+          {path:"generated.TS",kind:{type:"add"},diff:Array.from({length:401},(_,i)=>'const source'+i+' = "<tag>&";').join("\n")},
+          {path:"raw.data",kind:{type:"add"},diff:"  <raw>&"},
+        ]}});
+        push("tool_result",{id:"large",output:"completed"});
+        push("state_update",{state:"idle"});
+      }}><Text>Generated</Text></Button>
       <Button testID="wide" onPress={()=>{
         push("user_message",{text:"Long lines"});
         push("tool_call",{id:"wide",name:"fileChange",input:{changes:[
