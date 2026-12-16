@@ -117,6 +117,8 @@ mount(() => {
   return (
     <View class="flex-1">
       <View class="flex-row flex-wrap gap-1">
+      <Button testID="orphan" onPress={()=>push("tool_result",{id:"lost",output:"detail\r\n".repeat(20)+"final line\n"})}><Text>Orphan</Text></Button>
+      <Button testID="empty-tool" onPress={()=>{push("user_message",{text:"Test"}); push("tool_call",{id:"empty",name:"ListResources",input:{}});}}><Text>Empty</Text></Button>
       <Button testID="connect" onPress={()=>store.connectionState.set("connected")}><Text>Connect</Text></Button>
       <Button testID="keyboard-demo" onPress={()=>{
         store.connectionState.set("connected");

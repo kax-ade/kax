@@ -758,7 +758,8 @@ function projectRows(state: SessionTranscriptState, roundEnds: string[], events:
       }
       if (part.type !== "tool-call") continue;
       if (source?.kind === "tool_result") {
-        entries.push(source);
+        entries.push({...source,text:part.result===undefined?source.text:formatJsonPreview(part.result),
+          providerMetadata:part.providerMetadata,disclosureKey:event});
         continue;
       }
       const key = part.toolCallId;

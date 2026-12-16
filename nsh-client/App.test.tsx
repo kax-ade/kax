@@ -893,6 +893,8 @@ test("edit tools show independent files and focus the selected patch in Review",
   expect(app.texts()).toContain("two.ts");
   expect(app.texts()).toContain("−0");
   await app.press("id:tool-toggle-tc-3-1");
+  expect(app.accessibility("id:tool-toggle-tc-3-1")?.expanded).toBe(true);
+  expect(app.accessibility("id:tool-toggle-tc-3")?.expanded).toBe(false);
   expect(app.texts()).toContain("second line");
   expect(app.texts().includes("first line")).toBe(false);
   await app.press("id:tool-review-tc-3-1");
@@ -907,7 +909,9 @@ test("streaming tool runs grow, settle, and retain manual expansion", async () =
   expect(app.texts()).toContain("git status");
   await app.press("id:append");
   expect(app.texts()).toContain("git diff");
+  expect(app.accessibility("id:tool-run-toggle-tc-1")?.expanded).toBe(true);
   await app.press("id:tool-run-toggle-tc-1");
+  expect(app.accessibility("id:tool-run-toggle-tc-1")?.expanded).toBe(false);
   await app.press("id:tool-run-toggle-tc-1");
   await app.press("id:tool-toggle-tc-1");
   await app.press("id:finish");
@@ -917,15 +921,42 @@ test("streaming tool runs grow, settle, and retain manual expansion", async () =
 
 test("streaming tool runs preserve full output and stop on an interrupted turn", async () => {
   const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 1100, height: 980 });
+  const top=app.layout("id:tool-toggle-tc-1")!.y;
   await app.press("id:tool-toggle-tc-1");
+  expect(app.layout("id:tool-toggle-tc-1")!.y).toBe(top);
+  expect(app.accessibility("id:tool-toggle-tc-1")?.expanded).toBe(true);
   expect(app.texts()).toContain("Running command");
   await app.press("id:stop");
   expect(app.texts()).toContain("Ran command");
   await app.press("id:long");
-  await app.press("id:tool-output-tc-1");
-  expect(app.texts()).toContain("Show less");
+  const region=app.layout("id:tool-cli-tc-1")!;
+  expect(region.height).toBe(160);
+  expect(app.layout("id:tool-output-tc-1")).toBeNull();
+  expect(app.texts()).toContain("line\n".repeat(14)+"last");
+  await app.scroll("id:tool-cli-tc-1",200);
+  expect(app.layout("id:tool-toggle-tc-1")!.y).toBe(top);
+});
+
+test("streaming tool runs disclose unmatched output without inventing input",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1100,height:980});
+  await app.press("id:orphan");
+  const top=app.layout("id:tool-toggle-tr-2")!.y;
+  await app.press("id:tool-toggle-tr-2");
+  expect(app.texts().includes("Input")).toBe(false);
+  expect(app.accessibility("id:tool-output-tr-2")?.expanded).toBe(false);
+  await app.press("id:tool-output-tr-2");
+  expect(app.accessibility("id:tool-output-tr-2")?.expanded).toBe(true);
+  expect(app.texts()).toContain("detail\n".repeat(20)+"final line");
+  expect(app.layout("id:tool-toggle-tr-2")!.y).toBe(top);
   await app.press("id:append");
   expect(app.texts()).toContain("Show less");
+});
+
+test("streaming tool runs keep empty pending rows static",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1100,height:980});
+  await app.press("id:empty-tool");
+  expect(app.texts()).toContain("ListResources");
+  expect(app.layout("id:tool-toggle-tc-3")).toBeNull();
 });
 
 test("command preview labels a failed batch without blaming the first command", async () => {
@@ -4743,7 +4774,11 @@ test("registry catalog seeds installs only once and clears relay rosters on disc
   local.emit(roster("demo.first"));
   local.emit({type:"daemon.info.result",machineId:"desktop"});
   expect(store.machinePlugins().desktop?.[0].manifest.id).toBe("demo.first");
-  local.emit({...roster("ignored"),plugins:[{enabled:true}]});
+  // The tolerant reader keeps valid siblings, and reports a malformed entry as unreadable.
+  const mixed=roster("demo.first");
+  local.emit({...mixed,plugins:[...mixed.plugins,{enabled:true}]});
+  expect(store.pluginDetails("desktop")?.unreadable).toHaveLength(1);
+  local.emit({...roster("ignored"),plugins:"malformed envelope"});
   relay.emit({...roster("demo.second"),sourceMachineId:"a"});
   expect(store.settings().installedPlugins).toContain("demo.first");
   expect(store.settings().installedPlugins).toContain("kax.core");

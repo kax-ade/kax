@@ -14,7 +14,6 @@ import { ProviderConfirmation, ProviderDraft } from "./transcript/ProviderFork";
 import type { TranscriptEntry } from "../types";
 import { Button, Menu, MenuItem, MenuSeparator, Popover, Tooltip } from "nsh/base";
 import { Input } from "../ui/Input";
-import { monoFamily } from "../fonts";
 import type { KaxStore } from "../store";
 import type { TranscriptDisplayItem } from "../transcript";
 import { TurnEditsCard } from "./transcript/TurnEditsCard";
@@ -52,7 +51,7 @@ import { DraftPanel } from "./transcript/DraftPanel";
 import { RoundNav } from "./transcript/RoundNav";
 import { HistoryRound } from "./transcript/HistoryRound";
 import { RunningPlan } from "./transcript/RunningPlan";
-import { ToolRunBlock } from "./transcript/ToolRun";
+import { OrphanOutput, ToolRunBlock } from "./transcript/ToolRun";
 
 function ModeBadge(props:{store: KaxStore; chat: SessionSummary; width: number; anchor:()=>ViewRef | null}) {
   const identity = () => JSON.stringify([props.chat.origin,props.chat.machineId,props.chat.sessionId]);
@@ -363,29 +362,7 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
             return <QuietThoughtRow text={entry.text} />;
           }
 
-          if (entry.kind === "tool_result") {
-            return (
-              <View selectable class="px-3 py-2 rounded-md bg-muted/30 gap-1">
-                <View class="flex-row items-center justify-between">
-                  <Text
-                    style={{ fontFamily: monoFamily() }}
-                    class="text-muted-foreground text-xs font-medium"
-                  >
-                    {`Output · ${entry.toolName || entry.title || "result"}`}
-                  </Text>
-                  {entry.isError ? (
-                    <Text class="text-destructive text-[11px] font-medium">Failed</Text>
-                  ) : null}
-                </View>
-                <Text
-                  style={{ fontFamily: monoFamily() }}
-                  class="text-foreground/90 text-xs line-clamp-10"
-                >
-                  {entry.text}
-                </Text>
-              </View>
-            );
-          }
+          if (entry.kind === "tool_result") return <OrphanOutput store={store} entry={entry}/>;
 
           if (entry.kind === "subagent") {
             return (

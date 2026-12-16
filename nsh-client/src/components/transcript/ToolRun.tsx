@@ -1,9 +1,11 @@
-import { computed, signal, Text, View } from "nsh";
+import { computed, Scroll, signal, Text, View } from "nsh";
 import { Button, Tooltip } from "nsh/base";
 import {
-  describeTool, formatDuration, headerTarget, isLongOutput, OUTPUT_CAP_CHARS, OUTPUT_CAP_LINES,
+  describeTool, formatDuration, headerTarget, isLongOutput,
   runGroups, shellParameters, summarizeRun, toolOutcome, type ToolKind, type ToolDescription,
 } from "../../../../packages/client/src/components/transcript/tool-kind";
+import { outputLines } from "../../../../packages/client/src/components/transcript/tool-line";
+import { trustedFileRef } from "../../../../packages/client/src/components/transcript/filePaths";
 import { sessionCatalog, showFullInput } from "../../locale";
 import { truncateForTooltip } from "../../../../packages/client/src/lib/tooltip";
 import { monoFamily } from "../../fonts";
@@ -55,23 +57,42 @@ export function toolRunLabel(summary: ReturnType<typeof summarizeRun>, running: 
   return phrases.join(labels.summarySeparator) + (more ? labels.summaryMore.replace("{{count}}", String(more)) : "");
 }
 
+function CliOutput(props:{entry:TranscriptEntry; text:string; label:string}) {
+  return <Scroll testID={"tool-cli-"+props.entry.id} focusable accessibilityLabel={props.label} class="w-full max-h-40">
+    <Scroll horizontal class="w-full">
+      <Text style={{fontFamily:monoFamily()}} class="text-muted-foreground text-xs leading-4">{outputLines(props.text).join("\n")}</Text>
+    </Scroll>
+  </Scroll>;
+}
+
 function CappedText(props: { store:KaxStore; entry: TranscriptEntry; text: string; output?: boolean }) {
   const labels=()=>sessionCatalog(props.store.settings().locale).tool;
   const state = disclosureFor(props.entry);
   const full = props.output ? state.output : state.input;
-  const long = () => isLongOutput(props.text);
+  const text = computed(() => outputLines(props.text).join("\n"));
+  const overflow = signal(false);
+  const long = () => overflow() || isLongOutput(text());
   return (
     <View class="gap-1">
-      <Text style={{ fontFamily: monoFamily() }} class="text-muted-foreground text-xs leading-4">
-        {long() && !full() ? props.text.slice(0, OUTPUT_CAP_CHARS).split("\n").slice(0, OUTPUT_CAP_LINES).join("\n") + "…" : props.text}
-      </Text>
+      <View class="overflow-hidden" style={full()?{}:{maxHeight:256}}>
+        <View class="shrink-0" onLayout={e=>overflow.set(e.bounds.size.height>256)}>
+          <Text style={{fontFamily:monoFamily()}} class="text-muted-foreground text-xs leading-4">{text()}</Text>
+        </View>
+      </View>
       {long() ? (
-        <Button testID={`tool-${props.output ? "output" : "input"}-${props.entry.id}`} class="self-start" onPress={() => full.update(v => !v)}>
+        <Button testID={`tool-${props.output ? "output" : "input"}-${props.entry.id}`} accessibilityState={{expanded:full()}} class="self-start" onPress={() => full.update(v => !v)}>
           <Text class="text-muted-foreground text-[11px] hover:text-foreground">{full() ? labels().showLessOutput : props.output ? labels().showFullOutput : showFullInput(props.store.settings().locale)}</Text>
         </Button>
       ) : null}
     </View>
   );
+}
+
+export function OrphanOutput(props:{store:KaxStore;entry:TranscriptEntry}) {
+  const {entry,store}=props;
+  const {details}=disclosureFor(entry);
+  return <QuietToolCallRow store={store} entry={entry} result={{text:entry.text,isError:!!entry.isError}}
+    active={()=>false} expanded={details} toggle={()=>details.update(v=>!v)}/>;
 }
 
 function QuietToolCallRow(props: {
@@ -82,18 +103,27 @@ function QuietToolCallRow(props: {
   const labels=()=>session().tool;
   const { expanded } = props;
   const raw = part(entry, result);
-  const args = parseArgs(entry.text);
-  const desc = describeTool(raw.toolName, args, raw.providerMetadata, raw.result);
-  const outcome = toolOutcome(desc.kind, raw.result, raw.isError, raw.providerMetadata, raw.toolName);
+  const orphan = entry.kind === "tool_result";
+  const args = orphan ? undefined : parseArgs(entry.text);
+  const desc = describeTool(orphan ? "unknown" : raw.toolName, args, raw.providerMetadata, raw.result);
+  const outcome = toolOutcome(desc.activities ? "other" : desc.kind, raw.result, raw.isError, raw.providerMetadata, raw.toolName);
   const running = () => props.active() && outcome.running;
   const duration = formatDuration(outcome.durationMs);
+  const footerDuration = desc.verb==="ran" ? undefined : duration;
   const verdict = () => outcome.exitCode !== undefined ? labels().exitCode.replace("{{code}}",String(outcome.exitCode)) : outcome.failed ? labels().failed : "";
-  const params = desc.command ? shellParameters(args) : args;
-  const input = typeof params === "string" ? params : JSON.stringify(params, null, 2);
+  const fields = args && typeof args === "object" ? args as Record<string,unknown> : undefined;
+  const params = desc.command !== undefined ? shellParameters(args) :
+    desc.activities && fields && Object.keys(fields).length===1 && typeof fields.input==="string" ? fields.input : args;
+  const input = params == null || (typeof params==="object" && !Object.keys(params).length) ? undefined :
+    typeof params==="string" ? params : JSON.stringify(params,null,2);
+  const hasBody = () => desc.command !== undefined || !!input || !!result || !running();
   const shell = desc.kind === "shell";
-  const file = entry.filePath ?? desc.filePath;
-  const preview = desc.command !== undefined && !desc.script && !desc.activities && !outcome.running ? {
-    command: desc.command,
+  const file = orphan ? undefined : entry.filePath ?? desc.filePath;
+  const target = desc.filePath && (desc.activities?.length??0)<=1 ? trustedFileRef(desc.filePath) : undefined;
+  const {command}=desc;
+  const cli = command !== undefined && !desc.script && !desc.activities;
+  const preview = cli && !outcome.running ? {
+    command,
     language: raw.toolName === "PowerShell" ? "powershell" : "shellscript",
     output: result?.batch ? "" : outcome.output,
     sharedOutput: result?.batch === "shared",
@@ -103,10 +133,11 @@ function QuietToolCallRow(props: {
     exitCode: result?.batch ? undefined : outcome.exitCode,
   } : undefined;
   const keepInput = ["Write","write_file","write_to_file"].includes(raw.toolName);
+  const output=()=>outcome.failed ? outcome.output : imageOutput(outcome.output,result?.raw);
   const images=()=>result && !result.batch?<ToolImages store={store} id={entry.id} metadata={raw.providerMetadata}
     call={{toolName:raw.toolName,toolCallId:entry.toolCallId,input:args,output:result.text,result:result.raw,
       running:outcome.running,failed:outcome.failed}}/>:null;
-  if (entry.toolCallId && isEditToolName(raw.toolName)) {
+  if (!orphan && entry.toolCallId && isEditToolName(raw.toolName)) {
     const callId = entry.toolCallId;
     const fromSession = store.activeTranscriptDisplay().edits().byToolCall.get(callId);
     const edits = fromSession ?? editsOfToolCall(callId, raw.toolName, args,
@@ -121,7 +152,7 @@ function QuietToolCallRow(props: {
           const verb = edit.change === "added" ? "created" : edit.change === "deleted" ? "deleted" : "edited";
           return <View>
             <View class="flex-row items-center gap-1">
-              <Button testID={"tool-toggle-" + id}
+              <Button testID={"tool-toggle-" + id} accessibilityState={{expanded:open()}}
                 class="group flex-1 flex-row items-center gap-1.5 h-6 px-1 rounded-sm hover:bg-accent/60"
                 onPress={() => files.update(prev => {
                   const next = new Set(prev);
@@ -157,51 +188,59 @@ function QuietToolCallRow(props: {
         })}
         {result?.batch === "combined" && result.text ? <View selectable>
           <Text class="text-xs text-muted-foreground">{labels().combinedOutput}</Text>
-          <CappedText store={store} entry={entry} text={result.text} output/>
+          <CliOutput entry={entry} text={result.text} label={labels().output}/>
         </View> : null}
       </View>;
     }
   }
   const header = (activity: ToolDescription) => {
+    if (orphan) return labels().output;
     if (activity.title) return activity.title;
     if (expanded() && activity.verb === "ran" && !activity.script) {
       return running() ? labels().runningCommand : duration ? labels().ranCommandIn.replace("{{duration}}", duration) : labels().ranCommand;
     }
     return (running() ? labels().verbRunning : labels().verb)[activity.verb];
   };
+  const status = () => running() ? session().transcript.toolRunning :
+    result?.batch==="shared" || outcome.running ? labels().finished :
+    outcome.failed ? session().transcript.toolFailed : session().transcript.toolOk;
+  const activityLabel = (a:ToolDescription) => {
+    if (orphan || (expanded() && a.verb==="ran" && !a.script)) return header(a);
+    return [header(a),headerTarget(a)].filter(Boolean).join(" ");
+  };
+  const content = () => (desc.activities ?? [desc]).map((activity, i) => (
+    <View class="flex-row items-center gap-1.5 h-5">
+      <Icon name={running() && !i ? "loader" : icons[activity.kind]} size={14} />
+      <Text class="text-foreground/80 text-xs min-w-0 shrink truncate">{header(activity)}</Text>
+      {!orphan && headerTarget(activity) && !(expanded() && activity.verb === "ran" && !activity.script) ? (
+        <View class="min-w-0 shrink" tooltip={activity.filePath ? (
+          <Tooltip placement="top" class={TOOLTIP_CLASS}>
+            <View selectable><Text class="text-popover-foreground text-xs max-w-[420px]">{activity.filePath}</Text></View>
+          </Tooltip>
+        ) : undefined}>
+          <Text class="text-muted-foreground text-xs truncate group-hover:text-foreground">{headerTarget(activity)}</Text>
+        </View>
+      ) : null}
+      {!i && outcome.failed ? (
+        <Text class="text-destructive text-[11px] opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100">{verdict()}</Text>
+      ) : null}
+      {!i && duration && !(expanded() && activity.verb==="ran" && !activity.script) ? (
+        <Text class="text-muted-foreground text-[11px] opacity-70">{duration}</Text>
+      ) : null}
+      {!i && hasBody() ? (
+        <View class="opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100">
+          <Icon name={expanded() ? "chevronDown" : "chevronRight"} size={14} />
+        </View>
+      ) : null}
+    </View>
+  ));
   return (
-    <View testID={`tool-row-${entry.id}`} class="w-full">
+    <View testID={"tool-row-"+entry.id} class="w-full">
       <View class="flex-row items-center gap-1">
-        <Button testID={`tool-toggle-${entry.id}`}
+        {hasBody() ? <Button testID={"tool-toggle-"+entry.id} accessibilityState={{expanded:expanded()}}
+          accessibilityLabel={status()+": "+(desc.activities??[desc]).map(activityLabel).join(", ")}
           class="group flex-1 py-0.5 px-1 rounded-sm hover:bg-accent/60"
-          onPress={props.toggle}>
-          {(desc.activities ?? [desc]).map((activity, i) => (
-            <View class="flex-row items-center gap-1.5 h-5">
-              <Icon name={running() && !i ? "loader" : icons[activity.kind]} size={14} />
-              <Text class="text-foreground/80 text-xs min-w-0 shrink truncate">{header(activity)}</Text>
-              {headerTarget(activity) && !(expanded() && activity.verb === "ran" && !activity.script) ? (
-                <View class="min-w-0 shrink" tooltip={activity.filePath ? (
-                  <Tooltip placement="top" class={TOOLTIP_CLASS}>
-                    <View selectable><Text class="text-popover-foreground text-xs max-w-[420px]">{activity.filePath}</Text></View>
-                  </Tooltip>
-                ) : undefined}>
-                  <Text class="text-muted-foreground text-xs truncate group-hover:text-foreground">{headerTarget(activity)}</Text>
-                </View>
-              ) : null}
-              {!i && outcome.failed ? (
-                <Text class="text-destructive text-[11px] opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100">{verdict()}</Text>
-              ) : null}
-              {!i && duration && !(expanded() && shell) ? (
-                <Text class="text-muted-foreground text-[11px] opacity-70">{duration}</Text>
-              ) : null}
-              {!i ? (
-                <View class="opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100">
-                  <Icon name={expanded() ? "chevronDown" : "chevronRight"} size={14} />
-                </View>
-              ) : null}
-            </View>
-          ))}
-        </Button>
+          onPress={props.toggle}>{content()}</Button> : <View class="flex-1 py-0.5 px-1">{content()}</View>}
         {desc.kind==="agent" && entry.toolCallId?
           <SubagentOpenAction store={store} entryId={entry.id} callId={entry.toolCallId}/>:null}
         {preview ? (
@@ -221,24 +260,32 @@ function QuietToolCallRow(props: {
           </Button>
         ) : null}
       </View>
-      {expanded() ? (
+      {hasBody() && expanded() ? (
         <View selectable class="group mt-1 mb-1.5 px-3 py-2 rounded-md bg-muted/40 border border-border gap-2">
-          <Text class="text-muted-foreground text-[11px] font-medium">{shell && !desc.script && !desc.activities ? labels().shell : raw.toolName}</Text>
-          <Text class="text-muted-foreground text-[11px] font-medium">{shell ? labels().agentInput : labels().input}</Text>
-          {desc.command ? <Text style={{fontFamily: monoFamily()}} class="text-foreground text-xs leading-4">{`$ ${desc.command}`}</Text> : null}
+          <View class="flex-row gap-2 items-baseline">
+            <Text class="text-muted-foreground text-[11px] font-medium">{orphan ? labels().output : shell && !desc.script && !desc.activities ? labels().shell : raw.toolName}</Text>
+            {target ? <Button class="min-w-0 shrink" onPress={()=>void store.openFileInReference(target.path,target.line)}>
+              <Text style={{fontFamily:monoFamily()}} class="text-primary-ink text-[11px] hover:underline">{desc.filePath}</Text>
+            </Button> : null}
+          </View>
+          {desc.command !== undefined || input ? <Text class="text-muted-foreground text-[11px] font-medium">{shell ? labels().agentInput : labels().input}</Text> : null}
+          {desc.command !== undefined ? <Text style={{fontFamily:monoFamily()}} class="text-foreground text-xs leading-4">{"$ "+desc.command}</Text> : null}
+          {desc.command !== undefined && input ? <Text class="text-muted-foreground text-[11px]">{labels().arguments}</Text> : null}
           {input ? <CappedText store={store} entry={entry} text={input} /> : null}
           {result ? (
             <View class="pt-2 border-t border-border/60 gap-2">
               <Text class="text-muted-foreground text-[11px] font-medium">{shell && !desc.script ? labels().cliOutput : labels().output}</Text>
               {result.batch === "combined" ? <Text class="text-muted-foreground text-xs italic">{labels().combinedOutput}</Text> : null}
-              <CappedText store={store} entry={entry} text={result.batch === "shared" ? labels().sharedOutput :
-                outcome.failed ? outcome.output || labels().noOutput : imageOutput(outcome.output || labels().noOutput,result.raw)} output />
+              {(cli || result.batch==="combined") && output() && result.batch!=="shared" ?
+                <CliOutput entry={entry} text={output()} label={result.batch==="combined"?labels().output:labels().cliOutput}/> :
+                <CappedText store={store} entry={entry} text={result.batch === "shared" ? labels().sharedOutput :
+                outcome.output ? output() : labels().noOutput} output />}
               {images()}
             </View>
           ) : null}
-          {duration || verdict() || running() ? (
+          {footerDuration || verdict() || running() ? (
             <View class="flex-row items-center justify-end gap-2">
-              {duration ? <Text class="text-muted-foreground text-[11px]">{duration}</Text> : null}
+              {footerDuration ? <Text class="text-muted-foreground text-[11px]">{footerDuration}</Text> : null}
               <Text class={outcome.failed ? "text-destructive text-[11px] opacity-0 group-hover:opacity-100" : "text-muted-foreground text-[11px]"}>{running() ? labels().running : verdict()}</Text>
             </View>
           ) : null}
@@ -293,7 +340,7 @@ export function ToolRunBlock(props: {
   return (
     <View testID={`tool-run-group-${first.id}`} class="w-full">
       {grouped() ? (
-        <Button testID={`tool-run-toggle-${first.id}`} accessibilityLabel={heading()}
+        <Button testID={`tool-run-toggle-${first.id}`} accessibilityLabel={heading()} accessibilityState={{expanded:expanded()}}
           class="group w-full h-6 px-1 rounded-sm hover:bg-accent/60 flex-row items-center gap-1.5"
           onPress={() => open.set(!expanded())}>
           <Icon name={active() && summary().inFlight ? "loader" : summary().allShell ? "squareTerminal" : "layers"} size={14} />

@@ -33,7 +33,7 @@ Kax uses one default Session + Reference layout with no separate Workstation/Wor
   - The file toolbar reports whether copying the path succeeded, was requested without confirmation, or failed. Files on relay machines support copying paths while local app actions stay disabled.
   - Hover or focus an animated chat image for playback, seek, loop, and enlarge controls. Paused controls stay visible. In the full-window viewer, use Left/Right to move between pictures, click the image to toggle actual size, or press Escape to return to the chat.
   - The Chat or Terminal badge opens a scrollable explanation of the session mode and any machine limitations. Press Escape to close the panel and return to the badge.
-  - The response header stays at the top of long answers. Click it to inspect intermediate work. Click a tool group and then a step to inspect its input and output.
+  - The response header stays at the top of long answers. Click it to inspect intermediate work. Click a tool group and then a step to inspect its input and output. Scroll command output inside its card. For other long results, including output without a matching call, use Show full output and Show less.
   - `src/workspace.ts`: pure Session + Reference layout & memory state machine (I1–I4).
   - `src/links.ts`: file URL / `:line` & tool-call file path parser.
   - `src/ui/tokens.ts` & `src/ui/icons.tsx`: Semantic design-system tokens (`EYEBROW`, `SECTION_LABEL`, `PAGE_TITLE`, `COMPOSER_CARD`, `SETTINGS_DIALOG_SIZE`, zero raw Tailwind palette colors), vector `KaxLogo`, and tinted Lucide-equivalent SVG icons.
