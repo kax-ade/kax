@@ -1,3 +1,4 @@
+import { VcsDiffResult, VcsSummaryResult, type VcsSummaryResultMsg } from "../../packages/protocol/src/vcs";
 import { batch, computed, effect, localeSettings, openUrl, signal, untracked } from "nsh";
 import { notificationCatalog, sessionCatalog, setupActions, spawnCatalog } from "./locale";
 import { createAlerts } from "./notifications";
@@ -202,6 +203,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const workspaceDialog = signal<WorkspaceDialogId | null>(null);
   const pluginStoreMachine=signal("");
   type MachineListener=(origin:"local"|"relay",msg:Record<string,unknown>)=>void;
+  const gitListeners=new Set<MachineListener>();
   const searchListeners=new Set<MachineListener>();
   const nameListeners=new Set<MachineListener>();
   const setupListeners=new Set<MachineListener>();
@@ -1478,6 +1480,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (type==="machine.name.result" || machineError) {
       for (const receive of nameListeners) receive(origin,msg);
       if (type==="machine.name.result") return;
+    }
+    if (type==="vcs.summary.result") {
+      for (const receive of gitListeners) receive(origin,msg);
+      return;
     }
     if (type==="session.search.result") {
       for (const receive of searchListeners) receive(origin,msg);
@@ -4100,70 +4106,67 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     return reviewIsCurrent(tab) ? activeTranscriptDisplay().edits() : undefined;
   }
 
+  let diffSequence=0;
+  function openGitCommit(sha:string) {
+    if (!gitSummaryTarget() || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(sha)) return;
+    openDiffInReference(null,undefined,undefined,undefined,sha);
+  }
   function openDiffInReference(
     relPath: string | null,
     explicitCwd?: string,
     explicitOrigin?: "local" | "relay",
     explicitSessionId?: string | null,
+    commit?:string,
   ) {
     const cwd = explicitCwd || activeCwd();
     const origin = explicitOrigin ?? activeOrigin();
     const sessId = explicitSessionId !== undefined ? explicitSessionId : (activeSession()?.sessionId ?? null);
     if (!cwd && !(origin === "relay" && sessId)) return;
 
-    const id = diffTabId(cwd || sessId || "remote", relPath);
     const defaultLayout = settingsStore.settings().defaultDiffLayout;
-
-    // Remote sessions fetch unified diffs over E2E-encrypted `vcs.diff`
-    if (origin === "relay" && sessId && relayState() === "connected") {
-      const loadingTab: DiffReferenceTab = {
-        kind: "diff",
-        id,
-        title: relPath ? `Diff: ${basenameOf(relPath)}` : "Remote Git Diff",
-        cwd: cwd || activeSession()?.cwd || "",
-        path: relPath,
-        origin: "relay",
-        sessionId: sessId,
-        language: relPath ? LocalDaemon.detectLanguage(relPath) : "plaintext",
-        patch: "",
-        layout: defaultLayout,
-        loading: true,
-        error: null,
-      };
-      referenceState.update((st) => openReferenceTab(st, loadingTab));
-      void relayClient
-        .vcsDiff(sessId, "working")
-        .then((raw) => {
-          const res = JSON.parse(raw) as {
-            files?: { path: string; patch: string }[];
-            error?: string | null;
-          };
-          const matchedFiles = Array.isArray(res.files)
-            ? relPath
-              ? res.files.filter((f) => f.path === relPath)
-              : res.files
-            : [];
-          const patch = matchedFiles.map((f) => f.patch).join("\n");
-          updateReferenceTab(id, (tab) =>
-            tab.kind === "diff"
-              ? { ...tab, patch, loading: false, error: res.error ?? null }
-              : tab,
-          );
-        })
-        .catch((err) => {
-          updateReferenceTab(id, (tab) =>
-            tab.kind === "diff"
-              ? {
-                  ...tab,
-                  loading: false,
-                  error: err instanceof Error ? err.message : String(err),
-                }
-              : tab,
-          );
-        });
+    if (origin==="relay" || commit) {
+      const owner=gitSummaryTarget();
+      if (!owner || origin!==activeOrigin() || !sessId || sessId!==activeSession()?.sessionId) return;
+      const id=JSON.stringify(["git",owner,commit,relPath]);
+      const readId=++diffSequence;
+      const loadingTab:DiffReferenceTab={kind:"diff",id,cwd:cwd||"",origin,sessionId:sessId,owner,readId,commit,
+        path:relPath,title:commit?"Commit "+commit.slice(0,8):relPath?"Diff: "+basenameOf(relPath):"Remote Git Diff",
+        language:relPath?LocalDaemon.detectLanguage(relPath):"plaintext",patch:"",layout:defaultLayout,loading:true,error:null};
+      referenceState.update(st=>openReferenceTab(st,loadingTab));
+      const finish=(patch:string,error:string|null,partial=false,binary=false)=>updateReferenceTab(id,tab=>
+        tab.kind==="diff" && tab.readId===readId?{...tab,patch,partial,binary,loading:false,error}:tab);
+      const client=origin==="relay"?relayClient:localClient;
+      const targets=commit?["commit:"+commit]:relPath?["worktree:"+relPath]:gitStatus().files.map(f=>"worktree:"+f.path);
+      void (async()=>{
+        const patches:string[]=[];
+        // Remote all-files diffs are assembled from individual requests. Stop
+        // when the tab is replaced, or when the aggregate reaches its budget.
+        let size=0,binary=false;
+        for (const target of targets.slice(0,32)) {
+          if (!referenceState().tabs.some(t=>t.kind==="diff" && t.readId===readId)) return;
+          if(owner!==gitSummaryTarget()) throw Error("Checkout changed");
+          const reply=VcsDiffResult.safeParse(JSON.parse(await client.vcsDiff(sessId,target)));
+          if (!reply.success) throw Error("Invalid diff response");
+          const result=reply.data;
+          if(owner!==gitSummaryTarget() || result.sessionId!==sessId || result.target!==target) throw Error("Invalid diff response");
+          if(result.error) throw Error(result.error);
+          for (const file of result.files) {
+            if(file.binary) binary=true;
+            const remaining=2*1024*1024-size;
+            if(file.patch.length>remaining) {
+              patches.push(file.patch.slice(0,remaining));
+              return finish(patches.join("\n"),null,true,binary);
+            }
+            size+=file.patch.length;
+            patches.push(file.patch);
+          }
+          if(result.truncated) return finish(patches.join("\n"),null,true,binary);
+        }
+        finish(patches.join("\n"),null,targets.length>32,binary);
+      })().catch(err=>finish("",err instanceof Error?err.message:String(err)));
       return;
     }
-
+    const id=diffTabId(cwd || sessId || "local",relPath);
     if (!cwd) return;
     const raw = LocalGit.diff(cwd, relPath);
     let parsed: { patch?: string; language?: string; error?: string | null } = {};
@@ -4200,7 +4203,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   function refreshDiffTab(tabId: string) {
     const tab = referenceState().tabs.find((t) => t.id === tabId);
     if (!tab || tab.kind !== "diff") return;
-    openDiffInReference(tab.path, tab.cwd, tab.origin ?? "local", tab.sessionId ?? null);
+    if (tab.owner && tab.owner!==gitSummaryTarget()) return;
+    openDiffInReference(tab.path, tab.cwd, tab.origin ?? "local", tab.sessionId ?? null,tab.commit);
   }
 
   const inspectedChild=computed(()=>{
@@ -4380,6 +4384,37 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     return JSON.stringify([checkoutTarget(),
       origin==="local"?connectionState():relayState(),origin==="local"?daemonInfo()?.pid:undefined]);
   });
+  const gitSummaryTarget=computed(()=>{
+    const chat=activeSession();
+    if (!chat?.origin || draftMode() || !listed().includes(chat) || machineOffline(chat.origin,chat.machineId)) return null;
+    return checkoutOwner();
+  });
+  function readGitSummary(signal:AbortSignal):Promise<VcsSummaryResultMsg> {
+    const chat=activeSession(),owner=gitSummaryTarget();
+    return new Promise((resolve,reject)=>{
+      if (!chat?.origin || !owner || signal.aborted) return reject(Error("No active checkout"));
+      const origin=chat.origin;
+      const id=(origin==="local"?localClient:relayClient).vcsSummary(chat.sessionId);
+      const finish=()=>{
+        clearTimeout(timer);
+        gitListeners.delete(receive);
+        signal.removeEventListener("abort",cancel);
+      };
+      const cancel=()=>{finish();reject(Error("Git summary cancelled"));};
+      const receive:MachineListener=(via,event)=>{
+        if (via!==origin || event.requestId!==id || event.sessionId!==chat.sessionId ||
+            (via==="relay" && event.sourceMachineId!==chat.machineId)) return;
+        finish();
+        if (owner!==gitSummaryTarget()) return reject(Error("Checkout changed"));
+        const result=VcsSummaryResult.safeParse(event);
+        if (result.success) resolve(result.data);
+        else reject(Error("Invalid Git summary"));
+      };
+      const timer=setTimeout(()=>{finish();reject(Error("Git summary timed out"));},15000);
+      gitListeners.add(receive);
+      signal.addEventListener("abort",cancel);
+    });
+  }
   let dirTicket=0,gitTicket=0;
   let lastOwner=untracked(checkoutOwner);
   let lastTarget=untracked(checkoutTarget);
@@ -4996,7 +5031,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     dirEntries,
     dirLoading,
     dirError,
-    gitStatus,
+    gitStatus,gitSummaryTarget,readGitSummary,openGitCommit,
     savingFileId,
     fileStatusMessage,
     machineDisplayName,

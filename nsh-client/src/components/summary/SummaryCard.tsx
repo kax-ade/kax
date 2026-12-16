@@ -1,4 +1,4 @@
-import { computed, Image, localeSettings, openUrl, Scroll, signal, Text, token, View } from "nsh";
+import { computed, effect, untracked, Image, localeSettings, openUrl, Scroll, signal, Text, token, View } from "nsh";
 import { PluginIconGlyph } from "../../../../packages/protocol/src/plugins";
 import { pluginArtwork } from "../../ui/pluginArtwork";
 import type { PluginPanelDocumentMsg, PluginPanelRow, PluginPanelSection } from "../../../../packages/protocol/src/plugin-panel";
@@ -59,7 +59,7 @@ function Rows<T>(props:{id:string;chat:string;items:readonly T[];render:(item:T)
 function PluginPanelContent(props:{store:KaxStore;document:PluginPanelDocumentMsg;namespace:string;
   onAction:(id:string)=>void}) {
   const text=(value:PluginPanelRow["text"])=>panelText(value,resolveLocale(props.store.settings().locale,localeSettings().languages));
-  const icons={"git-branch":"gitBranch","git-commit":"gitBranch","file-diff":"fileEdit","external-link":"globe",
+  const icons={"git-branch":"gitBranch","git-commit":"gitCommit","file-diff":"fileEdit","external-link":"globe",
     "circle-dot":"circleDot","circle-check":"circleCheck","circle-x":"circleX",circle:"circle",hash:"fileCode"} as const;
   function rowView(item:PluginPanelRow){
     const action=item.action;
@@ -99,7 +99,7 @@ function PluginPanelContent(props:{store:KaxStore;document:PluginPanelDocumentMs
           {line.icon?<Icon name={icons[line.icon]} size={14} tone="muted"/>:null}
           <Text class={"text-foreground text-xs truncate flex-1"+(line.mono?" font-mono":"")} tooltip={tooltip(text(line.text))}>{text(line.text)}</Text>
         </View>
-        {line.meta?<Text class="text-xs text-muted-foreground truncate">{line.meta.map(text).join(" · ")}</Text>:null}
+        {line.meta?<Text class="text-xs text-muted-foreground truncate" tooltip={tooltip(line.meta.map(text).join(" · "))}>{line.meta.map(text).join(" · ")}</Text>:null}
       </View>)}
       {block.empty?<Text class={block.tone==="negative"?"text-xs text-destructive":"text-xs text-muted-foreground"}>{text(block.empty)}</Text>:null}
       {block.rows?<Rows id={id} chat={props.store.composerDraft.key()} items={block.rows} render={rowView}/>:null}
@@ -147,14 +147,35 @@ export function SummaryCard(props: { store: KaxStore; overlay?: boolean }) {
     if (!plugin?.enabled || plugin.blocked?.length) return;
     return plugin.manifest.contributions?.find(c=>c.kind==="panelSection" && c.panel==="summary" && c.id===id+".summary");
   });
-  const git = computed(()=>gitDocument(store.gitStatus(),resolveLocale(store.settings().locale,localeSettings().languages)));
+  const refresh=signal(0);
+  let lastTarget:string|null=null;
+  const summary=signal<Awaited<ReturnType<KaxStore["readGitSummary"]>>|null>(null);
+  effect(()=>{
+    refresh();
+    const target=gitSection()?store.gitSummaryTarget():null;
+    if (target!==lastTarget) summary.set(null);
+    lastTarget=target;
+    if (!target) return;
+    const request=new AbortController();
+    void untracked(()=>store.readGitSummary(request.signal)).then(result=>{
+      if(!request.signal.aborted && target===store.gitSummaryTarget()) summary.set(result);
+    }).catch(()=>{ /* Older daemons still have the working-tree status. */ });
+    return ()=>request.abort();
+  });
+  const git=computed(()=>{
+    const status=store.gitStatus();
+    const response=summary();
+    return gitDocument(response?.error?{...status,error:response.error}:status,
+      resolveLocale(store.settings().locale,localeSettings().languages),response?.repo);
+  });
   function renderGit(snapshot:ReturnType<typeof gitDocument>){
     if(!snapshot.document) return null;
     return <PluginPanelContent store={store} document={snapshot.document}
       namespace="kax.git-panel:kax.git-panel.summary" onAction={action=>{
         if(!gitSection() || snapshot!==git()) return;
-        if(action==="refresh") return store.refreshGitStatus();
+        if(action==="refresh") {refresh.update(n=>n+1);return store.refreshGitStatus();}
         if(action==="diff") return store.openDiffInReference(null);
+        if(action.startsWith("commit:")) return store.openGitCommit(action.slice(7));
         const path=snapshot.paths.get(action);
         if(path) store.openDiffInReference(path);
       }}/>;
@@ -223,7 +244,7 @@ export function SummaryCard(props: { store: KaxStore; overlay?: boolean }) {
           </Button>;
         }}/>
       </Section>:null}
-      {gitSection() && (store.gitStatus().isRepo || store.gitStatus().error) && git().document?
+      {gitSection() && !summary()?.notRepo && (summary()?.repo || summary()?.error || store.gitStatus().isRepo || store.gitStatus().error) && git().document?
         gitSection()?.sizeHint==="compact"?
           <Section store={store} id="kax.git-panel:kax.git-panel.summary" label={gitSection()?.title || t.git.groupTitle}
             pluginIcon={gitSection()?.icon?.glyph || "puzzle"}>{renderGit(git())}</Section>:

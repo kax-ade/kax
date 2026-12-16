@@ -69,7 +69,7 @@ use kax_protocol::generated::{
     SessionInterrupt, SessionList, SessionRename, SessionSetDone, SessionSetModel,
     SessionSetPermissionMode,
     ShellAttach, ShellClose, ShellInfo, ShellInput, ShellOpen, ShellPtyTarget, ShellResize,
-    VcsDiffCmd, VcsDiffResult, VcsStatusRequest, VcsStatusResult, Vendor,
+    VcsDiffCmd, VcsDiffResult, VcsStatusRequest, VcsStatusResult, VcsSummaryCmd, Vendor,
 };
 use kax_transport::{
     base64_decode, base64_encode, BinaryFrameMessage, LoopbackCredentials, Subscription,
@@ -1454,6 +1454,19 @@ impl KaxClient {
         let (id, cmd) = context_command(session_id, "local-nsh".to_owned(), &action)?;
         self.active_transport()?.send(&cmd);
         Ok(id)
+    }
+
+    /// Request this session's Git summary; the reply arrives on the event stream.
+    pub fn vcs_summary(&self, session_id: String) -> Result<String, String> {
+        let client = self.active_transport()?;
+        let request_id = format!("summary-{}", uuid::Uuid::new_v4());
+        let command = ClientCommand::VcsSummaryCmd(VcsSummaryCmd {
+            request_id: request_id.clone(),
+            session_id,
+            r#type: VcsSummaryCmd::TYPE.to_owned(),
+        });
+        client.send(&command);
+        Ok(request_id)
     }
 
     /// Send a scoped transcript search or cancel its pending request.

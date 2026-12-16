@@ -61,6 +61,11 @@ export interface FileReferenceTab {
 }
 
 export interface DiffReferenceTab {
+  commit?:string;
+  partial?:boolean;
+  binary?:boolean;
+  owner?:string;
+  readId?:number;
   kind: "diff";
   id: string;
   title: string;

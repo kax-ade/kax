@@ -62,3 +62,36 @@ test("clean Git summary refreshes, keeps file actions and changes language",asyn
   await app.press("id:ja");
   expect(app.texts()).toContain("未コミットの変更");
 });
+
+test("Git summary shows session commits, upstream and typed changes and opens the selected target",async()=>{
+  const app=await open("./Panel.fixture.tsx",{platform:"windows",width:780,height:660});
+  await app.press("id:session");
+  await app.waitUntil(()=>app.texts().includes("topic/coverage"));
+  expect(app.texts().join(" ")).toContain("↑2 ↓1 to origin/topic");
+  expect(app.texts()).toContain("Commits by this chat");
+  expect(app.texts()).toContain("+7");
+  expect(app.texts()).toContain("−3");
+  expect(app.texts()).toContain("binary");
+  await app.press("Fix search");
+  expect(app.texts()).toContain("Commit "+"a".repeat(40));
+  await app.press("foo.ts");
+  expect(app.texts()).toContain("src/foo.ts");
+  await app.press("id:blocked");
+  expect(app.texts()).not.toContain("Fix search");
+});
+
+test("Git summary binds relay replies to the chat and host and refreshes the exact diff",async()=>{
+  const app=await open("./GitSession.fixture.tsx",{platform:"windows",width:850,height:760});
+  await app.press("id:switch");
+  await app.waitUntil(()=>app.texts().includes("current branch"));
+  await app.press("id:late");
+  expect(app.texts()).not.toContain("old branch");
+  expect(app.texts()).not.toContain("wrong machine");
+  await app.press("foo.ts");
+  await app.waitUntil(()=>app.texts().some(t=>t.includes("patch worktree:src/foo.ts")));
+  await app.press("Commit row");
+  const commit="commit:"+"a".repeat(40);
+  await app.waitUntil(()=>app.texts().some(t=>t.includes("patch "+commit)));
+  await app.press("id:refresh");
+  expect(app.texts()).toContain(["worktree:src/foo.ts",commit,commit].join("|"));
+});

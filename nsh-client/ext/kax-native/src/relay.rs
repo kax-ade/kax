@@ -27,7 +27,7 @@ use kax_protocol::generated::{
     PermissionDecisionDecision, PermissionDecisionScope, SessionAttach,
     SessionInput, SessionInterrupt, SessionList, SessionSetModel, SessionSetPermissionMode,
     ShellAttach, ShellClose, ShellInput, ShellOpen, ShellPtyTarget, ShellResize,
-    VcsDiffCmd, VcsStatusRequest,
+    VcsDiffCmd, VcsStatusRequest, VcsSummaryCmd,
 };
 use kax_transport::session_transport::SessionTransport;
 use kax_transport::{base64_decode, base64_encode, BinaryFrameMessage, Subscription, PROTOCOL_VERSION};
@@ -1526,6 +1526,19 @@ impl RelayFleetClient {
         let (id, cmd) = crate::context_command(session_id, user_id, &action)?;
         SessionTransport::send(pool.as_ref(), &cmd);
         Ok(id)
+    }
+
+    /// Request this session's Git summary; the reply arrives on the event stream.
+    pub fn vcs_summary(&self, session_id: String) -> Result<String, String> {
+        let (pool, _) = self.pool()?;
+        let request_id = format!("summary-{}", uuid::Uuid::new_v4());
+        let command = ClientCommand::VcsSummaryCmd(VcsSummaryCmd {
+            request_id: request_id.clone(),
+            session_id,
+            r#type: VcsSummaryCmd::TYPE.to_owned(),
+        });
+        SessionTransport::send(pool.as_ref(), &command);
+        Ok(request_id)
     }
 
     /// Route a transcript search or cancellation to the machine on the request.

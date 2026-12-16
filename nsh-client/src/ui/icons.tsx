@@ -22,6 +22,7 @@ export type IconName =
   | "folderOpen"
   | "folderMinus"
   | "gitBranch"
+  | "gitCommit"
   | "fork"
   | "play"
   | "warning"
@@ -114,6 +115,7 @@ const ICON_PATHS: Record<IconName, string> = {
     '<path d="M20 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4l3 3h9a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2ZM9 13h6"/>',
   folderOpen:
     '<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>',
+  gitCommit: '<path d="M2 12h6m8 0h6"/><circle cx="12" cy="12" r="4"/>',
   gitBranch:
     '<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
   terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>',

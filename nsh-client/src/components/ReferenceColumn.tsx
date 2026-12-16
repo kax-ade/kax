@@ -259,6 +259,7 @@ function DiffTabView(props: { store: KaxStore; tab: () => DiffReferenceTab }) {
         </View>
       </View>
 
+      {tab().partial?<Text class="px-3 py-1 text-xs text-muted-foreground">Only part of this diff is shown.</Text>:null}
       {tab().loading ? (
         <View class="flex-1 items-center justify-center">
           <Text class="text-muted-foreground text-xs">Loading diff...</Text>
@@ -269,7 +270,7 @@ function DiffTabView(props: { store: KaxStore; tab: () => DiffReferenceTab }) {
         </View>
       ) : !tab().patch.trim() ? (
         <View class="flex-1 items-center justify-center p-6 gap-1">
-          <Text class="text-foreground text-sm font-medium">Working tree clean</Text>
+          <Text class="text-foreground text-sm font-medium">{tab().binary?"Binary changes":tab().commit || tab().partial || tab().path?"No text patch":"Working tree clean"}</Text>
           <Text class="text-muted-foreground text-xs">No diff hunks to display.</Text>
         </View>
       ) : (
