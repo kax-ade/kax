@@ -259,7 +259,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
           <View class="absolute right-0 inset-y-0 w-px bg-border pointer-events-none"/>
           {vendors.map(v=><View>
             <ProviderChoice vendor={v} selected={listVendor()===v}
-              reason={draft?store.draftVendorProblem(v):null}
+              reason={draft?store.draftVendorProblem(v,"menu"):null}
               disabled={draft?store.spawning() || !!store.draftVendorProblem(v):v!==vendor() && !fork.canChoose(v)}
               onSelect={()=>other.set(!unchosen() && v===vendor()?null:v)}/>
             {!draft && v===vendor()?fork.profiles().map(p=>
@@ -432,13 +432,16 @@ function ProviderChoice(props:{vendor:VendorName;profile?:{name:string;id:string
     if (!reduceMotion()) LayoutAnimation.configureNext({duration:200,update:{type:"bezier",bezier:[0.2,0.8,0.2,1]}});
     expanded.set(hover || focus);
   }
-  return <View class="w-[30px] h-[34px]" onFocusIn={()=>{focus=inputModality()==="keyboard";refresh();}} onFocusOut={()=>{focus=false;refresh();}}>
+  // A disabled native button suppresses its own tooltip. Keep the reason
+  // anchored to the rail cell so it also survives the width animation.
+  return <View class="w-[30px] h-[34px]" onFocusIn={()=>{focus=inputModality()==="keyboard";refresh();}} onFocusOut={()=>{focus=false;refresh();}}
+    tooltip={props.reason?<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{props.reason}</Text></Tooltip>:undefined}>
     <Button testID={props.profile?"provider-profile-"+props.profile.id:"provider-"+props.vendor} accessibilityLabel={name()}
+      accessibilityDescription={props.reason??undefined}
       class="group absolute top-0 left-0 h-[30px] overflow-hidden rounded bg-popover hover:shadow-md focus-visible:shadow-md"
       style={{width:expanded()?132:30}}
       onMouseEnter={()=>{hover=true;refresh();}} onMouseLeave={()=>{hover=false;refresh();}}
-      disabled={props.disabled} selected={props.selected} onPress={props.onSelect}
-      tooltip={props.reason?<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{props.reason}</Text></Tooltip>:undefined}>
+      disabled={props.disabled} selected={props.selected} onPress={props.onSelect}>
       <View class={"h-full flex-row items-center gap-2.5 px-2 group-hover:bg-accent group-focus-visible:bg-accent"+
         (props.selected?" bg-accent":"")+(props.disabled?" opacity-40":"")}>
         {props.profile?<Text class="text-[11px] text-muted-foreground w-3.5 text-center">{Array.from(name())[0]}</Text>:

@@ -1,5 +1,5 @@
 import { batch, computed, effect, localeSettings, openUrl, signal, untracked } from "nsh";
-import { setupActions } from "./locale";
+import { setupActions, spawnCatalog } from "./locale";
 import { messageCoinState } from "./messageCoins";
 import { olderRounds, roundIndex, withEarlierRounds } from "./roundIndex";
 import {syncHost,syncId,type SyncTab} from "./sync";
@@ -2799,7 +2799,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   async function spawnNewSession(initialPrompt?: string) {
     if (pending) return;
     if (!recovery.hasProvider()) {
-      draftError.set(draftBlock() ?? spawn.draft.reasonProvider);
+      draftError.set(draftBlock() ?? spawnCatalog(settingsStore.settings().locale).draft.reasonProvider);
       return;
     }
     const machine = draftMachine();
@@ -2833,7 +2833,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       if(intent.kind==="tooLong") return problem(t.tooLong.replace("{{limit}}",String(intent.limit)));
       if(intent.kind==="unsupported") return problem(t.unsupported);
       if(intent.kind!=="loopStatus" && !(intent.kind==="loop" && intent.schedule.mode==="interval")) return problem(t.refusedOnSend);
-      if(draftFiles().length) return problem(spawn.draft.attachWithCommand);
+      if(draftFiles().length) return problem(spawnCatalog(settingsStore.settings().locale).draft.attachWithCommand);
       job.first=intent;
       job.text="";
     }
@@ -2849,7 +2849,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       if (!cwd || cwd === ".") throw new Error("Choose a project folder before starting a chat.");
       const folder = draftFolder();
       if (!folder) throw new Error("Choose a current folder in this project.");
-      if (!selected) throw new Error(spawn.draft.reasonModel);
+      if (!selected) throw new Error(spawnCatalog(settingsStore.settings().locale).draft.reasonModel);
       if (draftWorkspace !== shared.selected() || (draftWorkspace &&
         (origin !== "relay" || folder.workspaceId !== draftWorkspace || !folder.sharedId || !folder.checkoutId))) {
         throw new Error("Choose a current checkout in this workspace.");
@@ -2863,7 +2863,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       const current = () => {
         const next = draftFolder();
         if (pending===job && job.key===draftKey() && vendor===spawnVendor() && selected!==resolvedDraftModel())
-          throw new Error(spawn.draft.reasonModel);
+          throw new Error(spawnCatalog(settingsStore.settings().locale).draft.reasonModel);
         return pending === job && job.key === draftKey() && origin === spawnOrigin() && machine === draftMachine() &&
           !draftBlock() && !draftProviderProblem() && vendor===spawnVendor() &&
           cwd === spawnCwd().trim() && draftFiles() === files && draftText() === original &&
@@ -3146,20 +3146,23 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     return machine?{...machine,capabilities:(machine.capabilities??[]) as VendorName[]}:undefined;
   }
   // A provider refusal blocks sending, but never the controls for correcting it.
-  function draftVendorProblem(vendor:VendorName) {
+  function draftVendorProblem(vendor:VendorName,context:"draft"|"menu"="draft") {
     const availability=vendorSelectable(providerMachine(spawnOrigin(),draftMachine()),
       providerRows().get(catalogKey(spawnOrigin(),draftMachine())),vendor);
     if(availability.selectable) return null;
-    if(availability.reason==="testing") return machineWriteBlock(spawnOrigin(),draftMachine()) ?? spawn.draft.vendorTesting;
-    if(availability.reason==="failed") return spawn.draft.vendorUnavailable.replace("{{vendor}}",PROVIDERS[vendor].label)+
-      ". "+(availability.detail??spawn.draft.vendorUnusable);
-    const descriptor=vendor==="claude" || vendor==="codex"?PROVIDERS[vendor]:undefined;
-    const label=descriptor?.label??vendor;
+    const copy=spawnCatalog(settingsStore.settings().locale);
+    if(availability.reason==="testing") return machineWriteBlock(spawnOrigin(),draftMachine()) ?? copy.draft.vendorTesting;
+    const label=PROVIDERS[vendor].label;
+    if(context==="menu" || availability.reason==="failed")return copy.draft.vendorUnavailable.replace("{{vendor}}",label)+
+      ". "+(availability.detail??copy.draft.vendorUnusable);
     const name=machineDisplayName(draftMachine(),spawnOrigin());
-    const detail=availability.detail??`KAX found no usable ${descriptor?.executable.command??vendor} executable on it: install ${label} there, or point ${descriptor?.executable.envVar??"the path variable"} at the executable.`;
-    return `${name} cannot run ${label}, so this spawn would be refused. ${detail}`;
+    const executable=PROVIDERS[vendor].executable;
+    const detail=availability.detail??copy.vendorCli.fallback.replace(/<\/?(exe|env)>/g,"")
+      .replace("{{exe}}",executable?.command??vendor).replace("{{vendor}}",label)
+      .replace("{{env}}",executable?.envVar??copy.vendorCli.pathVariable);
+    return copy.vendorUnavailableNote.lead.replace(/{{(machine|vendor)}}/g,(_,key)=>key==="machine"?name:label)+" "+detail;
   }
-  const draftProviderProblem=computed(()=>recovery.hasProvider()?draftVendorProblem(spawnVendor()):spawn.draft.reasonProvider);
+  const draftProviderProblem=computed(()=>recovery.hasProvider()?draftVendorProblem(spawnVendor()):spawnCatalog(settingsStore.settings().locale).draft.reasonProvider);
   const assistance=promptAssistance({
     key:t=>JSON.stringify([t.origin,t.machineId,namespace(t.origin)]),
     online:t=>!machineOffline(t.origin,t.machineId),

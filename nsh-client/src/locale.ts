@@ -15,6 +15,14 @@ import { project as projectZh } from "../../packages/client/src/i18n/catalogs/zh
 import { workspace as workspaceEn } from "../../packages/client/src/i18n/catalogs/en/workspace";
 import { workspace as workspaceJa } from "../../packages/client/src/i18n/catalogs/ja/workspace";
 import { workspace as workspaceZh } from "../../packages/client/src/i18n/catalogs/zh-CN/workspace";
+import { spawn as spawnEn } from "../../packages/client/src/i18n/catalogs/en/spawn";
+import { spawn as spawnJa } from "../../packages/client/src/i18n/catalogs/ja/spawn";
+import { spawn as spawnZh } from "../../packages/client/src/i18n/catalogs/zh-CN/spawn";
+
+const spawns={en:spawnEn,ja:spawnJa,"zh-CN":spawnZh};
+export function spawnCatalog(locale:LocaleSetting) {
+  return spawns[resolveLocale(locale,localeSettings().languages)];
+}
 
 const sidebar={
   en:{language:"en",project:projectEn,workspace:workspaceEn,session:sessionEn,folder:"New chat in folder",palette:"Command palette",search:"Search chats"},

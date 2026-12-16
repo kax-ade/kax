@@ -11117,11 +11117,15 @@ test("draft provider availability shows the local executable refusal without loc
   await app.press("id:no-cli");
   expect(app.enabled("id:spawn-submit-btn")).toBe(false);
   expect(app.texts().join(" ")).toContain("No usable claude.exe at this path");
+  await app.press("id:zh");
+  expect(app.texts().some(t=>t.includes("无法运行 Claude") && t.includes("No usable claude.exe at this path"))).toBe(true);
   await app.press("id:draft-model-btn");
   await app.press("id:effort-models");
   expect(app.enabled("id:provider-claude")).toBe(false);
+  expect(app.accessibility("id:provider-claude")?.description).toBe("Claude 不可用. No usable claude.exe at this path");
   await app.hover("id:provider-claude");
   await app.waitUntil(()=>app.layout("id:provider-claude")!.width>120);
+  await app.waitUntil(()=>app.texts().includes("Claude 不可用. No usable claude.exe at this path"),{timeout:1200});
   await app.hover("id:models-back");
   await app.waitUntil(()=>app.layout("id:provider-claude")!.width<40);
   await app.press("id:provider-codex");
