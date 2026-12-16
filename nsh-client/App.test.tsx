@@ -4152,6 +4152,22 @@ test("server menu signs out only the checked identity and reports an offline rev
   expect(app.texts()).toContain("Signed out on this device. The server could not confirm revocation.");
 });
 
+test("account deletion submits once on Enter and relocalizes a refusal without restoring the password",async()=>{
+  const app=await open("./Account.fixture.tsx",{platform:"windows",width:1050,height:1180});
+  await app.press("id:delete-account-one");
+  await app.type("id:account-password-one","incorrect");
+  await app.keyboard.press("enter");
+  await app.wait(80);
+  expect(app.value("id:account-password-one")).toBe("");
+  expect(app.texts()).toContain("That password is not right. Nothing was deleted.");
+  await app.keyboard.press("f7");
+  expect(app.texts()).toContain("\u5bc6\u7801\u4e0d\u6b63\u786e\u3002\u6ca1\u6709\u5220\u9664\u4efb\u4f55\u5185\u5bb9\u3002");
+  expect(app.value("id:account-password-one")).toBe("");
+  await app.keyboard.press("enter");
+  expect(app.texts()).toContain("Attempts: 1");
+  expect(app.enabled("id:account-erase-one")).toBe(false);
+});
+
 test("account deletion clears refused passwords, explains ownership blocks and removes only a confirmed membership",async()=>{
   const app=await open("./Account.fixture.tsx",{platform:"windows",width:1050,height:1180});
   await app.press("id:delete-account-one");
@@ -4954,6 +4970,8 @@ test("account exports distinguish cancellation from saving and require consent b
   await app.press("id:export-key-one");
   await app.press("id:save-key-one");
   await app.waitUntil(()=>app.texts().some(s=>s.includes("Saved. Keep it")));
+  await app.keyboard.press("f7");
+  expect(app.texts()).toContain("\u4f60\u7684\u6570\u636e\u5df2\u4fdd\u5b58\u3002");
 });
 
 test("account approvals retry failures without losing the reviewed machine",async()=>{

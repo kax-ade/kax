@@ -1,3 +1,4 @@
+import { accountLabels } from "../accountLabels";
 import { Image, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { avatarColorIndex, AVATAR_PALETTE } from "../../../packages/client/src/lib/avatar-palette";
@@ -18,6 +19,7 @@ export function Face(props:{id:string;name:string;picture?:string;size:number;le
 
 export function AccountPicture(props:{store:KaxStore;account:RelayAccountSummary}) {
   const {account,store}=props;
+  const t=()=>accountLabels(store.settings().locale);
   const {busy,picture,error,run}=store.pictureEditor(account);
   return <View class="flex-row gap-2 items-center">
     <Face name={account.displayName} id={account.userId} size={40} picture={picture()}/>
@@ -25,16 +27,15 @@ export function AccountPicture(props:{store:KaxStore;account:RelayAccountSummary
       <View class="flex-row gap-2 items-center">
         <Button testID={"picture-"+account.accountId} class="h-7 px-2 justify-center rounded-md border border-input hover:bg-accent disabled:opacity-40"
           disabled={account.signedOut||busy()} onPress={()=>void run("select")}>
-          <Text class="text-xs text-foreground">{picture()?"Replace":"Upload a picture"}</Text>
+          <Text class="text-xs text-foreground">{picture()?t().replace:t().upload}</Text>
         </Button>
         {picture()?<Button testID={"remove-picture-"+account.accountId} onPress={()=>void run("remove")}
           disabled={busy()} class="h-7 px-2 justify-center rounded-md hover:bg-accent disabled:opacity-40">
-          <Text class="text-xs text-muted-foreground">Remove</Text>
+          <Text class="text-xs text-muted-foreground">{t().remove}</Text>
         </Button>:null}
       </View>
       {error()?<Text class="text-xs text-destructive" role="alert">{error()}</Text>:
-        <Text class="text-xs text-muted-foreground">{account.signedOut?"Sign in on this server to set a picture.":
-          "Shown to everyone who shares a session with you."}</Text>}
+        <Text class="text-xs text-muted-foreground">{account.signedOut?t().signInPicture:t().visible}</Text>}
     </View>
   </View>;
 }

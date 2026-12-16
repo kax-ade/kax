@@ -10,6 +10,7 @@ mount(()=>{
   let uploads=0;
   let resets=0;
   let unsaved=false, retries=0;
+  const deletes=signal(0);
   const hello=signal("");
   const store=createKaxStore({onEvent:()=>{},renameLocal:(name:string)=>hello.set(name)} as unknown as KaxClient,{
     onEvent:()=>{},
@@ -21,6 +22,7 @@ mount(()=>{
     },
     deleteAccount:async(id:string,url:string,user:string,password:string)=>{
       if(id!=="one" || url!=="https://example.invalid" || user!=="me") throw Error("Wrong account");
+      deletes.update(n=>n+1);
       return JSON.stringify(password==="confirmed"?{kind:"deleted"}:password==="blocked"?
         {kind:"workspace-in-use",workspaces:[{id:"team",name:"Studio",reason:"sole owner"}]}:{kind:"password-incorrect"});
     },
@@ -81,5 +83,6 @@ mount(()=>{
     return store.settings();
   };
   return <View class="flex-1 flex-row"><WorkspaceRail store={store}/>
+    <Text>{"Attempts: "+deletes()}</Text>
     <Text>{"Hello: "+hello()}</Text><SettingsModal store={store}/></View>;
 });

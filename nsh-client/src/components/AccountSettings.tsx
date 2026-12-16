@@ -1,9 +1,9 @@
+import { accountLabels } from "../accountLabels";
 import { cleanup, computed, effect, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { Input } from "../ui/Input";
 import { AccountPicture, Face } from "./AccountPicture";
 import { AutomaticSpending } from "./AutomaticSpending";
-import { settings } from "../../../packages/client/src/i18n/catalogs/en/settings";
 import type { KaxStore } from "../store";
 import type { RelayAccountSummary } from "../types";
 import { JoinServer } from "./JoinServer";
@@ -11,20 +11,20 @@ import { AccountExport } from "./AccountExports";
 import { DeleteAccount } from "./DeleteAccount";
 import { RecoveryCode, RotateCode } from "./RecoveryCode";
 import { ApproveSignIn, signedIn } from "./ApproveSignIn";
-import { signinCatalog } from "../locale";
+import { settingsLabels, signinCatalog } from "../locale";
 
-const t=settings.deviceApprovals;
+
 const muted="text-xs text-muted-foreground";
 const button="px-3 h-8 justify-center rounded-md border border-input hover:bg-accent disabled:opacity-40";
 type Device={id:string;name:string|null;digits:string;review:string};
 type Listing={state:"configured"|"different"|"unset"|"missing";secure:boolean;devices:Device[];publicKey?:string;canRotate?:boolean;unsaved?:boolean;codeUnavailable?:boolean};
-const status={
-  configured:"configured",different:"configured, with a different key",
-  unset:"never set up",missing:"configured, but not on this device",
-};
+
 
 function Recovery(props:{store:KaxStore;account:RelayAccountSummary}) {
   const {store,account}=props;
+  const settings=()=>settingsLabels(store.settings().locale);
+  const t=()=>settings().deviceApprovals;
+  const copy=()=>accountLabels(store.settings().locale);
   const listing=signal<Listing|null>(null);
   const busy=signal("");
   const problem=signal("");
@@ -69,8 +69,8 @@ function Recovery(props:{store:KaxStore;account:RelayAccountSummary}) {
   }
   const summary=()=>{
     const r=reset()?.report;
-    return r?"Revoked "+r.revokedDevices+" other device(s), de-registered "+r.deregisteredMachines+" machine(s), and tombstoned "+
-      r.tombstonedArchives+" archive(s) as encrypted with a key that no longer exists.":"The server confirmed the new key but did not return the counts.";
+    return r?copy().report.replace("{{devices}}",String(r.revokedDevices)).replace("{{machines}}",String(r.deregisteredMachines))
+      .replace("{{archives}}",String(r.tombstonedArchives)):copy().noReport;
   };
   async function approve(device:Device){
     const view=listing();
@@ -91,62 +91,62 @@ function Recovery(props:{store:KaxStore;account:RelayAccountSummary}) {
   void load();
   return <View class="gap-2">
     {reset()?<View class="gap-2">
-      <Text class="text-xs text-foreground font-medium">Recovery identity reset.</Text>
+      <Text class="text-xs text-foreground font-medium">{copy().resetDone}</Text>
       <Text class={muted}>{summary()}</Text>
       <RecoveryCode store={store} account={account} code={reset()!.code} onSaved={()=>{reset.set(null);void load();}}/>
     </View>:listing() ? <View class="gap-2">
-      <Text class={muted}>Recovery code: {status[listing()!.state]}</Text>
+      <Text class={muted}>{copy().code+copy()[listing()!.state]}</Text>
       {listing()!.secure ? <View class="gap-1">
-        <Text class="text-xs font-medium text-foreground">{settings.secureMode.heading}</Text>
-        <Text class={muted}>{settings.secureMode.body} {settings.secureMode.recovery}</Text>
+        <Text class="text-xs font-medium text-foreground">{settings().secureMode.heading}</Text>
+        <Text class={muted}>{settings().secureMode.body} {settings().secureMode.recovery}</Text>
       </View> : null}
       {consent()?<View class="p-3 gap-2 rounded-md border border-destructive">
-        <Text role="alert" class="text-xs text-destructive">Resetting your recovery identity cannot recover lost encrypted archives. Existing encrypted archives will become permanently unreadable. All other devices will be revoked, and enrolled machines will need to be re-enrolled. Check backups and other devices first.</Text>
+        <Text role="alert" class="text-xs text-destructive">{copy().resetWarning}</Text>
         <View class="flex-row flex-wrap gap-2">
           <Button testID={"reset-cancel-"+account.accountId} class={button} disabled={!!busy()} onPress={()=>{consent.set(false);problem.set("");}}>
-            <Text class="text-xs text-foreground">Cancel</Text>
+            <Text class="text-xs text-foreground">{settings().deleteAccount.cancel}</Text>
           </Button>
-          <Button testID={"reset-confirm-"+account.accountId} class={button} disabled={!!busy()} accessibilityLabel="Confirm recovery identity reset" onPress={()=>void replaceIdentity()}>
-            <Text class="text-xs text-destructive">{busy()?"Resetting...":"Reset recovery identity"}</Text>
+          <Button testID={"reset-confirm-"+account.accountId} class={button} disabled={!!busy()} accessibilityLabel={copy().confirmReset} onPress={()=>void replaceIdentity()}>
+            <Text class="text-xs text-destructive">{busy()?copy().resetting:copy().reset}</Text>
           </Button>
         </View>
       </View>:null}
-      {listing()!.codeUnavailable?<Text role="alert" class="text-xs text-destructive">Could not check for an unsaved code. Reopen Account to try again.</Text>:null}
+      {listing()!.codeUnavailable?<Text role="alert" class="text-xs text-destructive">{copy().unavailable}</Text>:null}
       {!consent() && listing()!.state==="configured" ? <View class="gap-2">
         {listing()!.canRotate && listing()!.publicKey?<RotateCode store={store} account={account}
           publicKey={listing()!.publicKey!} unsaved={!!listing()!.unsaved}/>:null}
         {listing()!.publicKey?<AccountExport store={store} account={account} publicKey={listing()!.publicKey}/>:null}
-        <Text class="text-foreground text-xs font-medium">{t.heading}</Text>
-        {!listing()!.devices.length ? <Text class={muted}>{approved()?t.noneLeft:t.none}</Text> :
-          <Text class="text-xs text-foreground">{t.compare}</Text>}
+        <Text class="text-foreground text-xs font-medium">{t().heading}</Text>
+        {!listing()!.devices.length ? <Text class={muted}>{approved()?t().noneLeft:t().none}</Text> :
+          <Text class="text-xs text-foreground">{t().compare}</Text>}
         {listing()!.devices.map(d=><View class="p-2 gap-3 flex-row items-center border border-border rounded-md">
           <View class="flex-1 min-w-0">
-            <Text class="text-foreground text-xs truncate">{d.name||t.unnamed}</Text>
+            <Text class="text-foreground text-xs truncate">{d.name||t().unnamed}</Text>
             <Text class="text-foreground font-mono text-sm">{d.digits}</Text>
           </View>
-          <Button testID={"approve-"+account.accountId+"-"+d.id} accessibilityLabel={t.approveAria} class={button}
+          <Button testID={"approve-"+account.accountId+"-"+d.id} accessibilityLabel={t().approveAria} class={button}
             disabled={!!busy()} onPress={()=>void approve(d)}>
-            <Text class="text-xs text-foreground">{busy()===d.id?t.approvingCta:t.approveCta}</Text>
+            <Text class="text-xs text-foreground">{busy()===d.id?t().approvingCta:t().approveCta}</Text>
           </Button>
         </View>)}
       </View>:null}
       {!consent() && listing()!.state!=="unset" && listing()!.publicKey ? <View class="items-start">
         <Button class={button} testID={"reset-identity-"+account.accountId} disabled={!!busy()} onPress={()=>{consent.set(true);problem.set("");}}>
-          <Text class="text-xs text-foreground">Reset recovery identity</Text>
+          <Text class="text-xs text-foreground">{copy().reset}</Text>
         </Button>
       </View>:null}
-    </View> : !problem()?<Text class={muted}>{t.loading}</Text>:null}
+    </View> : !problem()?<Text class={muted}>{t().loading}</Text>:null}
     {problem()?<View class="items-start gap-2">
-      <Text class="text-xs text-destructive">{listing()?problem():t.unreachable.replace("{{detail}}",()=>problem())}</Text>
+      <Text class="text-xs text-destructive">{listing()?problem():t().unreachable.replace("{{detail}}",()=>problem())}</Text>
       <Button testID={"recovery-retry-"+account.accountId} class={button} onPress={()=>void load()}>
-        <Text class="text-xs text-foreground">{listing()?"Refresh":t.retry}</Text>
+        <Text class="text-xs text-foreground">{listing()?copy().refresh:t().retry}</Text>
       </Button>
     </View>:null}
   </View>;
 }
 
 function LocalProfile(props:{store:KaxStore}) {
-  const t=settings.localProfile;
+  const t=()=>settingsLabels(props.store.settings().locale).localProfile;
   const saved=()=>props.store.settings().localDisplayName;
   const draft=signal(saved());
   const problem=()=>draft().trim()===saved()?props.store.localNameProblem():"";
@@ -163,17 +163,17 @@ function LocalProfile(props:{store:KaxStore}) {
     props.store.setLocalName(draft());
   }
   return <View class="gap-3 pb-4 border-b border-border">
-    <Text class="text-sm font-medium text-foreground">{t.heading}</Text>
+    <Text class="text-sm font-medium text-foreground">{t().heading}</Text>
     <View class="flex-row gap-3 items-center">
       <Face name={saved()} id="local-nsh" size={32}/>
       <View class="flex-1 gap-2">
-        <Text class="text-xs font-medium text-foreground">{t.displayName}</Text>
+        <Text class="text-xs font-medium text-foreground">{t().displayName}</Text>
         <View class="flex-row items-center gap-2 flex-wrap">
           <Input testID="local-display-name" class="h-8 flex-1 min-w-32 px-3 border border-input rounded-md text-sm text-foreground"
-            accessibilityLabel={t.displayName} autoComplete="nickname" value={draft()}
+            accessibilityLabel={t().displayName} autoComplete="nickname" value={draft()}
             onChange={e=>draft.set(e.value)} onSubmit={save}/>
           <Button testID="local-name-save" disabled={disabled()} class={button} onPress={save}>
-            <Text class="text-foreground text-xs">{t.save}</Text>
+            <Text class="text-foreground text-xs">{t().save}</Text>
           </Button>
         </View>
         {problem()?<Text role="alert" class="text-xs text-destructive">{problem()}</Text>:null}
@@ -195,15 +195,17 @@ export function AccountSettings(props:{store:KaxStore}) {
 
 function ServerAccounts(props:{store:KaxStore}) {
   const store=props.store;
+  const t=()=>settingsLabels(store.settings().locale).deviceApprovals;
+  const copy=()=>accountLabels(store.settings().locale);
   const joining=signal<string|null>(null);
   const approving=signal<RelayAccountSummary|null>(null);
-  const notice=signal("");
+  const notice=signal<()=>string>(()=>"");
   effect(()=>{
     const account=approving();
     if (account && !signedIn(store,account)) approving.set(null);
   });
   return <>
-    {notice()?<Text role="alert" class={muted}>{notice()}</Text>:null}
+    {notice()()?<Text role="alert" class={muted}>{notice()()}</Text>:null}
     {store.relayAccounts().map(account=>
       <View class="p-3.5 rounded-md bg-card border border-border gap-3">
         <View class="flex-row items-center gap-3">
@@ -215,7 +217,7 @@ function ServerAccounts(props:{store:KaxStore}) {
             if (account.signedOut || !account.hasSecretKey) joining.set(account.relayUrl);
             else void store.connectRelay(account.accountId);
           }}>
-            <Text class="text-foreground text-xs">{account.signedOut || !account.hasSecretKey?"Sign in":"Connect"}</Text>
+            <Text class="text-foreground text-xs">{account.signedOut || !account.hasSecretKey?copy().signIn:copy().connect}</Text>
           </Button>
         </View>
         <AccountPicture store={store} account={account}/>
@@ -224,15 +226,15 @@ function ServerAccounts(props:{store:KaxStore}) {
             <Text class="text-foreground text-xs">{signinCatalog(store.settings().locale).approve.trigger}</Text>
           </Button>
         </View>:null}
-        {account.signedOut?<Text class={muted}>{t.signedOut}</Text>:<Recovery store={store} account={account}/>}
+        {account.signedOut?<Text class={muted}>{t().signedOut}</Text>:<Recovery store={store} account={account}/>}
         {!account.signedOut?<AccountExport store={store} account={account}/>:null}
         {!account.signedOut && account.hasSecretKey?<DeleteAccount store={store} account={account} deleted={value=>notice.set(value)}/>:null}
       </View>
     )}
-    {!store.relayAccounts().length?<Text class={muted}>No enrolled accounts</Text>:null}
+    {!store.relayAccounts().length?<Text class={muted}>{copy().none}</Text>:null}
     <View class="items-start">
       <Button class={button} onPress={()=>joining.set("")}>
-        <Text class="text-xs text-foreground">Join server</Text>
+        <Text class="text-xs text-foreground">{copy().join}</Text>
       </Button>
     </View>
     {joining()!==null?<JoinServer store={store} initialRelayUrl={joining()!} close={()=>joining.set(null)}/>:null}
