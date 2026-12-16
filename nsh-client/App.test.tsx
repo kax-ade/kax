@@ -8355,6 +8355,17 @@ test("sidebar mentions count only this reader, cap at nine and clear after a rep
   expect(app.layout("id:session-mentions-test-0")).toBeNull();
 });
 
+test("sidebar double-click renames the title but leaves the provider icon alone",async()=>{
+  const app=await open("./Filing.fixture.tsx",{platform:"windows",width:970,height:820});
+  const row="id:session-row-test-0";
+  const rename="id:rename-input-test-0";
+  for(let i=0;i<2;i++) await app.press(row,{position:{x:14,y:12}});
+  expect(app.layout(rename)).toBeNull();
+  await app.wait(550);
+  for(let i=0;i<2;i++) await app.press(row,{position:{x:80,y:12}});
+  expect(app.layout(rename)).not.toBeNull();
+});
+
 test("local sidebar shortcut opens the root of a multi-folder project directly",async()=>{
   const app=await open("./Filing.fixture.tsx",{platform:"windows",width:970,height:820});
   await app.press("id:session-row-test-0");

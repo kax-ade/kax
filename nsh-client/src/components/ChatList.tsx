@@ -255,6 +255,7 @@ export function SessionRow(props: {
   const draft = signal<string|null>(null);
   let editor:InputRef|undefined;
   let opener:ViewRef|undefined;
+  let titleBounds:import("nsh").Bounds|undefined;
   function rename() {
     if (store.filing.reason(session,true)) return;
     draft.set(session.name ?? "");
@@ -352,7 +353,14 @@ export function SessionRow(props: {
         onFocus={navigation.enter} onBlur={navigation.unregister}
         accessibilityLabel={rowLabel()}
         class="flex-1 flex-row items-center gap-2 py-1.5 pl-2 pr-1"
-        onPress={e=>{card.close(); if (e.clickCount===2) rename(); else store.selectSession(session.sessionId);}}
+        onPress={e=>{
+          card.close();
+          const {x,y}=e.position;
+          const title=titleBounds;
+          if (e.clickCount===2 && title && x>=title.origin.x && x<title.origin.x+title.size.width &&
+            y>=title.origin.y && y<title.origin.y+title.size.height) rename();
+          else store.selectSession(session.sessionId);
+        }}
       >
         <View class="relative w-3.5 h-3.5 items-center justify-center"
           onMouseEnter={()=>card.change({open:false,reason:"hover"})} onMouseLeave={titleEnter}
@@ -363,7 +371,7 @@ export function SessionRow(props: {
           </View>
         </View>
         {pinned()?<Icon name="pin" size={12} tone="muted"/>:null}
-        <Text class="text-foreground text-xs font-normal flex-1 truncate">
+        <Text onLayout={e=>{titleBounds=e.bounds;}} class="text-foreground text-xs font-normal flex-1 truncate">
           {showFolder && session.cwd
             ? `${store.sessionTitle(session)} · ${basenameOf(session.cwd)}`
             : store.sessionTitle(session)}
