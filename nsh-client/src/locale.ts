@@ -79,9 +79,9 @@ export function spawnCatalog(locale:LocaleSetting) {
 }
 
 const sidebar={
-  en:{language:"en",project:projectEn,workspace:workspaceEn,session:sessionEn,folder:"New chat in folder",palette:"Command palette",search:"Search chats"},
-  ja:{language:"ja",project:projectJa,workspace:workspaceJa,session:sessionJa,folder:"フォルダーで新しいチャット",palette:"コマンドパレット",search:"チャットを検索"},
-  "zh-CN":{language:"zh-CN",project:projectZh,workspace:workspaceZh,session:sessionZh,folder:"在文件夹中新建对话",palette:"命令面板",search:"搜索对话"},
+  en:{language:"en",project:projectEn,workspace:workspaceEn,session:sessionEn,palette:"Command palette",search:"Search chats"},
+  ja:{language:"ja",project:projectJa,workspace:workspaceJa,session:sessionJa,palette:"コマンドパレット",search:"チャットを検索"},
+  "zh-CN":{language:"zh-CN",project:projectZh,workspace:workspaceZh,session:sessionZh,palette:"命令面板",search:"搜索对话"},
 };
 export function sidebarCatalog(locale:LocaleSetting) {
   return sidebar[resolveLocale(locale,localeSettings().languages)];

@@ -265,6 +265,8 @@ export function SessionRow(props: {
   };
   const renameBlock=()=>store.filing.reason(session,true);
   const archiveLabel=()=>archived?labels().unarchive:labels().archive;
+  const archiveAria=()=>(archived?labels().unarchiveSessionAria:labels().archiveSessionAria).replace("{{title}}",()=>store.sessionTitle(session));
+  const renameAria=()=>labels().renameSessionAria.replace("{{title}}",()=>store.sessionTitle(session));
   const pinAria=()=> (pinned()?labels().unpinSessionAria:labels().pinSessionAria).replace("{{title}}",()=>store.sessionTitle(session));
   const actionClass = "absolute pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto w-6 h-6 rounded-md items-center justify-center hover:bg-accent opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100";
   const machine = () => store.machineDisplayName(session.machineId, session.origin);
@@ -289,7 +291,7 @@ export function SessionRow(props: {
         {pinned()?<Icon name="pin" size={12} tone="muted"/>:null}
         <Input testID={"rename-input-"+session.sessionId} ref={node=>{editor=node;}}
         class="flex-1 h-7 rounded-md px-2 text-xs bg-accent text-foreground border border-primary"
-        value={draft() ?? ""} accessibilityLabel={labels().renameSessionAria.replace("{{title}}",()=>store.sessionTitle(session))}
+        value={draft() ?? ""} accessibilityLabel={renameAria()}
         onChange={e=>draft.set(e.value)} onSubmit={()=>finish(true,true)} onBlur={()=>finish(true,false)}/>
       </View>
         : <>
@@ -327,14 +329,14 @@ export function SessionRow(props: {
         <Text testID={`session-time-${session.sessionId}`} class={`text-muted-foreground text-[11px] min-w-12 text-right group-hover:opacity-0 group-focus-within:opacity-0 ${menuOpen() ? "opacity-0" : ""}`}>{relTime()}</Text>
       </View>
 
-      {!archived ? <Button {...actionHover} testID={`session-pin-${session.sessionId}`} class={`${actionClass} right-14`}
+      <Button {...actionHover} testID={`session-pin-${session.sessionId}`} class={`${actionClass} right-14`}
         accessibilityLabel={pinAria()}
         tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{truncateForTooltip(pinAria())}</Text></Tooltip>}
         onPress={togglePin}>
         <Icon name={pinned() ? "pinOff" : "pin"} size={12} />
-      </Button> : null}
+      </Button>
       <Button {...actionHover} testID={`session-archive-${session.sessionId}`} class={`${actionClass} right-[30px]`}
-        accessibilityLabel={(archived?labels().unarchiveSessionAria:labels().archiveSessionAria).replace("{{title}}",()=>store.sessionTitle(session))}
+        accessibilityLabel={archiveAria()}
         accessibilityState={{disabled:!!blocked()}} accessibilityDescription={blocked()??undefined}
         tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{blocked() || archiveLabel()}</Text></Tooltip>}
         onPress={archive}>
@@ -358,20 +360,20 @@ export function SessionRow(props: {
           </Button>
         }
       >
-        <MenuItem testID={"rename-session-"+session.sessionId} class={MENU_ITEM_CLASS+(renameBlock()?" opacity-50":"")}
+        <MenuItem testID={"rename-session-"+session.sessionId} accessibilityLabel={renameAria()} class={MENU_ITEM_CLASS+(renameBlock()?" opacity-50":"")}
           accessibilityState={{disabled:!!renameBlock()}} accessibilityDescription={renameBlock()}
           closeOnSelect={!renameBlock()} onSelect={rename}
           tooltip={renameBlock()?<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{renameBlock()}</Text></Tooltip>:undefined}>
-          <Icon name="squarePen" size={13}/>
-          <Text class="text-xs text-popover-foreground">{labels().renameTitle}</Text>
+          <Icon name="pencil" size={14} tone="foreground"/>
+          <Text class="text-sm text-popover-foreground">{labels().renameTitle}</Text>
         </MenuItem>
         {renameBlock() && inputModality()==="keyboard"?<Text testID={"rename-reason-"+session.sessionId}
           class="text-[11px] text-muted-foreground px-2 pb-1">{renameBlock()}</Text>:null}
-        {!archived ? <MenuItem testID={`session-menu-pin-${session.sessionId}`} class={MENU_ITEM_CLASS} onSelect={togglePin}>
-          <Icon name={pinned() ? "pinOff" : "pin"} size={13} />
-          <Text class="text-xs text-popover-foreground">{pinned()?labels().unpin:labels().pin}</Text>
-        </MenuItem> : null}
-        <MenuItem
+        <MenuItem testID={`session-menu-pin-${session.sessionId}`} accessibilityLabel={pinAria()} class={MENU_ITEM_CLASS} onSelect={togglePin}>
+          <Icon name={pinned() ? "pinOff" : "pin"} size={14} tone="foreground" />
+          <Text class="text-sm text-popover-foreground">{pinned()?labels().unpin:labels().pin}</Text>
+        </MenuItem>
+        <MenuItem accessibilityLabel={archiveAria()}
           testID={
             archived
               ? `unarchive-session-${session.sessionId}`
@@ -382,25 +384,13 @@ export function SessionRow(props: {
           closeOnSelect={!blocked()} onSelect={archive}
           tooltip={blocked()?<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{blocked()}</Text></Tooltip>:undefined}
         >
-          <Icon name={archived ? "refresh" : "archive"} size={13} tone="muted" />
-          <Text class="text-popover-foreground text-xs">
+          <Icon name={archived ? "refresh" : "archive"} size={14} tone="foreground" />
+          <Text class="text-popover-foreground text-sm">
             {archiveLabel()}
           </Text>
         </MenuItem>
         {blocked() && inputModality()==="keyboard"?<Text testID={"archive-reason-"+session.sessionId}
           class="text-[11px] text-muted-foreground px-2 pb-1">{blocked()}</Text>:null}
-        {session.cwd ? (
-          <>
-            <MenuSeparator class={MENU_SEP_CLASS} />
-            <MenuItem
-              class={MENU_ITEM_CLASS}
-              onSelect={() => store.openNewChatDraft(session.cwd, session.machineId, undefined, session.origin)}
-            >
-              <Icon name="squarePen" size={13} tone="muted" />
-              <Text class="text-popover-foreground text-xs">{copy().folder}</Text>
-            </MenuItem>
-          </>
-        ) : null}
       </Menu>
       </>}
     </View>}>

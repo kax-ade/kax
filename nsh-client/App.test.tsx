@@ -8042,6 +8042,24 @@ test("sidebar actions isolate project health and permissions across same-id mach
   expect(group.sessionCount).toBe(1);
 });
 
+test("archived session pinning stays in the archive until restored",async()=>{
+  const app=await open("./Filing.fixture.tsx",{platform:"windows",width:1050,height:800});
+  await app.press("id:seed-archive");
+  await app.hover("id:session-row-test-2");
+  await app.press("id:session-menu-test-2");
+  expect(app.texts()).not.toContain("New chat in folder");
+  await app.press("id:session-menu-pin-test-2");
+  expect(app.layout("id:session-row-test-2")!.x).toBeGreaterThan(300);
+  await app.hover("id:session-row-test-2");
+  await app.press("id:session-menu-test-2");
+  expect(app.texts()).toContain("Unpin");
+  await app.press("id:unarchive-session-test-2");
+  await app.waitUntil(()=>app.layout("id:session-row-test-2")!.x<300);
+  await app.hover("id:session-row-test-2");
+  await app.press("id:session-menu-test-2");
+  expect(app.texts()).toContain("Unpin");
+});
+
 test("archived page explains unfiling, restores from the menu, and opens an archived chat",async()=>{
   const app=await open("./Filing.fixture.tsx",{platform:"windows",width:1050,height:800});
   await app.press("id:seed-archive");
