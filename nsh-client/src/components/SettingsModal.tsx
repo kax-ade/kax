@@ -382,6 +382,20 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
                 <View class="flex-row items-start justify-between gap-3">
                   <View class="flex-1 gap-1">
                     <View class="flex-row flex-wrap items-center gap-2">
+                      <Text class="text-foreground text-xs font-medium">{experiments().pluginConfirmationsOff}</Text>
+                      <ExperimentalBadge store={store}/>
+                    </View>
+                    <Text class="text-muted-foreground text-[11px]">{experiments().pluginConfirmationsOffHint}</Text>
+                  </View>
+                  <Switch checked={store.settings().pluginConfirmationsOff} testID="plugin-confirmations-switch"
+                    accessibilityLabel={experiments().pluginConfirmationsOffAria}
+                    trackClass="w-10 h-5 rounded-full bg-muted checked:bg-primary p-0.5 justify-center"
+                    thumbClass="w-4 h-4 rounded-full bg-background checked:translate-x-5"
+                    onChange={e=>store.updateSettings({pluginConfirmationsOff:e.checked})}/>
+                </View>
+                <View class="flex-row items-start justify-between gap-3">
+                  <View class="flex-1 gap-1">
+                    <View class="flex-row flex-wrap items-center gap-2">
                       <Text class="text-foreground text-xs font-medium">{experiments().turnLock}</Text>
                       <ExperimentalBadge store={store}/>
                     </View>

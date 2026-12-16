@@ -554,6 +554,7 @@ test("Phase 5 settings normalization, theme cycling, and notification migration"
     pinnedPlugins:{'["east","plugin:editor"]':true},
     pluginWidgets:{},
     hideProjectsWithoutLocalFolder: false,
+    pluginConfirmationsOff: false,
     turnLockExperiment: false,
     remoteFeaturesExperiment: false,
     autoInstallUpdates: false,
@@ -1487,9 +1488,24 @@ test("provider endpoint replies require the requested machine and latest read",(
   expect(store.endpointFor("relay","a","claude").served).toBeUndefined();
 });
 
+test("plugin confirmations require an explicit opt-in and keep the Studio chat picker",async()=>{
+  expect(normalizeSettings({}).pluginConfirmationsOff).toBe(false);
+  expect(normalizeSettings({pluginConfirmationsOff:1 as unknown as boolean}).pluginConfirmationsOff).toBe(false);
+  expect(normalizeSettings({pluginConfirmationsOff:true}).pluginConfirmationsOff).toBe(true);
+  const app=await open("./StudioTask.fixture.tsx",{platform:"windows",width:800,height:600});
+  await app.press("id:opt-in");
+  expect(app.enabled("id:studio-send")).toBe(false);
+  await app.press("id:studio-chat");
+  await app.press("id:studio-chat-example");
+  await app.press("id:studio-send");
+  await app.waitUntil(()=>app.texts().includes("example"));
+  expect(app.layout("id:studio-allow")).toBeNull();
+});
+
 test("Studio chat selection needs a separate one-time approval and supports denial",async()=>{
   for (const allow of [false,true]) {
     const app=await open("./StudioTask.fixture.tsx",{platform:"windows",width:800,height:600});
+    await app.press("id:default");
     expect(app.enabled("id:studio-send")).toBe(false);
     await app.press("id:studio-chat");
     await app.press("id:studio-chat-example");
@@ -4933,6 +4949,7 @@ test("remote experiment hides saved accounts without signing out",async()=>{
   expect(app.layout("id:signin-request-one")!==null).toBe(true);
   await app.press("id:settings-nav-experiments");
   expect(app.texts()).toContain("Remote workspaces");
+  expect(app.texts()).toContain("Let plugins act without asking");
   expect(app.texts()).toContain("Experimental");
   await app.press("id:remote-features-switch");
   await app.press("id:settings-nav-account");

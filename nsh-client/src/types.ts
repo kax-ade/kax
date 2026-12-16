@@ -93,6 +93,7 @@ export interface AppSettings {
   pinnedPlugins: Record<string,true>;
   pluginWidgets: Record<string,import("../../packages/client/src/workbench/pluginWidgets").PluginWidgetPrefs>;
   hideProjectsWithoutLocalFolder: boolean;
+  pluginConfirmationsOff: boolean;
   turnLockExperiment: boolean;
   remoteFeaturesExperiment: boolean;
   autoInstallUpdates:boolean;
