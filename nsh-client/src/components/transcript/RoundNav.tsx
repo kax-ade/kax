@@ -1,8 +1,8 @@
 import { computed, createMotion, effect, inputModality, reduceMotion, signal, Text, View } from "nsh";
-import { sessionCatalog } from "../../locale";
+import { elapsedLabel, sessionCatalog } from "../../locale";
 import { Button, Tooltip } from "nsh/base";
 import { formatTurnTimestamp } from "../../ui/tokens";
-import { elapsedMs, elapsedParts } from "../../../../packages/client/src/components/transcript/elapsed";
+import { elapsedMs } from "../../../../packages/client/src/components/transcript/elapsed";
 import type { TranscriptRound } from "../../transcript";
 
 export function railWheelDelta(y:number,mode:"points"|"lines",control:boolean) {
@@ -13,12 +13,7 @@ function roundWhen(round:TranscriptRound,running:boolean,session:ReturnType<type
   const when=formatTurnTimestamp(round.ts);
   const span=running || round.ts===round.endedAt?undefined:elapsedMs(round.ts,round.endedAt);
   if(!when || span===undefined)return when;
-  const p=elapsedParts(span);
-  const format=p.unit==="hours"?session.round.durationHours:
-    p.unit==="minutes"?session.round.durationMinutes:session.round.durationSeconds;
-  const duration=format.replace("{{count}}",String(p.seconds)).replace("{{seconds}}",String(p.seconds))
-    .replace("{{minutes}}",String(p.minutes)).replace("{{hours}}",String(p.hours));
-  return when+" · "+duration;
+  return when+" \u00b7 "+elapsedLabel(span,session);
 }
 
 /**

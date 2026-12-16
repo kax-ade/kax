@@ -1,3 +1,4 @@
+import { elapsedParts } from "../../packages/client/src/components/transcript/elapsed";
 import { localeSettings, signal } from "nsh";
 import { LOCALE_LABELS, resolveLocale, type LocaleSetting } from "../../packages/client/src/i18n/locale";
 import { common as commonEn } from "../../packages/client/src/i18n/catalogs/en/common";
@@ -162,4 +163,12 @@ export function languageLabel(choice:LocaleSetting,locale:LocaleSetting) {
 
 export function copyRequested(locale:LocaleSetting) {
   return ({en:"Copy requested",ja:"コピーを要求しました","zh-CN":"已请求复制"})[resolveLocale(locale,localeSettings().languages)];
+}
+
+export function elapsedLabel(ms:number,session:ReturnType<typeof sessionCatalog>) {
+  const p=elapsedParts(ms);
+  const format=p.unit==="hours"?session.round.durationHours:
+    p.unit==="minutes"?session.round.durationMinutes:session.round.durationSeconds;
+  return format.replace("{{count}}",String(p.seconds)).replace("{{seconds}}",String(p.seconds))
+    .replace("{{minutes}}",String(p.minutes)).replace("{{hours}}",String(p.hours));
 }

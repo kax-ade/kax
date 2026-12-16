@@ -773,13 +773,18 @@ test("waiting agents show latest reports, hide ambient work and leave when all f
   await app.press("id:workers");
   expect(app.texts()).toContain("Waiting for 1 background agent to finish");
   expect(app.texts().includes("Run suite")).toBe(false);
+  expect(app.accessibility("id:waiting-agents")?.expanded).toBe(false);
   await app.press("id:waiting-agents");
   expect(app.texts()).toContain("Run suite");
   expect(app.texts()).toContain("Read files");
   expect(app.texts()).toContain("203 tokens");
+  expect(app.accessibility("id:waiting-agents")?.expanded).toBe(true);
   expect(app.texts()).toContain("completed");
   expect(app.texts().includes("Ambient")).toBe(false);
   expect(app.layout("id:stop-agent-tester")).toBeNull();
+  await app.press("id:running-long");
+  expect(app.texts()).toContain("1 バックグラウンドエージェントの完了待ち");
+  expect(app.texts()).toContain("203トークン");
   await app.press("id:finish-worker");
   expect(app.layout("id:waiting-agents")).toBeNull();
 });
@@ -10478,10 +10483,15 @@ test("background tasks show shell and plugin activity, fold, and remove settled 
   expect(app.texts()).toContain("App icon");
   await app.press("id:background-tasks");
   expect(app.layout("id:task-rows")).toBeNull();
+  expect(app.accessibility("id:background-tasks")?.expanded).toBe(false);
   await app.press("id:next-task");
   expect(app.texts()).toContain("Background tasks: 1 running");
   expect(app.layout("id:task-rows")).toBeNull();
   await app.press("id:background-tasks");
+  await app.press("id:running-long");
+  expect(app.accessibility("id:background-tasks")?.expanded).toBe(true);
+  expect(app.texts()).toContain("バックグラウンドタスク: 実行中 1 件");
+  expect(app.texts()).toContain("シェル");
   expect(app.texts()).toContain("Start dev server");
 });
 
