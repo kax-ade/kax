@@ -175,10 +175,14 @@ export function ProjectSettings(props: {store: KaxStore}) {
     confirmedKey=next??"";
   });
   function close() {
-    if (!busy()) store.projectDialog.set(null);
+    if (busy()) return;
+    if (choosing() && route.section!=="add" && current()) switchTo("Folders");
+    else store.projectDialog.set(null);
   }
   function switchTo(page: typeof route.section) {
+    if (choosing()) move.answer(false);
     if (page==="add") {
+      pickerGeneration++;
       query.set("");
       group.set("location");
       sort.set("sessions");
@@ -208,6 +212,56 @@ export function ProjectSettings(props: {store: KaxStore}) {
       name.set(value);
       notice.set(settings().renamed);
     });
+  }
+  // Previews can finish in either order. Queue only decisions which need
+  // the one move prompt; the store already serializes registry writes.
+  const adding = signal<string[]>([]);
+  let decisions = Promise.resolve();
+  let pickerGeneration = 0;
+  async function addDetected(folder:string) {
+    const {machineId,projectId,name}=root();
+    const key=pathKey(folder);
+    if (!current() || !local() || !machineId || !projectId || adding().includes(key)) return;
+    const generation=pickerGeneration;
+    const address=store.daemonUrl();
+    const pid=store.daemonInfo()?.pid;
+    const valid=()=>store.daemonUrl()===address && store.daemonInfo()?.pid===pid &&
+      store.daemonInfo()?.machineId===machineId && store.localProjects().some(p=>
+        p.machineId===machineId && p.projectId===projectId && !p.parentProjectId);
+    // Done leaves submitted adds running, but must never open a late
+    // question or replace the feedback in a different dialog.
+    const visible=()=>mounted && store.projectDialog()===route && generation===pickerGeneration &&
+      choosing() && current()?.root.projectId===projectId;
+    adding.update(rows=>[...rows,key]);
+    error.set("");
+    notice.set("");
+    try {
+      const resolved=await store.previewFolder(folder);
+      if (!valid()) return;
+      const plan=()=>localFiling(store,machineId,resolved,projectId,valid);
+      const apply=async (filing:ReturnType<typeof plan>)=>{
+        if (filing.moveFrom!==undefined && (!visible() || !await move.ask(resolved,filing.moveFrom))) return;
+        const path=filing.already ? folder : (await filing.submit(folder)).path ?? resolved;
+        if (visible()) {
+          const copy=project().addFolder;
+          notice.set((filing.already?copy.already:copy.added).replace(/{{(path|project)}}/g,(_,part)=>part==="path"?path:name));
+        }
+      };
+      const filing=plan();
+      if (filing.moveFrom===undefined) await apply(filing);
+      else {
+        // A prior move can promote the next folder or change its owner.
+        // Wait through that write and read the claim again before asking.
+        const next=decisions.then(async()=>{if (visible() && valid()) await apply(plan());});
+        decisions=next.catch(()=>{});
+        await next;
+      }
+    } catch (err) {
+      if (visible()) error.set(project().addFolder.failed.replace(/{{(path|message)}}/g,(_,part)=>
+        part==="path"?folder:err instanceof Error?err.message:String(err)));
+    } finally {
+      adding.update(rows=>rows.filter(row=>row!==key));
+    }
   }
   function add(folder: string) {
     if (!current() || !folder) return;
@@ -247,7 +301,7 @@ export function ProjectSettings(props: {store: KaxStore}) {
     const result=await filing.submit(folder);
     if (!valid()) return;
     clearSubmitted();
-    if (!choosing()) switchTo("Folders");
+    switchTo("Folders");
     notice.set(project().addFolder.added.replace(/{{(path|project)}}/g,(_,key)=>key==="path"?result.path??registeredPath:root().name));
   }
   function remove(folder: ProjectInfo, unfile: boolean) {
@@ -347,19 +401,22 @@ export function ProjectSettings(props: {store: KaxStore}) {
     </Menu>;
   const choosing = () => section() === "add";
   const title = () => choosing() ? project().addFolder.title.replace("{{project}}",()=>root().name) : labels().editTitle.replace("{{name}}",()=>root().name);
-  return <Dialog testID="project-settings" open={true} animation="fade" accessibilityLabel={title()} backdropClass="bg-black/50"
-    class={(choosing() ? "m-auto w-[672px] max-w-[90%] h-[640px] max-h-[85%]" : SETTINGS_DIALOG_SIZE) + " rounded-xl bg-background shadow-lg overflow-hidden"}
-    onOpenChange={e => { if (!e.open) close(); }}>
+  // Native Escape dismisses the dialog instance. Give the picker its own
+  // instance so Settings is shown again even on native dismissal.
+  const dialog = (detecting:boolean) => <Dialog testID="project-settings" open={true} animation="fade" accessibilityLabel={title()} backdropClass="bg-black/50"
+    class={(detecting ? "m-auto w-[672px] max-w-[90%] h-[640px] max-h-[85%]" : SETTINGS_DIALOG_SIZE) + " rounded-xl bg-background shadow-lg overflow-hidden"}
+    onOpenChange={e => { if (!e.open && detecting===choosing()) close(); }}>
+    {detecting && current() ? <Text class="text-lg font-semibold text-foreground px-4 pt-4">{title()}</Text> :
     <View class="flex-row items-center gap-2 border-b border-divider px-4 py-2">
       <Text class="text-sm text-foreground font-semibold truncate flex-1">{title()}</Text>
       <Button testID="project-close" class="h-9 w-9 justify-center items-center rounded-md hover:bg-accent" onPress={close} accessibilityLabel={creationLabels(store).close}>
         <Icon name="x" size={16}/>
       </Button>
-    </View>
+    </View>}
     {!current() ? <Text accessibilityLiveRegion="polite" class="text-muted-foreground p-6 text-sm">
       {labels().gone.replace("{{name}}",()=>held().root.name)}
     </Text> :
-    choosing() ? <View class="flex-1 px-4 py-2 gap-3">
+    detecting ? <View class="flex-1 px-4 py-2 gap-3">
       <Text class="text-xs text-muted-foreground">{project().addFolder.lead.replace("{{machine}}",()=>hostName(root().machineId || "local"))}</Text>
       <View class="flex-row flex-wrap gap-2">
         <Input testID="detected-filter" accessibilityLabel={detected().filterAria} autoFocus class={field + " flex-1 min-w-44"} placeholder={detected().filterPlaceholder} value={query()} onChange={e => query.set(e.value)} />
@@ -379,18 +436,19 @@ export function ProjectSettings(props: {store: KaxStore}) {
               <Text class="text-xs text-muted-foreground">{(row.sessionCount===1?detected().sessionCount_one:detected().sessionCount_other).replace("{{count}}",String(row.sessionCount))}</Text>
               {Number.isFinite(Date.parse(row.lastActiveAt)) ? <Text class="text-xs text-muted-foreground">{detected().lastUsed.replace("{{when}}",formatRelativeTime(row.lastActiveAt))}</Text> : null}
             </View>
-            <Button testID={"add-to-project-" + row.path} accessibilityLabel={detected().addAria.replace("{{path}}",()=>row.path)} class={smallButton + " bg-card"} disabled={busy() || !!confirm()} onPress={() => add(row.path)}><Text class="text-xs text-foreground">{detected().add}</Text></Button>
+            <Button testID={"add-to-project-" + row.path} accessibilityLabel={detected().addAria.replace("{{path}}",()=>row.path)} class={smallButton + " bg-card"} disabled={!local() || adding().includes(pathKey(row.path))} onPress={() => void addDetected(row.path)}><Text class="text-xs text-foreground">{detected().add}</Text></Button>
           </View>)}
         </View>)}
         {!choices().length ? <Text class="text-muted-foreground text-xs">{candidates().length?
           detected().detectedNoMatch.replace("{{query}}",()=>query().trim()):detected().detectedNone}</Text> : null}
       </Scroll>
+      {error()?<Text accessibilityLiveRegion="assertive" class="text-xs text-destructive">{error()}</Text>:null}
       {notice()?<Text accessibilityLiveRegion="polite" class="text-xs text-muted-foreground">{notice()}</Text>:null}
       <View class="flex-row items-center gap-2">
         <Text class="text-xs text-muted-foreground flex-1">{countFolders(candidates().length)}</Text>
-        <FolderBrowse store={store} destination={path.key()} value="" add={add} label={project().addFolder.browse}
+        <FolderBrowse store={store} destination={path.key()} value="" add={addDetected} label={project().addFolder.browse}
           busy={!local() || busy() || !!confirm() || !!move.pending()} />
-        <Button testID="detected-done" disabled={busy() || !!confirm()} class={smallButton} onPress={()=>route.section==="add"?close():switchTo("Folders")}>
+        <Button testID="detected-done" class="h-8 justify-center rounded-md px-3 hover:bg-accent" onPress={close}>
           <Text class="text-sm text-foreground">{detected().done}</Text>
         </Button>
       </View>
@@ -452,7 +510,7 @@ export function ProjectSettings(props: {store: KaxStore}) {
                 )}</View>
                 {local()?<>
                 <FolderAdder store={store} destination={path.key()} value={path()} change={p => path.set(p)} add={add} busy={busy()} />
-                <Button testID="choose-detected" class="flex-row gap-2 items-center px-3 h-8 rounded-md hover:bg-accent self-start" onPress={() => switchTo("add")}>
+                <Button testID="choose-detected" disabled={busy()} class="flex-row gap-2 items-center px-3 h-8 rounded-md hover:bg-accent self-start" onPress={() => switchTo("add")}>
                   <Icon name="folderOpen" size={14} /><Text class="text-xs text-foreground font-medium">{labels().detectedCta}</Text>
                 </Button>
                 </>:null}
@@ -496,6 +554,7 @@ export function ProjectSettings(props: {store: KaxStore}) {
         <Button testID="confirm-project-change" class={smallButton} onPress={() => void run(confirm()!.run)}><Text class="text-xs text-foreground">{confirm()?.label()}</Text></Button>
       </View>
     </View> : null}
-    {error() ? <Text class="p-3 text-destructive text-xs">{error()}</Text> : null}
+    {!detecting && error() ? <Text class="p-3 text-destructive text-xs">{error()}</Text> : null}
   </Dialog>;
+  return <>{choosing() ? dialog(true) : dialog(false)}</>;
 }

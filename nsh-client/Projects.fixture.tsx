@@ -19,6 +19,7 @@ mount(() => {
   const directory = [{userId:"me",role:"member",displayName:"Avery"},{userId:"other",role:"member",displayName:"Taylor"}];
   let members = [{...directory[0],role:"owner"}];
   const existing = signal(false);
+  let batchMoves=false;
   let failNext = false;
   let refusePermissions=false;
   let accessAttempt = 0;
@@ -115,6 +116,11 @@ mount(() => {
       previewFolder: async path => {
         if (path==="C:/Repo/src" || path==="C:/Linked") return "C:/Repo";
         if (path === "C:/Rejected") throw Error("Access denied");
+        if (batchMoves && path==="C:/Docs") await new Promise<void>(resolve=>{complete=resolve;});
+        if (batchMoves && path==="C:/Source") {
+          complete?.();
+          await new Promise<void>(resolve=>setTimeout(resolve,20));
+        }
         if (path === "C:/Delayed") await new Promise<void>(resolve=>{complete=resolve;});
         return path;
       },
@@ -208,6 +214,12 @@ mount(() => {
         })))}>
         <Text>{first+" first"}</Text>
       </Button>)}</View>:null}
+    <Button testID="batch-moves" onPress={()=>{batchMoves=true;}}><Text>Queue</Text></Button>
+    <Button testID="detected-batch" onPress={()=>{
+      const local=(name:string,parentProjectId?:string)=>({machineId:"m",projectId:name,name,path:"C:/"+name,parentProjectId});
+      projects.set([local("Target"),local("Source"),local("Docs","Source")]);
+      managed.importableFolders.set(["Delayed","Rejected","Beta"].map(name=>({name,path:"C:/"+name,sessionCount:1,lastActiveAt:""})));
+    }}><Text>Batch</Text></Button>
     <Button testID="discover" onPress={()=>managed.importableFolders.update(rows=>[
       ...rows.map(row=>({...row,path:row.path.toLowerCase()})),
       {name:"Gamma",path:"C:/work/Gamma",sessionCount:1,lastActiveAt:""}

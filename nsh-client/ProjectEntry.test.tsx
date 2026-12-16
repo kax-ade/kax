@@ -246,3 +246,73 @@ test("detected folders can browse another directory without losing the filter or
   await app.press("id:detected-done");
   expect(app.texts()).toContain("/m/code");
 });
+
+async function batchPicker(queue=false) {
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1100,height:980});
+  await app.press("id:manage");
+  if (queue) await app.press("id:batch-moves");
+  await app.press("id:detected-batch");
+  await app.press("id:edit-Target");
+  await app.press("id:project-nav-Folders");
+  await app.type("id:project-path","C:/Draft");
+  await app.press("id:choose-detected");
+  return app;
+}
+
+test("detected batch allows other adds and Done while one folder is pending",async()=>{
+  const app=await batchPicker();
+  await app.press("id:add-to-project-C:/Delayed");
+  expect(app.enabled("id:add-to-project-C:/Delayed")).toBe(false);
+  expect(app.enabled("id:add-to-project-C:/Beta")).toBe(true);
+  expect(app.enabled("id:project-browse")).toBe(true);
+  await app.press("id:add-to-project-C:/Beta");
+  await app.waitFor("text:Added C:/Beta to Target.");
+  await app.press("id:detected-done");
+  expect(app.value("id:project-path")).toBe("C:/Draft");
+  await app.press("id:project-close");
+  await app.press("id:complete");
+  await app.waitFor("text:Submitted: Beta,Delayed");
+});
+
+test("detected batch names failed paths and Escape declines only the current move",async()=>{
+  const app=await batchPicker();
+  await app.press("id:add-to-project-C:/Rejected");
+  await app.waitFor("text:Could not add C:/Rejected: Access denied");
+  await app.press("id:add-to-project-C:/Docs");
+  await app.waitFor("id:decline-move");
+  await app.keyboard.press("escape");
+  await app.waitUntil(()=>!app.layout("id:decline-move"));
+  expect(app.enabled("id:add-to-project-C:/Docs")).toBe(true);
+  await app.press("id:add-to-project-C:/Docs");
+  await app.press("id:accept-move");
+  await app.waitFor("text:Added C:/Docs to Target.");
+  await app.press("id:detected-done");
+  await app.press("id:project-close");
+  expect(app.texts()).toContain("Submitted: Docs");
+});
+
+test("detected batch dismiss returns to the folder draft and cannot retarget a late add",async()=>{
+  const app=await batchPicker();
+  await app.press("id:add-to-project-C:/Delayed");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:project-path");
+  expect(app.value("id:project-path")).toBe("C:/Draft");
+  await app.press("id:project-close");
+  await app.press("id:replace-host");
+  await app.press("id:complete");
+  await app.wait(50);
+  expect(app.texts().some(text=>text.startsWith("Submitted:"))).toBe(false);
+});
+
+test("detected batch rechecks the remaining standalone folder after the first confirmed move",async()=>{
+  const app=await batchPicker(true);
+  await app.press("id:add-to-project-C:/Docs");
+  await app.press("id:add-to-project-C:/Source");
+  await app.waitFor("id:accept-move");
+  await app.wait(80);
+  await app.press("id:accept-move");
+  await app.waitFor("text:Added C:/Source to Target.");
+  await app.press("id:detected-done");
+  await app.press("id:project-close");
+  expect(app.texts()).toContain("Submitted: Docs,Source");
+});

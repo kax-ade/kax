@@ -3117,7 +3117,9 @@ project and does not bring its history into the workspace.
   local workspace, **Choose from detected folders…** lists the
   folders sessions have run in and the folders of other projects. Filter by name or
   path, then group by location or parent folder. Use **Add** for each folder
-  you want to include and **Done** when you finish.
+  you want to include and **Done** when you finish. You can keep adding other folders
+  while one is pending. **Escape** dismisses a move prompt without moving the folder.
+  Close the picker to return to the path you typed in **Folders**.
 - **On other machines**: the project's folders on every other machine, under each machine's name,
   so you can see the whole project. A machine that is offline is marked. These lists are read-only.
 

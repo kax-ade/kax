@@ -6773,6 +6773,8 @@ test("folder discovery offers counts without sessions; create files both folders
   // After separating Beta it is a standalone folder, so Tauri files it directly.
   expect(app.layout("id:accept-move")).toBeNull();
   await app.wait(40);
+  await app.press("id:detected-done");
+  await app.waitFor("id:project-nav-Folders");
   await app.press("id:project-close");
   expect(app.texts()).toContain("2 locations · 0 chats");
 });
