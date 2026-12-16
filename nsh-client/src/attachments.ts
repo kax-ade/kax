@@ -2,6 +2,8 @@ import { Picker } from "nsh";
 import { isVideoReference, videoReferencePrompt } from "../../packages/client/src/components/transcript/videoReference";
 import { usesWindowsPaths } from "../../packages/protocol/src/paths";
 
+export const MAX_ATTACHMENT_BYTES=32*1024*1024;
+
 export interface PendingAttachment {
   id: string;
   name: string;
@@ -49,7 +51,7 @@ export async function pickAttachmentsForSend(): Promise<{ files: PendingAttachme
   const errors: string[] = [];
 
   for (const item of picked) {
-    if (!item.file || item.file.size > 32 * 1024 * 1024) {
+    if (!item.file || item.file.size > MAX_ATTACHMENT_BYTES) {
       errors.push("Attachments are limited to 32 MB.");
       continue;
     }
@@ -61,7 +63,7 @@ export async function pickAttachmentsForSend(): Promise<{ files: PendingAttachme
       errors.push("Could not read " + name + ".");
       continue;
     }
-    if (buf.byteLength > 32 * 1024 * 1024) {
+    if (buf.byteLength > MAX_ATTACHMENT_BYTES) {
       errors.push(name + " exceeds the 32 MB limit.");
       continue;
     }

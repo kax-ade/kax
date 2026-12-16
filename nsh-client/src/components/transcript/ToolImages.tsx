@@ -1,4 +1,5 @@
-import { effect, Image, keymap, Scroll, signal, Text, View, type ViewRef } from "nsh";
+import { cleanup, Clipboard, effect, Image, keymap, Scroll, signal, Text, View, type ViewRef, type ContextMenuEvent } from "nsh";
+import { Menu } from "nsh/desktop";
 import { Button, Dialog, Tooltip } from "nsh/base";
 import { commonCatalog, sessionCatalog } from "../../locale";
 import { LocalDaemon } from "kax-native";
@@ -8,7 +9,8 @@ import type { KaxStore } from "../../store";
 import { mediaPath } from "../../videoMentions";
 import type { ImageReferenceTab } from "../../workspace";
 import { Icon } from "../../ui/icons";
-import { FileActions } from "./FileActions";
+import { MAX_ATTACHMENT_BYTES } from "../../attachments";
+import { FileActions, type FileReveal } from "./FileActions";
 import { ImageEvidence } from "./ImageEvidence";
 import { ChatGif, gifSource } from "./ChatGif";
 import { extensionOf, formatSize, missingKey } from "../../../../packages/client/src/components/chatImages/attachmentLabels";
@@ -43,6 +45,8 @@ function tile(store:KaxStore,image:GalleryImage) {
   const machine=store.activeSession()?.machineId ?? "";
   const path=image.kind==="file"?mediaPath(image.path,store.activeSession()?.cwd??""):undefined;
   const url=signal("");
+  // The menu and Save As share the bytes that produced the current tile.
+  let source:{mime:string;payload:string;bytes:number}|undefined;
   const gif=signal<ReturnType<typeof gifSource>>(undefined);
   const issue=signal<"failed"|"unavailable"|"tooLarge"|"timedOut"|"denied"|"missing"|undefined>(undefined);
   const failure=()=>{
@@ -60,8 +64,12 @@ function tile(store:KaxStore,image:GalleryImage) {
       const mime=image.kind==="inline"?image.mime:image.mime || imageMimeType(image.path);
       const data=image.kind==="inline"?image.base64:path && await store.readChatImage(path);
       if (request!==generation) return;
-      if (!mime || !data) return failed();
-      url.set("data:"+mime+";base64,"+data);
+      const type=mime?.split(";")[0].trim().toLowerCase();
+      if (!type || !/^image\/[a-z0-9.+-]+$/.test(type) || !data) return failed();
+      const bytes=Math.floor(data.replace(/=+$/,"").length*3/4);
+      if (!bytes) return failed();
+      source={mime:type,payload:data,bytes};
+      url.set("data:"+type+";base64,"+data);
       const animation = gifSource(url());
       gif.set(animation);
     } catch(e) {
@@ -81,10 +89,11 @@ function tile(store:KaxStore,image:GalleryImage) {
     gif.set(undefined);
     issue.set("unavailable");
   });
-  return {image,label:image.alt?.trim() || image.name,owner,path,url,gif,failure,failed,load};
+  const reveal=signal<FileReveal|undefined>(undefined);
+  return {image,reveal,source:()=>url()?source:undefined,label:image.alt?.trim() || image.name,owner,path,url,gif,failure,failed,load};
 }
 
-function ZoomPicture(props:{store:KaxStore;url:string;name:string;id:string;actual:boolean;toggle:()=>void;failed:()=>void}) {
+function ZoomPicture(props:{store:KaxStore;url:string;name:string;id:string;actual:boolean;context?:(e:ContextMenuEvent)=>void;toggle:()=>void;failed:()=>void}) {
   const labels=()=>imageLabels(props.store);
   const size=signal({width:0,height:0});
   const label=()=>props.actual?labels().fitToWindow:labels().actualSize;
@@ -92,11 +101,11 @@ function ZoomPicture(props:{store:KaxStore;url:string;name:string;id:string;actu
     {props.actual && size().width?
       <Scroll class="w-full h-full" horizontal contentClass="min-w-full items-center justify-center">
         <Scroll class="h-full" contentClass="min-h-full items-center justify-center">
-        <Button testID={props.id} accessibilityLabel={label()} onPress={props.toggle} style={size()}>
+        <Button testID={props.id} onContextMenu={props.context} accessibilityLabel={label()} onPress={props.toggle} style={size()}>
           <Image style={size()} src={props.url} onError={props.failed} accessibilityLabel={props.name}/>
         </Button>
       </Scroll></Scroll>:
-      <Button testID={props.id} class="w-full h-full"
+      <Button testID={props.id} onContextMenu={props.context} class="w-full h-full"
         style={size().width?{maxWidth:size().width,maxHeight:size().height}:{}}
         accessibilityLabel={label()} onPress={props.toggle}>
         <Image class="w-full h-full object-contain" onLoad={e=>size.set(e.size)} src={props.url}
@@ -201,15 +210,57 @@ export function ImageStrip(props:{store:KaxStore;id:string;images:readonly RowIt
   const selected=()=>tiles[index()];
   const saveError=signal("");
   const saving=signal(false);
-  async function save() {
-    const t=selected();
-    const url=t?.url();
-    if (!url || saving()) return;
+  async function save(t=selected()) {
+    const source=t?.source();
+    if (!source || saving()) return;
     saving.set(true);
     saveError.set("");
-    try {await LocalDaemon.saveChatImage(url.slice(5,url.indexOf(";")),url.slice(url.indexOf(",")+1));}
-    catch(e) {if (selected()===t) saveError.set(e instanceof Error?e.message:String(e));}
+    try {await LocalDaemon.saveChatImage(source.mime,source.payload);}
+    catch(e) {report(t,e instanceof Error?e.message:String(e));}
     finally {saving.set(false);}
+  }
+  let live=true;
+  cleanup(()=>{live=false;});
+  function report(t:ReturnType<typeof tile>,message:string) {
+    if (!live || t.owner!==props.store.imageOwner()) return;
+    if (selected()===t) saveError.set(message);
+    else props.store.workspaceNotice.set(message);
+  }
+  function menu(t:ReturnType<typeof tile>,event:ContextMenuEvent) {
+    const store=props.store;
+    const url=t.url();
+    const source=t.source();
+    const owner=t.owner;
+    if (!source || !url || !owner || owner!==store.imageOwner()) return;
+    const labels=commonCatalog(store.settings().locale).contextMenu;
+    const target=store.composerFiles.key();
+    const viewer=selected();
+    const context=store.activeSession()?.origin;
+    if (!context) return;
+    const connection=store.pluginContext(context);
+    const current=()=>live && selected()===viewer && t.source()===source && owner===store.imageOwner() &&
+      target===store.composerFiles.key() && connection===store.pluginContext(context) && !store.draftMode() && !store.activeWorkspacePage();
+    if (!current()) return;
+    const attachable=()=>current() && !store.composerBlock() && !store.sending() &&
+      !store.providerFork.draft() && !store.assistance.planLocked();
+    function attach() {
+      if (!attachable()) return;
+      if (!source || source.bytes>MAX_ATTACHMENT_BYTES) return report(t,imageLabels(store).tooLarge);
+      const file={id:Date.now()+"-"+Math.random().toString(36).slice(2,8),name:t.image.name,
+        type:source.mime,payload:source.payload,bytes:source.bytes};
+      store.composerFiles.update(files=>[...files,file],target);
+    }
+    void Menu.popup([
+      {label:labels.openTab,onSelect:()=>{if (current()) open(t);}},
+      t.reveal() && {label:labels.openExplorer,disabled:t.reveal()?.busy,onSelect:()=>{if (current()) t.reveal()?.run();}},
+      {type:"separator"},
+      {label:labels.copy,onSelect:()=>{
+        if (current()) void Clipboard.writeImage(url).catch(()=>report(t,labels.failed.replace("{{action}}",labels.copy)));
+      }},
+      {label:labels.addToChat,disabled:!attachable(),onSelect:attach},
+      {type:"separator"},
+      {label:labels.download,disabled:saving(),onSelect:()=>{if (current()) void save(t);}},
+    ],event.pagePosition).catch(()=>report(t,labels.failed.replace("{{action}}",labels.label)));
   }
   function show(i:number) {
     saveError.set("");
@@ -231,7 +282,7 @@ export function ImageStrip(props:{store:KaxStore;id:string;images:readonly RowIt
       {entries.map(entry=>{
         if (entry.kind==="other") return entry.render();
         const {t,i}=entry;
-        return <View class={props.size==="row"?"relative group flex-1 min-w-44 max-w-96 h-44":
+        return <View onContextMenu={event=>menu(t,event)} class={props.size==="row"?"relative group flex-1 min-w-44 max-w-96 h-44":
           props.size==="inline"?"relative group w-[420px] max-w-full h-60":"relative group w-[152px] h-[112px]"}>
           {t.gif()?<ChatGif store={props.store} source={t.gif()!} id={props.id+"-"+i} name={t.label}
             open={()=>show(i)} fallback={()=>t.gif.set(undefined)}/>:
@@ -248,7 +299,7 @@ export function ImageStrip(props:{store:KaxStore;id:string;images:readonly RowIt
             tooltip={<Tooltip><Text class="text-xs text-popover-foreground">{openLabel()}</Text></Tooltip>}
             onPress={()=>open(t)}><Icon name="split" size={15}/></Button>:null}
           {t.image.kind==="file"?<View class="absolute top-1 left-1">
-            <FileActions store={props.store} file={t.image.path} id={props.id+"-"+i}/>
+            <FileActions store={props.store} file={t.image.path} bindReveal={t.reveal.set} id={props.id+"-"+i}/>
           </View>:null}
         </View>;
       })}
@@ -273,6 +324,7 @@ export function ImageStrip(props:{store:KaxStore;id:string;images:readonly RowIt
           <Icon name="x" tone="white" size={16}/>
         </Button>
       </View>
+      {selected()?.reveal()?.failure?<Text testID="lightbox-reveal-error" role="alert" class="px-3 text-xs text-white">{selected()?.reveal()?.failure}</Text>:null}
       {saveError()?<Text role="alert" class="px-3 text-xs text-white">{saveError()}</Text>:null}
       <View testID="lightbox-stage" class="flex-1 flex-row items-center" onPress={close} focusable={false}>
         <View class="w-14 items-center">
@@ -282,7 +334,7 @@ export function ImageStrip(props:{store:KaxStore;id:string;images:readonly RowIt
         <View class="flex-1 h-full pb-6">
           {(()=>{
             const t=selected();
-            return t?.url()?<ZoomPicture store={props.store} id="lightbox-picture" url={t.url()} name={t.label}
+            return t?.url()?<ZoomPicture store={props.store} id="lightbox-picture" context={event=>menu(t,event)} url={t.url()} name={t.label}
               actual={actual()} toggle={()=>actual.update(v=>!v)} failed={t.failed}/>:
               <View class="flex-1 items-center justify-center">
                 <Text role={t?.failure()?"alert":"text"} accessibilityLiveRegion={t?.failure()?"assertive":"polite"} class="text-xs text-white">{t?.failure()||labels().loading}</Text>

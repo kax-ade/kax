@@ -8864,6 +8864,77 @@ test("image pane opens the selected lightbox image, toggles zoom and closes",asy
   expect(app.layout("id:workspace-reference-column")).toBeNull();
 });
 
+test("image menu attaches only the displayed image to the unsent chat and offers local reveal only for files",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1040,height:1100});
+  await app.press("id:images");
+  await app.press("id:tool-run-toggle-tc-1");
+  await app.press("id:tool-toggle-tc-3");
+  await app.rightClick("id:image-tc-3-1");
+  expect(app.menu()?.map(item=>item.label)).toEqual(["Open in new tab","Copy","Add to chat","Download"]);
+  await app.chooseMenuItem("Add to chat");
+  expect(app.texts()).toContain("mcp__browser__capture #2");
+  expect(app.layout("id:workspace-reference-column")).toBeNull();
+  await app.press("id:image-tc-3-1");
+  await app.rightClick("id:lightbox-picture");
+  await app.chooseMenuItem("Open in new tab");
+  expect(app.layout("id:lightbox-close")).toBeNull();
+  expect(app.layout("id:image-pane-picture")).not.toBeNull();
+  await app.press("id:ref-close-image-1");
+  await app.press("id:tool-toggle-tc-5");
+  await app.waitFor("id:image-content-tc-5-0");
+  await app.rightClick("id:image-tc-5-0");
+  expect(app.menu()?.some(item=>item.label==="Open in Explorer")).toBe(false);
+  await app.chooseMenuItem("Open in new tab");
+  expect(app.layout("id:image-pane-picture")).not.toBeNull();
+});
+
+test("image menu uses local reveal for an owned file and omits it on the relay",async()=>{
+  const app=await open("./FileActions.fixture.tsx",{platform:"windows",width:840,height:550,clock:{}});
+  await app.waitFor("id:image-content-gallery-0");
+  await app.rightClick("id:image-gallery-0");
+  await app.chooseMenuItem("Open in Explorer");
+  expect(app.texts()).toContain("desk|chat|/work/sample.png|reveal|false");
+  await app.press("id:relay");
+  await app.waitFor("id:image-content-remote-0");
+  await app.rightClick("id:image-remote-0");
+  expect(app.menu()?.map(item=>item.label)).not.toContain("Open in Explorer");
+});
+
+test("image menu reports a refused reveal inside the viewer",async()=>{
+  const app=await open("./FileActions.fixture.tsx",{platform:"windows",width:840,height:550,clock:{}});
+  await app.waitFor("id:image-content-gallery-0");
+  await app.keyboard.press("f6");
+  await app.press("id:image-gallery-0");
+  await app.rightClick("id:lightbox-picture");
+  await app.chooseMenuItem("Open in Explorer");
+  await app.wait(80);
+  expect(app.layout("id:lightbox-close")).not.toBeNull();
+  expect(app.layout("id:lightbox-reveal-error")).not.toBeNull();
+  expect(app.texts()).toContain("Explorer refused the file");
+});
+
+test("image menu refuses a stale selection after the chat changes",async()=>{
+  const app=await open("./FileActions.fixture.tsx",{platform:"windows",width:840,height:550,clock:{}});
+  await app.waitFor("id:image-content-gallery-0");
+  await app.keyboard.press("f8");
+  await app.rightClick("id:image-gallery-0");
+  expect(app.menu()?.find(row=>row.label==="Add to chat")?.disabled).toBe(false);
+  await app.wait(300);
+  await app.chooseMenuItem("Add to chat");
+  expect(app.texts()).toContain("other: 0 attached");
+});
+
+test("image menu checks write access again before adding the displayed file to a draft",async()=>{
+  const app=await open("./FileActions.fixture.tsx",{platform:"windows",width:840,height:550,clock:{}});
+  await app.waitFor("id:image-content-gallery-0");
+  await app.keyboard.press("f9");
+  await app.rightClick("id:image-gallery-0");
+  expect(app.menu()?.find(row=>row.label==="Add to chat")?.disabled).toBe(false);
+  await app.wait(300);
+  await app.chooseMenuItem("Add to chat");
+  expect(app.texts()).toContain("chat: 0 attached");
+});
+
 test("image evidence review shows provenance and cancels before staging",async()=>{
   const app=await open("./Evidence.fixture.tsx",{platform:"windows",width:900,height:880});
   await app.press("id:image-comment");

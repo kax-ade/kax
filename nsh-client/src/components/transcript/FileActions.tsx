@@ -10,7 +10,9 @@ import { TOOLTIP_CLASS } from "../../ui/tokens";
 const button="rounded h-6 w-6 items-center justify-center hover:bg-accent disabled:opacity-50";
 const tip=(message:string)=><Tooltip class={TOOLTIP_CLASS}><Text class="text-popover-foreground text-xs max-w-64">{message}</Text></Tooltip>;
 
-export function FileActions(props:{store:KaxStore;id:string;file:string;openInKax?:()=>void;hold?:(active:boolean)=>void;focus?:()=>void;blur?:()=>void}) {
+export interface FileReveal {busy:boolean;run:()=>void;failure:string}
+
+export function FileActions(props:{store:KaxStore;id:string;file:string;bindReveal?:(reveal?:FileReveal)=>void;openInKax?:()=>void;hold?:(active:boolean)=>void;focus?:()=>void;blur?:()=>void}) {
   const store=props.store;
   const t=()=>sessionCatalog(store.settings().locale).transcript;
   const chat=store.activeSession();
@@ -71,6 +73,12 @@ export function FileActions(props:{store:KaxStore;id:string;file:string;openInKa
       request=store.openNative(chat!.sessionId,chat!.machineId,path!,action,approved);
       timer=setTimeout(()=>{finish();failure.set(fileActionTimeout(store.settings().locale));},15000);
     } catch(e) {finish();failure.set(e instanceof Error?e.message:String(e));}
+  }
+  if (props.bindReveal) {
+    effect(()=>{
+      props.bindReveal?.(current() && !reason()?{run:()=>send("reveal"),busy:busy(),failure:failure()}:undefined);
+    });
+    cleanup(()=>props.bindReveal?.());
   }
   async function copy() {
     if (!current()) return;
