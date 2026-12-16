@@ -128,6 +128,22 @@ export function DraftPanel(props: { store: KaxStore }) {
     !!store.draftFolder() && (!!store.draftText().trim() || attachments().length > 0) &&
     (!!store.resolvedDraftModel() || canRunWithoutModel());
 
+  // Keep the input's accessible description in step with the visible reason.
+  const status=computed(()=>{
+    if(attachError()) return {text:attachError(),error:true};
+    if(store.draftError() || store.draftBlock() || store.spawning())
+      return {id:"draft-status",text:store.draftError() || store.draftBlock() || "Starting chat…"};
+    if(store.draftHasProvider() && store.draftProviderProblem())
+      return {id:"draft-provider-refusal",text:store.draftProviderProblem(),alert:true};
+    if(!store.draftFolder()) return {text:project()?labels().reasonFolder:labels().reasonProject};
+    if(!store.draftHasProvider()) return {text:labels().reasonProvider};
+    if(!store.resolvedDraftModel() && !canRunWithoutModel()) return {text:labels().reasonModel};
+    if(!store.draftText().trim() && !attachments().length) return {text:labels().reasonText};
+    return undefined;
+  });
+  const recoveryNote=()=>store.recovery.error()?"Draft recovery unavailable. Copy your text before closing.":
+    store.recovery.overflow()?labels().overflowNote.replaceAll("{{limit}}",String(MAX_DRAFT_TEXT)):undefined;
+
   async function pickAttachments() {
     attachError.set(null);
     if (!store.draftFolder()) {
@@ -268,6 +284,8 @@ export function DraftPanel(props: { store: KaxStore }) {
 
           <View class="px-3 pt-3 pb-1">
             <Input
+              accessibilityLabel={labels().messageAria}
+              accessibilityDescription={[status()?.text,recoveryNote()].filter(Boolean).join(" ")||undefined}
               testID="draft-prompt-input" disabled={locked()} readonly={store.assistance.planLocked()}
               ref={node=>{input=node;}} onFocus={()=>focused.set(true)} onBlur={()=>focused.set(false)}
               onSelectionChange={e=>caret.set({text:store.draftText(),pos:e.start})}
@@ -308,7 +326,7 @@ export function DraftPanel(props: { store: KaxStore }) {
             {/* Circular 28×28 SendHorizontal button (`COMPOSER_SEND`) */}
             <Button
               testID="spawn-submit-btn"
-              accessibilityLabel={labels().sendAria}
+              accessibilityLabel={labels().sendAria} tooltip={hint(labels().sendAria)}
               class={COMPOSER_SEND}
               disabled={!canSend()}
               onPress={() => submitDraft()}
@@ -318,32 +336,14 @@ export function DraftPanel(props: { store: KaxStore }) {
           </View>
         </View>
 
-        {/* Quiet status / attachment hint */}
-        {attachError() ? (
-          <Text class="text-destructive text-xs text-center">{attachError()}</Text>
-        ) : !store.draftBlock() && store.draftProviderProblem() ? (
-          <Text testID="draft-provider-refusal" role="alert" class="text-xs text-muted-foreground">
-            {store.draftHasProvider()?store.draftProviderProblem():pickerCatalog(store).spawn.draft.reasonProvider}
-          </Text>
-        ) : store.draftError() || store.draftBlock() || store.spawning() ? (
-          <Text testID="draft-status" class="text-muted-foreground text-xs text-center">
-            {store.draftError() || store.draftBlock() || "Starting chat…"}
-          </Text>
-        ) : !store.draftFolder() ? (
-          <Text class="text-muted-foreground text-xs text-center">
-            {project() ? labels().reasonFolder : labels().reasonProject}
-          </Text>
-        ) : !store.resolvedDraftModel() ? (
-          <Text class="text-muted-foreground text-xs text-center">{pickerCatalog(store).spawn.draft.reasonModel}</Text>
-        ) : null}
-
-        {store.recovery.error() ? (
-          <Text class="text-destructive text-xs text-center">Draft recovery unavailable. Copy your text before closing.</Text>
-        ) : store.recovery.overflow() ? (
-          <Text testID="draft-overflow" class="text-muted-foreground text-xs text-center">
-            {labels().overflowNote.replaceAll("{{limit}}",String(MAX_DRAFT_TEXT))}
-          </Text>
-        ) : null}
+        {status() ? <Text testID={status()?.id} role={status()?.alert?"alert":undefined}
+          class={"text-xs text-center "+(status()?.error?"text-destructive":"text-muted-foreground")}>
+          {status()?.text}
+        </Text> : null}
+        {recoveryNote() ? <Text testID={store.recovery.error()?undefined:"draft-overflow"}
+          accessibilityLiveRegion="polite" class={"text-xs text-center "+(store.recovery.error()?"text-destructive":"text-muted-foreground")}>
+          {recoveryNote()}
+        </Text> : null}
         {/* Centered RecentFolders pill chips (`spawn-draft-recent-folders.png`) */}
         {alternatives().length > 0 ? (
           <View role="list" accessibilityLabel={labels().recentAria} class="flex-row flex-wrap items-center justify-center gap-1.5 pt-1">

@@ -46,6 +46,7 @@ Kax uses one default Session + Reference layout with no separate Workstation/Wor
   - The Chat or Terminal badge opens a scrollable explanation of the session mode and any machine limitations. Press Escape to close the panel and return to the badge.
   - If a running step reaches the stall threshold in Notifications, choose Keep waiting to snooze for the same interval or Interrupt and continue to queue a follow-up. Terminal sessions offer Interrupt only.
   - When opening a conversation takes more than 1.5 seconds, choose Retry to request its history again.
+  - The New Chat prompt describes missing selections and recovery limits for screen readers. A hint below the composer explains when a message is still needed.
   - In New Chat, you can add a folder on a writable machine even if the saved provider is unavailable. If adding fails, the dialog identifies the path and keeps it editable. Choose a supported provider before sending.
   - Recent folders only offer registered folders on the draft machine. If the same path belongs to several projects, choosing it keeps the current project when possible.
   - In Changes, click a file heading to collapse or expand its diff. Opening a file from the chat scrolls to it without reordering the list. Choose Last turn to follow new edits, or use Turns for a particular turn or the whole session. The scope menu also shows uncommitted, staged and unstaged changes, commits, and Branch comparisons. Search either side of a comparison without switching branches.

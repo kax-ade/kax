@@ -2233,6 +2233,25 @@ test("live composer localizes approval details alongside the model picker",async
   expect(app.texts()).toContain("承認を求める");
 });
 
+test("New Chat describes the missing selection and empty prompt as the draft changes",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:920,height:880});
+  await app.press("id:zh");
+  await app.press("id:fresh-draft");
+  const field=()=>app.accessibility("id:draft-prompt-input");
+  expect(field()?.name).toBe("消息");
+  expect(field()?.description).toBe("请选择供应商。");
+  await app.press("id:draft-model-btn");
+  await app.press("id:provider-codex");
+  await app.press("id:draft-model-codex-example");
+  expect(app.texts()).toContain("写一条消息来开始对话。");
+  expect(field()?.description).toBe("写一条消息来开始对话。");
+  await app.type("id:draft-prompt-input","ready");
+  expect(app.enabled("id:spawn-submit-btn")).toBe(true);
+  expect(field()?.description||"").toBe("");
+  await app.hover("id:spawn-submit-btn");
+  await app.waitFor("text:开始对话");
+});
+
 test("model picker follows the app language through provider, model and effort selection",async()=>{
   const app=await open("./Controls.fixture.tsx",{platform:"windows",width:540,height:840});
   await app.press("id:zh");
