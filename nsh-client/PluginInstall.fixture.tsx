@@ -86,10 +86,17 @@ mount(()=>{
         store.machinePlugins.set({desk:[{manifest:{...manifest,contributions:[{kind:"theme"}]},
           enabled:false,installed:{source:"bundled"}}]});
       }}><Text>Theme</Text></Button>
+      <Button testID="bundled" onPress={()=>{
+        const zero="kax.zero-theme";
+        store.updateSettings({installedPlugins:[zero],disabledAppPlugins:[]});
+        store.machinePlugins.set({desk:[{manifest:{...manifest,id:zero,name:"Gear Zero Theme",
+          contributions:[{id:zero+".zero",kind:"theme"}]},enabled:false,installed:{source:"bundled"}}]});
+      }}><Text>Zero</Text></Button>
       {["ok","mismatch","missing","yanked","slow","removed","unknown","fail"].map(m=>
         <Button testID={m} onPress={()=>mode.set(m)}><Text class="text-foreground">{m}</Text></Button>)}
       <Text class="text-foreground">{sent()}</Text>
     </View>
+    <Text class="text-foreground">{store.palette.active().name+" · "+store.settings().fonts.body}</Text>
     <PluginStorePage store={store}/>
   </View>;
 });

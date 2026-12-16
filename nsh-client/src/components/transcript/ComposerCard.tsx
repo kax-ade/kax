@@ -450,7 +450,7 @@ export function ComposerCard(props: { store: KaxStore }) {
         {store.draftMentions().length ? <Text class="text-muted-foreground text-xs py-1">{session.mentions.composerNotice}</Text>:null}
 
         {/* Unified COMPOSER_CARD (`composer-chrome.ts`) */}
-        <View class={COMPOSER_CARD}>
+        <View class={COMPOSER_CARD} style={store.palette.pop()}>
           <View ref={node=>anchor.set(node)} style={{pointerEvents:"none"}} class="absolute left-2 right-2 top-0 bottom-0"/>
           {occupied() ? <>
             <OccupiedNotice store={store} />

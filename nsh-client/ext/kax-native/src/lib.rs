@@ -205,9 +205,24 @@ pub struct LocalDaemon;
 
 #[module]
 impl LocalDaemon {
-    /// Export a bundled palette as a GUI configuration document.
-    pub async fn export_theme(id: String) -> Result<(), String> {
-        tokio::task::spawn_blocking(move || themes::export(&resolve_state_dir(None), &id))
+    /// Theme contributions belong to this desktop build, not the current machine.
+    pub fn bundled_themes() -> String {
+        #[cfg(bundled_zero_theme)]
+        return concat!("[", include_str!("../../../../plugins/zero-theme/manifest.json"), "]").into();
+        #[cfg(not(bundled_zero_theme))]
+        return "[]".into();
+    }
+
+    /// Read local GUI theme documents for this window, independently of relay access.
+    pub async fn user_themes() -> Result<String, String> {
+        tokio::task::spawn_blocking(move || themes::list(&resolve_state_dir(None)))
+            .await
+            .map_err(|_| "Theme read failed.".to_string())?
+    }
+
+    /// Export the active palette as a GUI configuration document.
+    pub async fn export_theme(body: String) -> Result<(), String> {
+        tokio::task::spawn_blocking(move || themes::export(&resolve_state_dir(None), &body))
             .await
             .map_err(|_| "Theme export failed.".to_string())?
     }

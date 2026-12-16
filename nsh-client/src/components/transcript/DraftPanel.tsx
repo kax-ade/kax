@@ -158,7 +158,7 @@ export function DraftPanel(props: { store: KaxStore }) {
         </Text>
 
         {/* Single Unified COMPOSER_CARD (`composer-chrome.ts`) */}
-        <View testID="draft-card" class={`w-full ${COMPOSER_CARD}`}>
+        <View testID="draft-card" style={store.palette.pop()} class={`w-full ${COMPOSER_CARD}`}>
           <View ref={node=>anchor.set(node)} style={{pointerEvents:"none"}} class="absolute left-2 right-2 top-0 bottom-0"/>
           {rows().length?<Overlay anchor={anchor()} placement="top" align="start" margin={8} offset={4}
             onPosition={e=>available.set(Math.max(0,e.available.height))}

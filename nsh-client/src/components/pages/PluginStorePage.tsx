@@ -194,7 +194,7 @@ export function PluginStorePage(props: { store: KaxStore }) {
               const id=plugin.manifest.id;
               const added=()=>installed().has(id);
               const bundled=plugin.installed?.source==="bundled";
-              const enabled=()=>actions.enabled(plugin);
+              const enabled=()=>actions.enabled(plugin) && (added() || !plugin.manifest.contributions?.some(c=>c.kind==="theme"));
               const tone=()=>lifecycleTone({...plugin,enabled:enabled()});
               const contribKinds = Array.from(
                 new Set(
@@ -259,6 +259,18 @@ export function PluginStorePage(props: { store: KaxStore }) {
                     {t.permissions+": "+(plugin.manifest.permissions?.join(", ") || t.permissionsNone)}
                   </Text>:null}
                   <View class="flex-row flex-wrap gap-2">
+                    {added() && enabled() ? plugin.manifest.contributions?.map(c=>{
+                      if(c.kind!=="theme" || !c.id)return null;
+                      const theme=store.palette.offered(id,c.id);
+                      if(!theme)return null;
+                      const applied=()=>store.palette.active().id===theme.id;
+                      return <Button testID={"apply-theme-"+theme.id} class="h-7 justify-center rounded border border-input px-2.5 hover:bg-accent"
+                        accessibilityLabel={t.applyThemeAria.replace("{{theme}}",()=>theme.name)}
+                        disabled={applied()} onPress={()=>store.updateSettings({themePreset:theme.id,
+                          fonts:{...store.settings().fonts,...theme.fonts}})}>
+                        <Text class="text-xs text-foreground">{applied()?t.themeApplied:t.applyTheme}</Text>
+                      </Button>;
+                    }):null}
                     {id===petId && petInstalled(store) && enabled()?<Button testID="plugin-pet-visible"
                       role="checkbox" accessibilityState={{checked:petShown(store)}} disabled={actions.switchingBlocked()}
                       class="flex-row items-center gap-2 h-7" onPress={()=>togglePet(store)}>

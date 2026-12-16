@@ -1,5 +1,6 @@
 import { Notifications, setColorScheme, signal, Storage, type NotificationPermission } from "nsh";
-import { applyKaxTheme, isKaxThemeId } from "./theme";
+import { applyKaxTheme, createPalette } from "./theme";
+import { migratedPluginThemeId } from "../../packages/client/src/plugins/builtinPluginIds";
 import { readFonts } from "./fonts";
 import { DEFAULT_FONTS } from "../../packages/client/src/theme/fonts";
 import type { AppSettings, DiffLayoutPreference, ThemePreference } from "./types";
@@ -103,8 +104,8 @@ export function normalizeSettings(raw: (Partial<AppSettings> & { notificationsEn
     recentSearches:Array.isArray(raw.recentSearches)
       ? [...new Set(raw.recentSearches.filter(s=>typeof s==="string").map(s=>s.trim()).filter(Boolean))].slice(0,10)
       : [],
-    themePreset: isKaxThemeId(raw.themePreset)
-      ? raw.themePreset
+    themePreset: typeof raw.themePreset==="string" && /^[a-z0-9-]+$/.test(raw.themePreset)
+      ? migratedPluginThemeId(raw.themePreset)
       : DEFAULT_SETTINGS.themePreset,
     stallMinutes:isStallMinutes(raw.stallMinutes)?raw.stallMinutes:DEFAULT_STALL_MINUTES,
     notificationMode: isNotificationMode(raw.notificationMode) ? raw.notificationMode :
@@ -186,6 +187,15 @@ export function createSettingsStore(nameChanged?:(name:string)=>void,
   let writable=false;
   let early:Partial<AppSettings>|undefined;
   const settings = signal<AppSettings>({ ...DEFAULT_SETTINGS });
+  const palette=createPalette(settings);
+  function paint(){
+    try{
+      applyKaxTheme(palette.active(),settings().fonts);
+      problems.clear("Theme");
+    }catch(error){
+      problems.report("Theme",error);
+    }
+  }
   const loaded = signal<boolean>(false);
   const notificationPermission = signal<NotificationPermission>("default");
   let nameRevision=0;
@@ -203,7 +213,7 @@ export function createSettingsStore(nameChanged?:(name:string)=>void,
     const previousSetup=settings().quickSetup;
     let parsed:Partial<AppSettings>|undefined;
     try {
-      const raw = await read();
+      const [raw] = await Promise.all([read(),palette.load()]);
       if (raw!=null) {
         parsed = JSON.parse(raw) as Partial<AppSettings>;
         if(!parsed || typeof parsed!=="object" || Array.isArray(parsed)) throw Error("Invalid settings document");
@@ -224,7 +234,7 @@ export function createSettingsStore(nameChanged?:(name:string)=>void,
         apply(normalized);
         if(early) void persist(settings());
         applyThemeSafe(normalized.theme);
-        applyKaxTheme(normalized.themePreset,normalized.fonts);
+        paint();
       } catch(error) {
         problems.report("Some saved preferences could not be applied",error);
       }
@@ -263,14 +273,15 @@ export function createSettingsStore(nameChanged?:(name:string)=>void,
     if (patch.autoRegisterFolders !== undefined) patch = {...patch,autoRegisterChosen:true};
     if(!loaded()) early={...early,...patch};
     const prev = settings();
+    const previousPalette=palette.active();
     const next = normalizeSettings({ ...prev, ...patch });
     apply(next);
     if (next.theme !== prev.theme) {
       applyThemeSafe(next.theme);
     }
-    if (next.themePreset !== prev.themePreset || next.fonts.display !== prev.fonts.display ||
+    if (previousPalette !== palette.active() || next.fonts.display !== prev.fonts.display ||
         next.fonts.body !== prev.fonts.body || next.fonts.mono !== prev.fonts.mono) {
-      applyKaxTheme(next.themePreset,next.fonts);
+      paint();
     }
     void persist(next);
     return next;
@@ -281,7 +292,7 @@ export function createSettingsStore(nameChanged?:(name:string)=>void,
     if(!loaded()) early=next;
     apply(next);
     applyThemeSafe(next.theme);
-    applyKaxTheme(next.themePreset,next.fonts);
+    paint();
     void persist(next);
     return next;
   }
@@ -316,6 +327,7 @@ export function createSettingsStore(nameChanged?:(name:string)=>void,
 
   return {
     problems,
+    palette,
     settings,
     loaded,
     notificationPermission,

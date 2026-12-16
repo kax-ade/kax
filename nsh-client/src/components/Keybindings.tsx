@@ -1,12 +1,18 @@
-import { effect, keymap, platform, signal, Text, View, type ViewRef } from "nsh";
+import { effect, keymap, localeSettings, platform, signal, Text, View, type ViewRef } from "nsh";
+import { resolveLocale } from "../../../packages/client/src/i18n/locale";
 import { Button } from "nsh/base";
-import { settings } from "../../../packages/client/src/i18n/catalogs/en/settings";
+import { settingsLabels } from "../locale";
 import { actions, bindings, defaults, keyLabel, safeBinding, type Action } from "../keybindings";
 import type { KaxStore } from "../store";
 
-const t=settings.keybindings;
 export function Keybindings(props:{store:KaxStore}) {
   const store=props.store;
+  const t=()=>settingsLabels(store.settings().locale).keybindings;
+  const conflicts=()=>({
+    en:{reserved:"This shortcut is reserved.",duplicate:"This shortcut is already in use."},
+    ja:{reserved:"このショートカットは予約されています。",duplicate:"このショートカットは既に使用されています。"},
+    "zh-CN":{reserved:"该快捷键已被保留。",duplicate:"该快捷键已被占用。"},
+  })[resolveLocale(store.settings().locale,localeSettings().languages)];
   const listening=signal<Action|null>(null);
   const error=signal("");
   const stop=()=>{listening.set(null);error.set("");};
@@ -22,12 +28,12 @@ export function Keybindings(props:{store:KaxStore}) {
     const reserved=apple?["cmd+q","cmd+h","cmd+m","cmd+ctrl+f"]:["ctrl+q","alt+f4","f11"];
     const take=(combo:string)=>{
       if (!safeBinding(combo)) {
-        error.set(/^(shift\+)?(.[^+]?|space)$/.test(combo)?t.rejection:"This shortcut is reserved.");
+        error.set(/^(shift\+)?(.[^+]?|space)$/.test(combo)?t().rejection:conflicts().reserved);
         return;
       }
       const next=bindings({...defaults,...store.settings().keybindings,[action]:combo});
       if(next[action]!==combo || actions.some(k=>k!==action && next[k] !== (store.settings().keybindings?.[k]??defaults[k]))) {
-        error.set("This shortcut is already in use.");
+        error.set(conflicts().duplicate);
         return;
       }
       store.updateSettings({keybindings:next});
@@ -57,21 +63,21 @@ export function Keybindings(props:{store:KaxStore}) {
       const label=()=>keyLabel(store.settings(),action);
       return <View class="gap-1">
         <View class="flex-row items-center gap-2">
-          <Text class="text-xs text-muted-foreground flex-1">{t[action]}</Text>
+          <Text class="text-xs text-muted-foreground flex-1">{t()[action]}</Text>
           <View role="button" testID={"bind-"+action} focusable ref={ref=>{node=ref;}}
             class="min-w-[120px] px-2 h-8 rounded border border-border hover:bg-accent focus-visible:bg-accent justify-center items-center"
-            accessibilityLabel={(active()?t.listeningAria:t.rebindAria).replace("{{label}}",t[action]).replace("{{combo}}",label())}
+            accessibilityLabel={(active()?t().listeningAria:t().rebindAria).replace("{{label}}",t()[action]).replace("{{combo}}",label())}
             onPress={()=>{stop();listening.set(action);node?.focus();}}
             onBlur={()=>{if(active()) stop();}} captureKeys={active()?"all":"none"}
             >
-            <Text class="text-xs font-mono text-foreground">{active()?t.pressKeys:label()}</Text>
+            <Text class="text-xs font-mono text-foreground">{active()?t().pressKeys:label()}</Text>
           </View>
         </View>
         {active() && error()?<Text role="alert" class="text-xs text-destructive">{error()}</Text>:null}
       </View>;
     })}
-    <Button testID="bindings-reset" class="self-start px-3 py-2 rounded hover:bg-accent" onPress={()=>{stop();store.updateSettings({keybindings:defaults});}}>
-      <Text class="text-xs text-foreground">{t.resetDefaults}</Text>
+    <Button testID="bindings-reset" style={store.palette.pop()} class="self-start px-3 py-2 rounded hover:bg-accent" onPress={()=>{stop();store.updateSettings({keybindings:defaults});}}>
+      <Text class="text-xs text-foreground">{t().resetDefaults}</Text>
     </Button>
   </View>;
 }

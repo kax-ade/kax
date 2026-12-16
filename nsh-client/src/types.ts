@@ -1,4 +1,3 @@
-import type { KaxThemeId } from "./theme";
 
 export type ConnectionState = "disconnected" | "connecting" | "connected" | "error";
 
@@ -67,7 +66,7 @@ export interface AppSettings {
   locale: import("../../packages/client/src/i18n/locale").LocaleSetting;
   replyLanguage: import("../../packages/client/src/store/replyLanguage").ReplyLanguageSetting;
   theme: ThemePreference;
-  themePreset: KaxThemeId;
+  themePreset: string;
   notificationMode: import("../../packages/client/src/notifications/mode").NotificationMode;
   notifyBackgroundTasks: boolean;
   logLevel: import("../../packages/client/src/components/transcript/levels").LogLevel;

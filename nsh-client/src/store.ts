@@ -179,7 +179,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if(exportingTheme())return;
     exportingTheme.set(true);
     try{
-      await LocalDaemon.exportTheme(settingsStore.settings().themePreset);
+      await LocalDaemon.exportTheme(JSON.stringify(settingsStore.palette.active(),null,2));
       settingsStore.problems.clear("Theme export");
     }catch(error){
       settingsStore.problems.report("Theme export",error);
@@ -4727,6 +4727,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     officialRelay:()=>LocalDaemon.officialRelay(),
     thirdPartyNotices:()=>LocalDaemon.thirdPartyNotices(),
     exportTheme,exportingTheme,
+    palette:settingsStore.palette,
     changelog:()=>LocalDaemon.changelog(),
     feedbackScreenshot:()=>LocalDaemon.feedbackScreenshot(),
     redactionHome:()=>LocalDaemon.redactionHome(),

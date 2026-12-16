@@ -6425,6 +6425,29 @@ test("keybinding editor navigation follows registered chats and close returns ho
   expect(app.texts()).toContain("Active: beta");
 });
 
+test("keybinding editor localizes capture and resets only the shortcuts",async()=>{
+  const app=await open("./Fonts.fixture.tsx",{platform:"windows",width:1060,height:850});
+  await app.press("id:edit");
+  await app.press("id:settings-language");
+  await app.press("id:language-zh-CN");
+  await app.press("id:settings-font-display");
+  await app.press("id:font-choice-Fraunces");
+  await app.press("id:settings-nav-keybindings");
+  expect(app.texts()).toContain("搜索全部会话");
+  expect(app.texts().filter(t=>t==="恢复默认").length).toBe(1);
+  await app.press("id:bind-openSearch");
+  expect(app.texts()).toContain("请按下按键...");
+  await app.keyboard.press("a");
+  expect(app.texts().some(t=>t.startsWith("该按键会输入文本"))).toBe(true);
+  await app.keyboard.press("ctrl+shift+y");
+  expect(app.texts()).toContain("Ctrl+Shift+Y");
+  await app.press("id:bindings-reset");
+  expect(app.texts()).toContain("Ctrl+Shift+F");
+  await app.press("id:settings-nav-appearance");
+  expect(app.texts()).toContain("Fraunces");
+  expect(app.texts()).toContain("主题");
+});
+
 test("keybinding editor rejects bare keys and rebinds a live rail action until reset",async()=>{
   const app=await open("./App.tsx",{platform:"windows",width:1200,height:820});
   await app.waitFor("id:setup-later");
@@ -6457,7 +6480,8 @@ test("app and machine settings use compact navigation in a 576px or narrower fra
   expect(app.layout("id:settings-rail")).toBeNull();
   await app.press("id:settings-section-picker");
   await app.press("id:settings-nav-keybindings");
-  expect(app.texts()).toContain("KEYBOARD SHORTCUTS");
+  expect(app.layout("id:bind-navBack")).not.toBeNull();
+  expect(app.layout("id:settings-reset-btn")).toBeNull();
   await app.press("id:settings-close-btn");
   await app.press("id:nav-machine-settings-btn");
   expect(app.layout("id:machine-settings-rail")).toBeNull();
@@ -6538,15 +6562,19 @@ test("1:1 Visual Parity Headless UI: Sidebar collapse, Workspace Pages, DraftPan
   await app.press("id:settings-preset-quiet-editorial");
   await app.press("id:settings-font-inc");
   expect(app.texts()).toContain("14px");
-  await app.press("id:settings-nav-keybindings");
-  expect(app.texts()).toContain("KEYBOARD SHORTCUTS");
   await app.press("id:settings-nav-notifications");
   await app.press("id:settings-stall-minutes");
   await app.press("id:stall-after-15");
   expect(app.texts()).toContain("After 15 min");
+  await app.press("id:settings-nav-keybindings");
+  await app.press("id:bindings-reset");
   await app.press("id:settings-nav-about");
   expect(app.texts()).toContain("ABOUT KAX");
-  await app.press("id:settings-reset-btn");
+  expect(app.layout("id:settings-reset-btn")).toBeNull();
+  await app.press("id:settings-nav-appearance");
+  expect(app.texts()).toContain("14px");
+  await app.press("id:settings-nav-notifications");
+  expect(app.texts()).toContain("After 15 min");
   await app.press("id:settings-close-btn");
 
   // 4. Dual-pane MachineSettingsDialog
@@ -8875,6 +8903,68 @@ test("appearance fonts apply early edits and resets without restarting",async()=
   store.update({fonts:undefined});
   expect(displayFamily()).toBe(family(DEFAULT_FONTS,"display"));
   expect(monoFamily()).toBe(family(DEFAULT_FONTS,"mono"));
+});
+
+test("appearance remembers a disabled plugin theme and restores it offline without changing fonts",async()=>{
+  const app=await open("./Fonts.fixture.tsx",{platform:"windows",width:1060,height:850});
+  await app.press("id:enable");
+  await app.press("id:edit");
+  await app.press("id:settings-palette");
+  if(!LocalDaemon.bundledThemes().includes('"kax.zero-theme"')){
+    expect(app.layout("id:settings-preset-kax-zero-theme-zero")).toBeNull();
+    return;
+  }
+  await app.press("id:settings-preset-kax-zero-theme-zero");
+  expect(app.texts()).toContain("Geologica");
+  await app.press("id:settings-theme-fonts");
+  expect(app.texts()).toContain("Space Mono");
+  await app.press("id:settings-close-btn");
+  await app.press("id:disable");
+  await app.press("id:edit");
+  expect(app.texts()).toContain("Alaya Lab");
+  expect(app.texts()).toContain("Saved: kax-zero-theme-zero");
+  expect(app.texts()).toContain("Space Mono");
+  await app.press("id:settings-palette");
+  expect(app.layout("id:settings-preset-kax-zero-theme-zero")).toBeNull();
+  await app.keyboard.press("escape");
+  await app.press("id:settings-close-btn");
+  await app.press("id:enable");
+  await app.press("id:edit");
+  expect(app.texts()).toContain("Gear Zero");
+});
+
+test("appearance plugin store apply uses the app's bundled palette and fonts even with a disabled machine",async()=>{
+  const app=await open("./PluginInstall.fixture.tsx",{platform:"windows",width:1080,height:900});
+  await app.press("id:bundled");
+  const button="id:apply-theme-kax-zero-theme-zero";
+  if(!LocalDaemon.bundledThemes().includes('"kax.zero-theme"')){
+    expect(app.layout(button)).toBeNull();
+    return;
+  }
+  await app.press(button);
+  expect(app.texts()).toContain("Gear Zero · Space Grotesk");
+  expect(app.enabled(button)).toBe(false);
+  await app.press("id:disable-kax.zero-theme");
+  expect(app.texts()).toContain("Alaya Lab · Space Grotesk");
+  expect(app.layout(button)).toBeNull();
+  await app.press("id:enable-kax.zero-theme");
+  expect(app.texts()).toContain("Gear Zero · Space Grotesk");
+});
+
+test("appearance loads user palettes, ignoring malformed files and protecting built-in IDs",async()=>{
+  const store=createSettingsStore();
+  const base=store.palette.active();
+  store.update({themePreset:"custom"});
+  await store.palette.load(async()=>JSON.stringify([
+    ["themes/custom",JSON.stringify({...base,id:"custom",name:"Custom"})],
+    ["themes/bad","{"],
+    ["themes/incomplete","{}"],
+    ["themes/clone",JSON.stringify({...base,name:"Duplicate"})],
+  ]));
+  expect(store.palette.active().name).toBe("Custom");
+  expect(store.palette.available().map(t=>t.name)).not.toContain("Duplicate");
+  store.update({themePreset:"alaya-lab"});
+  expect(store.palette.active().name).toBe("Alaya Lab");
 });
 
 test("appearance exports the selected theme without adopting its font recommendations",async()=>{

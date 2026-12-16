@@ -8,7 +8,6 @@ import { Button, Dialog, Menu, MenuItem, Switch } from "nsh/base";
 import { shellInfo } from "nsh/updater";
 import { AppUpdateNotice } from "./AppUpdateNotice";
 import type { KaxStore } from "../store";
-import { KAX_THEME_LIST, KAX_THEMES } from "../theme";
 import { displayFamily } from "../fonts";
 import { AVAILABLE_FONTS } from "../../../packages/client/src/theme/fonts";
 import type { DiffLayoutPreference, SettingsSection, ThemePreference } from "../types";
@@ -46,14 +45,14 @@ export function AppearanceOptions(props:{store:KaxStore}) {
         popupClass={`w-64 ${MENU_POPUP_CLASS}`}
         trigger={
           <Button testID="settings-palette" class="h-8 rounded-sm px-2 border border-input hover:bg-accent flex-row items-center justify-between">
-            <Text class="text-foreground text-sm">{KAX_THEME_LIST.find(p => p.id === store.settings().themePreset)?.name}</Text>
+            <Text class="text-foreground text-sm shrink truncate">{store.palette.active().name}</Text>
             <Icon name="chevronDown" size={14} />
           </Button>
         }>
-        {KAX_THEME_LIST.map(preset => (
+        {store.palette.available().map(preset => (
           <MenuItem testID={`settings-preset-${preset.id}`} class={MENU_ITEM_CLASS}
             onSelect={() => store.updateSettings({ themePreset: preset.id })}>
-            <MenuCheck selected={store.settings().themePreset === preset.id} />
+            <MenuCheck selected={store.palette.active().id === preset.id} />
             <Text class="text-popover-foreground text-sm">{preset.name}</Text>
           </MenuItem>
         ))}
@@ -63,7 +62,7 @@ export function AppearanceOptions(props:{store:KaxStore}) {
       <Text class="text-muted-foreground text-xs">{t().mode}</Text>
       <View class="flex-row gap-1">
         {THEME_OPTIONS.map(opt => (
-          <Button testID={`settings-theme-${opt.id}`}
+          <Button testID={`settings-theme-${opt.id}`} style={store.palette.pop()}
             class={store.settings().theme === opt.id ? "h-8 px-3 justify-center rounded-md bg-primary" : "h-8 px-3 justify-center rounded-md bg-accent hover:bg-row-selected"}
             onPress={() => store.updateSettings({ theme: opt.id })}>
             <Text class={store.settings().theme === opt.id ? "text-primary-foreground text-xs font-medium" : "text-foreground text-xs font-medium"}>{t()[opt.label]}</Text>
@@ -93,7 +92,7 @@ function FontOptions(props:{store:KaxStore}) {
   const store=props.store;
   const t=()=>settingsLabels(store.settings().locale).appearance;
   const keys={display:"fontDisplay",body:"fontBody",mono:"fontMono"} as const;
-  const themeFonts=()=>KAX_THEMES[store.settings().themePreset].fonts;
+  const themeFonts=()=>store.palette.active().fonts;
   return <View class="gap-2">
     <View class="flex-row flex-wrap items-center justify-between gap-2">
       <Text class="text-xs font-medium text-muted-foreground">{t().fonts}</Text>
@@ -174,18 +173,6 @@ const DIFF_LAYOUT_OPTIONS: { id: DiffLayoutPreference; label: string }[] = [
   { id: "unified", label: "Unified" },
 ];
 
-const KEYBINDINGS_LIST: { action: string; chord: string }[] = [
-  { action: "Command Palette", chord: "Mod+K" },
-  { action: "New Chat", chord: "Mod+N" },
-  { action: "Open Live Terminal", chord: "Mod+J" },
-  { action: "Open Git Diff", chord: "Mod+G" },
-  { action: "Split Reference Pane", chord: "Mod+\\" },
-  { action: "Save Active File", chord: "Mod+S" },
-  { action: "Refresh Connections", chord: "Mod+R" },
-  { action: "Plugins & Extensions", chord: "Mod+Shift+P" },
-  { action: "App Settings", chord: "Mod+," },
-];
-
 /**
  * Dual-pane 820×560 App Settings dialog mirroring `packages/client/src/components/SettingsModal.tsx`
  * (`w-44 bg-accent` navigation rail on left + section header & scrollable body on right).
@@ -238,15 +225,6 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
           </Button>
         ))}
 
-        <View class="flex-1" />
-
-        <Button
-          testID="settings-reset-btn"
-          class="px-2 py-1.5 rounded-md hover:bg-row-hover items-start"
-          onPress={() => store.resetSettings()}
-        >
-          <Text class="text-muted-foreground text-xs">{settingsLabels(store.settings().locale).keybindings.resetDefaults}</Text>
-        </Button>
       </View> : null}
 
       {/* Right Content Pane */}
@@ -276,7 +254,7 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
               <ReplyLanguage store={store}/>
               <FontOptions store={store}/>
               <TranscriptDetail store={store}/>
-              <Button testID="settings-export-theme" class="self-start px-3 h-8 justify-center border border-input rounded-md hover:bg-accent"
+              <Button testID="settings-export-theme" style={store.palette.pop()} class="self-start px-3 h-8 justify-center border border-input rounded-md hover:bg-accent"
                 disabled={store.exportingTheme()} onPress={()=>void store.exportTheme()}>
                 <Text class="text-sm text-foreground">{settingsLabels(store.settings().locale).appearance.exportTheme}</Text>
               </Button>
@@ -380,28 +358,7 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
           ) : activeSection() === "notifications" ? (
             <NotificationSettings store={store}/>
           ) : activeSection() === "keybindings" ? (
-            <View class="gap-3">
-              <Text class={SECTION_LABEL}>KEYBOARD SHORTCUTS</Text>
-              <Keybindings store={store}/>
-              <View class="rounded-md bg-card border border-border overflow-hidden">
-                {KEYBINDINGS_LIST.map((item, idx) => (
-                  <View
-                    class={
-                      idx > 0
-                        ? "px-3.5 py-2 border-t border-divider flex-row items-center justify-between gap-2"
-                        : "px-3.5 py-2 flex-row items-center justify-between gap-2"
-                    }
-                  >
-                    <Text class="text-foreground text-xs">{item.action}</Text>
-                    <View class="px-2 py-0.5 rounded bg-muted">
-                      <Text class="text-muted-foreground text-[11px] font-mono">
-                        {item.chord}
-                      </Text>
-                    </View>
-                  </View>
-                ))}
-              </View>
-            </View>
+            <Keybindings store={store}/>
           ) : activeSection() === "account" ? (
             store.settingsOpen() ? <AccountSettings store={store}/> : null
           ) : activeSection() === "experiments" ? (
@@ -527,8 +484,6 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
               </View>
             </View>
           )}
-          {frame.compact() ? <Button testID="settings-reset-btn" class="self-start px-2 py-1.5 rounded-md hover:bg-row-hover"
-            onPress={()=>store.resetSettings()}><Text class="text-muted-foreground text-xs">Reset to Defaults</Text></Button> : null}
         </Scroll>
       </View>
       </View>

@@ -402,8 +402,16 @@ headings, **Body** for everyday text and **Mono** for code independently. In Ala
 **Use theme fonts** applies its bundled Geologica heading and body fonts without changing your
 monospace choice. Selecting a theme alone preserves your font preferences; all fonts work offline.
 
-**Export theme** saves the selected built-in theme to `~/.kax/gui/themes/<id>.json`.
+**Export theme** saves the active theme to `~/.kax/gui/themes/<id>.json`.
 Exporting it again replaces that file. The exported theme keeps its own font recommendations.
+To make a custom palette, give the JSON a new ID and filename and reopen the app.
+Built-in IDs take precedence.
+
+In NSH builds with the bundled **Gear Zero** plugin, **Apply** in the plugin store
+selects both the palette and its fonts. Choosing the palette in Appearance keeps
+your fonts. Disabling the app plugin hides its palette and falls back to Alaya Lab
+until you enable it again. A theme exported to a local file remains available after
+restart, even when the plugin is disabled. Disconnecting a machine doesn't change the palette.
 
 ### Installing an app update
 
