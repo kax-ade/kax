@@ -2182,6 +2182,20 @@ impl RelayFleetClient {
         crate::plugins::icons::package(client.as_ref(), true, machine_id, plugin_id, path).await
     }
 
+    /// Read an installed Summary frame from the selected machine.
+    pub async fn section_document(this: Instance<Self>, machine: String, plugin: String, entry: String) -> Option<String> {
+        let (client, _) = this.with(|c| c.pool()).ok()?;
+        crate::plugins::section::document(client.as_ref(), true, machine, plugin, entry).await
+    }
+
+    /// Dispatch a host-bound Summary service request.
+    pub fn section_call(&self, raw: String) -> Result<String, String> {
+        let (id, cmd) = crate::plugins::section::command(&raw)?;
+        let (pool, _) = self.pool()?;
+        SessionTransport::send(pool.as_ref(), &cmd);
+        Ok(id)
+    }
+
     /// Read the installed UI Studio editor document.
     pub async fn studio_document(this: Instance<Self>, machine_id: String) -> Option<String> {
         let (client, _) = this.with(|c| c.pool()).ok()?;

@@ -1,3 +1,5 @@
+import { summarySections } from "./src/components/summary/sections";
+import { createKaxStore } from "./src/store";
 import { reviewSections } from "./src/components/summary/reviews";
 import { expect, open, test } from "nsh/test";
 import { gitDocument, panelText, panelUrl } from "./src/components/summary/panel";
@@ -33,6 +35,44 @@ test("Git summary uses the chat machine's contribution and honors only compact o
   expect(app.texts()).toContain("feature/summary");
   await app.press("id:off");
   expect(app.texts()).not.toContain("feature/summary");
+});
+
+test("Summary orders installed packages and withholds session identity and writes outside their scope",()=>{
+  const store=createKaxStore();
+  const roster=(id:string,installedAt:string,max:string)=>({enabled:true,installed:{source:"test",installedAt},
+    manifest:{id,name:id,version:"1.0.0",permissions:["panel"],contributions:[
+      {kind:"panelSection",panel:"summary",id:id+".section",title:id,scope:{min:max==="session"?"session":"app",max},entry:"frame/info.html"},
+      {kind:"service",id:id+".service",scope:{min:"machine",max:"machine"},methods:[{name:"status",access:"read"},
+        {name:"bind",access:"write"},{name:"host.sendAgent",access:"read"}]},
+    ]}});
+  store.settings.update(s=>({...s,installedPlugins:["early","later","hidden","app"],disabledAppPlugins:["hidden"]}));
+  store.machinePlugins.set({local:[roster("later","2026-02-01","session"),roster("hidden","","session"),
+    roster("early","2026-01-01","project"),roster("app","2026-03-01","app")]});
+  const offered=(writable:boolean)=>summarySections({...store,sectionHost:()=>({origin:"local",machineId:"local",writable,
+    sessionId:"chat",workspacePath:"/repo",context:"test"})});
+  const result=offered(false);
+  expect(result.map(s=>s.title)).toEqual(["early","later","app"]);
+  expect(result.map(s=>s.frame?.anchors)).toEqual([{machineId:"local",workspacePath:"/repo"},
+    {machineId:"local",sessionId:"chat",workspacePath:"/repo"},{}]);
+  expect(result.map(s=>s.frame?.methods.map(m=>m.name))).toEqual([["status"],["status"],[]]);
+  expect(result[1]?.frame?.methods[0]?.contributionId).toBe("later.service");
+  expect(result[1]?.frame?.methods[0]?.context).toEqual({machineId:"local"});
+  expect(offered(true)[1]?.frame?.methods.map(m=>m.name)).toEqual(["status","bind"]);
+});
+
+test("additional compact Summary sections belong to their machine and remember their fold",async()=>{
+  const app=await open("./Panel.fixture.tsx",{platform:"windows",width:850,height:860});
+  await app.press("id:extra");
+  const section="id:summary-example.tasks:example.tasks.info";
+  expect(app.texts()).toContain("Build reports");
+  await app.press(section);
+  expect(app.layout(section+"-body")).toBeNull();
+  await app.press("id:extra");
+  expect(app.layout(section+"-body")).toBeNull();
+  await app.press(section);
+  expect(app.layout(section+"-body")).not.toBeNull();
+  await app.press("id:relay");
+  expect(app.layout(section)).toBeNull();
 });
 
 test("Git never borrows another machine's section or assumes an installation",async()=>{

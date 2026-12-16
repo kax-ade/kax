@@ -1,5 +1,7 @@
+import { PanelFrame } from "./PanelFrame";
+import { GIT_SECTION, summarySections, type OfferedSection } from "./sections";
 import { readReviews } from "./reviews";
-import { computed, effect, untracked, Image, localeSettings, openUrl, Scroll, signal, Text, token, View } from "nsh";
+import { computed, effect, untracked, Image, List, localeSettings, openUrl, Scroll, signal, Text, token, View } from "nsh";
 import { PluginIconGlyph } from "../../../../packages/protocol/src/plugins";
 import { pluginArtwork } from "../../ui/pluginArtwork";
 import type { PluginPanelDocumentMsg, PluginPanelRow, PluginPanelSection } from "../../../../packages/protocol/src/plugin-panel";
@@ -27,7 +29,7 @@ function PluginSectionIcon(props:{glyph?:string}) {
 }
 
 function Section(props:{store:KaxStore;id:string;label:string;aside?:string;pluginIcon?:string;controls?:ReturnType<typeof View>;children?:ReturnType<typeof View>}) {
-  const open = ()=>!props.store.settings().summaryFolds[props.id];
+  const open = computed(()=>!props.store.settings().summaryFolds[props.id]);
   return <View class={props.id==="core"?"gap-1 py-1":"gap-1 py-1 border-t border-divider"}>
     <View class="flex-row items-center">
     <Button testID={"summary-"+props.id} accessibilityLabel={props.aside?props.label+" "+props.aside:props.label} accessibilityState={{expanded:open()}}
@@ -138,28 +140,41 @@ export function SummaryCard(props: { store: KaxStore; onClose: ()=>void }) {
   const loop = computed(()=>store.activeTranscript().loop);
   const servers = computed(()=>sortForDisplay(store.activeTranscript().mcp?.servers ?? []));
   const subagents = computed(()=>store.activeTranscriptDisplay().delegations(store.activeSessionSubagents()));
-  const gitSection=computed(()=>{
-    const id="kax.git-panel";
-    const settings=store.settings();
-    if (!settings.installedPlugins?.includes(id) || settings.disabledAppPlugins?.includes(id)) return;
-    const local=store.daemonInfo()?.machineId || "local";
-    const host=store.activeOrigin()==="local"?local:store.activeMachineId();
-    if (store.activeOrigin()==="relay" && (host===local || host==="local")) return;
-    const rows=store.machinePlugins()[host];
-    const plugin=Array.isArray(rows)?rows.find(row=>row.manifest.id===id):undefined;
-    if (!plugin?.enabled || plugin.blocked?.length) return;
-    return plugin.manifest.contributions?.find(c=>c.kind==="panelSection" && c.panel==="summary" && c.id===id+".summary");
+  // Keep the same controller across locale, fold and unrelated roster updates.
+  const sections=computed<OfferedSection[]>(previous=>{
+    const rows=summarySections(store);
+    return rows.map(row=>{
+      const old=previous?.find(item=>item.id===row.id);
+      return old && JSON.stringify(old)===JSON.stringify(row)?old:row;
+    });
   });
+  const ids=computed(()=>sections().map(section=>section.id),{
+    equals:(a,b)=>a.length===b.length && a.every((id,index)=>id===b[index]),
+  });
+  const gitSection=computed(()=>sections().find(section=>section.id===GIT_SECTION));
+  function pluginSection(section:OfferedSection) {
+    const frame=section.frame;
+    const heading=()=> <View class="border-t border-divider flex-row items-center gap-1.5 px-1 py-1">
+      <PluginSectionIcon glyph={section.icon?.glyph}/>
+      <Text class="text-muted-foreground text-xs font-medium flex-1">{section.title}</Text>
+    </View>;
+    const body=()=>frame?<PanelFrame store={store} target={frame} compact={section.compact} heading={heading}
+      current={()=>sections().includes(section) && (!section.compact || !store.settings().summaryFolds[section.id])}
+      render={(doc,send)=><PluginPanelContent store={store} document={doc} namespace={section.id} onAction={send}/>}/>:renderGit(git());
+    return section.compact?<Section store={store} id={section.id} label={section.title || t().git.groupTitle}
+      pluginIcon={section.icon?.glyph || "puzzle"}>{body()}</Section>:body();
+  }
   const reviews=signal<Awaited<ReturnType<typeof readReviews>>|undefined>(undefined);
   const refresh=signal(0);
   let lastTarget:string|null=null;
   const summary=signal<Awaited<ReturnType<KaxStore["readGitSummary"]>>|null>(null);
   effect(()=>{
     refresh();
-    const target=gitSection()?store.gitSummaryTarget():null;
+    const section=gitSection();
+    const target=section?store.gitSummaryTarget():null;
     if (target!==lastTarget) {summary.set(null);reviews.set(undefined);}
     lastTarget=target;
-    if (!target) return;
+    if (!target || (section?.compact && store.settings().summaryFolds[section.id])) return;
     const request=new AbortController();
     void untracked(()=>store.readGitSummary(request.signal)).then(result=>{
       if(!request.signal.aborted && target===store.gitSummaryTarget()) summary.set(result);
@@ -186,6 +201,13 @@ export function SummaryCard(props: { store: KaxStore; onClose: ()=>void }) {
         const path=snapshot.paths.get(action);
         if(path) store.openDiffInReference(path);
       }}/>;
+  }
+  function SectionSlot(props:{id:string}){
+    const item=computed(()=>sections().find(section=>section.id===props.id));
+    const visible=()=>props.id!==GIT_SECTION || (!summary()?.notRepo &&
+      ((item()?.compact && store.settings().summaryFolds[props.id]) ||
+       ((summary()?.repo || summary()?.error || store.gitStatus().isRepo || store.gitStatus().error) && git().document)));
+    return <View>{item() && visible()?pluginSection(item()!):null}</View>;
   }
   const doneSteps = () => plan().filter((s) => s.status === "completed").length;
 
@@ -249,11 +271,7 @@ export function SummaryCard(props: { store: KaxStore; onClose: ()=>void }) {
           </Button>;
         }}/>
       </Section>:null}
-      {gitSection() && !summary()?.notRepo && (summary()?.repo || summary()?.error || store.gitStatus().isRepo || store.gitStatus().error) && git().document?
-        gitSection()?.sizeHint==="compact"?
-          <Section store={store} id="kax.git-panel:kax.git-panel.summary" label={gitSection()?.title || t().git.groupTitle}
-            pluginIcon={gitSection()?.icon?.glyph || "puzzle"}>{renderGit(git())}</Section>:
-          renderGit(git()):null}
+      <List viewport="parent" each={ids()} keyExtractor={id=>id}>{id=><SectionSlot id={id()}/>}</List>
     </Scroll>
   </View>;
 }

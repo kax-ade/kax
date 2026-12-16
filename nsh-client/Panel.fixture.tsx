@@ -1,7 +1,7 @@
 import { McpPanel } from "./src/components/McpPanel";
 import { LoopSection } from "./src/components/summary/LoopSection";
 import { AgentRows } from "./src/components/summary/AgentRows";
-import { mount, signal, Text, View } from "nsh";
+import { computed, mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { Button } from "nsh/base";
 import { createKaxStore } from "./src/store";
@@ -9,6 +9,7 @@ import { SummaryCard } from "./src/components/summary/SummaryCard";
 
 mount(()=>{
   const store=createKaxStore();
+  const shown=computed(()=>store.settings().summaryCard.wide);
   const id="kax.git-panel";
   const roster=(mode:string)=>[{enabled:mode!=="disabled",blocked:mode==="blocked"?["policy"]:[],manifest:{
     id,name:"Git",version:"1",contributions:[{kind:"panelSection",id:id+".summary",title:"Checkout",
@@ -19,7 +20,20 @@ mount(()=>{
   const action=signal("");
   const relay=signal("");
   const selected=signal("");
+  const plugin={enabled:true,manifest:{id:"example.tasks",name:"Tasks",version:"1.0.0",permissions:["panel"],
+    contributions:[{kind:"panelSection",panel:"summary",sizeHint:"compact",id:"example.tasks.info",title:"Build reports",
+      scope:{min:"session",max:"session"},entry:"frame/tasks.html"}]}};
   const fixture={...store,
+    sectionHost:()=>({origin:"local" as const,machineId:relay()||"local",context:"scope",writable:false,sessionId:"fixture",workspacePath:"/repo"}),
+    sectionDocument:async()=>`<script>addEventListener("message",e=>{
+      if(e.data?.type!=="kax-plugin-bridge.init")return;
+      const p=e.ports[0];
+      function show(label){p.postMessage({...e.data,type:"kax-plugin-bridge.call",nonce:String(Date.now()),ts:Date.now(),
+        method:"kax-plugin-bridge.panel.render",params:{version:1,blocks:[{kind:"section",id:"build",title:"Build status",
+          rows:[{id:"one",text:label,action:{id:"refresh"}}]}]}})}
+      p.onmessage=m=>{if(m.data.type==="kax-plugin-bridge.panel.action")show("Updated report")};
+      show("Read report");
+    })</script>`,
     gitSummaryTarget:()=>selected()||null,
     async readGitSummary(){
       const sessionId=selected();
@@ -44,6 +58,10 @@ mount(()=>{
         onPress={()=>store.machinePlugins.set({local:roster(mode),east:roster("full")})}>
         <Text class="text-foreground">{mode}</Text>
       </Button>)}
+      <Button testID="extra" onPress={()=>{
+        store.settings.update(s=>({...s,installedPlugins:[id,plugin.manifest.id]}));
+        store.machinePlugins.set({local:[plugin,...roster("full")]});
+      }}><Text>Reports</Text></Button>
       <Button testID="off" onPress={()=>store.settings.update(s=>({...s,disabledAppPlugins:[id]}))}><Text>Off</Text></Button>
       <Button testID="relay" onPress={()=>relay.set("east")}><Text class="text-foreground">East</Text></Button>
       <Button testID="collision" onPress={()=>relay.set("local")}><Text class="text-foreground">Collision</Text></Button>
@@ -58,7 +76,7 @@ mount(()=>{
       </Button>
       <Text class="text-foreground">{action()}</Text>
     </View>
-    {store.settings().summaryCard.wide?<View class="w-[288px]"><SummaryCard store={fixture} onClose={()=>store.setSummaryOpen("wide",false)}/></View>:null}
+    {shown()?<View class="w-[288px]"><SummaryCard store={fixture} onClose={()=>store.setSummaryOpen("wide",false)}/></View>:null}
     <View class="flex-1">
       <LoopSection store={store} row={{source:"vendor",mode:"interval",everySeconds:60,fires:1,status:"active",prompt:"Check"}}/>
       <AgentRows store={store} rows={[{key:"worker",status:"done",name:"Worker",tokens:3}]}/>

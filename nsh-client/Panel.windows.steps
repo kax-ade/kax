@@ -1,0 +1,18 @@
+// Run against a native WebView: see README.md.
+await app.setViewport(900,870);
+await app.press("id:extra");
+await app.waitFor("text:Read report");
+await app.press("Read report");
+await app.waitFor("text:Updated report");
+await app.press("id:dirty");
+await app.waitFor("text:file.ts");
+await app.waitFor("text:Updated report");
+await app.press("id:off");
+await app.wait(450);
+await app.waitFor("text:Updated report");
+await app.press("id:ja");
+await app.wait(350);
+await app.waitFor("text:Updated report");
+await app.press("Build reports");
+await app.press("Build reports");
+await app.waitFor("text:Read report");

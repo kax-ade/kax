@@ -539,8 +539,10 @@ export function SessionColumn(props: { store: KaxStore }) {
   const summaryRight = () => summaryLayout()==="grouped"
     ? Math.max(16, (measuredPaneWidth()-800-railWidth-summaryReserve())/2)
     : SUMMARY_CARD_INSET_REM*16;
-  const summaryOpen = () => measuredPaneWidth()>0 && !store.draftMode() &&
-    store.settings().summaryCard[summaryLayout()==="popover"?"narrow":"wide"];
+  const hasSummary = computed(()=>!!store.activeSession() && !store.draftMode());
+  const summaryOpen = computed(() => measuredPaneWidth()>0 && hasSummary() &&
+    store.settings().summaryCard[summaryLayout()==="popover"?"narrow":"wide"]);
+  const pinnedSummary = computed(()=>summaryLayout()!=="popover" && summaryOpen());
   const summaryLabel = () => {
     const card=summaryCatalog(store.settings().locale).card;
     const label=summaryOpen()?card.hide:card.show;
@@ -654,7 +656,7 @@ export function SessionColumn(props: { store: KaxStore }) {
               <Text class="text-xs text-foreground">{action.label}</Text>
             </Button>):null}
 
-          {store.activeSession() && !store.draftMode() ? summaryLayout()==="popover" ? (
+          {hasSummary() ? summaryLayout()==="popover" ? (
             <Popover placement="bottom" align="end" offset={6} margin={8} open={summaryOpen()}
               onOpenChange={e=>{
                 focusSummary=e.open && e.reason==="triggerPress";
@@ -938,7 +940,7 @@ export function SessionColumn(props: { store: KaxStore }) {
               {store.providerFork.draft()?<ProviderDraft store={store}/>:<ComposerCard store={store} />}
             </View>
 
-            {summaryLayout()!=="popover" && summaryOpen() && store.activeSession() ? (
+            {pinnedSummary() ? (
               <View class="absolute top-3 bottom-3" style={{right:summaryRight(),width:SUMMARY_CARD_WIDTH_REM*16}}>
                 <SummaryCard store={store} onClose={()=>store.setSummaryOpen("wide",false)}/>
               </View>

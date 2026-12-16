@@ -37,6 +37,11 @@ export function pluginLanguage(store:KaxStore,instanceId:string,current:()=>bool
 export function studioPage(source:string,tab:StudioTab|SyncTab|AssetTab,instanceId:string,locale:string) {
   const id=tab.kind==="sync"?syncId:tab.kind==="assets"?assetsId:pluginId;
   const identity={pluginId:id,contributionId:id+".editor",instanceId,machineId:tab.machineId,workspacePath:tab.root};
+  return pluginPage(source,identity,locale,tab.kind);
+}
+
+export function pluginPage(source:string,identity:{pluginId:string;contributionId:string;instanceId:string;
+  machineId?:string;sessionId?:string;workspacePath?:string},locale:string,surface:"studio"|"sync"|"assets"|"summary"="summary") {
   const literal=(value:unknown)=>JSON.stringify(value).replaceAll("<","\\u003c");
   return `<!doctype html><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline' blob:;style-src 'unsafe-inline';img-src blob: data:;font-src data:;frame-src 'self' about:;base-uri 'none';form-action 'none'">
@@ -44,6 +49,7 @@ export function studioPage(source:string,tab:StudioTab|SyncTab|AssetTab,instance
 <iframe sandbox="allow-scripts"></iframe>
 <script>
 const frame=document.querySelector("iframe");
+const surface=${literal(surface)};
 const identity=${literal(identity)};
 let port;
 frame.onload=()=>{
@@ -57,24 +63,31 @@ frame.onload=()=>{
   port=channel.port1;
   port.onmessage=event=>{
     const m=event.data;
-    if(m?.type!=="kax-plugin-bridge.call" || Object.keys(identity).some(k=>identity[k]!==m[k]) || m.sessionId!=null) return;
-    let payload=identity.pluginId!=="kax.ui-studio"?m.params:m.method==="host.sendAgent"?m.params?.text:m.params?.payload;
-    if(m.method==="host.sendAgent" && (typeof payload!=="string" || new TextEncoder().encode(payload).length>65536)) payload=null;
+    if(m?.type!=="kax-plugin-bridge.call" || Object.keys(identity).some(k=>identity[k]!==m[k]) || m.sessionId!==identity.sessionId || m.machineId!==identity.machineId || m.workspacePath!==identity.workspacePath || m.bytes!=null) return;
+    let payload=surface!=="studio"?m.params:m.method==="host.sendAgent"?m.params?.text:m.params?.payload;
+    if(surface==="studio" && m.method==="host.sendAgent" && (typeof payload!=="string" || new TextEncoder().encode(payload).length>65536)) payload=null;
     window.nsh.postMessage(JSON.stringify({instanceId:identity.instanceId,nonce:m.nonce,ts:m.ts,method:m.method,payload}));
   };
   frame.contentWindow.postMessage({...identity,type:"kax-plugin-bridge.init",locale:${literal(locale)}},"*",[channel.port2]);
   window.nsh.postMessage(JSON.stringify({instanceId:identity.instanceId,languageReady:true}));
 };
 addEventListener("message",event=>{
+  if(surface==="summary" && event.source===frame.contentWindow && event.data?.type==="kax-plugin-bridge.frame.height"){
+    const height=event.data.height;
+    if(Number.isFinite(height) && height>0)window.nsh.postMessage(JSON.stringify({instanceId:identity.instanceId,autoHeight:height}));
+    return;
+  }
   if((event.source && event.source!==window) || typeof event.data!=="string")return;
   let reply;
   try {reply=JSON.parse(event.data)} catch {return}
   if(reply?.instanceId!==identity.instanceId)return;
+  if(reply.type==="kax-plugin-bridge.tokens"){port?.postMessage({type:reply.type,tokens:reply.tokens});return;}
   if(reply.type==="kax-plugin-bridge.locale.changed"){
     port?.postMessage({type:reply.type,locale:reply.locale});
     return;
   }
-  if(identity.pluginId==="kax.gear-zero-assets" && typeof reply.result?.assetBytes==="string"){
+  if(reply.type==="kax-plugin-bridge.panel.action"){port?.postMessage({type:reply.type,id:reply.id});return;}
+  if(surface==="assets" && typeof reply.result?.assetBytes==="string"){
     const raw=atob(reply.result.assetBytes);
     const bytes=new Uint8Array(raw.length);
     for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);

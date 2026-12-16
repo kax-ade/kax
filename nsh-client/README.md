@@ -41,6 +41,7 @@ Kax uses one default Session + Reference layout with no separate Workstation/Wor
   - Settings → Experiments → Let plugins act without asking skips the extra confirmation after you select a chat and press Send in UI Studio. It defaults to off. It does not approve purchases or grant spending allowances.
   - Summary starts pinned at a chat width of 1144px. Closing it leaves the conversation in place. From 1448px the conversation is centered independently of the card. In smaller chats, use the header toggle to open a popover; Escape or an outside click dismisses it. The two visibility choices are saved separately. A dot on the toggle indicates the chat is reading older rounds.
   - Summary and MCP controls follow live language changes, including loop timing, subagent status and output labels.
+  - Summary lists enabled sections from the chat machine in installation order. Compact sections close their plugin frame when folded. A section can draw its own HTML or publish a native panel and receive row actions.
   - Git Summary recognizes a successful `gh pr create` with a single unambiguous pull request URL in the recorded output. The native reader handles commands and results on separate history pages without running transcript commands.
   - The Git summary reads the selected chat’s branch, upstream, session commits and file counts from its daemon. Commit and remote file actions open the corresponding diff. The panel combines recorded pull requests with open branch requests and shows referenced issues.
   - `src/components/SettingsModal.tsx` & `MachineSettingsDialog.tsx`: dual-pane `820×560` dialogs matching Kax's `SETTINGS_DIALOG_SIZE` (6 App Settings sections + 5 Machine Settings sections).
@@ -57,6 +58,7 @@ cd nsh-client
 nsh check                  # Rust cargo check + TypeScript 7 typecheck
 nsh test                   # Rust unit tests + workspace invariants, headless UI & live daemon/PTY tests
 nsh build                  # QuickJS bytecode bundle (.nsh/out)
+Get-Content Panel.windows.steps | nsh test Panel.fixture.tsx --target windows  # Native WebView lifetime and actions (PowerShell)
 nsh run                    # Launch native Windows (Win32/Direct2D) desktop app with hot reload
 nsh package --target windows  # Package standalone Windows executable & archive
 ```

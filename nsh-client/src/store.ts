@@ -5133,6 +5133,21 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       localClient.assetsPreview(tab.machineId,tab.root,instance,JSON.stringify(ticket)):Promise.resolve(null),
     cancelAssetPreviews:(instance:string)=>localClient.cancelAssetPreviews(instance),
     syncDocument:(tab:SyncTab)=>sync.current(tab)?localClient.syncDocument(tab.machineId):Promise.resolve(null),
+    sectionHost:()=>{
+      const chat=activeSession();
+      if(!chat?.origin || !registeredChat(chat) || draftMode() || activeWorkspacePage() ||
+        machineOffline(chat.origin,chat.machineId))return;
+      const local=chat.origin==="local";
+      const machineId=local?daemonInfo()?.machineId:chat.machineId;
+      if(!machineId || (!local && (machineId==="local" || machineId===daemonInfo()?.machineId ||
+        shared.machineAccess(machineId)==="none")))return;
+      return {machineId,origin:chat.origin,sessionId:chat.sessionId,workspacePath:chat.cwd||undefined,
+        writable:!machineWriteBlock(chat.origin,machineId),
+        context:JSON.stringify([namespace(chat.origin),shared.selected(),local?settingsStore.settings().daemonAddress:relayRevision])};
+    },
+    sectionDocument:(origin:"local"|"relay",machine:string,plugin:string,entry:string)=>
+      (origin==="local"?localClient:relayClient).sectionDocument(machine,plugin,entry),
+    sectionCall:(origin:"local"|"relay",raw:string)=>(origin==="local"?localClient:relayClient).sectionCall(raw),
     studioInstanceId:()=>localClient.recoveryId(),
     studioDocument:(tab:StudioTab)=>studioCurrent(tab)
       ? (tab.origin==="local"?localClient:relayClient).studioDocument(tab.machineId):Promise.resolve(null),

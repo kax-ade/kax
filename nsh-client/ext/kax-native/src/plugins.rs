@@ -15,6 +15,7 @@ use crate::resolve_state_dir;
 pub(crate) mod icons;
 pub(crate) mod assets;
 pub(crate) mod studio;
+pub(crate) mod section;
 pub(crate) mod sync;
 pub(crate) mod blender;
 pub(crate) mod spending;

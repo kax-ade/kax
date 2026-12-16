@@ -105,6 +105,7 @@ export interface AppSettings {
 }
 
 export interface MachinePluginContribution {
+  entry?:string;
   panel?:string;
   sizeHint?:string;
   icon?:{glyph:string;tone:string};
@@ -129,7 +130,7 @@ export interface MachinePluginManifest {
 
 export interface MachinePluginState {
   iconFile?:"icon.png"|"icon.svg";
-  installed?: {source:string};
+  installed?: {source:string;installedAt?:string};
   enabled: boolean;
   lifecycleState?: string;
   blocked?: string[];

@@ -1197,6 +1197,19 @@ impl KaxClient {
         Ok(id)
     }
 
+    /// Read an installed Summary frame from the selected machine.
+    pub async fn section_document(this: Instance<Self>, machine: String, plugin: String, entry: String) -> Option<String> {
+        let client = this.with(|c| c.active_transport()).ok()?;
+        crate::plugins::section::document(client.as_ref(), false, machine, plugin, entry).await
+    }
+
+    /// Dispatch a host-bound Summary service request.
+    pub fn section_call(&self, raw: String) -> Result<String, String> {
+        let (id, cmd) = crate::plugins::section::command(&raw)?;
+        self.active_transport()?.send(&cmd);
+        Ok(id)
+    }
+
     /// Read the installed UI Studio editor document.
     pub async fn studio_document(this: Instance<Self>, machine_id: String) -> Option<String> {
         let client = this.with(|c| c.active_transport()).ok()?;
