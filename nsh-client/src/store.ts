@@ -2031,14 +2031,18 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         // ignore
       }
     }
-    if (relayState() === "connected") {
-      for (const m of remoteMachines()) {
-        if (!m.online) continue;
-        try {
-          relayClient.readPlugins(m.machineId);
-        } catch {
-          // ignore
-        }
+    if (relayState() === "connected") refreshRelayPlugins();
+  }
+
+  // The event handler rejects unknown machines. Request only after publishing
+  // the remote roster, even when a machine answers synchronously.
+  function refreshRelayPlugins() {
+    for (const m of remoteMachines()) {
+      if (!m.online) continue;
+      try {
+        relayClient.readPlugins(m.machineId);
+      } catch {
+        // Machine may have disconnected since the roster was published.
       }
     }
   }
@@ -2185,6 +2189,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         remoteMachines.set(Array.isArray(res.machines) ? res.machines : []);
         relayError.set(null);
       });
+      refreshRelayPlugins();
       resumeListedChat();
       if (!retry) await Promise.all([shared.refresh(), shared.loadAccess()]);
       // A late server roster must not replace a newer Local, page or chat choice.
@@ -2321,6 +2326,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       if (Array.isArray(res.machines)) {
         remoteMachines.set(res.machines);
         lastRoster.set(Date.now());
+        refreshRelayPlugins();
       }
     } catch (err) {
       if (revision===relayRevision) relayError.set(err instanceof Error ? err.message : String(err));

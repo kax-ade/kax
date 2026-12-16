@@ -4364,6 +4364,27 @@ test("plugin package local file cancellation, URL refusal and remote permission 
   expect(app.texts()).toContain("relay:worker:q1:true");
 });
 
+test("relay plugin replies can arrive immediately on first connection and when a host joins",async()=>{
+  const {store,relay}=connectedStore();
+  const roster=(joined:boolean)=>JSON.stringify({accountId:"one",relayUrl:"https://work.invalid",
+    machines:(joined?["west","east","new"]:["west","east"]).map(id=>({
+      machineId:id,name:id,online:id==="west" || joined,capabilities:[]}))});
+  Object.assign(relay,{
+    connectAccount:async()=>roster(false),
+    refreshMachines:async()=>roster(true),
+    orgTree:async()=>JSON.stringify({workspaces:[]}),
+    machineAccess:async()=>"[]",
+    readPlugins:(id:string)=>relay.emit({type:"machine.plugins.result",sourceMachineId:id,
+      plugins:[{enabled:true,manifest:{id:"demo."+id,name:id,version:"1.0.0",engines:{kax:"*"},contributions:[],permissions:[]}}]}),
+  });
+  await store.connectRelay("one");
+  expect(store.machinePlugins().west?.[0].manifest.id).toBe("demo.west");
+  expect(store.machinePlugins().east).toBeUndefined();
+  await store.refreshRelayMachines();
+  expect(store.machinePlugins().east?.[0].manifest.id).toBe("demo.east");
+  expect(store.machinePlugins().new?.[0].manifest.id).toBe("demo.new");
+});
+
 test("registry catalog seeds installs only once and clears relay rosters on disconnect",async()=>{
   const {store,local,relay}=connectedStore();
   Object.assign(relay,{disconnect:async()=>{}});

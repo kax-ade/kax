@@ -10,7 +10,7 @@
 //!   `kax_forwarder::relay_transport::FileMachineKeyPins` (E2E secretbox sealing,
 //!   KeyGrant unwrapping, and machine-key pinning).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -23,8 +23,8 @@ use kax_forwarder::relay_transport::{
 use kax_forwarder::rest::RelayRest;
 use kax_protocol::generated::{
     ClientCommand, ClientHello, DaemonEvent, FsListDirCmd, FsReadFileCmd,
-    MachineInfo, MachineModelsReadCmd, MachinePluginsReadCmd, PermissionDecision,
-    PermissionDecisionDecision, PermissionDecisionScope, ProjectListCmd, SessionAttach,
+    MachineInfo, MachinePluginsReadCmd, PermissionDecision,
+    PermissionDecisionDecision, PermissionDecisionScope, SessionAttach,
     SessionInput, SessionInterrupt, SessionList, SessionSetModel, SessionSetPermissionMode,
     ShellAttach, ShellClose, ShellInput, ShellOpen, ShellPtyTarget, ShellResize,
     VcsDiffCmd, VcsStatusRequest,
@@ -93,6 +93,7 @@ enum RelaySignal {
 }
 
 mod archive;
+mod roster;
 
 struct ActiveRelayFleet {
     archive: Arc<archive::Identity>,
@@ -1288,40 +1289,7 @@ impl RelayFleetClient {
             }
         });
 
-        // Dial every online remote machine and request initial session/project/model/plugin snapshots.
-        for machine in machines.iter().filter(|m| m.online) {
-            pool.add_machine(&machine.machine_id).await;
-            SessionTransport::send(
-                pool.as_ref(),
-                &ClientCommand::MachineModelsReadCmd(MachineModelsReadCmd {
-                    machine_id: machine.machine_id.clone(),
-                    request_id: None,
-                    r#type: MachineModelsReadCmd::TYPE.to_owned(),
-                }),
-            );
-            SessionTransport::send(
-                pool.as_ref(),
-                &ClientCommand::MachinePluginsReadCmd(MachinePluginsReadCmd {
-                    machine_id: machine.machine_id.clone(),
-                    request_id: None,
-                    r#type: MachinePluginsReadCmd::TYPE.to_owned(),
-                }),
-            );
-        }
-        if machines.iter().any(|m| m.online) {
-            SessionTransport::send(
-                pool.as_ref(),
-                &ClientCommand::ProjectListCmd(ProjectListCmd {
-                    r#type: ProjectListCmd::TYPE.to_owned(),
-                }),
-            );
-            SessionTransport::send(
-                pool.as_ref(),
-                &ClientCommand::SessionList(SessionList {
-                    r#type: SessionList::TYPE.to_owned(),
-                }),
-            );
-        }
+        roster::reconcile(&pool, &machines).await;
 
         let summary = serde_json::json!({
             "connected": true,
@@ -1427,24 +1395,7 @@ impl RelayFleetClient {
             .map_err(|err| format!("relay token refresh failed: {err}"))?;
         let machines = fetch_relay_machines(http.as_ref(), &relay_url, &token).await?;
 
-        let online_ids: HashMap<String, bool> = machines
-            .iter()
-            .map(|m| (m.machine_id.clone(), m.online))
-            .collect();
-        for existing in pool.connected_machines() {
-            if !online_ids.get(&existing).copied().unwrap_or(false) {
-                pool.remove_machine(&existing);
-            }
-        }
-        for machine in machines.iter().filter(|m| m.online) {
-            pool.add_machine(&machine.machine_id).await;
-        }
-        SessionTransport::send(
-            pool.as_ref(),
-            &ClientCommand::SessionList(SessionList {
-                r#type: SessionList::TYPE.to_owned(),
-            }),
-        );
+        roster::reconcile(&pool, &machines).await;
 
         Ok(serde_json::json!({
             "machines": machines,

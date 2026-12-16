@@ -50,6 +50,10 @@ such switch. In NSH, enable this setting even if you saved a server in an earlie
 Turning it off disconnects the relay. To reconnect, turn it back on and choose your saved
 account under **Settings > Account**.
 
+If a remote machine comes back online while NSH is open, choose **Connect** on
+the workspace’s **Machines** page. NSH requests that machine’s registered folders,
+sessions, models and plugins without disconnecting your other machines.
+
 Set your local display name in **Settings > Account > Local workspace > Display name**.
 Saving updates the name shown in local session presence immediately and keeps it for the next
 launch. Relay accounts keep their own display names.
