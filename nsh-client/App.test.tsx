@@ -2377,6 +2377,7 @@ test("checkout waits for the targeted daemon, deduplicates retries and cancels o
 
 test("idle cleanup freezes selection, withdraws dirty rows, skips HEAD deletion and keeps refusals", async () => {
   const app = await open("./Idle.fixture.tsx", {platform:"windows",width:1100,height:900});
+  expect(app.texts().join(" ")).toContain("Idle worktrees on this machine: 4.");
   await app.press("id:review-idle");
   expect(app.texts()).toContain("Remove 4 (4.0 MB)…");
   await app.press("id:idle-keep");
@@ -2386,8 +2387,35 @@ test("idle cleanup freezes selection, withdraws dirty rows, skips HEAD deletion 
   await app.wait(100);
   expect(app.texts()).toContain("Removed 1.");
   expect(app.texts()).toContain("Branch now in use");
+  expect(app.texts()).toContain("This worktree is no longer idle.");
   await app.press("id:idle-close");
   expect(app.texts()).toContain("head:false,refused:true");
+});
+
+test("Home keeps the frozen idle cleanup selection through a language change",async()=>{
+  const app=await open("./Idle.fixture.tsx",{platform:"windows",width:1050,height:820});
+  await app.press("id:review-idle");
+  await app.press("id:idle-keep");
+  await app.press("id:idle-review");
+  await app.keyboard.press("f6");
+  expect(app.texts()).toContain("\u5220\u9664 3 \u4e2a");
+  expect(app.texts()).toContain("\u6e05\u7406\u95f2\u7f6e\u5de5\u4f5c\u6811");
+  await app.press("id:idle-close");
+  await app.press("id:idle-close");
+  expect(app.texts()).toContain("\u67e5\u770b\u95f2\u7f6e\u5de5\u4f5c\u6811\u2026");
+  expect(app.texts()).toContain("\u81ea\u52a8\u6ce8\u518c");
+});
+
+test("removing the last idle worktree leaves the cleanup result available until dismissed",async()=>{
+  const app=await open("./Idle.fixture.tsx",{platform:"windows",width:1050,height:820});
+  await app.press("id:review-idle");
+  await app.keyboard.press("f7");
+  await app.press("id:idle-review");
+  await app.press("id:idle-submit");
+  await app.waitUntil(()=>app.texts().includes("Removed 1."));
+  expect(app.layout("id:review-idle")).toBeNull();
+  await app.press("id:idle-close");
+  expect(app.texts()).toContain("last:true");
 });
 
 test("a read-only machine blocks edits and a failed relay retraction reports the completed daemon change", async () => {

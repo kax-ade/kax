@@ -1,4 +1,4 @@
-import { mount, signal, Text, View } from "nsh";
+import { keymap, mount, signal, Text, View } from "nsh";
 import { LocalHomePage } from "./src/components/pages/LocalHomePage";
 import { localWorktrees } from "./src/worktrees";
 import { createKaxStore } from "./src/store";
@@ -25,6 +25,8 @@ mount(() => {
     },
   },()=>[{name:"Team",projectId:"p",vcs:{capabilities:{isolation:"worktree"}}} as import("./src/types").ProjectInfo],()=>[]);
   inventory.list();
+  keymap.bind("f7",()=>list(["last"]),{when:"always",forFocus:true});
+  keymap.bind("f6",()=>store.settings.update(s=>({...s,locale:"zh-CN"})),{when:"always",forFocus:true});
   return <View class="flex-1">
     <Text>{calls().join(",")}</Text>
     <LocalHomePage store={{...store,worktrees:inventory}}/>

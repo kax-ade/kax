@@ -5,14 +5,15 @@ import { MachineEnvironmentFixResult, MachineEnvironmentResult, type ConfigEditM
 import { ENVIRONMENT_CHECKS, runEnvironmentChecks, type EnvironmentFinding } from "../../../../packages/client/src/components/home/environmentChecks";
 import { modelIdentityOf } from "../../../../packages/client/src/components/modelIdentity";
 import { withHiddenModels } from "../../../../packages/client/src/components/modelSources";
-import { workspace } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
+import { sidebarCatalog } from "../../locale";
+import { IdleWorktrees, idleSize } from "./IdleWorktrees";
 import type { KaxStore } from "../../store";
 import type { VendorName } from "../../types";
 import { homeDiagnostics } from "../../homeDiagnostics";
 import { Icon } from "../../ui/icons";
 import { SECTION_LABEL } from "../../ui/tokens";
 
-const t=workspace.home.checks;
+
 const action="self-start rounded-md border border-border px-3 py-1.5 hover:bg-accent";
 const small="text-xs text-foreground";
 const fill=(s:string,args:Record<string,string>)=>s.replace(/{{(\w+)}}/g,(_,k)=>args[k]??"");
@@ -20,6 +21,12 @@ type Hide=Extract<NonNullable<EnvironmentFinding["fix"]>,{kind:"hideModels"}>;
 
 export function HomeEnvironment(props:{store:KaxStore;diagnostics:ReturnType<typeof homeDiagnostics>}) {
   const store=props.store;
+  const t=computed(()=>sidebarCatalog(store.settings().locale).workspace.home.checks);
+  const reviewing=signal(false);
+  function reviewIdle(){
+    store.worktrees.list(true);
+    reviewing.set(true);
+  }
   const machine=()=>store.connectionState()==="connected"?store.daemonInfo()?.machineId:undefined;
   const scope=()=>JSON.stringify([machine(),store.settings().daemonAddress]);
   const issues=signal<EnvironmentIssueMsg[]>([]);
@@ -32,10 +39,11 @@ export function HomeEnvironment(props:{store:KaxStore;diagnostics:ReturnType<typ
   const checking=()=>busy() || diagnostics.reading();
   const findings=computed(()=>runEnvironmentChecks({
     ...diagnostics.values(),environment:issues(),
+    idleWorktrees:{count:store.worktrees.idle().length,size:idleSize(store.worktrees.idle())||undefined},
     hiddenModels:store.settings().hiddenModels[machine()??""],
     modelIdentity:(v,id)=>modelIdentityOf(v,{id}).identity,
   },ENVIRONMENT_CHECKS));
-  const count=()=>findings().filter(f=>f.severity!=="info").length+(store.worktrees.idle().length?1:0);
+  const count=()=>findings().filter(f=>f.severity!=="info").length;
   type Job={request:string;scope:string;action:"check"|"fix"|"undo";timer:ReturnType<typeof setTimeout>};
   let job:Job|undefined;
   function finish() {
@@ -70,7 +78,7 @@ export function HomeEnvironment(props:{store:KaxStore;diagnostics:ReturnType<typ
       const event=msg.event as {kind?:string;data?:{message?:string}};
       if (event?.kind!=="error") return;
       finish();
-      problem.set(event.data?.message || t.message.environmentReadFailed);
+      problem.set(event.data?.message || t().message.environmentReadFailed);
       return;
     }
     if (msg.machineId!==machine()) return;
@@ -98,6 +106,7 @@ export function HomeEnvironment(props:{store:KaxStore;diagnostics:ReturnType<typ
     last=key;
     untracked(()=>{
       finish();
+      reviewing.set(false);
       problem.set("");
       edit.set(null);
       change.set(null);
@@ -137,7 +146,7 @@ export function HomeEnvironment(props:{store:KaxStore;diagnostics:ReturnType<typ
     const key=scope();
     problem.set("");
     try {if(await Clipboard.writeText(command)==="written") return;} catch { /* Show command below. */ }
-    if (key===scope()) problem.set(fill(t.copyUnavailable,{command}));
+    if (key===scope()) problem.set(fill(t().copyUnavailable,{command}));
   }
   async function install(url:string) {
     const key=scope();
@@ -148,77 +157,80 @@ export function HomeEnvironment(props:{store:KaxStore;diagnostics:ReturnType<typ
   function row(f:EnvironmentFinding) {
     const fix=f.fix;
     const count=Number(f.params?.count);
-    const message=f.message==="modelsNotServed"?(count===1?t.message.modelsNotServed_one:t.message.modelsNotServed_other):
-      t.message[f.message as keyof typeof t.message]??t.message.environmentOther;
+    const message=()=>f.message==="modelsNotServed"?(count===1?t().message.modelsNotServed_one:t().message.modelsNotServed_other):
+      t().message[f.message as keyof ReturnType<typeof t>["message"]]??t().message.environmentOther;
     return <View class="flex-row gap-2">
       <Icon name={f.severity==="info"?"info":"warning"} size={14}
         tone={f.severity==="error"?"destructive":f.severity==="info"?"muted":"warn"}/>
       <View class="flex-1 gap-1">
-        <Text class={small}>{fill(message,f.params??{})}</Text>
+        <Text class={small}>{fill(message(),f.params??{})}</Text>
         {f.detail?<Text class="text-xs text-muted-foreground">{f.detail}</Text>:null}
-        {fix?.kind==="editConfig"?<Button class={action} testID={"env-edit-"+f.id.slice("environment:".length)}
+        {fix?.kind==="reviewIdleWorktrees"?<Button testID="review-idle" class={action} onPress={reviewIdle}>
+          <Text class={small}>{t().fix.reviewIdleWorktrees}</Text>
+        </Button>:fix?.kind==="editConfig"?<Button class={action} testID={"env-edit-"+f.id.slice("environment:".length)}
           disabled={busy()} onPress={()=>{problem.set("");edit.set(fix.edit);}}>
-          <Text class={small}>{fix.edit.action==="disable-mcp"?t.fix.disableMcp:t.fix.removeKey}</Text>
+          <Text class={small}>{fix.edit.action==="disable-mcp"?t().fix.disableMcp:t().fix.removeKey}</Text>
         </Button>:fix?.kind==="hideModels"?<Button class={action} testID="env-hide" onPress={()=>visibility(fix)}>
-          <Text class={small}>{fill(count===1?t.fix.hideModels_one:t.fix.hideModels_other,{count:String(count)})}</Text>
+          <Text class={small}>{fill(count===1?t().fix.hideModels_one:t().fix.hideModels_other,{count:String(count)})}</Text>
         </Button>:fix?.kind==="openProviders"?<Button class={action} onPress={()=>store.openMachineSettings(machine(),"providers","local",fix.vendor)}>
-          <Text class={small}>{t.fix.openProviders}</Text>
+          <Text class={small}>{t().fix.openProviders}</Text>
         </Button>:fix?.kind==="openNode"?<Button class={action} testID="env-node" onPress={()=>store.openMachineSettings(machine(),"node","local")}>
-          <Text class={small}>{t.fix.openNode}</Text>
+          <Text class={small}>{t().fix.openNode}</Text>
         </Button>:fix?.kind==="retest"?<Button class={action} testID={"env-retest-"+fix.vendor} disabled={checking()} onPress={()=>recheck(fix.vendor)}>
-          <Text class={small}>{t.fix.retest}</Text>
+          <Text class={small}>{t().fix.retest}</Text>
         </Button>:fix?.kind==="copyCommand"?<Button class={action} onPress={()=>void copy(fix.command)}>
-          <Text class={small}>{fill(t.fix.copyCommand,{command:fix.command})}</Text>
+          <Text class={small}>{fill(t().fix.copyCommand,{command:fix.command})}</Text>
         </Button>:fix?.kind==="openInstall"?<Button class={action} onPress={()=>void install(fix.url)}>
-          <Text class={small}>{t.fix.openInstall}</Text>
+          <Text class={small}>{t().fix.openInstall}</Text>
         </Button>:fix?.kind==="redetect"?<Button class={action} disabled={checking()} onPress={()=>recheck()}>
-          <Text class={small}>{t.fix.redetect}</Text>
+          <Text class={small}>{t().fix.redetect}</Text>
         </Button>:null}
       </View>
     </View>;
   }
   return <View class="gap-2">
     <View class="flex-row items-center justify-between gap-2">
-      <Text class={SECTION_LABEL}>{t.title}</Text>
+      <Text class={SECTION_LABEL}>{t().title}</Text>
       <Button testID="home-check-again-btn" disabled={checking()} class={action+" flex-row gap-1 items-center"} onPress={()=>recheck()}>
-        <Icon name="refresh" size={12}/><Text class={small}>{checking()?t.checking:t.redetect}</Text>
+        <Icon name="refresh" size={12}/><Text class={small}>{checking()?t().checking:t().redetect}</Text>
       </Button>
     </View>
     {machine() && !problem()?<Text class="text-xs text-muted-foreground">
-      {count()?fill(count()===1?t.summary_one:t.summary_other,{count:String(count())}):
-        diagnostics.pending() || busy()?t.pending:t.allClear}
+      {count()?fill(count()===1?t().summary_one:t().summary_other,{count:String(count())}):
+        diagnostics.pending() || busy()?t().pending:t().allClear}
     </Text>:null}
     {problem() && !edit()?<Text class="text-xs text-destructive">{problem()}</Text>:null}
     {change()?<View class="gap-1">
-      <Text class={small}>{fill(change()?.restored==="file"?t.edit.restoredFile:
-        change()?.restored==="key"?t.edit.restoredKey:t.edit.changed,{key:change()?.key??"",file:change()?.file??""})}</Text>
-      <Text class="text-xs text-muted-foreground">{fill(t.edit.backupAt,{backup:change()?.backup??""})}</Text>
+      <Text class={small}>{fill(change()?.restored==="file"?t().edit.restoredFile:
+        change()?.restored==="key"?t().edit.restoredKey:t().edit.changed,{key:change()?.key??"",file:change()?.file??""})}</Text>
+      <Text class="text-xs text-muted-foreground">{fill(t().edit.backupAt,{backup:change()?.backup??""})}</Text>
       {change()?.undo?<Button class={action} testID="env-undo" disabled={busy()} onPress={()=>send("undo")}>
-        <Text class={small}>{t.edit.undo}</Text></Button>:null}
+        <Text class={small}>{t().edit.undo}</Text></Button>:null}
     </View>:null}
     {hidden()?<View class="flex-row items-center gap-2">
-      <Text class={small}>{fill(hidden()?.added.length===1?t.hid_one:t.hid_other,{count:String(hidden()?.added.length)})}</Text>
-      <Button class={action} testID="env-unhide" onPress={()=>visibility()}><Text class={small}>{t.edit.undo}</Text></Button>
+      <Text class={small}>{fill(hidden()?.added.length===1?t().hid_one:t().hid_other,{count:String(hidden()?.added.length)})}</Text>
+      <Button class={action} testID="env-unhide" onPress={()=>visibility()}><Text class={small}>{t().edit.undo}</Text></Button>
     </View>:null}
     {findings().map(row)}
-    {edit()?<Dialog open onOpenChange={e=>{if(!e.open) close();}} accessibilityLabel={t.edit.title}
+    {reviewing()?<IdleWorktrees store={store} close={()=>reviewing.set(false)}/>:null}
+    {edit()?<Dialog open onOpenChange={e=>{if(!e.open) close();}} accessibilityLabel={t().edit.title}
       class="m-auto w-[90%] max-w-lg max-h-[90%] bg-background rounded-xl p-5 gap-3" backdropClass="bg-black/50">
-      <Text class="text-base text-foreground font-semibold">{t.edit.title}</Text>
-      <Text class="text-sm text-muted-foreground">{t.edit.lead}</Text>
+      <Text class="text-base text-foreground font-semibold">{t().edit.title}</Text>
+      <Text class="text-sm text-muted-foreground">{t().edit.lead}</Text>
       <Scroll class="shrink" contentClass="gap-2">
-        {[[t.edit.file,edit()?.file],[t.edit.key,edit()?.key],[t.edit.before,edit()?.before??t.edit.notSet],
-          [t.edit.after,edit()?.after??t.edit.removed]].map(([label,value])=>
+        {[[t().edit.file,edit()?.file],[t().edit.key,edit()?.key],[t().edit.before,edit()?.before??t().edit.notSet],
+          [t().edit.after,edit()?.after??t().edit.removed]].map(([label,value])=>
           <View class="flex-row gap-2">
             <Text class="w-20 text-xs text-muted-foreground">{label}</Text>
             <Text class="flex-1 text-xs text-foreground font-mono">{value}</Text>
           </View>)}
       </Scroll>
-      <Text class="text-xs text-muted-foreground">{t.edit.backup}</Text>
+      <Text class="text-xs text-muted-foreground">{t().edit.backup}</Text>
       {problem()?<Text class="text-xs text-destructive">{problem()}</Text>:null}
       <View class="flex-row justify-end gap-2">
-        <Button testID="env-cancel" class={action} disabled={busy()} onPress={close}><Text class={small}>{t.edit.cancel}</Text></Button>
+        <Button testID="env-cancel" class={action} disabled={busy()} onPress={close}><Text class={small}>{t().edit.cancel}</Text></Button>
         <Button testID="env-confirm" class="bg-primary rounded-md px-3 py-1.5" disabled={busy()} onPress={()=>send("fix")}>
-          <Text class="text-xs text-primary-foreground">{busy()?t.edit.changing:t.edit.confirm}</Text>
+          <Text class="text-xs text-primary-foreground">{busy()?t().edit.changing:t().edit.confirm}</Text>
         </Button>
       </View>
     </Dialog>:null}

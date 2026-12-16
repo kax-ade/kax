@@ -1,46 +1,34 @@
-import { effect, Scroll, signal, Text, View } from "nsh";
+import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
 import { Button, Dialog, Tooltip } from "nsh/base";
 import { formatBytes } from "../../../../packages/client/src/components/project/idleWorktrees";
 import type { KaxStore } from "../../store";
-import { formatRelativeTime, TOOLTIP_CLASS } from "../../ui/tokens";
+import { activityLabel, sidebarCatalog } from "../../locale";
+import { TOOLTIP_CLASS } from "../../ui/tokens";
 import { Icon } from "../../ui/icons";
 
 type Inventory = KaxStore["worktrees"];
 type Row = ReturnType<Inventory["idle"]>[number];
 const button = "h-8 px-3 rounded-md justify-center disabled:opacity-40";
 
-function size(rows: Row[]) {
-  if (rows.some(r => r.worktree.diskBytes === undefined)) return "";
+export function idleSize(rows: Row[]) {
+  if (!rows.length || rows.some(r => r.worktree.diskBytes === undefined)) return "";
   return formatBytes(rows.reduce((n,r) => n + (r.worktree.diskBytes ?? 0),0));
 }
 
-export function IdleWorktrees({inventory}:{inventory:Inventory}) {
-  const open = signal(false);
-  const dialog = () => {
-    inventory.list(true);
-    open.set(true);
-  };
-  return <>
-    {inventory.idle().length ? <View class="gap-2 border-t border-divider pt-3">
-      <Text class="text-xs text-foreground">{"Idle worktrees on this machine: " + inventory.idle().length +
-        (size(inventory.idle()) ? ", about " + size(inventory.idle()) : "") +
-        ". Their chats have ended and nothing in them is uncommitted or unpushed, so they can be removed."}</Text>
-      <Button testID="review-idle" class={button + " self-start border border-input hover:bg-accent"} onPress={dialog}>
-        <Text class="text-xs text-foreground">Review idle worktrees…</Text>
-      </Button>
-    </View> : null}
-    {open() ? <Cleanup inventory={inventory} close={() => open.set(false)}/> : null}
-  </>;
-}
-
-function Cleanup({inventory,close}:{inventory:Inventory;close:()=>void}) {
+export function IdleWorktrees(props:{store:KaxStore;close:()=>void}) {
+  const inventory=()=>props.store.worktrees;
+  let disposed=false;
+  cleanup(()=>{disposed=true;});
+  const copy=()=>sidebarCatalog(props.store.settings().locale);
+  const tree=()=>copy().project.worktrees;
+  const t=()=>tree().idle;
   const skipped = signal<string[]>([]);
   const deleteRefs = signal(true);
   const confirming = signal<{ids:string[];deleteRefs:boolean} | null>(null);
   const running = signal(false);
   const results = signal<{row:Row;error?:string}[]>([]);
   const result = (id:string) => results().find(r => r.row.worktree.worktreeId === id);
-  const pending = () => inventory.idle().filter(r => !result(r.worktree.worktreeId));
+  const pending = () => inventory().idle().filter(r => !result(r.worktree.worktreeId));
   const chosen = () => pending().filter(({worktree:w}) => confirming()?.ids.includes(w.worktreeId) ?? !skipped().includes(w.worktreeId));
   const removed = () => results().filter(r => !r.error).length;
   effect(() => {
@@ -52,13 +40,14 @@ function Cleanup({inventory,close}:{inventory:Inventory;close:()=>void}) {
   async function remove() {
     const batch = confirming();
     if (running() || !batch) return;
+    const selected = chosen();
     running.set(true);
     try {
-      for (const id of batch.ids) {
-        const row = chosen().find(r => r.worktree.worktreeId === id);
-        if (!row) continue;
+      for (const row of selected) {
+        if (disposed) break;
+        const id = row.worktree.worktreeId;
         try {
-          await inventory.remove(id,batch.deleteRefs && row.worktree.ref !== "HEAD");
+          await inventory().remove(id,batch.deleteRefs && row.worktree.ref !== "HEAD");
           results.update(rows => [...rows,{row}]);
         } catch (err) {
           results.update(rows => [...rows,{row,error:err instanceof Error ? err.message : String(err)}]);
@@ -69,25 +58,26 @@ function Cleanup({inventory,close}:{inventory:Inventory;close:()=>void}) {
       running.set(false);
     }
   }
-  return <Dialog open accessibilityLabel="Clean up idle worktrees" backdropClass="bg-black/50"
+  return <Dialog open accessibilityLabel={t().title} backdropClass="bg-black/50"
     class="m-auto w-[512px] max-w-[90%] max-h-[90%] rounded-xl bg-background p-5 gap-4 shadow-lg"
-    onOpenChange={e => {if (!e.open && !running()) close();}}>
+    onOpenChange={e => {if (!e.open && !running()) props.close();}}>
     <View class="flex-row items-center gap-2">
-      <Text class="text-base text-foreground font-semibold flex-1">Clean up idle worktrees</Text>
-      <Button accessibilityLabel="Close" class="w-6 h-6 rounded hover:bg-accent justify-center items-center" disabled={running()} onPress={close}>
+      <Text class="text-base text-foreground font-semibold flex-1">{t().title}</Text>
+      <Button accessibilityLabel={t().close} class="w-6 h-6 rounded hover:bg-accent justify-center items-center" disabled={running()} onPress={props.close}>
         <Icon name="x" size={14}/>
       </Button>
     </View>
-    <Text class="text-sm text-muted-foreground">These worktrees have no chat running, nothing uncommitted and no commit that is not also on the main branch or a remote — submodules included. Each one is checked again just before it is removed.</Text>
-    {inventory.error() ? <Text class="text-xs text-destructive">{inventory.error()}</Text> : null}
-    {!pending().length && !results().length ? <Text class="text-xs text-muted-foreground">No idle worktrees right now.</Text> : null}
+    <Text class="text-sm text-muted-foreground">{t().lead}</Text>
+    {inventory().error() ? <Text class="text-xs text-destructive">{inventory().error()}</Text> : null}
+    {!pending().length && !results().length ? <Text class="text-xs text-muted-foreground">{t().none}</Text> : null}
     <Scroll class="max-h-80 shrink" contentClass="gap-1">
       {[...pending(),...results().map(r => r.row)].map(({project,worktree:w}) => {
         const id = w.worktreeId;
         const outcome = result(id);
-        return <Button testID={"idle-"+id} accessibilityLabel={"Remove the worktree "+w.ref}
+        return <Button testID={"idle-"+id} accessibilityLabel={outcome?w.ref+" "+(outcome.error?t().refusedAria:t().removedAria):t().selectAria.replace("{{ref}}",()=>w.ref)}
+          accessibilityState={outcome?undefined:{checked:chosen().some(r=>r.worktree.worktreeId===id)}}
           class="flex-row gap-2 rounded-md border border-divider px-2 py-1.5"
-          disabled={!!confirming() || !!outcome}
+          disabled={running() || !!confirming() || !!outcome}
           onPress={() => skipped.update(ids => ids.includes(id) ? ids.filter(i=>i!==id) : [...ids,id])}>
           {outcome ? <Icon name={outcome.error?"circleX":"circleCheck"} tone={outcome.error?"destructive":"ok"}/> :
             <Tick checked={chosen().some(r=>r.worktree.worktreeId===id)}/>}
@@ -100,30 +90,29 @@ function Cleanup({inventory,close}:{inventory:Inventory;close:()=>void}) {
             <View tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{w.path}</Text></Tooltip>}>
               <Text class="text-[10px] font-mono text-muted-foreground truncate">{w.path}</Text>
             </View>
-            <Text class="text-[10px] text-muted-foreground">{w.lastActivityAt?"Last worked in "+formatRelativeTime(w.lastActivityAt):"No chat has run here yet"}</Text>
+            <Text class="text-[10px] text-muted-foreground">{w.lastActivityAt?tree().lastActivity.replace("{{when}}",()=>activityLabel(Date.parse(w.lastActivityAt!),copy().session.sessionList)):tree().neverUsed}</Text>
             {outcome?.error ? <Text class="text-xs text-destructive">{outcome.error}</Text> : null}
           </View>
-          <Text class="text-xs text-muted-foreground">{w.diskBytes===undefined?"measuring…":formatBytes(w.diskBytes)}</Text>
+          <Text class="text-xs text-muted-foreground">{w.diskBytes===undefined?t().measuring:formatBytes(w.diskBytes)}</Text>
         </Button>;
       })}
     </Scroll>
-    {pending().length ? <Button class="flex-row gap-2" disabled={!!confirming()} onPress={()=>deleteRefs.set(!deleteRefs())}>
+    {pending().length ? <Button class="flex-row gap-2" accessibilityState={{checked:deleteRefs()}} disabled={running() || !!confirming()} onPress={()=>deleteRefs.set(!deleteRefs())}>
       <Tick checked={deleteRefs()}/>
       <View class="flex-1 gap-1">
-        <Text class="text-xs text-foreground">Also delete their branches</Text>
-        <Text class="text-xs text-muted-foreground">Safe here: every commit on them is also on the main branch or a remote.</Text>
+        <Text class="text-xs text-foreground">{t().deleteRefs}</Text>
+        <Text class="text-xs text-muted-foreground">{t().deleteRefsHint}</Text>
       </View>
     </Button> : null}
-    {confirming() ? <Text class="text-xs text-destructive">{"Delete "+chosen().length+" worktree folders, freeing "+
-      (size(chosen()) || "an unknown amount of disk space")+"? A worktree that has changed since it was listed is skipped, not removed."}</Text> : null}
-    {removed() && !running() ? <Text class="text-xs text-muted-foreground">{"Removed "+removed()+"."}</Text> : null}
+    {confirming() ? <Text class="text-xs text-destructive">{t().confirm.replace("{{count}}",String(chosen().length)).replace("{{size}}",idleSize(chosen())||t().sizeUnknown)}</Text> : null}
+    {removed() && !running() ? <Text class="text-xs text-muted-foreground">{t().done.replace("{{count}}",String(removed()))}</Text> : null}
     <View class="flex-row justify-end gap-2">
-      <Button testID="idle-close" class={button+" hover:bg-accent"} disabled={running()} onPress={()=>confirming()?confirming.set(null):close()}>
-        <Text class="text-xs text-foreground">{confirming()?"Cancel":"Close"}</Text>
+      <Button testID="idle-close" class={button+" hover:bg-accent"} disabled={running()} onPress={()=>confirming()?confirming.set(null):props.close()}>
+        <Text class="text-xs text-foreground">{confirming()?tree().cancel:t().close}</Text>
       </Button>
       {chosen().length ? <Button testID={confirming()?"idle-submit":"idle-review"} class={button+" bg-destructive"} disabled={running()}
         onPress={()=>confirming()?void remove():review()}>
-        <Text class="text-xs text-white font-medium">{confirming()?"Delete "+chosen().length:"Remove "+chosen().length+(size(chosen())?" ("+size(chosen())+")":"")+"…"}</Text>
+        <Text class="text-xs text-white font-medium">{(confirming()?t().removeCta:idleSize(chosen())?t().reviewCtaSized:t().reviewCta).replace("{{count}}",String(chosen().length)).replace("{{size}}",idleSize(chosen()))}</Text>
       </Button> : null}
     </View>
   </Dialog>;
