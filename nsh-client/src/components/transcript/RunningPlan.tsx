@@ -4,6 +4,7 @@ import type { KaxStore } from "../../store";
 import { sessionCatalog } from "../../locale";
 import { CONTINUE_WAIT_MS, stalledMinutes } from "../../../../packages/client/src/components/transcript/stallTiming";
 import type { SessionActivity } from "../../../../packages/client/src/components/transcript/activity";
+import { summaryCatalog } from "../summary/panel";
 import { Icon } from "../../ui/icons";
 
 /**
@@ -17,7 +18,16 @@ export function RunningPlan(props: {store:KaxStore}) {
   const activity = () => display().activity;
   const expanded = signal(true);
 
+  const locale=()=>props.store.settings().locale;
+  const labels=()=>sessionCatalog(locale()).agent;
+  function stepLabel(status:string,content:string,current:boolean) {
+    const t=labels();
+    const state=status==="completed"?t.planTaskDone:status==="in_progress"?t.planTaskRunning:
+      status==="pending"?t.planTaskPending:t.planTaskUnknown;
+    return state+" "+content+(current?" "+summaryCatalog(locale()).plan.current:"");
+  }
   const doneCount = () => steps().filter((s) => s.status === "completed").length;
+  const heading=()=>labels().boardPlan.replace("{{done}}",String(doneCount())).replace("{{total}}",String(steps().length));
   const currentIdx = () => steps().findIndex((s) => s.status === "in_progress");
   const currentStep = () => {
     const idx = currentIdx();
@@ -32,18 +42,21 @@ export function RunningPlan(props: {store:KaxStore}) {
             {steps().length > 0 ? (
               <View testID="running-plan" class="gap-1">
                 <Button
-                  testID="running-plan-toggle" accessibilityState={{expanded:expanded()}}
+                  testID="running-plan-toggle" accessibilityLiveRegion="polite"
+                  accessibilityLabel={heading()+(!expanded() && currentStep()?" "+currentStep()!.content:"")}
+                  accessibilityState={{expanded:expanded()}}
                   class="w-full py-1 px-1.5 rounded-md hover:bg-row-hover flex-row items-center gap-1.5"
                   onPress={() => expanded.update((v) => !v)}
                 >
                   <Icon name="listTodo" size={13} tone="muted" />
                   <Text class="text-muted-foreground text-xs font-medium">
-                    {sessionCatalog(props.store.settings().locale).agent.boardPlan.replace("{{done}}",String(doneCount())).replace("{{total}}",String(steps().length))}
+                    {heading()}
                   </Text>
                   {!expanded() && currentStep() ? (
+                    <><Text accessible={false} class="shrink-0 text-muted-foreground text-xs opacity-60">{"\u00b7"}</Text>
                     <Text testID="running-plan-current" class="text-foreground text-xs truncate flex-1">
                       {currentStep()?.content}
-                    </Text>
+                    </Text></>
                   ) : null}
                   <Icon name={expanded() ? "chevronDown" : "chevronRight"} size={12} tone="muted" />
                 </Button>
@@ -58,21 +71,18 @@ export function RunningPlan(props: {store:KaxStore}) {
                           : isCurrent || step.status === "in_progress"
                             ? "circleDot"
                             : "circle";
-                      const iconTone =
-                        step.status === "completed"
-                          ? "ok"
-                          : isCurrent
-                            ? "primaryInk"
-                            : "muted";
                       return (
-                        <View
+                        <View accessible testID={"plan-step-"+idx}
+                          accessibilityLabel={stepLabel(step.status,step.content,isCurrent)}
                           class={
                             isCurrent
-                              ? "px-1.5 py-0.5 rounded-sm bg-accent flex-row items-center gap-2"
-                              : "px-1.5 py-0.5 rounded-sm flex-row items-center gap-2"
+                              ? "px-1.5 py-0.5 rounded-sm bg-accent flex-row items-start gap-2"
+                              : "px-1.5 py-0.5 rounded-sm flex-row items-start gap-2"
                           }
                         >
-                          <Icon name={iconName} size={12} tone={iconTone} />
+                          <View class={"mt-0.5 shrink-0"+(isCurrent && !reduceMotion()?" animate-pulse":"")}>
+                            <Icon name={iconName} size={14} tone={isCurrent?"primaryInk":"muted"} />
+                          </View>
                           <Text
                             class={
                               step.status === "completed"

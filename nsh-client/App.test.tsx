@@ -1409,10 +1409,17 @@ test("an inline plan survives the gap between tools but leaves the transcript on
   const app = await open("./ToolRun.fixture.tsx", {platform:"windows", width:1100, height:870});
   await app.press("id:plan");
   expect(app.texts()).toContain("Plan 1/2");
+  expect(app.accessibility("id:running-plan-toggle")?.expanded).toBe(true);
+  expect(app.accessibility("id:plan-step-0")?.label).toBe("done: Read files");
+  expect(app.accessibility("id:plan-step-1")?.label).toBe("in progress: Run checks (current)");
+  const top=app.layout("id:running-plan-toggle")!.y;
   expect(app.texts()).toContain("Read files");
   await app.press("id:running-plan-toggle");
+  expect(app.accessibility("id:running-plan-toggle")?.expanded).toBe(false);
+  expect(app.layout("id:running-plan-toggle")!.y).toBe(top);
   expect(app.texts().includes("Read files")).toBe(false);
   expect(app.texts()).toContain("Run checks");
+  expect(app.accessibility("id:running-plan-toggle")?.label).toBe("Plan 1/2 Run checks");
   expect(app.layout("id:activity-line")!.y).toBeLessThan(app.layout("id:composer-input")!.y);
   await app.press("id:settle");
   expect(app.layout("id:running-plan")).toBeNull();
