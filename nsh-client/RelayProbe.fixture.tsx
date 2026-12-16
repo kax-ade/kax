@@ -6,7 +6,7 @@ import type { KaxStore } from "./src/store";
 mount(()=>{
   const mode=signal("");
   const official="https://office.invalid:8443";
-  const store={officialRelay:()=>mode()==="stored"?"":official,
+  const store={settings:()=>({locale:"en"}),officialRelay:()=>mode()==="stored"?"":official,
     serverLogin:{cancel(){}}} as unknown as KaxStore;
   let attempts=0;
   const fetchImpl:typeof fetch=async input=>{

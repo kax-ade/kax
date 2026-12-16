@@ -2,7 +2,7 @@ import { cleanup, openUrl, reduceMotion, Scroll, signal, Text, View } from "nsh"
 import { Button, Dialog } from "nsh/base";
 import { Input } from "../ui/Input";
 import { shellInfo } from "nsh/updater";
-import { signin } from "../../../packages/client/src/i18n/catalogs/en/signin";
+import { localizedMessage, signinCatalog } from "../locale";
 import { parseServerInvite } from "../../../packages/client/src/relay/invite";
 import { probeRelay, type RelayProbe } from "../../../packages/client/src/relay/version";
 import { ServerCredentials, ServerLegal } from "./ServerCredentials";
@@ -14,34 +14,34 @@ import { ICON_BTN_24 } from "../ui/tokens";
 import { PhoneApproval, type ApprovalRequest } from "./PhoneApproval";
 import { RecoverDevice } from "./RecoverDevice";
 
-const t = signin.relayStep;
-const d = signin.dialog;
-const c = signin.credentialsStep;
 import { RecoveryCode } from "./RecoveryCode";
 const label = "text-xs font-medium text-foreground";
 const muted = "text-xs text-muted-foreground";
 const button = "h-8 px-3 rounded-md bg-primary hover:bg-primary/90 items-center justify-center disabled:opacity-40";
 const link = "self-center px-2 py-1 rounded hover:bg-accent";
 
-function explain(result: Exclude<RelayProbe,{kind:"ok"}>, host:string, version:string) {
+function explain(t:()=>ReturnType<typeof signinCatalog>["relayStep"], result: Exclude<RelayProbe,{kind:"ok"}>, host:string, version:string) {
   switch (result.kind) {
     case "malformed": return result.detail;
-    case "insecure": return t.errorInsecure.replace("{{host}}",host);
-    case "not-kax": return t.errorNotKax.replace("{{host}}",host);
-    case "unreachable": return t.errorUnreachable.replace("{{host}}",host);
-    case "incompatible": return t.errorIncompatible.replace("{{host}}",host)
+    case "insecure": return t().errorInsecure.replace("{{host}}",host);
+    case "not-kax": return t().errorNotKax.replace("{{host}}",host);
+    case "unreachable": return t().errorUnreachable.replace("{{host}}",host);
+    case "incompatible": return t().errorIncompatible.replace("{{host}}",host)
       .replace("{{version}}",version).replace("{{minimum}}",result.minClientVersion);
   }
 }
 
 export function JoinServer(props:{store:KaxStore;close:()=>void;initialRelayUrl?:string;fetchImpl?:typeof fetch;launch?:(url:string)=>Promise<void>}) {
+  const copy=()=>signinCatalog(props.store.settings().locale);
+  const t=()=>copy().relayStep;
+  const d=()=>copy().dialog;
   const official = props.store.officialRelay().trim();
   const initial=props.initialRelayUrl?.trim() || "";
   const custom = signal(!initial && !official);
   const address = signal(initial || official);
   const busy = signal(false);
   const warning = signal("");
-  const error = signal("");
+  const error=localizedMessage();
   const resolved = signal("");
   const config = signal<AuthConfigResponse | null | undefined>(undefined);
   const entering = signal(false);
@@ -135,7 +135,7 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;initialRelayUrl?
     } catch {
       if (id!==revision) return false;
       busy.set(false);
-      error.set("Account saved. Open Servers to retry the connection.");
+      error.set(()=>copy().reconnect);
       return false;
     }
   }
@@ -179,9 +179,9 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;initialRelayUrl?
       request.set(null);
       busy.set(false);
       if (byPhone && (reason==="denied" || reason==="expired")) terminal.set(reason);
-      error.set(!byPhone ? signin.clerk.failed :
-        reason==="denied" ? signin.phone.deniedTitle :
-        reason==="expired" ? signin.phone.expiredTitle : signin.clerk.failed);
+      error.set(()=>!byPhone ? copy().clerk.failed :
+        reason==="denied" ? copy().phone.deniedTitle :
+        reason==="expired" ? copy().phone.expiredTitle : copy().clerk.failed);
     };
     const schedule = (details:ApprovalRequest) => {
       const wait = Math.max(details.interval,retryAfter())*1000;
@@ -236,9 +236,9 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;initialRelayUrl?
         void discover(result.url);
       }
       else if (result.kind === "insecure" && !accepted) warning.set(result.url);
-      else error.set(explain(result,host,version));
+      else error.set(()=>explain(t,result,host,version));
     } catch {
-      if (id === revision) error.set(t.errorUnreachable.replace("{{host}}",host));
+      if (id === revision) error.set(()=>t().errorUnreachable.replace("{{host}}",host));
     } finally {
       if (id === revision) busy.set(false);
     }
@@ -251,18 +251,18 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;initialRelayUrl?
   }
   if (initial || official) void check();
 
-  return <Dialog open accessibilityLabel={d.aria} backdropClass="bg-black/50"
+  return <Dialog open accessibilityLabel={d().aria} backdropClass="bg-black/50"
     onOpenChange={e=>{if (!e.open) props.close();}}
     class="m-auto w-[440px] max-w-[94%] max-h-[90%] bg-background border border-border rounded-xl overflow-hidden">
     <View class="flex-row px-5 py-4 items-center border-b border-divider">
-      <Text class="flex-1 text-base text-foreground font-semibold">{resolved()?d.titleCredentials:d.titleRelay}</Text>
-      <Button testID="join-close" class={ICON_BTN_24} accessibilityLabel="Close" onPress={props.close}>
+      <Text class="flex-1 text-base text-foreground font-semibold">{recovering()?d().titleRecover:firstDevice()?d().titleShowCode:resolved()?d().titleCredentials:d().titleRelay}</Text>
+      <Button testID="join-close" class={ICON_BTN_24} accessibilityLabel={copy().close} onPress={props.close}>
         <Icon name="x" size={14}/>
       </Button>
     </View>
     <Scroll class="shrink" contentClass="gap-4 p-5">
       {recovering()?<>
-        <RecoverDevice accountId={recovering()!.accountId} verification={recovering()!.verification} login={login}
+        <RecoverDevice copy={copy()} accountId={recovering()!.accountId} verification={recovering()!.verification} login={login}
           complete={()=>connect(revision,recovering()!.accountId)}/>
         {error()?<Text role="alert" class="text-xs text-destructive">{error()}</Text>:null}
       </>:firstDevice() ? <>
@@ -270,79 +270,79 @@ export function JoinServer(props:{store:KaxStore;close:()=>void;initialRelayUrl?
           onSaved={()=>{busy.set(true);error.set("");void connect(revision,firstDevice()!.accountId);}}/>
         {error()?<Text role="alert" class="text-xs text-destructive">{error()}</Text>:null}
       </> : resolved() ? <>
-        <Text class={muted}>{c.relayLine.replace("{{host}}",new URL(resolved()).host)}</Text>
+        <Text class={muted}>{copy().credentialsStep.relayLine.replace("{{host}}",new URL(resolved()).host)}</Text>
         {phone() ? <>
-          {request() ? <PhoneApproval request={request()!} retryAfter={retryAfter}/> :
-            busy() ? <Text class={muted}>{signin.phone.starting}</Text> : <>
+          {request() ? <PhoneApproval copy={copy()} request={request()!} retryAfter={retryAfter}/> :
+            busy() ? <Text class={muted}>{copy().phone.starting}</Text> : <>
               <Text role="alert" class="text-sm font-medium text-destructive">{error()}</Text>
-              {terminal()==="denied"?<Text class={muted}>{signin.phone.deniedBody}</Text>:
-                terminal()==="expired"?<Text class={muted}>{signin.phone.expiredBody}</Text>:null}
+              {terminal()==="denied"?<Text class={muted}>{copy().phone.deniedBody}</Text>:
+                terminal()==="expired"?<Text class={muted}>{copy().phone.expiredBody}</Text>:null}
               <Button testID="phone-retry" class={button} onPress={()=>void begin(true)}>
-                <Text class="text-xs text-primary-foreground">{terminal()?signin.phone.newCode:signin.phone.retry}</Text>
+                <Text class="text-xs text-primary-foreground">{terminal()?copy().phone.newCode:copy().phone.retry}</Text>
               </Button>
             </>}
-          <Button testID="phone-back" class={link} onPress={back}><Text class={muted}>{signin.phone.back}</Text></Button>
+          <Button testID="phone-back" class={link} onPress={back}><Text class={muted}>{copy().phone.back}</Text></Button>
         </> : <>
-        {config()===undefined ? <Text class={muted}>{signin.clerk.checking}</Text> :
+        {config()===undefined ? <Text class={muted}>{copy().clerk.checking}</Text> :
           config()===null ? <>
-            <Text role="alert" class="text-xs text-destructive">{signin.clerk.unavailable}</Text>
+            <Text role="alert" class="text-xs text-destructive">{copy().clerk.unavailable}</Text>
             <Button testID="providers-retry" class={button} onPress={()=>void discover(resolved())}>
-              <Text class="text-xs text-primary-foreground">{signin.clerk.retry}</Text>
+              <Text class="text-xs text-primary-foreground">{copy().clerk.retry}</Text>
             </Button>
           </> : null}
         {config()?.clerkEnabled ? <Button testID="join-browser" class={button} disabled={busy() || entering()} onPress={()=>void begin()}>
-          <Text class="text-xs text-primary-foreground">{signin.clerk.continue}</Text>
+          <Text class="text-xs text-primary-foreground">{copy().clerk.continue}</Text>
         </Button> : null}
-        {config()?.localLoginEnabled && !busy() ? <ServerCredentials
+        {config()?.localLoginEnabled && !busy() ? <ServerCredentials copy={copy()}
           login={login} relay={resolved()} official={official} start={startSubmission}/> : null}
-        {config() && !config()?.localLoginEnabled ? <ServerLegal relay={resolved()} official={official} consent={false}/> : null}
+        {config() && !config()?.localLoginEnabled ? <ServerLegal copy={copy()} relay={resolved()} official={official} consent={false}/> : null}
         {config() && !busy() && !entering() ? <Button testID="join-phone" class={link} onPress={()=>void begin(true)}>
-          <Text class={label}>{signin.phone.trigger}</Text>
+          <Text class={label}>{copy().phone.trigger}</Text>
         </Button> : null}
         {request() ? <>
           <View selectable><Text class="text-lg font-mono text-center text-foreground">{request()!.userCode}</Text></View>
           <Button class={link} onPress={()=>void launch(request()!.verificationUrl)}>
-            <Text class={label}>{signin.clerk.openBrowser}</Text>
+            <Text class={label}>{copy().clerk.openBrowser}</Text>
           </Button>
           <View selectable><Text class={muted}>{request()!.verificationUrl}</Text></View>
         </> : null}
-        {busy() && !entering() ? <Text class={muted}>{signin.clerk.waiting}</Text> : null}
+        {busy() && !entering() ? <Text class={muted}>{copy().clerk.waiting}</Text> : null}
         {error() ? <Text role="alert" class="text-xs text-destructive">{error()}</Text> : null}
         </>}
       </> : <>
         {custom() ? <View class="gap-2">
-          <Text class={label}>{t.customLabel}</Text>
-          <Input testID="join-address" autoFocus accessibilityLabel={t.urlAria}
+          <Text class={label}>{t().customLabel}</Text>
+          <Input testID="join-address" autoFocus accessibilityLabel={t().urlAria}
             class="h-9 px-3 text-sm text-foreground rounded-md border border-input"
-            placeholder={t.urlPlaceholder} value={address()}
+            placeholder={t().urlPlaceholder} value={address()}
             onChange={e=>{if (e.value!==address()) {reset();address.set(e.value);}}}
             onSubmit={()=>void check()}/>
         </View> : busy() && !warning() && !error() ?
           <View class="flex-row gap-2 items-center" accessibilityLiveRegion="polite">
             <View class={"w-2 h-2 rounded-full bg-primary-ink"+(reduceMotion()?"":" animate-pulse")}/>
-            <Text class={"flex-1 "+muted}>{t.checkingRelay.replace("{{host}}",()=>server(address())?.host??address())}</Text>
+            <Text class={"flex-1 "+muted}>{t().checkingRelay.replace("{{host}}",()=>server(address())?.host??address())}</Text>
           </View> : null}
         {error() ? <Text role="alert" class="text-xs text-destructive">{error()}</Text> : null}
         {warning() ? <View class="gap-2 border border-warn rounded-md p-3"
           focusable={!custom()} ref={node=>{if (!custom()) node?.focus();}}>
-          <Text class="text-sm font-semibold text-warn">{t.insecureTitle}</Text>
-          <Text role="alert" class={muted}>{t.insecureBody.replace(/<\/?(host|scheme)>/g,"").replace("{{host}}",new URL(warning()).host)}</Text>
+          <Text class="text-sm font-semibold text-warn">{t().insecureTitle}</Text>
+          <Text role="alert" class={muted}>{t().insecureBody.replace(/<\/?(host|scheme)>/g,"").replace("{{host}}",new URL(warning()).host)}</Text>
           <Button testID="join-accept-http" class={button} disabled={busy()} onPress={()=>void check(true)}>
-            <Text class="text-xs text-primary-foreground">{busy()?t.checking:t.continueAnyway}</Text>
+            <Text class="text-xs text-primary-foreground">{busy()?t().checking:t().continueAnyway}</Text>
           </Button>
         </View> : null}
         {custom() || error() ? <Button testID="join-check" class={button} disabled={busy() || !address().trim()}
           ref={node=>{if(node && !custom() && error() && !warning()) node.focus();}}
           onPress={()=>{ if (custom() && warning()) {reset();address.set("");} else void check(); }}>
-          <Text class="text-xs text-primary-foreground">{busy()?t.checking:!custom()?t.retryCta:warning()?t.differentAddress:t.submitCta}</Text>
+          <Text class="text-xs text-primary-foreground">{busy()?t().checking:!custom()?t().retryCta:warning()?t().differentAddress:t().submitCta}</Text>
         </Button> : null}
       </>}
       {resolved() && !firstDevice() && !recovering() ? <Button testID="join-reset" class={link} onPress={()=>switchAddress(true,resolved())}>
-        <Text class={muted}>{d.startAgain}</Text>
+        <Text class={muted}>{d().startAgain}</Text>
       </Button> : null}
       {(builtIn || (!custom() && !resolved())) && !firstDevice() && !recovering() ? <Button testID="join-switch" class={link}
         onPress={()=>offerOfficial()?switchAddress(false,official):switchAddress(true,builtIn?"":address())}>
-        <Text class={muted}>{offerOfficial()?d.useOfficialRelay:d.useCustomRelay}</Text>
+        <Text class={muted}>{offerOfficial()?d().useOfficialRelay:d().useCustomRelay}</Text>
       </Button> : null}
     </Scroll>
   </Dialog>;

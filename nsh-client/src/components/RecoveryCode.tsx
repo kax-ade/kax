@@ -1,12 +1,11 @@
 import { cleanup, Clipboard, effect, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { signin } from "../../../packages/client/src/i18n/catalogs/en/signin";
+import { localizedMessage, signinCatalog } from "../locale";
 import { formatRecoveryKit } from "../../../packages/client/src/platform/format-recovery-kit";
 import type { KaxStore } from "../store";
 import type { RelayAccountSummary } from "../types";
 import { Icon } from "../ui/icons";
 
-const r=signin.recoveryStep;
 const text="text-xs text-foreground";
 const muted="text-xs text-muted-foreground";
 const button="px-3 h-8 justify-center rounded-md border border-input hover:bg-accent disabled:opacity-40";
@@ -16,9 +15,11 @@ type Identity={accountId:string;relayUrl:string;displayName:string};
 export function RecoveryCode(props:{
   store:KaxStore;account:Identity;code:string;busy?:boolean;onSaved:()=>void;
 }) {
+  const copy=()=>signinCatalog(props.store.settings().locale);
+  const r=()=>copy().recoveryStep;
   const login=props.store.serverLogin;
-  const status=signal("");
-  const error=signal("");
+  const status=localizedMessage();
+  const error=localizedMessage();
   const writing=signal(false);
   const disabled=()=>!!props.busy||writing();
   let live=true;
@@ -31,8 +32,8 @@ export function RecoveryCode(props:{
     try {
       if (!file) {
         const result=await Clipboard.writeText(props.code);
-        if (live && result==="written") status.set(r.copied);
-        else if (live) error.set(r.copyFailed);
+        if (live && result==="written") status.set(()=>r().copied);
+        else if (live) error.set(()=>r().copyFailed);
         return;
       }
       const {relayUrl,displayName}=props.account;
@@ -40,9 +41,9 @@ export function RecoveryCode(props:{
       const kit=formatRecoveryKit({code:props.code,relayUrl,displayName,savedAt});
       const host=new URL(relayUrl).host.replace(/[^A-Za-z0-9.-]/g,"_");
       const saved=await login.saveKit(kit,"kax-recovery-code-"+host+"-"+savedAt.toISOString().slice(0,10)+".txt");
-      if (live && saved) status.set("Saved.");
+      if (live && saved) status.set(()=>copy().saved);
     } catch {
-      if (live) error.set(file?"Could not save the file. Choose a different location or copy the code.":r.copyFailed);
+      if (live) error.set(()=>file?copy().saveFailed:r().copyFailed);
     } finally {
       if (live) writing.set(false);
     }
@@ -50,24 +51,24 @@ export function RecoveryCode(props:{
   function acknowledge(){
     if (disabled()) return;
     try {login.acknowledge(props.account.accountId,props.code);}
-    catch {error.set("Unable to confirm the recovery code. Try again.");return;}
+    catch {error.set(()=>copy().ackFailed);return;}
     props.onSaved();
   }
   return <View class="p-3 gap-3 border border-border rounded-md">
-    <Text class="text-sm text-foreground font-semibold">{r.saveTitle}</Text>
-    <Text class={muted}>{r.saveBody}</Text>
+    <Text class="text-sm text-foreground font-semibold">{r().saveTitle}</Text>
+    <Text class={muted}>{r().saveBody}</Text>
     <View selectable class="p-3 border border-border rounded-md">
       <Text class="text-lg font-mono text-foreground">{props.code}</Text>
     </View>
     <View class="flex-row flex-wrap gap-2">
-      <Button testID={"recovery-copy-"+props.account.accountId} accessibilityLabel={r.copyAria} class={button} disabled={disabled()} onPress={()=>void save(false)}>
-        <Text class={text}>{r.copyCta}</Text>
+      <Button testID={"recovery-copy-"+props.account.accountId} accessibilityLabel={r().copyAria} class={button} disabled={disabled()} onPress={()=>void save(false)}>
+        <Text class={text}>{r().copyCta}</Text>
       </Button>
-      <Button testID={"recovery-file-"+props.account.accountId} accessibilityLabel={r.saveAria} class={button} disabled={disabled()} onPress={()=>void save(true)}>
-        <Text class={text}>{r.saveCta}</Text>
+      <Button testID={"recovery-file-"+props.account.accountId} accessibilityLabel={r().saveAria} class={button} disabled={disabled()} onPress={()=>void save(true)}>
+        <Text class={text}>{r().saveCta}</Text>
       </Button>
       <Button testID={"recovery-saved-"+props.account.accountId} class={primary} disabled={disabled()} onPress={acknowledge}>
-        <Text class="text-xs text-primary-foreground">{r.acknowledgeCta}</Text>
+        <Text class="text-xs text-primary-foreground">{r().acknowledgeCta}</Text>
       </Button>
     </View>
     {status()?<Text class={muted} accessibilityLiveRegion="polite">{status()}</Text>:null}

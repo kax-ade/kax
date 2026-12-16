@@ -1,4 +1,4 @@
-import { mount, signal, Text, View } from "nsh";
+import { keymap, mount, signal, Text, View } from "nsh";
 import { JoinServer } from "./src/components/JoinServer";
 import type { KaxStore } from "./src/store";
 
@@ -21,7 +21,10 @@ mount(()=>{
   let polls=0;
   const approved="approved:"+JSON.stringify({accountId:"demo",recoveryCode:null});
   const member=JSON.stringify({accountId:"member",recoveryCode:null});
-  const store={officialRelay:()=>"",serverLogin:{
+  const settings=signal({locale:"en"});
+  keymap.bind("f7",()=>settings.set({locale:"zh-CN"}),{when:"always",forFocus:true});
+  keymap.bind("f8",()=>settings.set({locale:"ja"}),{when:"always",forFocus:true});
+  const store={settings,officialRelay:()=>"",serverLogin:{
     refresh:()=>{},
     saveKit:async(text:string,name:string)=>text.includes("Recovery code:  ABCD-EFGH-JKLM-NPQR")
       && text.includes("Account:        Alex") && name.startsWith("kax-recovery-code-fresh.invalid-"),

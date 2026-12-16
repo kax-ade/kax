@@ -3716,6 +3716,26 @@ async function registrationForm(host:string) {
   return app;
 }
 
+test("join server tabs follow the keyboard without changing modes while editing an address",async()=>{
+  const app=await open("./JoinServer.fixture.tsx",{platform:"windows",width:980,height:840});
+  await app.keyboard.press("f7");
+  await app.type("id:join-address","old.invalid");
+  await app.press("id:join-check");
+  await app.waitFor("id:join-signin");
+  await app.press("id:join-signin");
+  await app.keyboard.press("right");
+  await app.waitFor("id:join-name",{timeout:1500});
+  expect(app.texts()).toContain("确认密码");
+  await app.keyboard.press("home");
+  expect(app.layout("id:join-name")).toBeNull();
+  await app.keyboard.press("end");
+  await app.type("id:join-email","member@example.org");
+  await app.keyboard.press("left");
+  expect(app.layout("id:join-name")).not.toBeNull();
+  await app.type("id:join-confirm","a");
+  expect(app.texts()).toContain("两次输入的密码不一致。");
+});
+
 test("join server registration defers validation, requires confirmation and waits for email",async()=>{
   const app=await registrationForm("verify.old.invalid");
   await app.type("id:join-password","short");
@@ -3723,6 +3743,8 @@ test("join server registration defers validation, requires confirmation and wait
   await app.type("id:join-confirm","short123");
   expect(app.texts()).toContain("Too short. Choose a password of at least 8 characters.");
   expect(app.texts()).toContain("The two passwords don't match.");
+  expect(app.accessibility("id:join-password")?.description).toBe("Too short. Choose a password of at least 8 characters.");
+  expect(app.accessibility("id:join-confirm")?.description).toBe("The two passwords don't match.");
   expect(app.enabled("id:join-submit")).toBe(false);
   await app.type("id:join-password","123");
   await app.press("id:join-submit");
@@ -3810,6 +3832,30 @@ async function recoveryScreen(host:string) {
   return app;
 }
 
+test("join server recovery follows the selected language across the device prompt and invalid key",async()=>{
+  const app=await open("./JoinServer.fixture.tsx",{platform:"windows",width:980,height:840});
+  await app.keyboard.press("f7");
+  expect(app.accessibility("id:join-address")?.name).toBe("邀请链接或地址");
+  await app.type("id:join-address","recover.invalid");
+  await app.press("id:join-check");
+  await app.waitFor("id:join-phone");
+  expect(app.texts()).toContain("使用手机登录");
+  await app.press("id:join-phone");
+  await app.waitFor("id:recover-key");
+  expect(app.texts()).toContain("567-890");
+  expect(app.texts()).toContain("不设置恢复直接继续");
+  await app.press("id:recover-key");
+  await app.type("id:recover-input","Recovery key: invalid Recovery key: other");
+  await app.press("id:recover-submit");
+  expect(app.texts().some(t=>t.includes("不止一个恢复密钥"))).toBe(true);
+  await app.keyboard.press("f8");
+  expect(app.texts().some(t=>t.includes("複数の復旧キー"))).toBe(true);
+  await app.press("id:recover-switch");
+  await app.type("id:recover-input","abcd-efgh-jklm-npqr");
+  await app.press("id:recover-submit");
+  await app.waitUntil(()=>app.texts().includes("connected:existing"));
+});
+
 test("join server recovery rejects ambiguous exports and accepts an uppercase recovery code",async()=>{
   const app=await recoveryScreen("recover.invalid");
   expect(app.texts()).toContain("567-890");
@@ -3857,8 +3903,13 @@ test("join server holds the first device at the one-time code until acknowledgem
   expect(app.texts()).toContain("ABCD-EFGH-JKLM-NPQR");
   expect(app.texts()).not.toContain("connected:new");
   expect(app.layout("id:join-reset")).toBeNull();
+  await app.keyboard.press("f8");
+  expect(app.texts()).toContain("リカバリーコードを保存");
+  expect(app.texts()).toContain("ABCD-EFGH-JKLM-NPQR");
   await app.press("id:recovery-file-new");
-  await app.waitUntil(()=>app.texts().includes("Saved."));
+  await app.waitUntil(()=>app.texts().includes("保存しました。"));
+  await app.keyboard.press("f7");
+  expect(app.texts()).toContain("已保存。");
   await app.press("id:recovery-saved-new");
   await app.waitUntil(()=>app.texts().includes("connected:new"));
 });
@@ -4031,14 +4082,17 @@ test("account approvals reject foreign links and review the fingerprint before a
   await app.waitFor("id:signin-deny");
   expect(app.texts()).toContain("456-789");
   expect(app.texts()).toContain("ABCD-1234");
+  await app.keyboard.press("f7");
+  expect(app.texts()).toContain("桌面应用");
+  expect(app.texts()).toContain("456-789");
   await app.press("id:signin-deny");
-  await app.waitUntil(()=>app.texts().includes("Sign-in denied"));
+  await app.waitUntil(()=>app.texts().includes("已拒绝登录"));
   await app.press("id:signin-another");
   await app.type("id:signin-code","abcd-1234");
   await app.press("id:signin-review");
   await app.waitFor("id:signin-approve");
   await app.press("id:signin-approve");
-  await app.waitUntil(()=>app.texts().includes("Sign-in approved"));
+  await app.waitUntil(()=>app.texts().includes("已批准登录"));
 });
 
 test("account picture handles a failed upload and uses the server preview after replace and remove",async()=>{

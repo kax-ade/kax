@@ -1,4 +1,4 @@
-import { localeSettings } from "nsh";
+import { localeSettings, signal } from "nsh";
 import { LOCALE_LABELS, resolveLocale, type LocaleSetting } from "../../packages/client/src/i18n/locale";
 import { settings as en } from "../../packages/client/src/i18n/catalogs/en/settings";
 import { settings as ja } from "../../packages/client/src/i18n/catalogs/ja/settings";
@@ -18,6 +18,45 @@ import { workspace as workspaceZh } from "../../packages/client/src/i18n/catalog
 import { spawn as spawnEn } from "../../packages/client/src/i18n/catalogs/en/spawn";
 import { spawn as spawnJa } from "../../packages/client/src/i18n/catalogs/ja/spawn";
 import { spawn as spawnZh } from "../../packages/client/src/i18n/catalogs/zh-CN/spawn";
+import { signin as signinEn } from "../../packages/client/src/i18n/catalogs/en/signin";
+import { signin as signinJa } from "../../packages/client/src/i18n/catalogs/ja/signin";
+import { signin as signinZh } from "../../packages/client/src/i18n/catalogs/zh-CN/signin";
+
+// Native save, acknowledgement and reconnect steps extend the desktop catalog.
+const signins={
+  en:{...signinEn,close:"Close",saved:"Saved.",retry:"Retry connection",
+    reconnect:"Account saved. Open Servers to retry the connection.",
+    saveFailed:"Could not save the file. Choose a different location or copy the code.",
+    ackFailed:"Unable to confirm the recovery code. Try again.",
+    approvalFailed:"Could not check for approval.",recoverFailed:"Could not recover this device.",
+    requestChanged:"This request changed. Review it again before deciding."},
+  ja:{...signinJa,close:"閉じる",saved:"保存しました。",retry:"再接続",
+    reconnect:"アカウントを保存しました。サーバーを開いて接続を再試行してください。",
+    saveFailed:"ファイルを保存できませんでした。別の場所を選ぶか、コードをコピーしてください。",
+    ackFailed:"リカバリーコードを確認できませんでした。もう一度お試しください。",
+    approvalFailed:"承認の確認に失敗しました。",recoverFailed:"このデバイスを復旧できませんでした。",
+    requestChanged:"リクエストが変更されました。もう一度内容を確認してください。"},
+  "zh-CN":{...signinZh,close:"关闭",saved:"已保存。",retry:"重试连接",
+    reconnect:"账户已保存。请打开服务器列表重试连接。",
+    saveFailed:"无法保存文件。请选择其他位置或复制恢复码。",
+    ackFailed:"无法确认恢复码。请重试。",
+    approvalFailed:"无法检查批准状态。",recoverFailed:"无法恢复此设备。",
+    requestChanged:"请求已更改。请重新核对后再决定。"},
+};
+export function signinCatalog(locale:LocaleSetting) {
+  return signins[resolveLocale(locale,localeSettings().languages)];
+}
+export type SigninCatalog=ReturnType<typeof signinCatalog>;
+
+// Keep literal server diagnostics verbatim, but resolve client messages at
+// render time so an OS or app language change also updates visible feedback.
+export function localizedMessage() {
+  const message=signal<string | (()=>string)>("");
+  return Object.assign(()=>{
+    const current=message();
+    return typeof current==="function"?current():current;
+  },{set:message.set});
+}
 
 const spawns={en:spawnEn,ja:spawnJa,"zh-CN":spawnZh};
 export function spawnCatalog(locale:LocaleSetting) {

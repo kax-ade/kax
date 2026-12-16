@@ -1,4 +1,4 @@
-import { mount, signal, Text, View } from "nsh";
+import { keymap, mount, signal, Text, View } from "nsh";
 import type { KaxClient, RelayFleetClient } from "kax-native";
 import { createKaxStore } from "./src/store";
 import { SettingsModal } from "./src/components/SettingsModal";
@@ -75,6 +75,7 @@ mount(()=>{
   store.openSettings("account");
   store.connectionState.set("connected");
   store.settings.set({...store.settings(),localDisplayName:"Alex",remoteFeaturesExperiment:true});
+  keymap.bind("f7",()=>store.updateSettings({locale:"zh-CN"}),{when:"always",forFocus:true});
   store.updateSettings=patch=>{
     store.settings.set({...store.settings(),...patch});
     return store.settings();

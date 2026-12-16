@@ -1,4 +1,4 @@
-import { cleanup, effect, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { Input } from "../ui/Input";
 import { AccountPicture, Face } from "./AccountPicture";
@@ -11,7 +11,7 @@ import { AccountExport } from "./AccountExports";
 import { DeleteAccount } from "./DeleteAccount";
 import { RecoveryCode, RotateCode } from "./RecoveryCode";
 import { ApproveSignIn, signedIn } from "./ApproveSignIn";
-import { signin } from "../../../packages/client/src/i18n/catalogs/en/signin";
+import { signinCatalog } from "../locale";
 
 const t=settings.deviceApprovals;
 const muted="text-xs text-muted-foreground";
@@ -184,9 +184,11 @@ function LocalProfile(props:{store:KaxStore}) {
 
 export function AccountSettings(props:{store:KaxStore}) {
   const store=props.store;
+  // A language or theme update must not dismiss an in-progress account review.
+  const remote=computed(()=>store.settings().remoteFeaturesExperiment);
   return <View class="gap-3">
     <LocalProfile store={store}/>
-    {store.settings().remoteFeaturesExperiment?<ServerAccounts store={store}/>:null}
+    {remote()?<ServerAccounts store={store}/>:null}
     {store.spendingAvailable()?<AutomaticSpending store={store}/>:null}
   </View>;
 }
@@ -219,7 +221,7 @@ function ServerAccounts(props:{store:KaxStore}) {
         <AccountPicture store={store} account={account}/>
         {!account.signedOut?<View class="items-start">
           <Button class={button} testID={"signin-request-"+account.accountId} onPress={()=>approving.set(account)}>
-            <Text class="text-foreground text-xs">{signin.approve.trigger}</Text>
+            <Text class="text-foreground text-xs">{signinCatalog(store.settings().locale).approve.trigger}</Text>
           </Button>
         </View>:null}
         {account.signedOut?<Text class={muted}>{t.signedOut}</Text>:<Recovery store={store} account={account}/>}

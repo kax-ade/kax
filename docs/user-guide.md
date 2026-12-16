@@ -2556,6 +2556,10 @@ accounts have the same name on the same server, the menu also shows their user I
 If a shared workspace shows **Sign in to continue**, choose **Sign in** to check
 its saved server address. You can correct the address or switch back to Local.
 
+The NSH sign-in, phone approval and recovery dialogs follow the app language.
+On a server with password sign-in, focus **Sign in** or **Create account**
+and use Left or Right to switch between them.
+
 To add a server, choose **Join a server...**. NSH checks the official or saved
 server automatically. If the check fails, press Enter to try again. Choose
 **Use a custom relay** to enter a different address or paste a server invite.
