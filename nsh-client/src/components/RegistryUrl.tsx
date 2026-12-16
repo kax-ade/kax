@@ -1,13 +1,12 @@
 import { cleanup, signal, Text, View } from "nsh";
 import { Input } from "../ui/Input";
 import { parseRegistryUrl, type RegistryUrlRefusal } from "../../../packages/client/src/plugins/registryUrl";
-import { settings } from "../../../packages/client/src/i18n/catalogs/en/settings";
+import { settingsLabels } from "../locale";
 import type { KaxStore } from "../store";
 
-const t=settings.connection;
-const problems={empty:t.registryUrlEmpty,unparsable:t.registryUrlUnparsable,scheme:t.registryUrlScheme,tooLong:t.registryUrlTooLong};
-
 export function RegistryUrl(props:{store:KaxStore}) {
+  const t=()=>settingsLabels(props.store.settings().locale).connection;
+  const problems=()=>({empty:t().registryUrlEmpty,unparsable:t().registryUrlUnparsable,scheme:t().registryUrlScheme,tooLong:t().registryUrlTooLong});
   const draft=signal<string|null>(null);
   const issue=signal<RegistryUrlRefusal|null>(null);
   let pending:string|undefined;
@@ -28,12 +27,12 @@ export function RegistryUrl(props:{store:KaxStore}) {
   }
   cleanup(commit);
   return <View class="gap-1">
-    <Text class="text-xs text-muted-foreground">{t.registryUrl}</Text>
-    <Input testID="registry-url" accessibilityLabel={t.registryUrlAria}
+    <Text class="text-xs text-muted-foreground">{t().registryUrl}</Text>
+    <Input testID="registry-url" accessibilityLabel={t().registryUrlAria}
       class="h-8 border border-input rounded-md px-2 text-sm text-foreground font-mono"
       value={draft()??props.store.catalog.url()} onChange={e=>edit(e.value)}
       onBlur={()=>{commit();draft.set(null);issue.set(null);}}/>
-    {issue()?<Text role="alert" class="text-xs text-destructive">{problems[issue()!]}</Text>:
-      <Text class="text-xs text-muted-foreground">{t.registryUrlHint}</Text>}
+    {issue()?<Text role="alert" class="text-xs text-destructive">{problems()[issue()!]}</Text>:
+      <Text class="text-xs text-muted-foreground">{t().registryUrlHint}</Text>}
   </View>;
 }

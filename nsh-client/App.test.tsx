@@ -2907,6 +2907,23 @@ test("workspace chat list options keep pinned and selected chats and scope the h
   expect(app.texts()).toContain("Older remote chat");
 });
 
+test("relay privacy retries a mismatched connection and withdraws consent on account change",async()=>{
+  const app=await open("./View.fixture.tsx",{platform:"windows",width:1100,height:920});
+  await app.press("id:privacy");
+  await app.press("id:remote");
+  await app.keyboard.press("f8");
+  await app.press("id:privacy-reconnect");
+  expect(app.texts().join(" ")).toContain("Your sessions keep running on their machines");
+  await app.keyboard.press("f6");
+  expect(app.texts()).toContain("\u7acb\u5373\u91cd\u65b0\u8fde\u63a5\u4ee5\u9690\u85cf\u4f60\u7684\u5730\u5740\uff1f");
+  await app.keyboard.press("f7");
+  expect(app.layout("id:privacy-confirm")).toBeNull();
+  expect(app.texts()).toContain("Reconnects: 0");
+  await app.press("id:privacy-reconnect");
+  await app.press("id:privacy-confirm");
+  expect(app.texts()).toContain("Reconnects: 1");
+});
+
 test("relay privacy confirms before replacing a live connection and defers loosening until reconnect",async()=>{
   const app=await open("./View.fixture.tsx",{platform:"windows",width:1100,height:920,clock:{}});
   await app.press("id:privacy");

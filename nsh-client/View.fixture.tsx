@@ -1,4 +1,4 @@
-import { mount, signal, Text, View } from "nsh";
+import { keymap, mount, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { ChatList } from "./src/components/ChatList";
 import { DaemonAddress } from "./src/components/DaemonAddress";
@@ -50,6 +50,9 @@ mount(()=>{
     modifiedAt:i===8 ? new Date(Date.now()+1000).toISOString() : undefined,
     titlePending:i===7,
   }));
+  keymap.bind("f6",()=>view.updateSettings({locale:"zh-CN"}),{when:"always",forFocus:true});
+  keymap.bind("f7",()=>store.relayAccounts.update(rows=>rows.map(a=>({...a,userId:"replacement"}))),{when:"always",forFocus:true});
+  keymap.bind("f8",()=>store.relayAccounts.update(rows=>rows.map(a=>({...a,relayOnly:true}))),{when:"always",forFocus:true});
   return <View class="flex-1 flex-row" onLayout={e=>wide.set(e.bounds.size.width>=760)}>
     {wide() ? <View class="w-[290px]">
       <Button testID="privacy" onPress={()=>privacy.set(true)}><Text>Privacy</Text></Button>

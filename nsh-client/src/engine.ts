@@ -11,9 +11,8 @@ type Read=(action:Action,receipt:string|null)=>Promise<string>;
 const down=connection.daemonStopped;
 const update=connection.daemonUpdate;
 const stale=connection.staleEngine;
-const labels=connection.daemonControls;
 
-export function settingsCost(count?:number) {
+export function settingsCost(count?:number,update=connection.daemonUpdate) {
   return count===undefined?update.confirmUnknown:count===0?update.confirmNone:
     count===1?update.confirmSessions_one:update.confirmSessions_other.replace("{{count}}",String(count));
 }
@@ -49,7 +48,7 @@ export function engineControl(read:Read,reconnect:()=>Promise<void>,managed:()=>
   const pending=()=>order()?.receipt===status()?.receipt?order()?.action??null:null;
   const started=signal<{nonce:string;mirror?:boolean}|null>(null);
   const ours=()=>!!started()?.nonce && started()?.nonce===status()?.info?.nonce;
-  const mirrorMessage=()=>{
+  const mirrorMessage=(labels=connection.daemonControls)=>{
     const next=status()?.mirrorEnabled;
     if (status()?.state!=="running") return next?labels.mirrorNextOn:labels.mirrorNextOff;
     if (!ours() || started()?.mirror===undefined) return next?labels.mirrorForeignOn:labels.mirrorForeignOff;
