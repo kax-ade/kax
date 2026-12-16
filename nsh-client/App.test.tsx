@@ -4555,6 +4555,8 @@ test("plugin package switches affect one machine while uninstall only changes ap
   await app.press("id:enable-demo.paint");
   await app.waitFor("id:disable-demo.paint");
   expect(app.texts()).toContain("relay:worker::true");
+  await app.press("id:member");
+  expect(app.enabled("id:disable-demo.paint")).toBe(false);
   await app.press("id:read-only");
   expect(app.enabled("id:disable-demo.paint")).toBe(false);
   await app.press("id:uninstall-demo.paint");
@@ -12250,4 +12252,41 @@ test("draft location clear returns keyboard focus to the matching picker in Chin
   await app.keyboard.press("enter");
   expect(app.layout("id:draft-folder-1")).toBeNull();
   expect(app.texts()).toContain("C:/assets");
+});
+
+test("Godot diagnosis opens machine settings, saves a path and preserves retired values and secrets",async()=>{
+  const app=await open("./PluginConfig.fixture.tsx",{platform:"windows",width:940,height:1250});
+  await app.wait(120);
+  expect(app.texts().join(" ")).toContain("2 Godot installs were found; Play will use C:/Godot/4.5.exe");
+  await app.press("id:env-plugin-store");
+  await app.press("id:plugin-config-demo.play");
+  await app.wait(100);
+  expect(app.texts()).toContain("retired");
+  expect(app.texts()).toContain("Set. Leave blank to keep it.");
+  await app.press("id:detected-godotPath-1");
+  await app.press("id:save-config");
+  await app.wait(100);
+  expect(app.texts()).toContain("desk:C:/Godot/4.6.exe:retired:keep");
+  await app.type("id:plugin-setting-demo.play-token","replacement");
+  await app.press("id:clear-token");
+  await app.press("id:save-config");
+  await app.wait(100);
+  expect(app.texts()).toContain("desk:C:/Godot/4.6.exe:retired:clear");
+  await app.press("id:back-home");
+  await app.wait(100);
+  expect(app.layout("id:env-plugin-store")).toBeNull();
+});
+
+test("remote plugin settings ignore another machine and lock on loss of management access",async()=>{
+  const app=await open("./PluginConfig.fixture.tsx",{platform:"windows",width:940,height:1200});
+  await app.press("id:worker");
+  await app.press("id:plugin-config-demo.play");
+  await app.wait(100);
+  expect(app.texts()).toContain("Found on this machine. Save to keep it.");
+  expect(app.texts()).not.toContain("wrong-machine");
+  expect(app.enabled("id:save-config")).toBe(true);
+  await app.press("id:revoke");
+  expect(app.enabled("id:save-config")).toBe(false);
+  expect(app.texts()).toContain("Only the machine's owner can change these settings.");
+  expect(app.texts()).not.toContain("remote write");
 });

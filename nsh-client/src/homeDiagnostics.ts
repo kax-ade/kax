@@ -1,3 +1,4 @@
+import { godotDiagnostics } from "./pluginConfig";
 import { cleanup, signal } from "nsh";
 import { MachineProvidersResult, type MachineProvidersResultMsg } from "../../packages/protocol/src/events";
 import { MachineNodeResult, type NodeRuntimeResolutionMsg } from "../../packages/protocol/src/node-runtime";
@@ -11,6 +12,7 @@ import { vendors } from "./providerFork";
 export function homeDiagnostics(store:KaxStore, machine:()=>string|undefined, scope:()=>string) {
   const node=signal<NodeRuntimeResolutionMsg|undefined>(undefined);
   const providers=signal<MachineProvidersResultMsg["providers"]|undefined>(undefined);
+  const godot=godotDiagnostics(store,machine,providers);
   const nodeError=signal("");
   const providersError=signal("");
   const pending=signal(false);
@@ -100,6 +102,6 @@ export function homeDiagnostics(store:KaxStore, machine:()=>string|undefined, sc
       capabilities:store.daemonInfo()?.capabilities?.filter((v):v is VendorName=>vendors.some(x=>x===v)),
       unavailable:store.daemonInfo()?.unavailable,
     }:undefined,
-    node:node(),providers:providers(),nodeError:nodeError()||undefined,providersError:providersError()||undefined,
+    godot:godot(),node:node(),providers:providers(),nodeError:nodeError()||undefined,providersError:providersError()||undefined,
   })};
 }

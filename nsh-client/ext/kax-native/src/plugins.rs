@@ -12,6 +12,7 @@ use nsh_core::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::resolve_state_dir;
+mod config;
 pub(crate) mod icons;
 pub(crate) mod assets;
 pub(crate) mod studio;
@@ -133,7 +134,9 @@ pub(crate) fn command(
         return Err("A machine is required.".into());
     }
     let request_id = uuid::Uuid::new_v4().to_string();
-    let cmd = if let Ok(answer) = serde_json::from_str::<PluginSwitch>(raw) {
+    let cmd = if let Ok(config) = serde_json::from_str::<config::Action>(raw) {
+        config.command(machine_id, request_id.clone())?
+    } else if let Ok(answer) = serde_json::from_str::<PluginSwitch>(raw) {
         if answer.plugin_id.trim().is_empty() {
             return Err("Missing plugin id.".into());
         }

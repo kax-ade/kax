@@ -43,6 +43,7 @@ mount(()=>{
   store.relayState.set("connected");
   store.remoteMachines.set([{machineId:"worker",name:"Worker",online:true,capabilities:[]}]);
   store.shared.permissions.set({worker:"write"});
+  store.shared.manageable.set(new Set(["worker"]));
   store.machinePlugins.set({desk:[],worker:[]});
   store.catalog.fetch=async()=>JSON.stringify({entries:[{id,displayName:"Paint",publisher:"demo",
     iconUrl:"/registry/v1/plugins/demo.paint/icon",latest:{version,engines:manifest.engines,publishedAt}}]});
@@ -75,6 +76,7 @@ mount(()=>{
         store.settings.set({...store.settings(),installedPlugins:[id]});
         store.machinePlugins.set({desk:[{manifest:editor,enabled:true}],worker:[{manifest:editor,enabled:false}]});
       }}><Text>Roster</Text></Button>
+      <Button testID="member" onPress={()=>store.shared.manageable.set(new Set())}><Text>Member</Text></Button>
       <Button testID="read-only" onPress={()=>store.shared.permissions.set({worker:"read"})}><Text>Observer</Text></Button>
       <Button testID="held" onPress={()=>{
         mode.set("held");

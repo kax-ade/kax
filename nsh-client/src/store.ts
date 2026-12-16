@@ -1453,7 +1453,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       for (const receive of providerControlListeners) receive(origin,msg);
       if (!machineError && type!=="machine.providers.result") return;
     }
-    if (machineError || type==="machine.plugins.result" || type==="plugin.result" || type==="plugin.error")
+    if (machineError || type==="machine.plugins.config.result" || type==="machine.plugins.result" || type==="plugin.result" || type==="plugin.error")
       for(const receive of pluginListeners) receive(origin,msg);
     if (origin==="local" && (type==="machine.providers.result" || type==="machine.node.result" ||
         type==="machine.environment.result" || type==="machine.environment.fix.result" || machineError))
@@ -2959,6 +2959,11 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       if (!remoteMachines().some(m => m.online && m.machineId === machine)) return "The selected machine is offline.";
     }
     return null;
+  }
+
+  function pluginWriteBlock(origin:"local"|"relay",machine:string) {
+    return machineOffline(origin,machine) ??
+      (origin==="relay" && !shared.manageable().has(machine) ? "Only the machine owner can change plugins." : null);
   }
 
   function machineWriteBlock(origin: "local" | "relay", machine: string) {
@@ -4965,9 +4970,14 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     pickPluginFile:()=>NativePlugins.pickArchive(),
     pluginContext:(origin:"local"|"relay")=>origin==="local"?
       JSON.stringify([daemonInfo()?.machineId,daemonInfo()?.pid,daemonUrl()]):JSON.stringify([relayIdentity(),shared.selected()]),
-    machineWriteBlock,
+    machineWriteBlock,pluginWriteBlock,
+    readPluginConfig:(origin:"local"|"relay",id:string,pluginId:string)=>{
+      const block=machineOffline(origin,id);
+      if (block) throw Error(block);
+      return (origin==="local"?localClient:relayClient).pluginAction(id,JSON.stringify({action:"readConfig",pluginId}));
+    },
     pluginAction:(origin:"local"|"relay",id:string,raw:string)=>{
-      const block=machineWriteBlock(origin,id);
+      const block=pluginWriteBlock(origin,id);
       if (block) throw Error(block);
       return (origin==="local"?localClient:relayClient).pluginAction(id,raw);
     },

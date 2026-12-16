@@ -17,7 +17,7 @@ type Prompt={source:PluginInstallRequestMsg;details?:Details;change?:PluginInsta
 export function packageActions(store:KaxStore,machine:()=>string,local:()=>string) {
   const origin=()=>machine()===local()?"local" as const:"relay" as const;
   const context=()=>JSON.stringify([origin(),machine(),store.pluginContext(origin()),store.catalog.url(),
-    store.machineWriteBlock(origin(),machine())]);
+    store.pluginWriteBlock(origin(),machine())]);
   const daemonVersion=()=>origin()==="local"?store.daemonInfo()?.kaxVersion:undefined;
   const compatible=(entry:PluginCatalogEntryMsg)=>enginesAdmit(entry.latest.engines.kax,daemonVersion());
   const prompt=signal<Prompt|null>(null);
@@ -25,7 +25,7 @@ export function packageActions(store:KaxStore,machine:()=>string,local:()=>strin
   const error=signal("");
   const draft=signal<string|null>(null);
   const problem=signal("");
-  const disabled=()=>busy() || !!store.machineWriteBlock(origin(),machine());
+  const disabled=()=>busy() || !!store.pluginWriteBlock(origin(),machine());
   let generation=0;
   let closed=false;
   type Toggle={id:string;version:string;enabled:boolean};
@@ -57,7 +57,7 @@ export function packageActions(store:KaxStore,machine:()=>string,local:()=>strin
       !store.settings().disabledAppPlugins?.includes(row.manifest.id):row.enabled;
   const available=(row:MachinePluginState)=>appOnly(row)?
     !!store.machinePlugins()[local()]?.some(p=>p.manifest.id===row.manifest.id && appOnly(p)):
-    !store.machineWriteBlock(origin(),machine());
+    !store.pluginWriteBlock(origin(),machine());
   function record(id:string,installed:boolean,on=true) {
     const settings=store.settings();
     const ids=new Set(settings.installedPlugins);

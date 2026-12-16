@@ -125,6 +125,7 @@ export interface MachinePluginContribution {
 }
 
 export interface MachinePluginManifest {
+  settings?: import("../../packages/protocol/src/plugins").PluginSettingFieldMsg[];
   icon?: {glyph:string;tone:string};
   id: string;
   name: string;

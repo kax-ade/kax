@@ -174,6 +174,9 @@ export function HomeEnvironment(props:{store:KaxStore;diagnostics:ReturnType<typ
           <Text class={small}>{fill(count===1?t().fix.hideModels_one:t().fix.hideModels_other,{count:String(count)})}</Text>
         </Button>:fix?.kind==="openProviders"?<Button class={action} onPress={()=>store.openMachineSettings(machine(),"providers","local",fix.vendor)}>
           <Text class={small}>{t().fix.openProviders}</Text>
+        </Button>:fix?.kind==="openPluginStore"?<Button class={action} testID="env-plugin-store"
+          onPress={()=>{const id=machine();if(id)store.openPluginStore(id);}}>
+          <Text class={small}>{t().fix.openPluginStore}</Text>
         </Button>:fix?.kind==="openNode"?<Button class={action} testID="env-node" onPress={()=>store.openMachineSettings(machine(),"node","local")}>
           <Text class={small}>{t().fix.openNode}</Text>
         </Button>:fix?.kind==="retest"?<Button class={action} testID={"env-retest-"+fix.vendor} disabled={checking()} onPress={()=>recheck(fix.vendor)}>

@@ -1,3 +1,5 @@
+import { PluginSettingsForm } from "./PluginSettingsForm";
+import { sidebarCatalog } from "../../locale";
 import { computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { workspace } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
 import { DEFAULT_INSTALLED_PLUGINS } from "../../../../packages/client/src/plugins/corePlugins";
@@ -62,6 +64,9 @@ export function PluginStorePage(props: { store: KaxStore }) {
     const ids = machines();
     return [chosen(), store.machineFilter(), store.activeSession()?.machineId].find(id => id && ids.includes(id)) || local();
   });
+  const config=signal("");
+  const route=()=>machine()===local()?"local":"relay";
+  const configKey=(id:string)=>JSON.stringify([route(),machine(),store.pluginContext(route()),id]);
   const machineName = () => store.machineDisplayName(machine());
   const actions = packageActions(store,machine,local);
   const studios=computed(()=>store.studioTargets(machine()));
@@ -320,6 +325,14 @@ export function PluginStorePage(props: { store: KaxStore }) {
                     <Text class="text-xs text-primary-foreground">{t.catalogUpdate.replace("{{version}}",updates().get(plugin.manifest.id)?.to??"")}</Text>
                   </Button>:null}
                   </View>
+                  {plugin.manifest.settings?.length?<View class="gap-1">
+                    <Button testID={"plugin-config-"+id} class="self-start gap-2 flex-row items-center px-2 py-1 rounded hover:bg-accent"
+                      onPress={()=>config.set(config()===configKey(id)?"":configKey(id))}>
+                      <Icon name={config()===configKey(id)?"chevronDown":"chevronRight"} size={14}/>
+                      <Text class="text-xs text-foreground font-medium">{sidebarCatalog(store.settings().locale).workspace.pluginStore.settings}</Text>
+                    </Button>
+                    {config()===configKey(id)?<PluginSettingsForm store={store} origin={route()} machine={machine()} pluginId={id} fields={plugin.manifest.settings}/>:null}
+                  </View>:null}
                   {id===REMOTE_FILES_ID && store.filesEditor(machine()) && !actions.switchingBlocked() && !targets().length?
                     <Text class="text-xs text-muted-foreground">{store.searchOffline(machine()===local()?"local":"relay",machine())?
                       t.refusedOffline:t.refusedNoProject.replace("{{plugin}}",()=>plugin.manifest.name)}</Text>:null}
