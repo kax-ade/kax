@@ -815,10 +815,20 @@ test("turn edits wait for completion and switch from that turn to all applied ch
   await app.press("id:settle");
   expect(app.texts()).toContain("Edited 2 files");
   await app.press("id:turn-review-patch");
-  expect(app.texts()).toContain("Turn 2");
+  expect(app.texts()).toContain("Last turn");
   expect(app.texts()).toContain("second line");
   expect(app.texts().includes("const title = 'New';")).toBe(false);
   await app.press("id:review-scope");
+  await app.press("id:review-turns");
+  expect(app.texts()).toContain("Turn 1");
+  await app.press("id:review-turn-edit");
+  expect(app.texts()).toContain("Turn 1");
+  expect(app.texts().includes("second line")).toBe(false);
+  await app.press("id:review-scope");
+  await app.press("id:review-last");
+  expect(app.texts()).toContain("second line");
+  await app.press("id:review-scope");
+  await app.press("id:review-turns");
   await app.press("id:review-session");
   expect(app.texts()).toContain("Whole session");
   expect(app.texts()).toContain("const title = 'New';");
@@ -833,14 +843,15 @@ test("turn edits and an open Review follow language changes without losing the s
   for(const label of ["已修改 4 个文件","显示更少文件","d.ts","查看更改"]) expect(app.texts()).toContain(label);
   await app.press("id:turn-outside-many");
   await app.press("id:turn-file-many-/tmp/scratch.ts");
-  expect(app.texts()).toContain("第 1 轮");
+  expect(app.texts()).toContain("上一轮");
   expect(app.texts()).toContain("新文件");
   await app.press("id:running-long");
-  expect(app.texts()).toContain("ターン 1");
+  expect(app.texts()).toContain("最後のターン");
   expect(app.texts()).toContain("変更");
   expect(app.texts()).toContain("新規ファイル");
   expect(app.texts().indexOf("scratch code") < app.texts().indexOf("workspace code")).toBe(true);
   await app.press("id:review-scope");
+  await app.press("id:review-turns");
   expect(app.texts()).toContain("セッション全体");
 });
 
@@ -873,6 +884,38 @@ test("turn edits fold VCS ignored directories and files but retain dotfiles and 
   expect(app.layout("id:turn-file-build-dist/app.js")).not.toBeNull();
   expect(app.layout("id:turn-file-build-build.log")).not.toBeNull();
   expect(app.texts().filter(text=>text==="ignored").length).toBe(2);
+});
+
+test("Review selects Git scopes, ignores a late diff and compares searched branches",async()=>{
+  const app=await open("./GitSession.fixture.tsx",{platform:"windows",width:1280,height:950});
+  await app.press("id:switch");
+  await app.press("id:review");
+  await app.press("id:review-scope");
+  await app.waitUntil(()=>app.enabled("id:review-unstaged"));
+  await app.press("id:review-unstaged");
+  await app.press("id:review-scope");
+  await app.waitUntil(()=>app.enabled("id:review-staged"));
+  await app.press("id:review-staged");
+  await app.waitFor("text:staged:workspace");
+  await app.press("id:late");
+  expect(app.texts()).toContain("staged:workspace");
+  expect(app.texts().includes("unstaged:workspace")).toBe(false);
+  await app.press("id:review-scope");
+  await app.press("id:review-commits");
+  await app.waitFor("text:Commit row");
+  await app.press("id:review-commit-"+"a".repeat(40));
+  await app.waitFor("text:saved line");
+  expect(app.texts()).toContain("Only part of this diff is shown.");
+  await app.press("id:review-scope");
+  await app.waitUntil(()=>app.enabled("id:review-branch"));
+  await app.press("id:review-branch");
+  await app.waitFor("text:branch:refs/heads/main:HEAD");
+  await app.press("id:review-head");
+  await app.type("id:branch-query","SeCon");
+  await app.press("id:branch-refs/heads/secondary");
+  await app.waitFor("text:branch:refs/heads/main:refs/heads/secondary");
+  await app.press("id:previous-chat");
+  expect(app.texts().includes("branch:refs/heads/main:refs/heads/secondary")).toBe(false);
 });
 
 test("wide diffs keep code on one line and scroll without moving the file header", async () => {

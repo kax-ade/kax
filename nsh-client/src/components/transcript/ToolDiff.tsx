@@ -46,7 +46,7 @@ export function FilePreview(props:{file:FileDiff; labels:ReviewLabels}) {
   </View>;
 }
 
-function FileBlock(props:{edit:FileDiff; labels:ReviewLabels; cwd?:string; review?:boolean}) {
+export function FileBlock(props:{edit:FileDiff; labels:ReviewLabels; cwd?:string; review?:boolean}) {
   const edit = props.edit;
   const t = props.labels;
   const batch = props.review ? 400 : 60;

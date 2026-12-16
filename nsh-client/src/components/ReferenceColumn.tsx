@@ -4,6 +4,8 @@ import {
   DiffView,
   Menu,
   MenuItem,
+  MenuSeparator,
+  Submenu,
   Tooltip,
   Editor,
   Terminal,
@@ -20,9 +22,12 @@ import { SubagentHeader, SubagentComposer } from "./SubagentHeader";
 import { emptyTranscriptState } from "../transcript";
 import type { TranscriptEntry } from "../types";
 import { Icon } from "../ui/icons";
-import { ICON_BTN_24, MENU_ITEM_CLASS, MENU_POPUP_CLASS } from "../ui/tokens";
+import { ICON_BTN_24, MENU_ITEM_CLASS, MENU_POPUP_CLASS, MENU_SEP_CLASS } from "../ui/tokens";
 import { DragSpacer, WindowControls } from "./chrome/WindowControls";
-import { ToolDiff } from "./transcript/ToolDiff";
+import { reviewGit } from "./ReviewGit";
+import { summaryCatalog } from "./summary/panel";
+import { aggregateEdits, totals } from "../../../packages/client/src/diff/fileEdits";
+import { DiffCounts, FileBlock, ToolDiff } from "./transcript/ToolDiff";
 import { ImagePane } from "./transcript/ToolImages";
 import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
 import { misc } from "../../../packages/client/src/i18n/catalogs/en/misc";
@@ -96,41 +101,80 @@ function ReviewTabView(props: { store: KaxStore; tab: ReviewReferenceTab }) {
   const current = signal<Edits["turns"][number]["edits"] | undefined>(undefined);
   const turnName = (n: number) => t().turn.replace("{{number}}",String(n));
   const label = signal("");
+  const git=reviewGit(store,tab,t);
+  const status=()=>summaryCatalog(store.settings().locale).git;
+  const files=computed(()=>git.target ? git.files() : aggregateEdits(current()??[]));
+  const counts=computed(()=>totals(files()));
   effect(() => {
     const data = store.reviewEdits(tab);
     turns.set(data?.turns ?? []);
-    if (!data) { current.set(undefined); return; }
+    if (scope.kind==="diff") {label.set(git.label());return;}
+    if (!data) {
+      current.set(undefined);
+      label.set(scope.kind==="tool"?t().toolCall:scope.kind==="last"?t().lastTurn:t().wholeSession);
+      return;
+    }
     if (scope.kind === "tool") {
       label.set(t().toolCall);
       current.set(data.byToolCall.get(scope.callId) ?? []);
       return;
     }
-    const turn = scope.kind === "turn" ? data.turns.find(turn => turn.key === scope.key) ?? data.turns.at(-1) : undefined;
-    label.set(turn ? turnName(turn.number) : t().wholeSession);
+    const last=data.turns.at(-1);
+    const turn = scope.kind === "turn" ? data.turns.find(turn => turn.key === scope.key) ?? last :
+      scope.kind==="last" ? last : undefined;
+    label.set(scope.kind==="last" || (turn && turn===last) ? t().lastTurn : turn ? turnName(turn.number) : t().wholeSession);
     // Keep disclosure and scroll while unrelated activity comes in.
     const next = turn?.edits ?? data.turns.flatMap(turn => turn.edits);
     current.update(prev => prev && prev.length === next.length && prev.every((e,i)=>e===next[i]) ? prev : next);
   });
   return <View class="flex-1 bg-background">
-    <View class="px-3 py-2 border-b border-divider">
-      <Menu placement="bottom" align="start" popupClass={MENU_POPUP_CLASS+" w-64"}
+    <View class="px-3 py-2 border-b border-divider flex-row flex-wrap items-center gap-2">
+      <View class="flex-row items-center rounded-full border border-divider p-0.5 pr-2 gap-1">
+      <Menu placement="bottom" align="start" popupClass={MENU_POPUP_CLASS+" w-64"} onOpenChange={e=>{if(e.open)git.activate();}}
         trigger={<Button testID="review-scope" accessibilityLabel={t().scopeAria}
-          class="self-start flex-row items-center gap-2 px-2 py-1 rounded hover:bg-accent">
+          class="flex-row items-center gap-2 px-2 py-1 rounded-full bg-accent/60 hover:bg-accent">
           <Text class="text-xs text-foreground">{label()}</Text><Icon name="chevronDown" size={14}/>
         </Button>}>
-        <MenuItem testID="review-session" class={MENU_ITEM_CLASS} onSelect={()=>store.openReview({kind:"session"})}>
-          <Text class="text-xs text-popover-foreground">{t().wholeSession}</Text>
+        <MenuItem testID="review-last" class={MENU_ITEM_CLASS} onSelect={()=>store.openReview({kind:"last"})}>
+          <Text class="text-xs flex-1 text-popover-foreground">{t().lastTurn}</Text>
+          {label()===t().lastTurn ? <Icon name="check" size={14}/> : null}
         </MenuItem>
-        {turns().slice().reverse().map(turn =>
-          <MenuItem testID={"review-turn-"+turn.key} class={MENU_ITEM_CLASS}
-            onSelect={()=>store.openReview({kind:"turn",key:turn.key})}>
-            <Text class="text-xs text-popover-foreground truncate">{turnName(turn.number)+"  "+turn.prompt}</Text>
-          </MenuItem>)}
+        <Submenu trigger={<View testID="review-turns" class={MENU_ITEM_CLASS}>
+          <Text class="text-xs flex-1 text-popover-foreground">{t().turns}</Text>
+          <Icon name="chevronRight" size={14}/>
+        </View>}>
+          {turns().slice().reverse().map(turn =>
+            <MenuItem testID={"review-turn-"+turn.key} class={MENU_ITEM_CLASS}
+              onSelect={()=>store.openReview({kind:"turn",key:turn.key})}>
+              <Text class="text-xs text-popover-foreground font-medium">{turnName(turn.number)}</Text>
+              <Text class="text-xs text-muted-foreground flex-1 truncate">{turn.prompt}</Text>
+              <DiffCounts added={turn.added} removed={turn.removed}/>
+              {scope.kind==="turn" && scope.key===turn.key && label()!==t().lastTurn ? <Icon name="check" size={14}/> : null}
+            </MenuItem>)}
+          {turns().length ? <MenuSeparator class={MENU_SEP_CLASS}/> : null}
+          <MenuItem testID="review-session" class={MENU_ITEM_CLASS} onSelect={()=>store.openReview({kind:"session"})}>
+            <Text class="text-xs flex-1 text-popover-foreground">{t().wholeSession}</Text>
+            {scope.kind==="session" ? <Icon name="check" size={14}/> : null}
+          </MenuItem>
+        </Submenu>
+        {git.menu()}
       </Menu>
+      <DiffCounts added={counts().added} removed={counts().removed}/>
+      </View>
+      {git.branches()}
+      <Text class="ml-auto text-xs text-muted-foreground">{(files().length===1?t().fileCount_one:t().fileCount_other).replace("{{count}}",String(files().length))}</Text>
     </View>
+    {git.result()?.truncated?<Text class="text-xs text-warn px-3 py-1">{t().partialDiff}</Text>:null}
     <Scroll class="flex-1" contentClass="p-3">
       <View selectable class="gap-2">
         {(() => {
+          if (git.target) {
+            if (!git.owner()) return <Text class="text-sm text-muted-foreground">{t().noGitChanges}</Text>;
+            if (git.error()) return <Text class="text-xs text-destructive">{status().failed.replace("{{reason}}",()=>git.error())}</Text>;
+            if (!git.result()) return <Text class="text-xs text-muted-foreground">{status().loading}</Text>;
+            if (!files().length) return <Text class="text-xs text-muted-foreground">{t().noGitChanges}</Text>;
+            return files().map(file=><FileBlock labels={t} edit={file} cwd={cwd} review/>);
+          }
           const edits = current();
           if (!edits) return null;
           if (!edits.length) return <Text class="text-sm text-muted-foreground">{t().empty}</Text>;

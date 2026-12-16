@@ -3,6 +3,7 @@ import { Window } from "nsh/desktop";
 import { Button } from "nsh/base";
 import type { KaxClient, RelayFleetClient } from "kax-native";
 import { createKaxStore } from "./src/store";
+import { ReferenceColumn } from "./src/components/ReferenceColumn";
 import { SummaryCard } from "./src/components/summary/SummaryCard";
 
 mount(()=>{
@@ -49,7 +50,7 @@ mount(()=>{
       const requestId="summary-"+(++seq);
       const reply=(sourceMachineId:string,branch:string)=>emit(JSON.stringify({
         type:"vcs.summary.result",sourceMachineId,requestId,sessionId,
-        repo:{branch,root:"/repo",repoName:"repo",isWorktree:false,commits:[],sessionCommitsComplete:true,
+        repo:{branch,comparisonRefs:["HEAD","refs/heads/main","refs/heads/secondary"],comparisonBase:"refs/heads/main",root:"/repo",repoName:"repo",isWorktree:false,commits:[],sessionCommitsComplete:true,
           sessionCommits:[{sha:"a".repeat(40),shortSha:"aaaaaaa",subject:"Commit row",author:"Ada",at:"2026-08-01T00:00:00Z"}],
           changes:[{path:"src/foo.ts",status:"modified",added:7,removed:3}]},
       }));
@@ -59,6 +60,14 @@ mount(()=>{
     },
     async vcsDiff(sessionId:string,target:string){
       sent.update(prev=>[...prev,target]);
+      if(target==="unstaged:") await new Promise<void>(resolve=>{late=resolve;});
+      if(target.startsWith("commit:") && store.activeReferenceTab()?.kind==="review")
+        return JSON.stringify({type:"vcs.diff.result",requestId:"review",sessionId,target,truncated:true,
+          files:[{path:"saved.ts",status:"added",patch:"@@ -0,0 +1 @@\n+saved line\n",added:1}]});
+      if(target.endsWith(":")) return JSON.stringify({type:"vcs.diff.result",requestId:"review",sessionId,target,
+        files:[{path:"file.ts",status:"modified",patch:"@@ -1 +1 @@\n-old\n+"+target+"workspace\n",added:1,removed:1}]});
+      if(target.startsWith("branch:")) return JSON.stringify({type:"vcs.diff.result",requestId:"review",sessionId,target,
+        files:[{path:"compare.ts",status:"modified",patch:"@@ -1 +1 @@\n-old\n+"+target+"\n",added:1,removed:1}]});
       return JSON.stringify({type:"vcs.diff.result",requestId:"diff-1",sessionId,target,files:[{path:"src/foo.ts",status:"modified",patch:"patch "+target}]});
     },
   } as unknown as RelayFleetClient);
@@ -87,6 +96,8 @@ mount(()=>{
   const tab=()=>store.activeReferenceTab();
   return <Window id="git" defaultSize={{width:850,height:860}}><View class="flex-1 bg-background flex-row">
     <View class="flex-1 p-2 gap-2">
+      <Button testID="review" onPress={()=>store.openReview({kind:"last"})}><Text>Review</Text></Button>
+      <Button testID="previous-chat" onPress={()=>store.selectedSessionId.set("old")}><Text>Previous</Text></Button>
       <Button testID="switch" onPress={()=>store.selectedSessionId.set("current")}><Text>Switch</Text></Button>
       <Button testID="broker" onPress={broker}><Text>Broker</Text></Button>
       <Button testID="disable-forge" onPress={()=>store.settings.update(s=>({...s,disabledAppPlugins:["kax.github"]}))}><Text>Disable forge</Text></Button>
@@ -95,6 +106,6 @@ mount(()=>{
       <Text>{sent().join("|")}</Text>
       <Text>{JSON.stringify(tab())}</Text>
     </View>
-    {store.settings().summaryCard.wide?<View class="w-[288px]"><SummaryCard store={store} onClose={()=>store.setSummaryOpen("wide",false)}/></View>:null}
+    {tab()?.kind==="review"?<ReferenceColumn store={store}/>:store.settings().summaryCard.wide?<View class="w-[288px]"><SummaryCard store={store} onClose={()=>store.setSummaryOpen("wide",false)}/></View>:null}
   </View></Window>;
 });

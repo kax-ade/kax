@@ -4173,6 +4173,17 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     return !!session && transcriptKey(session) === tab.transcriptKey;
   }
 
+  async function readReviewDiff(target:string) {
+    const chat=activeSession(),owner=gitSummaryTarget();
+    if (!owner || !chat?.origin) throw Error("No active checkout");
+    const client=chat.origin==="relay"?relayClient:localClient;
+    const result=VcsDiffResult.parse(JSON.parse(await client.vcsDiff(chat.sessionId,target)));
+    if (owner!==gitSummaryTarget() || result.sessionId!==chat.sessionId || result.target!==target)
+      throw Error("Checkout changed");
+    if (result.error) throw Error(result.error);
+    return result;
+  }
+
   function reviewEdits(tab: Extract<ReferenceTab, {kind: "review"}>) {
     return reviewIsCurrent(tab) ? activeTranscriptDisplay().edits() : undefined;
   }
@@ -5125,7 +5136,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     dirEntries,
     dirLoading,
     dirError,
-    gitStatus,gitSummaryTarget,readGitSummary,readGitRemote,readGitHistory,readSectionDiff,openGitCommit,
+    gitStatus,gitSummaryTarget,readGitSummary,readReviewDiff,readGitRemote,readGitHistory,readSectionDiff,openGitCommit,
     savingFileId,
     fileStatusMessage,
     machineDisplayName,
