@@ -259,6 +259,21 @@ async function batchPicker(queue=false) {
   return app;
 }
 
+test("Escape from the detected filter returns to Folders and then the project opener",async()=>{
+  const app=await batchPicker();
+  await app.press("id:add-to-project-C:/Beta");
+  await app.waitFor("text:Added C:/Beta to Target.");
+  await app.type("id:detected-filter","Beta");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:project-path");
+  expect(app.value("id:project-path")).toBe("C:/Draft");
+  await app.keyboard.press("escape");
+  await app.waitUntil(()=>!app.layout("id:project-settings"));
+  await app.keyboard.press("enter");
+  await app.waitFor("id:project-nav-Folders");
+  expect(app.texts()).toContain("Edit Target");
+});
+
 test("detected batch allows other adds and Done while one folder is pending",async()=>{
   const app=await batchPicker();
   await app.press("id:add-to-project-C:/Delayed");

@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
+import { cleanup, computed, effect, keymap, Scroll, signal, Text, untracked, View } from "nsh";
 import { Button, Dialog, Menu, MenuItem, Tooltip } from "nsh/base";
 import { Input } from "../../ui/Input";
 import { draftField, type KaxStore } from "../../store";
@@ -400,6 +400,12 @@ export function ProjectSettings(props: {store: KaxStore}) {
       {(Object.keys(options) as K[]).map(option => <MenuItem testID={id+"-"+option} class={MENU_ITEM_CLASS} onSelect={() => value.set(option)}><Text class="text-xs text-popover-foreground">{options[option]}</Text></MenuItem>)}
     </Menu>;
   const choosing = () => section() === "add";
+  const filterFocused=signal(false);
+  effect(()=>{
+    if(!choosing() || !current()) { filterFocused.set(false); return; }
+    if(filterFocused() && !move.pending() && !confirm())
+      return keymap.bind("escape",close,{when:"always",overFocused:true});
+  });
   const title = () => choosing() ? project().addFolder.title.replace("{{project}}",()=>root().name) : labels().editTitle.replace("{{name}}",()=>root().name);
   // Native Escape dismisses the dialog instance. Give the picker its own
   // instance so Settings is shown again even on native dismissal.
@@ -419,7 +425,7 @@ export function ProjectSettings(props: {store: KaxStore}) {
     detecting ? <View class="flex-1 px-4 py-2 gap-3">
       <Text class="text-xs text-muted-foreground">{project().addFolder.lead.replace("{{machine}}",()=>hostName(root().machineId || "local"))}</Text>
       <View class="flex-row flex-wrap gap-2">
-        <Input testID="detected-filter" accessibilityLabel={detected().filterAria} autoFocus class={field + " flex-1 min-w-44"} placeholder={detected().filterPlaceholder} value={query()} onChange={e => query.set(e.value)} />
+        <Input testID="detected-filter" onFocus={()=>filterFocused.set(true)} onBlur={()=>filterFocused.set(false)} accessibilityLabel={detected().filterAria} autoFocus class={field + " flex-1 min-w-44"} placeholder={detected().filterPlaceholder} value={query()} onChange={e => query.set(e.value)} />
         {picker("detected-sort",detected().sortAria,sortOptions(),sort)}
         {picker("detected-group",detected().groupAria,groupOptions(),group)}
       </View>
