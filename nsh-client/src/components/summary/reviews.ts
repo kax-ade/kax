@@ -1,32 +1,38 @@
+import { LocalDaemon } from "kax-native";
+import type { SessionHistoryResultMsg } from "../../../../packages/protocol/src/history";
 import { panelUrl } from "./panel";
 import type { KaxStore } from "../../store";
 import type { PluginPanelSection, PluginPanelRow } from "../../../../packages/protocol/src/plugin-panel";
 import type { VcsRemoteResultMsg } from "../../../../packages/protocol/src/vcs";
 import { PrData } from "../../../../packages/protocol/src/events";
 
-// Only normalized PR events are evidence; do not infer authorship from arbitrary links.
+// Keep explicit PRs and command evidence on the same schema and URL checks.
 type Historical=PrData;
 type History={items:Historical[];ok:boolean;complete:boolean};
 async function history(store:KaxStore,signal:AbortSignal):Promise<History>{
-  const items:Historical[]=[];
+  const pages:SessionHistoryResultMsg["events"][]=[];
   const seen=new Set<string>();
   let before:string|undefined;
-  let complete=true;
-  for(let i=0;i<5;i++){
+  let complete=false;
+  for(let i=0;i<5 && !signal.aborted;i++){
     const page=await store.readGitHistory(signal,before).catch(()=>undefined);
-    if (!page || page.error) return {items,ok:i>0,complete:false};
-    for(const row of page.events){
-      if(row.event.kind!=="pr")continue;
-      const pr=PrData.safeParse(row.event.data);
-      if(pr.success && (pr.data.number || pr.data.url)) items.push(pr.data);
-      else complete=false;
-    }
-    if(!page.hasMore)return {items,ok:true,complete};
-    if(!page.cursor || seen.has(page.cursor))break;
+    if (!page || page.error) break;
+    pages.unshift(page.events);
+    if(!page.hasMore){complete=true;break;}
+    if(!page.cursor || seen.has(page.cursor)) break;
     seen.add(page.cursor);
     before=page.cursor;
   }
-  return {items,ok:true,complete:false};
+  const items:Historical[]=[];
+  if (!pages.length || signal.aborted) return {items,ok:false,complete:false};
+  // A command and its result can straddle a page boundary.
+  const evidence:{prs:unknown[];complete:boolean}=JSON.parse(LocalDaemon.prEvidence(JSON.stringify(pages.flat())));
+  for (const raw of evidence.prs){
+    const pr=PrData.safeParse(raw);
+    if(pr.success && (pr.data.number || pr.data.url)) items.push(pr.data);
+    else complete=false;
+  }
+  return {items,ok:true,complete:complete && evidence.complete};
 }
 export async function readReviews(store:KaxStore,signal:AbortSignal){
   const [forge,events]=await Promise.allSettled([store.readGitRemote(signal),history(store,signal)]);

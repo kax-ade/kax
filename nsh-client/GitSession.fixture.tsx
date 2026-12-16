@@ -28,7 +28,8 @@ mount(()=>{
       setTimeout(()=>emit(JSON.stringify({sourceMachineId:"worker",type:"session.history.result",requestId,machineId,sessionId,
         hasMore:true,cursor:"next",events:before?[{seq:1,ts:"2026-08-01T00:00:00Z",event:{kind:"pr",data:{
           number:32,repository:"org/app",url:"https://github.com/org/app/pull/32",
-        }}}]:[],
+        }}},{seq:2,ts:"2026-08-01T00:00:01Z",event:{kind:"tool_call",data:{toolCallId:"open",input:{command:"gh pr create --fill"}}}}]:
+          [{seq:3,ts:"2026-08-01T00:00:02Z",event:{kind:"tool_result",data:{toolCallId:"open",output:"https://github.com/org/app/pull/47",exitCode:0}}}],
       })),10);
       return requestId;
     },

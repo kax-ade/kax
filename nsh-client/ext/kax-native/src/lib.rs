@@ -8,6 +8,7 @@
 //! - `LocalGit`: porcelain `-z` git status & unified diffs for `nsh/base` `<DiffView>`.
 
 mod git;
+mod pr_evidence;
 mod upload;
 mod assistance;
 mod branch;
@@ -357,6 +358,11 @@ impl LocalDaemon {
     /// Check whether adjacent native rows already display a stored helper's entire result.
     pub fn repeated_helper(rows: String) -> bool {
         tool_batch::repeated_helper(&rows).is_some()
+    }
+
+    /// Interpret only recorded evidence; never run commands from chat history.
+    pub fn pr_evidence(history: String) -> String {
+        pr_evidence::evidence(&history)
     }
 
     /// Match a code-mode batch to its emitted results without running transcript code.

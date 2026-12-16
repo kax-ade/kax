@@ -106,6 +106,7 @@ test("Git reviews merge open and historical evidence and mark a stuck cursor par
   await app.waitUntil(()=>app.texts().includes("Opened by this session, open now"));
   expect(app.texts()).toContain("Review search");
   expect(app.texts().filter(t=>t==="#32").length).toBe(1);
+  expect(app.texts()).toContain("#47");
   expect(app.texts()).toContain("Refresh problem");
   await app.hover("id:panel-help-kax.git-panel:kax.git-panel.summary-prs");
   await app.waitUntil(()=>app.texts().includes("Only this session's recent history was read for pull requests."));

@@ -1643,6 +1643,7 @@ dependencies = [
  "kax-transport",
  "kaxd",
  "nsh-core",
+ "regex",
  "resvg",
  "rfd",
  "serde",
