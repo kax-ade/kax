@@ -74,7 +74,8 @@ import { fileChecks, machineHomes } from "./fileChecks";
 import { createSettingsStore } from "./settings";
 import { createUpdates } from "./updates";
 import { createCatalog } from "./catalog";
-import { MachinePluginState as PluginRow } from "../../packages/protocol/src/plugins";
+import { decodeDaemonEventTolerant } from "../../packages/protocol/src/envelope";
+import type { MachinePluginsResultMsg } from "../../packages/protocol/src/plugins";
 import { DEFAULT_INSTALLED_PLUGINS } from "../../packages/client/src/plugins/corePlugins";
 import { REMOTE_FILES_ID, REMOTE_FILES_EDITOR, hasRemoteFilesEditor } from "../../packages/client/src/plugins/remoteFilesEditor";
 import { pluginPinKey } from "../../packages/client/src/store/pins";
@@ -241,6 +242,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
   // Phase 6 plugins state
   const machinePlugins = signal<Record<string, MachinePluginState[]>>({});
+  // Diagnostics belong to exactly one roster snapshot, including when local is re-keyed.
+  const rosterDetails=new WeakMap<MachinePluginState[],Pick<MachinePluginsResultMsg,"broken"|"unreadable"|"installing">>();
   const localHostGeneration=signal(0);
   function clearRelayPlugins() {
     const local = daemonInfo()?.machineId || "local";
@@ -1668,9 +1671,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         if (typeof mid!=="string" || !mid || !Array.isArray(msg.plugins)) break;
         if (origin==="relay" && (mid==="local" || mid===daemonInfo()?.machineId ||
           !remoteMachines().some(m=>m.machineId===mid))) break;
-        const parsed = PluginRow.array().safeParse(msg.plugins);
-        if (!parsed.success) break;
-        const plugins = parsed.data;
+        const parsed=decodeDaemonEventTolerant(msg);
+        if(parsed?.type!=="machine.plugins.result")break;
+        const {plugins,broken,unreadable,installing}=parsed;
+        rosterDetails.set(plugins,{broken,unreadable,installing});
         if (!settingsStore.settings().installedPlugins) {
           const enabled=plugins.filter(plugin=>plugin.enabled).map(plugin=>plugin.manifest.id);
           settingsStore.update({installedPlugins:[...new Set([...DEFAULT_INSTALLED_PLUGINS,...enabled])]});
@@ -4961,6 +4965,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     cycleTheme: settingsStore.cycleTheme,
     requestNotificationPermission: settingsStore.requestNotificationPermission,
     machinePlugins,
+    pluginDetails:(id:string)=>{
+      const rows=machinePlugins()[id];
+      return rows && rosterDetails.get(rows);
+    },
     pluginIcon:(origin:"local"|"relay",machine:string,id:string,file:"icon.png"|"icon.svg")=>
       (origin==="local"?localClient:relayClient).pluginIcon(machine,id,file),
     petSheet:(origin:"local"|"relay",machine:string)=>

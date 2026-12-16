@@ -1,3 +1,4 @@
+import { PluginFailures } from "./PluginFailures";
 import { PluginSettingsForm } from "./PluginSettingsForm";
 import { sidebarCatalog } from "../../locale";
 import { computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
@@ -307,20 +308,25 @@ export function PluginStorePage(props: { store: KaxStore }) {
                       onPress={()=>store.setFilesPinned(machine(),!store.filesPinned(machine()))}>
                       <Icon name={store.filesPinned(machine())?"pinOff":"pin"} size={14}/>
                     </Button>:null}
+                    {actions.adding(id)?<Text class="text-xs text-muted-foreground" accessibilityLiveRegion="polite"
+                      accessibilityLabel={sidebarCatalog(store.settings().locale).workspace.pluginStore.packageAddingAria
+                        .replace("{{plugin}}",()=>plugin.manifest.name).replace("{{machine}}",machineName)}>
+                      {sidebarCatalog(store.settings().locale).workspace.pluginStore.packageAdding}
+                    </Text>:null}
                     {!bundled?<Button testID={(added()?"uninstall-":"install-")+id}
                       class="rounded-full px-3 h-7 justify-center bg-accent disabled:opacity-50"
-                      disabled={actions.switchingBlocked() || (!added() && !actions.available(plugin))}
+                      disabled={actions.adding(id) || actions.switchingBlocked() || (!added() && !actions.available(plugin))}
                       onPress={()=>actions.toggle(plugin,!added(),!added())}>
                       <Text class="text-xs text-foreground">{added()?t.uninstall:t.install}</Text>
                     </Button>:null}
                     {bundled || added()?<Button testID={(enabled()?"disable-":"enable-")+id}
                       class="rounded-full px-3 h-7 justify-center bg-accent disabled:opacity-50"
-                      disabled={actions.switchingBlocked() || !actions.available(plugin)}
+                      disabled={actions.adding(id) || actions.switchingBlocked() || !actions.available(plugin)}
                       onPress={()=>actions.toggle(plugin,!enabled())}>
                       <Text class="text-xs text-foreground">{enabled()?t.disable:t.enable}</Text>
                     </Button>:null}
                   {updates().has(plugin.manifest.id)?<Button testID={"update-"+plugin.manifest.id}
-                    class="self-start rounded-full px-3 py-1 bg-primary" disabled={actions.disabled()}
+                    class="self-start rounded-full px-3 py-1 bg-primary" disabled={actions.disabled() || actions.adding(id)}
                     onPress={()=>{const u=updates().get(plugin.manifest.id);if (u) void actions.prepare(u.entry);}}>
                     <Text class="text-xs text-primary-foreground">{t.catalogUpdate.replace("{{version}}",updates().get(plugin.manifest.id)?.to??"")}</Text>
                   </Button>:null}
@@ -353,12 +359,13 @@ export function PluginStorePage(props: { store: KaxStore }) {
               {entry.description?<Text class="text-xs text-muted-foreground">{entry.description}</Text>:null}
               {!actions.compatible(entry)?<Text class="text-xs text-muted-foreground">{t.catalogIncompatible}</Text>:null}
             </View>
-            <Button testID={"get-"+entry.id} disabled={actions.disabled() || !actions.compatible(entry)}
+            <Button testID={"get-"+entry.id} disabled={actions.disabled() || actions.adding(entry.id) || !actions.compatible(entry)}
               class="rounded-full px-3 py-1 bg-primary disabled:opacity-50" onPress={()=>void actions.prepare(entry)}>
               <Text class="text-xs text-primary-foreground">{t.catalogGet}</Text>
             </Button>
           </View>)}
         </View>
+        <PluginFailures actions={actions} store={store} machine={machine()} name={machineName()}/>
         {/* Native UI Packages (.nshpkg) */}
         {machine()===local()?<View class="gap-2 pt-3 border-t border-divider">
           <Text class={SECTION_LABEL}>Native UI Packages (.nshpkg) & Local Disk Inventory</Text>

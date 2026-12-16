@@ -21,7 +21,7 @@ pub(crate) mod sync;
 pub(crate) mod blender;
 pub(crate) mod spending;
 use kax_protocol::generated::{
-    ClientCommand, MachinePluginsInstallCmd, MachinePluginsSetEnabledCmd, PluginCall,
+    ClientCommand, MachinePluginsInstallCmd, MachinePluginsSetEnabledCmd, MachinePluginsUninstallCmd, PluginCall,
     PluginContextRef, PluginInstallRequest,
 };
 
@@ -125,6 +125,34 @@ struct PluginSwitch {
     enabled: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct DeleteBroken {
+    delete_directory: String,
+}
+
+// Same relative package grammar as PluginPackageDirectory on the wire.
+// Only the daemon resolves the directory and checks installation ownership.
+fn valid_package_directory(value: &str) -> bool {
+    value.len() <= 256 && value.split('/').all(|part| {
+        part.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    })
+}
+
+#[test]
+fn broken_directory_is_one_relative_uninstall_target() {
+    for invalid in ["", "/root", "../demo", "pkg/../file", "a//b", "D:/pkg", r"demo\bad"] {
+        assert!(!valid_package_directory(invalid));
+    }
+    let (_, cmd) = command("worker".into(), r#"{"deleteDirectory":"demo/1.0.0"}"#, false).unwrap();
+    let frame = serde_json::to_value(cmd).unwrap();
+    assert_eq!(frame["type"], "machine.plugins.uninstall");
+    assert_eq!(frame["directory"], "demo/1.0.0");
+    assert_eq!(frame["machineId"], "worker");
+    assert!(frame.get("pluginId").is_none());
+}
+
 pub(crate) fn command(
     machine_id: String,
     raw: &str,
@@ -136,6 +164,17 @@ pub(crate) fn command(
     let request_id = uuid::Uuid::new_v4().to_string();
     let cmd = if let Ok(config) = serde_json::from_str::<config::Action>(raw) {
         config.command(machine_id, request_id.clone())?
+    } else if let Ok(remove) = serde_json::from_str::<DeleteBroken>(raw) {
+        if !valid_package_directory(&remove.delete_directory) {
+            return Err("Invalid package directory.".into());
+        }
+        ClientCommand::MachinePluginsUninstallCmd(MachinePluginsUninstallCmd {
+            r#type: MachinePluginsUninstallCmd::TYPE.into(),
+            directory: Some(remove.delete_directory),
+            machine_id,
+            plugin_id: None,
+            request_id: request_id.clone(),
+        })
     } else if let Ok(answer) = serde_json::from_str::<PluginSwitch>(raw) {
         if answer.plugin_id.trim().is_empty() {
             return Err("Missing plugin id.".into());

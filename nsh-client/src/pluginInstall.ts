@@ -3,9 +3,10 @@ import { workspace } from "../../packages/client/src/i18n/catalogs/en/workspace"
 import { enginesAdmit } from "../../packages/client/src/plugins/pluginUpdates";
 import { parseInstallUrl } from "../../packages/client/src/components/workspacePages/pluginInstallSources";
 import {
-  MachinePluginsResult, PluginCatalogVersion, PluginInstallRequest, type PluginCatalogEntryMsg,
+  PluginPackageDirectory, PluginCatalogVersion, PluginInstallRequest, type PluginCatalogEntryMsg,
   type PluginInstallRequestMsg, type PluginPermission, type PluginInstallOutcomeMsg,
 } from "../../packages/protocol/src/plugins";
+import { decodeDaemonEventTolerant } from "../../packages/protocol/src/envelope";
 import type { KaxStore } from "./store";
 import type { MachinePluginState } from "./types";
 
@@ -29,7 +30,7 @@ export function packageActions(store:KaxStore,machine:()=>string,local:()=>strin
   let generation=0;
   let closed=false;
   type Toggle={id:string;version:string;enabled:boolean};
-  let job:({request:string;key:string}&({dialog:Prompt}|{toggle:Toggle}))|undefined;
+  let job:({request:string;key:string}&({dialog:Prompt}|{toggle:Toggle}|{directory:string}))|undefined;
   let timer:ReturnType<typeof setTimeout>|undefined;
   function finish(message="") {
     clearTimeout(timer);
@@ -67,8 +68,9 @@ export function packageActions(store:KaxStore,machine:()=>string,local:()=>strin
     store.updateSettings({installedPlugins:[...ids],disabledAppPlugins:[...off]});
   }
   const switchingBlocked=()=>busy() || !!prompt() || draft()!==null;
+  const adding=(id:string)=>store.pluginDetails(machine())?.installing?.includes(id)??false;
   function toggle(row:MachinePluginState,on:boolean,install=true) {
-    if (closed || context()!==key || switchingBlocked() ||
+    if (closed || context()!==key || switchingBlocked() || adding(row.manifest.id) ||
         !store.machinePlugins()[machine()]?.includes(row)) return;
     const {id,version}=row.manifest;
     error.set("");
@@ -111,7 +113,7 @@ export function packageActions(store:KaxStore,machine:()=>string,local:()=>strin
     present({kind:"url",url:result.url});
   }
   async function prepare(entry?:PluginCatalogEntryMsg) {
-    if (disabled() || prompt() || closed || context()!==key || (!entry && origin()!=="local")) return;
+    if (disabled() || prompt() || closed || context()!==key || (entry && adding(entry.id)) || (!entry && origin()!=="local")) return;
     const ticket=++generation;
     const current=()=>ticket===generation && !closed && key===context();
     busy.set(true);
@@ -171,6 +173,18 @@ export function packageActions(store:KaxStore,machine:()=>string,local:()=>strin
     if (prompt()?.change && error() && !busy()) prompt.set(null);
     else answer(false);
   }
+  function deleteBroken(directory:string){
+    if(closed || context()!==key || disabled() || switchingBlocked() ||
+      !PluginPackageDirectory.safeParse(directory).success ||
+      !store.pluginDetails(machine())?.broken?.some(p=>p.directory===directory))return;
+    error.set("");
+    busy.set(true);
+    try {
+      const request=store.pluginAction(origin(),machine(),JSON.stringify({deleteDirectory:directory}));
+      job={request,key,directory};
+      timer=setTimeout(()=>finish("The machine did not respond. Refresh the plugin list."),120000);
+    }catch(err){finish(err instanceof Error?err.message:String(err));}
+  }
   function sameQuestion(change:PluginInstallOutcomeMsg) {
     const row=store.machinePlugins()[machine()]?.find(p=>p.manifest.id===change.pluginId);
     return row && row.manifest.version===change.version && row.question===change.question;
@@ -183,15 +197,16 @@ export function packageActions(store:KaxStore,machine:()=>string,local:()=>strin
       const event=msg.event as {kind?:string;data?:{message?:string}};
       if (event?.kind!=="error") return;
       finish(event.data?.message || "The machine refused the request.");
-      if ("toggle" in pending || pending.dialog.change) store.refreshPlugins();
+      if ("toggle" in pending || "directory" in pending || pending.dialog.change) store.refreshPlugins();
       return;
     }
-    const parsed=MachinePluginsResult.safeParse(msg);
-    if (!parsed.success || (parsed.data.machineId && parsed.data.machineId!==machine()))
+    const parsed=decodeDaemonEventTolerant(msg);
+    if (parsed?.type!=="machine.plugins.result" || (parsed.machineId && parsed.machineId!==machine()))
       return finish("Invalid package response.");
+    if ("directory" in pending) return finish();
     if ("toggle" in pending) {
       const {id,version,enabled}=pending.toggle;
-      const row=parsed.data.plugins.find(p=>p.manifest.id===id);
+      const row=parsed.plugins.find(p=>p.manifest.id===id);
       if (!row || row.manifest.version!==version || row.enabled!==enabled || row.question)
         return finish("The plugin changed. Refresh the plugin list.");
       finish();
@@ -201,7 +216,7 @@ export function packageActions(store:KaxStore,machine:()=>string,local:()=>strin
     const {dialog}=pending;
     finish();
     prompt.set(null);
-    const installed=parsed.data.installed;
+    const installed=parsed.installed;
     if (dialog.change) return;
     if (!installed) return finish("The machine did not identify the added package. Refresh the plugin list.");
     const source=dialog.source;
@@ -211,6 +226,6 @@ export function packageActions(store:KaxStore,machine:()=>string,local:()=>strin
     if (!ids.includes(installed.pluginId)) store.updateSettings({installedPlugins:[...ids,installed.pluginId]});
     if (installed.permissionsChanged) prompt.set({source,change:installed});
   }));
-  return {prepare,answer,dismiss,prompt,busy,disabled,error,draft,problem,submit,compatible,daemonVersion,
+  return {adding,deleteBroken,prepare,answer,dismiss,prompt,busy,disabled,error,draft,problem,submit,compatible,daemonVersion,
     toggle,enabled,available,switchingBlocked};
 }

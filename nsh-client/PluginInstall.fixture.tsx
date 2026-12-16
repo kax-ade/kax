@@ -1,4 +1,4 @@
-import { mount, signal, Text, View } from "nsh";
+import { keymap, mount, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { KaxClient, RelayFleetClient } from "kax-native";
 import { createKaxStore } from "./src/store";
@@ -16,6 +16,12 @@ mount(()=>{
     let receive:(s:string)=>void;
     return {
       onEvent(handler:typeof receive) {receive=handler;},
+      report(){
+        receive(JSON.stringify({type:"machine.plugins.result",machineId:remote?"worker":"desk",
+          sourceMachineId:remote?"worker":"desk",plugins:[{manifest,enabled:true}],installing:remote?[]:[id],
+          unreadable:Array.from({length:21},(_,i)=>({name:"Unknown "+i,reason:"missing-file"})),
+          broken:Array.from({length:22},(_,i)=>({directory:(remote?"worker":"desk")+"/p"+i,reason:"Missing editor page",category:"missing-file"}))}));
+      },
       async pluginIcon(machine:string,plugin:string,path:string) {
         sent.set([remote?"relay":"local",machine,plugin,path].join(":"));
         if (remote) throw Error("unavailable");
@@ -26,6 +32,12 @@ mount(()=>{
         const data=JSON.parse(raw);
         if (mode()==="fail" && data.answering) throw Error("Permission reply refused");
         const requestId="fixture-"+Math.random();
+        if(data.deleteDirectory){
+          sent.set([machine,data.deleteDirectory].join(":"));
+          setTimeout(()=>receive(JSON.stringify({type:"machine.plugins.result",machineId:machine,sourceMachineId:machine,
+            requestId,plugins:[{manifest,enabled:true},null]})),30);
+          return requestId;
+        }
         sent.set([remote?"relay":"local",machine,data.kind??data.answering,data.enabled??""].join(":"));
         setTimeout(()=>receive(JSON.stringify({type:"machine.plugins.result",requestId,machineId:machine,
           sourceMachineId:machine,plugins:[{enabled:data.enabled??false,manifest:mode()==="switch"?editor:manifest,
@@ -36,7 +48,9 @@ mount(()=>{
       },
     };
   }
-  const store=createKaxStore(fake(false) as unknown as KaxClient,fake(true) as unknown as RelayFleetClient);
+  const desk=fake(false),worker=fake(true);
+  keymap.bind("f6",()=>worker.report(),{when:"always",forFocus:true});
+  const store=createKaxStore(desk as unknown as KaxClient,worker as unknown as RelayFleetClient);
   store.daemonInfo.set({machineId:"desk",kaxVersion:"0.2.25"});
   store.connectionState.set("connected");
   store.settings.set({...store.settings(),remoteFeaturesExperiment:true});
@@ -58,6 +72,7 @@ mount(()=>{
   Object.assign(store,{pickPluginFile:async()=>"C:/packages/paint.tgz"});
   return <View class="flex-1 bg-background">
     <View class="flex-row gap-3">
+      <Button testID="broken" onPress={()=>{desk.report();worker.report();}}><Text>Broken</Text></Button>
       <Button testID="assets" onPress={()=>{
         const plugin={manifest:editor,enabled:true};
         store.machinePlugins.set({desk:[{...plugin,iconFile:"icon.svg"}],worker:[{...plugin,iconFile:"icon.png"}]});
