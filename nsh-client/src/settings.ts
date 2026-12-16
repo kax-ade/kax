@@ -15,6 +15,7 @@ import { loadHiddenModelSources, loadHiddenModels } from "../../packages/client/
 import { loadSummaryCardSections, loadSummarySubagents } from "../../packages/client/src/components/summary/summaryModel";
 import { DEFAULT_STALL_MINUTES, isStallMinutes } from "../../packages/client/src/components/transcript/stallTiming";
 import { DEFAULT_NOTIFICATION_MODE, isNotificationMode } from "../../packages/client/src/notifications/mode";
+import { DEFAULT_LOG_LEVEL, isLogLevel } from "../../packages/client/src/components/transcript/levels";
 
 import { bindings, defaults } from "./keybindings";
 import { createProblems } from "./problems";
@@ -33,6 +34,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   themePreset: "alaya-lab",
   notificationMode: DEFAULT_NOTIFICATION_MODE,
   notifyBackgroundTasks: true,
+  logLevel:DEFAULT_LOG_LEVEL,
   stallMinutes:DEFAULT_STALL_MINUTES,
   editorFontSize: 13,
   editorSoftWrap: false,
@@ -105,6 +107,7 @@ export function normalizeSettings(raw: (Partial<AppSettings> & { notificationsEn
     notificationMode: isNotificationMode(raw.notificationMode) ? raw.notificationMode :
       raw.notificationsEnabled === false ? "off" : DEFAULT_NOTIFICATION_MODE,
     notifyBackgroundTasks: raw.notifyBackgroundTasks !== false,
+    logLevel:isLogLevel(raw.logLevel)?raw.logLevel:DEFAULT_LOG_LEVEL,
     editorFontSize:
       typeof raw.editorFontSize === "number" && Number.isFinite(raw.editorFontSize)
         ? clamp(raw.editorFontSize, 11, 18)

@@ -21,6 +21,7 @@ import { ImageStrip } from "./transcript/ToolImages";
 import { mediaPath } from "../videoMentions";
 import { imageMimeType } from "../../../packages/client/src/components/markdown/images";
 import { ReplyMarkdown } from "./transcript/ReplyMarkdown";
+import { TranscriptLog } from "./transcript/TranscriptLog";
 import { attachmentImages, baseName, isDrawnImage, isImageAttachment, isInlineImageMime, partAttachments, splitAttachmentImages, type TurnImage } from "../../../packages/client/src/components/transcript/turnImages";
 import { WaitingAgents } from "./transcript/WaitingAgents";
 import { BackgroundTasks } from "./transcript/BackgroundTasks";
@@ -291,6 +292,7 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
           }
 
           const entry = cur.entry;
+          if (entry.log) return <TranscriptLog store={store} log={entry.log} identity={entry.disclosureKey??entry} id={entry.id}/>;
           if (entry.kind === "user") {
             const turn = computed(()=>speakerFor(store,entry));
             if (entry.automationOrigin==="reply_command") return <View class="group w-full items-end gap-1 py-1">

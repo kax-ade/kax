@@ -13,6 +13,7 @@ import type { DiffLayoutPreference, SettingsSection, ThemePreference } from "../
 import { Icon, MenuCheck } from "../ui/icons";
 import { settingsFrame, SettingsSectionPicker } from "./SettingsSectionPicker";
 import { NotificationSettings } from "./NotificationSettings";
+import { LOG_LEVELS, type LogLevel } from "../../../packages/client/src/components/transcript/levels";
 import { LOCALES, LOCALE_LABELS, resolveLocale } from "../../../packages/client/src/i18n/locale";
 import { REPLY_LANGUAGES, REPLY_LANGUAGE_LABELS, type ReplyLanguageSetting } from "../../../packages/client/src/store/replyLanguage";
 import { languageLabel, settingsLabels } from "../locale";
@@ -84,6 +85,29 @@ export function AppearanceOptions(props:{store:KaxStore}) {
       </Menu>
     </View>
   </>;
+}
+
+function TranscriptDetail(props:{store:KaxStore}) {
+  const store=props.store;
+  const t=()=>settingsLabels(store.settings().locale).appearance;
+  const hints={error:"logLevelErrorHint",warn:"logLevelWarnHint",info:"logLevelInfoHint",debug:"logLevelDebugHint",trace:"logLevelTraceHint"} as const;
+  const label=(v:LogLevel)=>v+" — "+t()[hints[v]];
+  return <View class="gap-1">
+    <Text class="text-xs font-medium text-muted-foreground">{t().logLevel}</Text>
+    <Menu placement="bottom" align="start" popupClass={"w-[360px] "+MENU_POPUP_CLASS}
+      trigger={<Button testID="settings-log" class="flex-row items-center gap-2 p-2 rounded border border-input"
+        accessibilityLabel={t().logLevelAria} accessibilityDescription={t().logLevelHint}>
+        <Text class="flex-1 truncate text-xs text-foreground">{label(store.settings().logLevel)}</Text>
+        <Icon name="chevronDown" size={14}/>
+      </Button>}>
+      {LOG_LEVELS.map(v=><MenuItem testID={"settings-log-"+v} class={MENU_ITEM_CLASS}
+        onSelect={()=>store.updateSettings({logLevel:v})}>
+        <MenuCheck selected={v===store.settings().logLevel}/>
+        <Text class="text-xs text-foreground shrink">{label(v)}</Text>
+      </MenuItem>)}
+    </Menu>
+    <Text class="text-xs text-muted-foreground">{t().logLevelHint}</Text>
+  </View>;
 }
 
 function ReplyLanguage(props:{store:KaxStore}) {
@@ -217,6 +241,7 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
             <View class="gap-4">
               <AppearanceOptions store={store}/>
               <ReplyLanguage store={store}/>
+              <TranscriptDetail store={store}/>
               <View class="gap-2">
                 <Text class={SECTION_LABEL}>EDITOR & DIFF</Text>
                 <View class="p-3.5 rounded-md bg-card border border-border gap-3">

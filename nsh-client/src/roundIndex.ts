@@ -1,4 +1,5 @@
 import { computed, effect, signal, untracked } from "nsh";
+import { DEFAULT_LOG_LEVEL, type LogLevel } from "../../packages/client/src/components/transcript/levels";
 import { SessionRoundsResult, type SessionRoundsResultMsg as Page, type SessionRoundSummaryMsg as Round } from "../../packages/protocol/src/round-history";
 import { summaryText, SUMMARY_ANSWER_LIMIT, SUMMARY_PROMPT_LIMIT } from "../../packages/client/src/components/transcript/rounds";
 import { buildTranscriptDisplay, emptyTranscriptState, reduceSessionEvent, type TranscriptDisplayItem, type TranscriptRound } from "./transcript";
@@ -112,7 +113,7 @@ export function withEarlierRounds(live:Display,older:Preview[]):Display {
 // Replies belong to a request, a machine and a specific authenticated
 // transport lifetime. The daemon's historical sequence numbers are file
 // offsets, never valid replay cursors for session.attach.
-export function roundIndex(target:()=>Address|undefined,read:Read) {
+export function roundIndex(target:()=>Address|undefined,read:Read,level:()=>LogLevel=()=>DEFAULT_LOG_LEVEL) {
   const scope=computed(()=>target()?.key);
   const index=signal<Preview[]>([]);
   const details=signal(new Map<Preview,Details>());
@@ -208,7 +209,10 @@ export function roundIndex(target:()=>Address|undefined,read:Read) {
         state=reduceSessionEvent(state,{...frame,type:"session.event",sessionId:owner.sessionId,
           event:{kind:frame.event.kind,data:frame.event.data as Record<string,unknown>}});
       }
-      set({items:buildTranscriptDisplay(state).items});
+      // Project the downloaded round again when the display preference changes.
+      // No new history read, and no live command handlers for historical data.
+      const rows=computed(()=>buildTranscriptDisplay(state,undefined,null,undefined,level()).items);
+      set({get items(){return rows();}});
     } catch(err) {
       if(!current())return;
       if(/round index changed|round is no longer in this session/i.test(String(err))){

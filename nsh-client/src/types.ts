@@ -70,6 +70,7 @@ export interface AppSettings {
   themePreset: KaxThemeId;
   notificationMode: import("../../packages/client/src/notifications/mode").NotificationMode;
   notifyBackgroundTasks: boolean;
+  logLevel: import("../../packages/client/src/components/transcript/levels").LogLevel;
   stallMinutes:number;
   editorFontSize: number;
   editorSoftWrap: boolean;
@@ -305,6 +306,7 @@ export type TranscriptEntryKind =
   | "error";
 
 export interface TranscriptEntry {
+  log?:import("../../packages/client/src/components/transcript/convert").KaxLogData;
   mentions?: import("../../packages/protocol/src/mentions").MentionRef[];
   authorId?:string;
   automationOrigin?:string;

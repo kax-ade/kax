@@ -1011,10 +1011,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if(!registeredChat(s))return;
     return {key:JSON.stringify([transcriptKey(s),shared.selected(),s.origin==="local"?settingsStore.settings().daemonAddress:null]),
       sessionId:s.sessionId,machineId:s.machineId,origin:s.origin};
-  },(s,round,cursor)=>(s.origin==="relay"?relayClient:localClient).readRounds(s.machineId,s.sessionId,round,cursor));
+  },(s,round,cursor)=>(s.origin==="relay"?relayClient:localClient).readRounds(s.machineId,s.sessionId,round,cursor),
+  ()=>settingsStore.settings().logLevel);
   const liveDisplay = computed(() => {
     roundRevision();
-    return buildTranscriptDisplay(activeTranscript(), expandedRounds, activeSession(),settingsStore.settings().stallMinutes);
+    const prefs=settingsStore.settings();
+    return buildTranscriptDisplay(activeTranscript(), expandedRounds, activeSession(),prefs.stallMinutes,prefs.logLevel);
   });
   const activeTranscriptDisplay=computed(()=>withEarlierRounds(liveDisplay(),olderRounds(history.index(),liveDisplay())));
   // Resolve all visible delegation buttons in one pass when the roster changes.

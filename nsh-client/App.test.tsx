@@ -534,6 +534,7 @@ test("Phase 5 settings normalization, theme cycling, and notification migration"
     editorSoftWrap: true,
     defaultDiffLayout: "unified",
     notificationMode:"off",
+    logLevel:"info",
     notifyBackgroundTasks:true,
     autoRegisterFolders: false,
     autoRegisterChosen: false,
@@ -6494,6 +6495,7 @@ test("1:1 Visual Parity Headless UI: Sidebar collapse, Workspace Pages, DraftPan
   // 1. Sidebar collapse & restore
   await app.waitUntil(()=>!!app.layout("id:setup-later"));
   await app.press("id:setup-later");
+  await app.waitUntil(()=>!app.layout("id:quick-setup"));
   expect(app.layout("id:workspace-session-column")?.x).toBe(386);
   await app.press("id:sidebar-collapse-btn");
   await app.press("id:header-restore-sidebar-btn");
@@ -6870,12 +6872,18 @@ test("older round index binds pages to the active host, skips repeated replay an
   const read=history.expand(old);
   const reply={type:"session.rounds.result",sessionId:"chat",machineId:"a",sourceMachineId:"a",requestId:"page-3",
     roundId:"older",rounds:[],count:1,hasMore:false,
-    events:[{seq:782,ts,event:{kind:"permission_request",data:{requestId:"old",tool:"bash",command:"test"}}}]};
+    events:[{seq:782,ts,event:{kind:"permission_request",data:{requestId:"old",tool:"bash",command:"test"}}},
+      {seq:783,ts,event:{kind:"transcript_line",data:{text:"earlier payload"}}}]};
   relay.emit({...reply,sourceMachineId:"b",error:"Wrong host"});
   relay.emit(reply);
   await read;
   expect(history.details().get(old)?.error).toBe(undefined);
   expect(store.activeApprovals().length).toBe(0);
+  const rawVisible=()=>history.details().get(old)?.items?.some(row=>row.kind==="entry" && row.entry.log?.body==="earlier payload");
+  expect(rawVisible()).toBe(false);
+  store.settings.update(p=>({...p,logLevel:"trace"}));
+  expect(rawVisible()).toBe(true);
+  expect(relay.roundReads.length).toBe(3);
   expect(store.activeTranscript().lastSeq).toBe(1);
   const cycle=history.expand(middle);
   const page={...reply,roundId:"middle",requestId:"page-4"};
@@ -8827,6 +8835,56 @@ test("rewind save failure prevents suspension and a reloaded pending input requi
 });
 
 import { createInbox } from "./src/inbox";
+
+test("transcript detail keeps a steer inside the folded turn even at errors only",()=>{
+  let state=emptyTranscriptState();
+  for(const [i,event] of [
+    {kind:"user_message",data:{text:"Original"}},
+    {kind:"user_message",data:{text:"Keep the tests",steer:true,name:"Alex"}},
+    {kind:"assistant_text",data:{text:"Done"}},
+    {kind:"state_update",data:{state:"idle",stopReason:"end_turn"}},
+  ].entries())state=reduceSessionEvent(state,{type:"session.event",seq:i+1,sessionId:"s",event});
+  const display=buildTranscriptDisplay(state,new WeakSet(),null,10,"error");
+  expect(display.rounds.map(r=>r.prompt)).toEqual(["Original"]);
+  expect(display.items.filter(row=>row.kind==="entry" && row.entry.log?.note==="Keep the tests").length).toBe(1);
+});
+
+test("transcript detail reveals payloads only after choosing Trace and expanding the log",async()=>{
+  const app=await open("./TranscriptDetail.fixture.tsx",{platform:"windows",width:1024,height:900});
+  await app.waitUntil(()=>app.texts().includes("The build finished."));
+  expect(app.texts().some(t=>t.includes("Terminal disconnected"))).toBe(true);
+  expect(app.texts()).not.toContain("Raw transcript line");
+  await app.press("id:open-detail");
+  await app.press("id:settings-log");
+  await app.press("id:settings-log-trace");
+  await app.press("id:settings-close-btn");
+  await app.waitFor("id:log-native:4:0");
+  expect(app.accessibility("id:log-native:4:0")?.label).toBe("Trace: Raw transcript line");
+  expect(app.texts().some(t=>t.includes("build diagnostic"))).toBe(false);
+  await app.press("id:log-native:4:0");
+  expect(app.texts().some(t=>t.includes("build diagnostic") && t.includes("24"))).toBe(true);
+});
+
+test("transcript detail keeps raw lines out of the answer and follows the shared severity ladder",()=>{
+  let state=emptyTranscriptState();
+  for(const [index,event] of [
+    {kind:"user_message",data:{text:"Hello"}},
+    {kind:"assistant_text",data:{text:"The answer"}},
+    {kind:"status",data:{phase:"running",reason:"Terminal disconnected"}},
+    {kind:"status",data:{phase:"interrupted"}},
+    {kind:"transcript_line",data:{text:"internal payload"}},
+  ].entries())state=reduceSessionEvent(state,{type:"session.event",sessionId:"s",seq:index+1,event});
+  const view=(level:"error"|"warn"|"info"|"debug"|"trace")=>buildTranscriptDisplay(state,undefined,null,10,level);
+  expect(view("info").rounds[0].answer).toBe("The answer");
+  const logs=(level:Parameters<typeof view>[0])=>view(level).items.flatMap(row=>
+    row.kind==="entry" && row.entry.log?[row.entry.log]:[]);
+  expect(logs("error")).toEqual([]);
+  expect(logs("warn").map(log=>log.note)).toEqual(["Terminal disconnected"]);
+  expect(logs("info").map(log=>log.level)).toEqual(["warn","info"]);
+  expect(logs("debug").some(log=>log.body==="internal payload")).toBe(false);
+  expect(logs("trace").some(log=>log.body==="internal payload")).toBe(true);
+  expect(view("trace").rounds[0].answer).toBe("The answer");
+});
 
 test("notification modes support keyboard selection, independent task alerts and translated hints",async()=>{
   const app=await open("./NotificationSettings.fixture.tsx",{platform:"windows",width:1060,height:900});

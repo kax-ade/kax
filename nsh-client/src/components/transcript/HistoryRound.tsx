@@ -8,6 +8,7 @@ import type { Preview } from "../../roundIndex";
 import { ProviderIcon } from "../../ui/ProviderIcon";
 import { formatTurnTimestamp } from "../../ui/tokens";
 import { describeToolCall } from "./ToolRun";
+import { TranscriptLog } from "./TranscriptLog";
 
 // Reuse formatting and copy controls, without live command actions, media
 // downloads or file probes for text from a historical snapshot.
@@ -69,6 +70,8 @@ export function HistoryRound(props:{store:KaxStore;preview:Preview;part:"prompt"
           </View>;
         })}</View>;
         if(item.kind!=="entry" || item===prompt())return null;
+        if(item.entry.log)return <TranscriptLog store={props.store} log={item.entry.log}
+          identity={item.entry.disclosureKey??item.entry} id={item.entry.id}/>;
         if(item.entry.kind==="assistant")return <HistoryAnswer store={props.store}
           scope={JSON.stringify([preview.dot.id,item.id])} text={item.entry.text}/>;
         return <Text class="text-xs text-muted-foreground">{item.entry.text}</Text>;

@@ -2,7 +2,7 @@ import { LocalDaemon } from "kax-native";
 import { codexTitleText } from "../../packages/client/src/components/codex-title";
 import { extractToolFileTarget } from "./links";
 import { mirrorMetadata } from "../../packages/client/src/components/transcript/mirrorMetadata";
-import { SUMMARY_ANSWER_LIMIT, SUMMARY_PROMPT_LIMIT, summaryText } from "../../packages/client/src/components/transcript/rounds";
+import { planAgentRun, SUMMARY_ANSWER_LIMIT, SUMMARY_PROMPT_LIMIT, summaryText } from "../../packages/client/src/components/transcript/rounds";
 import { imagesOfParts, type TurnImage } from "../../packages/client/src/components/transcript/turnImages";
 import { MentionRef } from "../../packages/protocol/src/mentions";
 import { mcpStatusOf, type McpStatus } from "../../packages/client/src/components/transcript/mcp";
@@ -16,7 +16,8 @@ import type {
   TranscriptEntry,
 } from "./types";
 import { formatTurnTimestamp } from "./ui/tokens";
-import { attachmentsOf, eventsToMessages, turnOrigin } from "../../packages/client/src/components/transcript/convert";
+import { DEFAULT_LOG_LEVEL, type LogLevel } from "../../packages/client/src/components/transcript/levels";
+import { attachmentsOf, DATA_PART, eventsToMessages, turnOrigin, type KaxLogData } from "../../packages/client/src/components/transcript/convert";
 import { lifecycleKnown, sessionActivity } from "../../packages/client/src/components/transcript/activity";
 import { runningPlan } from "../../packages/client/src/components/transcript/board";
 import { screenInUse } from "../../packages/client/src/components/transcript/screen-in-use";
@@ -270,6 +271,9 @@ export function reduceSessionEvent(
 
   switch (kind) {
     case "user_message": {
+      // The shared converter places a steer where the agent read it. It
+      // doesn't open a round or create a second history dot.
+      if(data.steer===true)break;
       if (typeof data.text==="string") {
         firstPrompt ||= promptTitle(data.text);
         firstCodexPrompt ||= promptTitle(codexTitleText(data.text));
@@ -607,39 +611,8 @@ export function reduceSessionEvent(
           break;
       }
 
-      // Only surface genuine error/warning notices if structured prose was sent.
-      const level = asString(data.level).toLowerCase();
-      const reason = asString(data.reason);
-      if ((level === "error" || level === "warn") && reason) {
-        entries = [
-          ...entries,
-          {
-            id: `st-${seq}`,
-            seq,
-            ts,
-            kind: level === "error" ? "error" : "status",
-            isError: level === "error",
-            text: reason,
-          },
-        ];
-      }
-      break;
-    }
-
-    case "transcript_line": {
-      const text = extractText(data);
-      if (text) {
-        entries = [
-          ...entries,
-          {
-            id: `tl-${seq}`,
-            seq,
-            ts,
-            kind: "assistant",
-            text,
-          },
-        ];
-      }
+      // Status and raw transcript lines are projected from the wire history
+      // at display time. They must never contribute to a model's answer.
       break;
     }
 
@@ -733,12 +706,12 @@ function repeatedHelpers(events:WireEvent[],entries:TranscriptEntry[],results:Re
 // Use the same wire-to-tool projection as the Tauri client. A single displayed
 // call can span several wire events (native commands, polls, and task results).
 // Keep the native prompt/markdown rows and their stable disclosure identities.
-function projectTools(state: SessionTranscriptState, roundEnds: string[], events: WireEvent[]) {
+function projectRows(state: SessionTranscriptState, roundEnds: string[], events: WireEvent[], level:LogLevel) {
   if (!state.history) return state;
   let round = -1;
   for (const { event, ts } of events) {
     const data=(event.data ?? {}) as Record<string, unknown>;
-    if (event.kind === "user_message" && (extractText(data) || attachmentsOf(data))) {
+    if (event.kind === "user_message" && data.steer!==true && (extractText(data) || attachmentsOf(data))) {
       round++;
       continue;
     }
@@ -753,7 +726,7 @@ function projectTools(state: SessionTranscriptState, roundEnds: string[], events
   const entries = state.entries.filter(entry => entry.kind !== "tool_call" && entry.kind !== "tool_result");
   const toolResults: Record<string, ToolResultDetail> = Object.create(null);
   const frames = new Map(events.map(event => [event.seq, event]));
-  for (const message of eventsToMessages(events, "native")) {
+  for (const message of eventsToMessages(events, "native",level)) {
     if (message.role === "tool") {
       toolResults[message.toolCallId] = {
         text: formatJsonPreview(message.result), raw:message.result, isError: message.isError === true,
@@ -766,6 +739,15 @@ function projectTools(state: SessionTranscriptState, roundEnds: string[], events
     if (!event) continue;
     const source = sources.get(seq);
     for (const part of message.content) {
+      if (part.type===DATA_PART.log) {
+        const log=part.data as KaxLogData;
+        // The native error entry also carries vendor-specific diagnostics.
+        if(log.kind!=="error")entries.push({
+          seq,ts:event.ts,id:"log-"+message.id,kind:log.level==="error"?"error":"status",
+          text:log.note??log.phase??"",log,disclosureKey:event,
+        });
+        continue;
+      }
       if (part.type !== "tool-call") continue;
       if (source?.kind === "tool_result") {
         entries.push(source);
@@ -800,7 +782,7 @@ function projectTools(state: SessionTranscriptState, roundEnds: string[], events
  * - Round index metadata for `RoundNav` dot rail
  */
 export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?: Pick<ReadonlySet<TranscriptEntry>, "has">,
-  session?: SessionSummary|null, stallMinutes=DEFAULT_STALL_MINUTES) {
+  session?: SessionSummary|null, stallMinutes=DEFAULT_STALL_MINUTES,level:LogLevel=DEFAULT_LOG_LEVEL) {
   const items: TranscriptDisplayItem[] = [];
   const rounds: TranscriptRound[] = [];
   const roundDisplayIndices: number[] = [];
@@ -847,7 +829,7 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
   };
   const outputs = () => cache.outputs ??= sessionOutputs(events);
   const edits = () => cache.value ??= sessionEdits(events);
-  const projection = projectTools(state, roundEnds, events);
+  const projection = projectRows(state, roundEnds, events,level);
   const dead = session?.state === "dead";
   const mirrorRunning = dead && session.tracked !== true && session.vendor === "gemini" && session.status === "running";
   const live = !!session && (!dead || mirrorRunning);
@@ -997,8 +979,14 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
       // the answer. A closing thought shouldn't displace the answer either.
       const final = body.findLast(row => row.kind === "tool_run" ||
         (row.kind === "entry" && row.entry.kind === "assistant")) ?? tail;
-      const keep = (row: TranscriptDisplayItem) => row === final ||
-        (row.kind === "entry" && (row.entry.kind === "error" || row.entry.kind === "tool_result"));
+      const keep = (row: TranscriptDisplayItem) => {
+        if(row===final)return true;
+        if(row.kind!=="entry")return false;
+        if(row.entry.kind==="error" || row.entry.kind==="tool_result")return true;
+        if(!row.entry.log)return false;
+        const [slot]=planAgentRun([{type:DATA_PART.log,data:row.entry.log}],false);
+        return slot?.kind==="part" && slot.visibility==="always";
+      };
       visible.push({
         kind: "response", id: `response-${prompt.id}`, anchor: prompt.entry, end: roundEnds[i],
         latest: i === roundDisplayIndices.length - 1, collapsible: !active && body.some(row => !keep(row)), expanded: open,
