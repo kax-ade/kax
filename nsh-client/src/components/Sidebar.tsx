@@ -81,10 +81,10 @@ export function Sidebar(props: { store: KaxStore }) {
       >
         <Button
           testID="sidebar-collapse-btn"
-          accessibilityLabel="Hide sidebar"
+          accessibilityLabel={copy().project.workspaceRail.hideSidebarAria}
           tooltip={
             <Tooltip placement="bottom" offset={6} class={TOOLTIP_CLASS}>
-              <Text class="text-popover-foreground text-xs">{"Hide sidebar ("+keyLabel(store.settings(),"toggleSidebar")+")"}</Text>
+              <Text class="text-popover-foreground text-xs">{copy().project.workspaceRail.hideSidebarTitle+" ("+keyLabel(store.settings(),"toggleSidebar")+")"}</Text>
             </Tooltip>
           }
           class={ICON_BTN_24}

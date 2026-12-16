@@ -595,7 +595,7 @@ export function SessionColumn(props: { store: KaxStore }) {
 
         {/* A draft belongs to the machine selected for the new chat. */}
         {!store.draftMode() && store.activeSession() ? (
-          <View class="relative shrink min-w-16" style={{maxWidth:titleMaxWidth()}}>
+          <View class="relative shrink min-w-0" style={{maxWidth:titleMaxWidth()}}>
             {/* Size the edit field with the actual glyphs, including CJK and emoji. */}
             <Text accessible={false} class="pointer-events-none opacity-0 px-4 py-0.5 text-base font-semibold truncate">{titleDraft() || " "}</Text>
             <Input

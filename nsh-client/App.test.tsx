@@ -2887,10 +2887,11 @@ test("path picker ignores a late listing after collapse and Space does not confi
 });
 
 test("path picker preserves edits during a slow listing and requires explicit file confirmation", async()=>{
-  const app=await open("./Picker.fixture.tsx",{platform:"windows",width:980,height:740});
+  const app=await open("./Picker.fixture.tsx",{platform:"windows",width:980,height:740,clock:{}});
   await app.waitFor("id:picker-path");
   await app.type("id:picker-path","/repo/hello.ts");
   expect(app.enabled("id:picker-go")).toBe(false);
+  await app.wait(500);
   await app.waitFor("id:select-file-hello.ts");
   expect(app.value("id:picker-path")).toBe("/repo/hello.ts");
   expect(app.texts()).toContain("Some entries in /home/test were not listed.");

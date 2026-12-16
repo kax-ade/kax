@@ -1,3 +1,4 @@
+import {SessionSidebarFrame} from "./src/components/SessionSidebarFrame";
 import { cleanup, computed, effect, mount, Storage, untracked, View, windowSize } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { currentWindow, Window } from "nsh/desktop";
@@ -154,30 +155,8 @@ function Workspace(props:{store:ReturnType<typeof createKaxStore>}) {
       {/* Far-left 60px transparent Workspace Rail (`AppShell.tsx:940`) */}
       <WorkspaceRail store={store} />
 
-      {store.sidebarHidden() ? (
-        workspaceArea()
-      ) : (
-        <ResizablePanelGroup
-          axis="horizontal"
-          class="flex-1"
-          handleClass="bg-transparent w-[6px] group-hover:bg-primary/40"
-        >
-          <ResizablePanel
-            size={sidebarWidth()}
-            minSize={240}
-            maxSize={560}
-            fixed
-            onResize={(e) => store.updateSettings({ sidebarWidth: e.size })}
-          >
-            <PaneBoundary label="the sidebar" render={()=><Sidebar store={store}/>}/>
-          </ResizablePanel>
-
-          <ResizablePanel minSize={380}>
-            {/* The native splitter occupies one pixel of the six-pixel gutter. */}
-            <View class="flex-1 pl-[5px]">{workspaceArea()}</View>
-          </ResizablePanel>
-        </ResizablePanelGroup>
-      )}
+      <SessionSidebarFrame store={store} workspace={workspaceArea}
+        sidebar={()=><PaneBoundary label="the sidebar" render={()=><Sidebar store={store}/>}/>}/>
 
       {/* Native Dialog Overlays */}
       <DesktopPet store={store}/>

@@ -34,6 +34,7 @@ Kax uses one default Session + Reference layout with no separate Workstation/Wor
   - Image tabs with the same filename show their folders. Hover a tab to see its full path. In the reference pane, right-click the image to copy or download it.
   - The file toolbar reports whether copying the path succeeded, was requested without confirmation, or failed. Files on relay machines support copying paths while local app actions stay disabled.
   - Hover or focus an animated chat image for playback, seek, loop, and enlarge controls. Paused controls stay visible. In the full-window viewer, use Left/Right to move between pictures, click the image to toggle actual size, or press Escape to return to the chat.
+  - Hide and restore the sidebar without resetting the open panes. Drag its edge, double-click to reset, or focus the edge and use Left/Right (Shift for larger steps), Home or End.
   - In the chat header, **… → Close chat** returns to Home. The chat stays in the sidebar and a running agent keeps working. The menu shows your configured shortcut.
   - The Chat or Terminal badge opens a scrollable explanation of the session mode and any machine limitations. Press Escape to close the panel and return to the badge.
   - If a running step reaches the stall threshold in Notifications, choose Keep waiting to snooze for the same interval or Interrupt and continue to queue a follow-up. Terminal sessions offer Interrupt only.
