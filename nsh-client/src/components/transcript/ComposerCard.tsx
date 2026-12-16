@@ -1,3 +1,4 @@
+import { completeOnSpace, findMentionQuery } from "../../../../packages/client/src/components/transcript/mentionQuery";
 import { SlashMenu, slashNavigation } from "./SlashMenu";
 import { batch, computed, effect, keymap, Overlay, Scroll, signal, Text, View, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { findSlashQuery, matchSlashRows, replaceSlashRow } from "../../../../packages/client/src/components/transcript/slashQuery";
@@ -89,7 +90,12 @@ export function ComposerCard(props: { store: KaxStore }) {
     const visible=Math.max(1,Math.floor((popupHeight()-10)/32));
     list?.scrollTo({y:Math.max(0,index-Math.floor(visible/2))*32});
   }
-  const dismiss=()=>menuDismissed.set(true);
+  const dismissedMention=signal<number|undefined>(undefined);
+  const dismiss=()=>{
+    const text=store.composerDraft();
+    dismissedMention.set(findMentionQuery(text,caret()??text.length)?.start);
+    menuDismissed.set(true);
+  };
   const hideSuggestions=()=>menuDismissed() || store.assistance.planLocked();
   let list:ScrollRef|undefined;
   const slash=computed(()=>{
@@ -292,7 +298,7 @@ export function ComposerCard(props: { store: KaxStore }) {
     const menu = slashMatches().length || people().length || mentionMatches().length;
     if (!menu && (!isRunning() || store.decisionBlock())) return;
     return keymap.bind("escape", () => {
-      if (slashMatches().length || people().length || mentionMatches().length) menuDismissed.set(true);
+      if (slashMatches().length || people().length || mentionMatches().length) dismiss();
       else if (isRunning() && !store.decisionBlock()) store.interruptActiveSession();
     }, {when:"always",forFocus:true});
   });
@@ -318,7 +324,14 @@ export function ComposerCard(props: { store: KaxStore }) {
     const up = keymap.bind("up",()=>step(-1),{when:"always",forFocus:true});
     const down = keymap.bind("down",()=>step(1),{when:"always",forFocus:true});
     const tab=keymap.bind("tab",()=>pickPerson(selectedPerson()),{when:"always",forFocus:true});
-    return ()=>{up();down();tab();};
+    // Bind the physical space only for an unambiguous match. Inserting text via
+    // paste or a completed row must never turn a plain name into a recipient.
+    const text=store.composerDraft();
+    const query=findMentionQuery(text,caret()??text.length);
+    const matches=people();
+    const exact=query && query.start!==dismissedMention() && completeOnSpace(query.query+" ",matches);
+    const space=exact?keymap.bind("space",()=>pickPerson(matches.indexOf(exact)),{when:"always",forFocus:true}):undefined;
+    return ()=>{up();down();tab();space?.();};
   });
   const canSend = () =>
     !store.attachmentReads() && !store.composerBlock() && !store.coins.busy() && !store.assistance.planLocked() &&
@@ -455,6 +468,7 @@ export function ComposerCard(props: { store: KaxStore }) {
                 selectedSlash.set(0);
                 nav.reset();
                 list?.scrollTo({y:0});
+                if(!e.value) dismissedMention.set(undefined);
                 menuDismissed.set(false);
                 selectedPerson.set(0);
                 store.composerDraft.set(e.value);

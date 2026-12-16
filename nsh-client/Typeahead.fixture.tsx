@@ -16,8 +16,8 @@ mount(()=>{
   store.selectedSessionId.set("fixture");
   emit(JSON.stringify({type:"session.commands",sessionId:"fixture",commands:Array.from({length:12},
     (_,i)=>({name:"task"+i,source:"vendor",description:"Check workspace "+i}))}));
-  emit(JSON.stringify({type:"presence",sessionId:"fixture",viewers:Array.from({length:10},
-    (_,i)=>({userId:"user"+i,name:"Sam "+i,role:"collaborator"}))}));
+  emit(JSON.stringify({type:"presence",sessionId:"fixture",viewers:[{userId:"ali",name:"Ali",role:"collaborator"},{userId:"long",name:"Ali Chen",role:"collaborator"},...Array.from({length:10},
+    (_,i)=>({userId:"user"+i,name:"Sam "+i,role:"collaborator"}))]}));
   let finish:()=>void;
   return <View class="flex-1 bg-background pt-6">
     <View class="overflow-hidden"><ComposerCard store={store}/></View>

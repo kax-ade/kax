@@ -1558,6 +1558,27 @@ test("image paste with no draft folder keeps only the clipboard text",async()=>{
   expect(app.texts().includes("icon.png")).toBe(false);
 });
 
+test("mention space commits only a typed unique name, never a paste or dismissed choice",async()=>{
+  const app=await open("./Typeahead.fixture.tsx",{platform:"windows",width:640,height:540});
+  const field="id:composer-input";
+  const notice="This goes to the people you named, not to the agent.";
+  await app.paste(field,{text:"@Ali"});
+  await app.keyboard.press("space");
+  expect(app.texts()).toContain("Ali Chen");
+  expect(app.texts()).not.toContain(notice);
+  await app.paste(field,{text:"@Sam 1 "});
+  expect(app.texts()).not.toContain(notice);
+  await app.paste(field,{text:"@Sam "});
+  await app.keyboard.press("escape");
+  await app.keyboard.press("2");
+  await app.keyboard.press("space");
+  expect(app.texts()).not.toContain(notice);
+  await app.paste(field,{text:"@sam 3"});
+  await app.keyboard.press("space");
+  expect(app.texts()).toContain(notice);
+  expect(app.value(field)).toBe("@Ali @Sam 1 @Sam 2 @Sam 3 ");
+});
+
 test("composer typeahead groups vendor commands without adding an extra keyboard stop",async()=>{
   const app=await open("./Typeahead.fixture.tsx",{platform:"windows",width:640,height:540});
   await app.paste("id:composer-input",{text:"/"});

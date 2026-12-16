@@ -46,6 +46,7 @@ Kax uses one default Session + Reference layout with no separate Workstation/Wor
   - The Chat or Terminal badge opens a scrollable explanation of the session mode and any machine limitations. Press Escape to close the panel and return to the badge.
   - If a running step reaches the stall threshold in Notifications, choose Keep waiting to snooze for the same interval or Interrupt and continue to queue a follow-up. Terminal sessions offer Interrupt only.
   - When opening a conversation takes more than 1.5 seconds, choose Retry to request its history again.
+  - Type @ and a unique full name, then press Space to select a recipient. Pasting a name leaves it as plain text.
   - In a chat or new draft, type / to browse commands grouped by source. Use the arrow keys to move and Tab to complete a command.
   - Drop local files onto the message box in a live chat. Remove files individually before Send, including files with the same name.
   - Paste a screenshot into a new or live chat to attach it. The image stays in the draft until Send; the clipboard’s alternate text is not inserted alongside it.

@@ -109,6 +109,28 @@ export function matchPeople(
   return [...prefix, ...contains];
 }
 
+/**
+ * Whether a space just typed finishes a name outright.
+ *
+ * **Exact and unique, or nothing.** `@Bob ` is exactly "Bob" *and* the start of "Bob Chen", so
+ * completing it would take the choice away mid-word — the one case where a trailing space is
+ * genuinely ambiguous. Requiring that nobody's name continues past the space is what tells the two
+ * apart.
+ */
+export function completeOnSpace(
+  query: string,
+  people: readonly MentionCandidate[],
+): MentionCandidate | undefined {
+  const trimmed = query.trimEnd();
+  if (trimmed === "" || trimmed === query) return undefined;
+  const needle = trimmed.toLowerCase();
+  const exact = people.filter((person) => person.name.toLowerCase() === needle);
+  if (exact.length !== 1) return undefined;
+  const continues = people.some((person) =>
+    person.name.toLowerCase().startsWith(query.toLowerCase()));
+  return continues ? undefined : exact[0];
+}
+
 /** A textarea edit: the whole new value, and where the caret should land in it. */
 export interface MentionReplacement {
   readonly text: string;
