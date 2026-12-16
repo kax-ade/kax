@@ -1877,6 +1877,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
               for (const s of list) next.set(transcriptKey(s),s);
               return [...next.values()];
             });
+            // Only a roster that dropped the selected chat may clear it.
+            // Another machine can still own a visible copy of the same ID.
+            const selected=selectedSessionId();
+            if (selected && removed.some(s=>s.sessionId===selected) && !activeSession()) {
+              selectedSessionId.set(null);
+            }
             if (resumeAfterDial?.revision===relayRevision && resumeAfterDial.machine===msg.sourceMachineId) {
               resumeAfterDial.listed=ids.has(resumeAfterDial.id);
               resumeListedChat();
@@ -2614,6 +2620,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   function closeWorkspaceDialog() {
     if (!workspaceDialog()) return;
     workspaceDialog.set(null);
+    resumeChatAfterNavigation();
+  }
+
+  function resumeChatAfterNavigation() {
     // A roster can arrive behind the overlay. Only resume automatic selection
     // when there's still nothing underneath it.
     if (activeWorkspacePage() || draftMode() || activeSession()) return;
@@ -2628,6 +2638,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       projectDialog.set(null);
       projectFromDraft.set(null);
       activeWorkspacePage.set(shared.selected() && !selectedSessionId() && !draftMode() ? "home" : null);
+      if (!shared.selected() && !selectedSessionId()) resumeChatAfterNavigation();
     });
   }
 

@@ -7039,6 +7039,48 @@ test("connects to live local kaxd daemon, reads plugins, and opens/closes a PTY 
   expect(client.isConnected).toBe(false);
 });
 
+test("closing Projects resumes a registered chat or a draft after the selected folder disappears",()=>{
+  for (const remaining of [false,true]) {
+    const {store,local}=connectedStore();
+    store.selectedSessionId.set(null);
+    store.draftMode.set(false);
+    store.machineFilter.set("local");
+    const update=(ids:string[])=>{
+      local.emit({type:"project.list.result",projects:ids.map(id=>({projectId:id,machineId:"desk",name:id,path:"/"+id}))});
+      local.emit({type:"session.list.result",sessions:ids.map(id=>({sessionId:id,projectId:id,machineId:"desk",
+        vendor:"codex",cwd:"/"+id,lastSeq:0,state:"alive"}))});
+    };
+    update(["gone"]);
+    expect(store.activeSession()?.sessionId).toBe("gone");
+    store.openWorkspacePage("projects");
+    update(remaining?["kept"]:[]);
+    expect(store.activeWorkspacePage()).toBe("projects");
+    store.closeWorkspacePage();
+    expect(store.activeSession()?.sessionId).toBe(remaining?"kept":undefined);
+    expect(store.draftMode()).toBe(!remaining);
+    store.openNewChatDraft();
+    store.draftText.set("Keep this draft");
+    store.openWorkspacePage("projects");
+    store.closeWorkspacePage();
+    expect(store.draftMode()).toBe(true);
+    expect(store.draftText()).toBe("Keep this draft");
+  }
+});
+
+test("closing Projects returns to Home only when the owning relay machine dropped the chat",()=>{
+  const {store,relay}=sharedDraft();
+  store.draftMode.set(false);
+  store.selectedSessionId.set("chat");
+  store.openWorkspacePage("projects");
+  relay.emit({type:"session.list.result",sourceMachineId:"b",sessions:[]});
+  expect(store.activeSession()?.machineId).toBe("a");
+  relay.emit({type:"session.list.result",sourceMachineId:"a",sessions:[]});
+  expect(store.activeWorkspacePage()).toBe("projects");
+  store.closeWorkspacePage();
+  expect(store.activeWorkspacePage()).toBe("home");
+  expect(store.selectedSessionId()).toBeNull();
+});
+
 test("startup restores the selected registered chat in either roster order and ignores hidden or foreign matches",()=>{
   const boot=(machineId="laptop")=>{
     const {store,local,calls}=connectedStore();
