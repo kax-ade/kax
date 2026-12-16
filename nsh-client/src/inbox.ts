@@ -1,17 +1,18 @@
 import { computed, signal } from "nsh";
-import { notifications as t } from "../../packages/client/src/i18n/catalogs/en/notifications";
+import { notifications as english } from "../../packages/client/src/i18n/catalogs/en/notifications";
+import type { NotificationRequest } from "../../packages/client/src/notifications/notificationFeed";
 import { requestsOf } from "../../packages/client/src/notifications/requests";
 import { backgroundTasks, unsettled } from "../../packages/client/src/components/transcript/background-tasks";
 import { chatTitle } from "./sessionView";
 import type { SessionTranscriptState } from "./transcript";
-import type { RawSessionEvent, SessionSummary } from "./types";
+import type { SessionSummary } from "./types";
 import type { DraftStorage } from "./draftRecovery";
 
 type Item={id:string;key:string;sessionId:string;title:string;body:string;at:number;waiting:boolean;activity:boolean};
 const clip=(body:string)=>[...body.replace(/\s+/g," ").trim()].slice(0,240).join("");
 
 export function createInbox(sessions:()=>SessionSummary[],transcripts:()=>Record<string,SessionTranscriptState>,
-  keyOf:(s:SessionSummary)=>string,minutes:()=>number) {
+  keyOf:(s:SessionSummary)=>string,minutes:()=>number,labels:()=>typeof english=()=>english) {
   const read=signal(new Set<string>());
   const activity=signal<Item[]>([]);
   const storageKey="kax.inbox.v1";
@@ -47,20 +48,16 @@ export function createInbox(sessions:()=>SessionSummary[],transcripts:()=>Record
   function item(s:SessionSummary,kind:string,id:string,title:string,body:string,at:number,waiting=false,activity=false):Item {
     const key=keyOf(s);
     return {key,id:JSON.stringify([key,kind,id]),sessionId:s.sessionId,at:at||0,waiting,activity,
-      title:title.replace("{{session}}",()=>chatTitle(s)),body:clip(body)};
+      title:activity?title:title.replace("{{session}}",()=>chatTitle(s)),body:clip(body)};
   }
-  function receive(s:SessionSummary,ev:RawSessionEvent,at:number) {
-    if (!at || ev.event.kind!=="state_update") return;
-    const data=ev.event.data;
-    if (data?.state!=="idle" || data.subagentId) return;
-    const done=data.stopReason==="end_turn";
-    if (!done && !["_error","refusal","max_tokens"].includes(String(data.stopReason))) return;
+  function receive(s:SessionSummary,request:NotificationRequest,at=Date.now()) {
     if (!sessions().some(current=>keyOf(current)===keyOf(s))) return;
-    const row=item(s,done?"done":"error",String(ev.seq),done?t.doneTitle:t.errorTitle,done?t.doneBody:t.errorBody,at,false,true);
+    const row=item(s,request.kind,request.id,request.title,request.body,at,false,true);
     activity.update(prev=>[row,...prev.filter(e=>e.id!==row.id)].slice(0,200));
     save();
   }
   const rows=computed(()=>{
+    const t=labels();
     const roster=sessions();
     const keys=new Map(roster.map(s=>[s.sessionId,keyOf(s)]));
     const result=activity().filter(e=>keys.get(e.sessionId)===e.key);

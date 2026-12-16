@@ -21,6 +21,21 @@ import { spawn as spawnZh } from "../../packages/client/src/i18n/catalogs/zh-CN/
 import { signin as signinEn } from "../../packages/client/src/i18n/catalogs/en/signin";
 import { signin as signinJa } from "../../packages/client/src/i18n/catalogs/ja/signin";
 import { signin as signinZh } from "../../packages/client/src/i18n/catalogs/zh-CN/signin";
+import { notifications as alertsEn } from "../../packages/client/src/i18n/catalogs/en/notifications";
+import { notifications as alertsJa } from "../../packages/client/src/i18n/catalogs/ja/notifications";
+import { notifications as alertsZh } from "../../packages/client/src/i18n/catalogs/zh-CN/notifications";
+
+const alerts={en:alertsEn,ja:alertsJa,"zh-CN":alertsZh};
+export function notificationPermissionLabels(locale:LocaleSetting) {
+  return {
+    en:{request:"Request permission",denied:"Notifications are blocked in system settings.",unavailable:"Desktop notifications are unavailable on this device."},
+    ja:{request:"通知の許可を求める",denied:"システム設定で通知がブロックされています。",unavailable:"この端末ではデスクトップ通知を利用できません。"},
+    "zh-CN":{request:"请求通知权限",denied:"系统设置已阻止通知。",unavailable:"此设备不支持桌面通知。"},
+  }[resolveLocale(locale,localeSettings().languages)];
+}
+export function notificationCatalog(locale:LocaleSetting) {
+  return alerts[resolveLocale(locale,localeSettings().languages)];
+}
 
 // Native save, acknowledgement and reconnect steps extend the desktop catalog.
 const signins={

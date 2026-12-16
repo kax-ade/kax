@@ -1,30 +1,17 @@
 import { cleanup, effect, keymap, Notifications } from "nsh";
 import { shortcut } from "./keybindings";
-import { Menu, Window, type MenuItem } from "nsh/desktop";
+import { currentWindow, Menu, Window, type MenuItem } from "nsh/desktop";
 import type { KaxStore } from "./store";
 
-const APPROVAL_NOTIF_PREFIX = "approval:";
-
-export function approvalNotificationId(sessionId: string, requestId: string): string {
-  return `${APPROVAL_NOTIF_PREFIX}${sessionId}:${requestId}`;
-}
-
-export function parseApprovalNotificationSessionId(notificationId: string): string | null {
-  if (!notificationId.startsWith(APPROVAL_NOTIF_PREFIX)) return null;
-  const rest = notificationId.slice(APPROVAL_NOTIF_PREFIX.length);
-  const sep = rest.indexOf(":");
-  if (sep <= 0) return null;
-  return rest.slice(0, sep);
-}
+import { shouldNotify } from "./notifications";
 
 /**
  * Registers Phase 5 native desktop integrations inside `KaxApp`:
  * - Native OS application menu & keyboard shortcuts (`Menu.setApplicationMenu`)
- * - OS approval notifications + dock/taskbar badge (`Notifications`)
+ * - Session notifications + dock/taskbar badge (`Notifications`)
  * - Click-to-focus notification deep linking (`Notifications.on("press", ...)`)
  */
 export function setupDesktopIntegration(store: KaxStore) {
-  const seenApprovals = new Set<string>();
   const history:string[]=[];
   let at=-1;
   let scope="";
@@ -216,67 +203,25 @@ export function setupDesktopIntegration(store: KaxStore) {
     }
   });
 
-  // 2. Notification press -> select the session awaiting approval and focus main window
-  effect(() => {
-    try {
-      const stop = Notifications.on("press", ({ id }) => {
-        const sessionId = parseApprovalNotificationSessionId(id);
-        if (sessionId) {
-          store.selectSession(sessionId);
-        }
-        try {
-          Window.get("main")?.focus();
-        } catch {
-          // ignore
-        }
-      });
-      cleanup(stop);
-    } catch {
-      // Notifications unavailable in headless test runner
-    }
-  });
+  // Read focus at delivery time, including the first event after startup.
+  try {
+    const main=currentWindow()??Window.get("main");
+    const stop=Notifications.on("press",({id})=>store.alerts.press(id));
+    store.alerts.connect({
+      canShow:background=>shouldNotify(background,main?.state()),
+      async show({id,title,body}) {await Notifications.show({id,title,body});},
+      close(id){void Notifications.close(id).catch(()=>{});},
+      focus(){main?.focus();},
+    });
+    cleanup(()=>{stop();store.alerts.dispose();});
+  } catch {
+    // No desktop notification service in a headless runtime.
+  }
 
   // Serialize badge writes so a delayed old count cannot overwrite a clear.
   let badge=Promise.resolve();
   effect(()=>{
     const count=store.inbox.count();
     badge=badge.then(async()=>{await Notifications.setBadge(count);}).catch(()=>{});
-  });
-  // 3. Approval notifications
-  effect(() => {
-    const enabled = store.settings().notificationsEnabled;
-    const allTranscripts = store.transcripts();
-
-    const activeIds = new Set<string>();
-    for (const [sessionId, state] of Object.entries(allTranscripts)) {
-      for (const approval of state.approvals) {
-        const notifId = approvalNotificationId(sessionId, approval.requestId);
-        activeIds.add(notifId);
-        if (enabled && !seenApprovals.has(notifId)) {
-          seenApprovals.add(notifId);
-          try {
-            void Notifications.show({
-              id: notifId,
-              title: `Approval Needed · ${approval.toolName}`,
-              body: approval.summary || "An agent tool call is waiting for your approval.",
-            }).catch(() => {});
-          } catch {
-            // ignore
-          }
-        }
-      }
-    }
-
-    // Clear dismissed notifications once resolved
-    for (const oldId of [...seenApprovals]) {
-      if (!activeIds.has(oldId)) {
-        seenApprovals.delete(oldId);
-        try {
-          void Notifications.close(oldId).catch(() => {});
-        } catch {
-          // ignore
-        }
-      }
-    }
   });
 }

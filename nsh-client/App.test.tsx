@@ -18,10 +18,7 @@ import { bytesToBase64, foldAttachmentPaths } from "./src/attachments";
 import { parseSearchQuery } from "./src/components/pages/SearchPage";
 import { describeToolCall } from "./src/components/transcript/ToolRun";
 import { elapsedLabel } from "./src/components/transcript/RunningPlan";
-import {
-  approvalNotificationId,
-  parseApprovalNotificationSessionId,
-} from "./src/desktop";
+import { shouldNotify } from "./src/notifications";
 import { extractToolFileTarget, markdownTarget, parseFileTarget } from "./src/links";
 import { DEFAULT_SETTINGS, nextThemePreference, normalizeSettings } from "./src/settings";
 import { engineControl } from "./src/engine";
@@ -496,7 +493,7 @@ test("engine notices prioritize versions, renew on boot and reject a stale confi
   expect(calls.every(action=>action==="status")).toBe(true);
 });
 
-test("Phase 5 settings normalization, theme cycling, and approval notification routing", () => {
+test("Phase 5 settings normalization, theme cycling, and notification migration", () => {
   expect(normalizeSettings({autoInstallUpdates:true}).autoInstallUpdates).toBe(true);
   expect(normalizeSettings(JSON.parse('{"autoInstallUpdates":"true"}')).autoInstallUpdates).toBe(false);
   expect(normalizeSettings(null)).toEqual(DEFAULT_SETTINGS);
@@ -536,7 +533,8 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
     recentSearches: [],
     editorSoftWrap: true,
     defaultDiffLayout: "unified",
-    notificationsEnabled: false,
+    notificationMode:"off",
+    notifyBackgroundTasks:true,
     autoRegisterFolders: false,
     autoRegisterChosen: false,
     stallMinutes:10,
@@ -568,9 +566,14 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
   expect(nextThemePreference("dark")).toBe("light");
   expect(nextThemePreference("light")).toBe("system");
 
-  const nid = approvalNotificationId("sess-42", "req-99");
-  expect(parseApprovalNotificationSessionId(nid)).toBe("sess-42");
-  expect(parseApprovalNotificationSessionId("unrelated")).toBeNull();
+  expect(normalizeSettings({notificationsEnabled:true}).notificationMode).toBe("background");
+  expect(normalizeSettings({notificationMode:"always",notificationsEnabled:false}).notificationMode).toBe("always");
+  expect(normalizeSettings({notifyBackgroundTasks:false}).notifyBackgroundTasks).toBe(false);
+  const front={focused:true,visible:true,minimized:false};
+  expect(shouldNotify(true,front)).toBe(false);
+  expect(shouldNotify(false,front)).toBe(true);
+  expect(shouldNotify(true,{...front,focused:false})).toBe(true);
+  expect(shouldNotify(true,{...front,minimized:true})).toBe(true);
 });
 
 test("1:1 Visual Parity pure helpers: ToolRun grouping, RunningPlan, Outputs, RoundNav, Search facets, and timestamps", () => {
@@ -8825,6 +8828,113 @@ test("rewind save failure prevents suspension and a reloaded pending input requi
 
 import { createInbox } from "./src/inbox";
 
+test("notification modes support keyboard selection, independent task alerts and translated hints",async()=>{
+  const app=await open("./NotificationSettings.fixture.tsx",{platform:"windows",width:1060,height:900});
+  expect(app.texts()).toContain("background:true:0");
+  await app.press("id:settings-request-notif-btn");
+  expect(app.texts()).toContain("background:true:1");
+  await app.press("id:settings-notify-off");
+  expect(app.texts()).toContain("off:true:1");
+  await app.keyboard.press("right");
+  expect(app.texts()).toContain("background:true:2");
+  await app.keyboard.press("right");
+  expect(app.texts()).toContain("always:true:3");
+  await app.press("id:settings-notify-background-tasks");
+  expect(app.texts()).toContain("always:false:3");
+  await app.keyboard.press("f7");
+  expect(app.texts()).toContain("通知");
+  expect(app.texts()).not.toContain("Show notifications");
+});
+
+test("notification delivery suppresses replays and settled prompts and rejects clicks in another account",async()=>{
+  const {store,relay,roster}=connectedStore();
+  store.relayUrl.set("https://relay.example");
+  store.relayAccountId.set("one");
+  roster({lastSeq:4,name:"Release"});
+  const sent:{id:string;body:string;kind:string;background:boolean}[]=[];
+  const closed:string[]=[];
+  let focused=0;
+  store.alerts.connect({async show(request,background){sent.push({...request,background});},
+    close:id=>closed.push(id),focus:()=>{focused++;}});
+  function emit(seq:number,kind:string,data:object,ts=new Date().toISOString()){
+    relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",seq,ts,event:{kind,data}});
+  }
+  const done={state:"idle",stopReason:"end_turn"};
+  emit(4,"state_update",done);
+  emit(5,"state_update",done,"2020-01-01T00:00:00Z");
+  emit(6,"agent_question",{requestId:"q",questions:[{prompt:"Question?"}]});
+  emit(7,"question_answered",{requestId:"q"});
+  emit(8,"permission_request",{requestId:"run",tool:"Read"});
+  await new Promise(resolve=>setTimeout(resolve,500));
+  expect(sent.map(n=>n.kind)).toEqual(["approval"]);
+  expect(sent[0].background).toBe(true);
+  emit(9,"permission_withdrawn",{requestId:"run"});
+  expect(closed).toEqual([sent[0].id]);
+  store.settings.update(s=>({...s,notificationMode:"off"}));
+  emit(10,"state_update",done);
+  expect(store.inbox.rows().some(r=>r.title==="Finished: Release")).toBe(true);
+  expect(sent.length).toBe(1);
+  store.settings.update(s=>({...s,notificationMode:"always"}));
+  emit(11,"assistant_text",{text:"Ready   now"});
+  emit(12,"state_update",done);
+  emit(12,"state_update",done);
+  expect(sent.length).toBe(2);
+  expect(sent[1].body).toBe("Ready now");
+  expect(sent[1].background).toBe(false);
+  store.alerts.press(sent[1].id);
+  expect(focused).toBe(1);
+  emit(13,"permission_request",{requestId:"later",tool:"Read"});
+  store.relayAccountId.set("two");
+  store.alerts.press(sent[1].id);
+  await new Promise(resolve=>setTimeout(resolve,500));
+  expect(sent.length).toBe(2);
+  expect(focused).toBe(1);
+  store.alerts.dispose();
+});
+
+test("notification delivery keeps a real click target across a burst suppressed in front",()=>{
+  const {store,relay}=connectedStore();
+  store.relayUrl.set("https://relay.example");
+  store.relayAccountId.set("one");
+  const sent:string[]=[];
+  let focused=false;
+  store.alerts.connect({canShow:()=>!sent.length,async show(request){sent.push(request.id);},
+    close(){},focus(){focused=true;}});
+  for(let seq=1;seq<=202;seq++)relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",seq,
+    ts:new Date().toISOString(),event:{kind:"state_update",data:{state:"idle",stopReason:"end_turn"}}});
+  expect(sent.length).toBe(1);
+  store.alerts.press(sent[0]);
+  expect(focused).toBe(true);
+  store.alerts.dispose();
+});
+
+test("notification delivery on a quiet host accepts a first mention after the connection seed",async()=>{
+  const {store,relay}=connectedStore();
+  store.relayUrl.set("https://relay.example");
+  store.relayAccountId.set("one");
+  const kinds:string[]=[];
+  store.alerts.connect({async show(request){kinds.push(request.kind);},close(){},focus(){}});
+  await new Promise(resolve=>setTimeout(resolve,5100));
+  relay.emit({type:"mention.state",sourceMachineId:"a",sessionId:"chat",pending:{me:1}});
+  expect(kinds).toEqual(["mention"]);
+  store.alerts.dispose();
+});
+
+test("notification delivery excludes unregistered chats and hidden agent sessions",()=>{
+  const {store,relay,roster}=connectedStore();
+  store.relayUrl.set("https://relay.example");
+  store.relayAccountId.set("one");
+  let count=0;
+  store.alerts.connect({async show(){count++;},close(){},focus(){}});
+  for(const [i,change] of [{cwd:"/private"},{automated:true},{parentSessionId:"parent"},{}].entries()){
+    roster(change);
+    relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",seq:i+1,ts:new Date().toISOString(),
+      event:{kind:"state_update",data:{state:"idle",stopReason:"end_turn"}}});
+    expect(count).toBe(i===3?1:0);
+  }
+  store.alerts.dispose();
+});
+
 test("notification inbox persists activity but never matches a different account's session",async()=>{
   let data="invalid json";
   const disk={getItem:async()=>data,setItem:async(_k:string,value:string)=>{data=value;}};
@@ -8832,7 +8942,7 @@ test("notification inbox persists activity but never matches a different account
   const make=(account:string)=>createInbox(()=>[s],()=>({}),()=>account,()=>5);
   const first=make("alpha");
   await first.load(disk);
-  first.receive(s,{sessionId:"same",type:"session.event",seq:3,event:{kind:"state_update",data:{state:"idle",stopReason:"end_turn"}}},123);
+  first.receive(s,{id:"3",kind:"done",title:"Finished: Release",body:"Done"},123);
   first.mark(first.rows());
   await new Promise(resolve=>setTimeout(resolve,10));
   const second=make("beta");

@@ -1,5 +1,6 @@
 import { batch, computed, effect, localeSettings, openUrl, signal, untracked } from "nsh";
-import { sessionCatalog, setupActions, spawnCatalog } from "./locale";
+import { notificationCatalog, sessionCatalog, setupActions, spawnCatalog } from "./locale";
+import { createAlerts } from "./notifications";
 import { messageCoinState } from "./messageCoins";
 import { olderRounds, roundIndex, withEarlierRounds } from "./roundIndex";
 import {syncHost,syncId,type SyncTab} from "./sync";
@@ -576,7 +577,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     JSON.stringify([s.origin === "relay" ? namespace("relay") : s.origin, s.machineId, s.sessionId]);
   const sessionTitle=(s:SessionSummary)=>chatTitle(s,()=>{
     const history=transcriptCache()[transcriptKey(s)];
-    return (s.vendor==="codex"?history?.firstCodexPrompt:history?.firstPrompt) ?? session.sessionList.untitled;
+    return (s.vendor==="codex"?history?.firstCodexPrompt:history?.firstPrompt) ?? sessionCatalog(settingsStore.settings().locale).sessionList.untitled;
   });
   const chatKey = () => {
     const sess = activeSession();
@@ -1045,10 +1046,18 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       s.vendor===vendor && sessionWorking(s));
   }
 
-  const inbox=createInbox(()=>listed().filter(s=>s.origin!=="relay" ||
-    (settingsStore.settings().remoteFeaturesExperiment && !!relayAccountId() && !!relayUrl())),transcripts,
+  const inboxRoster=computed(()=>listed().filter(s=>s.origin!=="relay" ||
+    (settingsStore.settings().remoteFeaturesExperiment && !!relayAccountId() && !!relayUrl())));
+  const inbox=createInbox(inboxRoster,transcripts,
     s=>JSON.stringify([s.origin==="local"?settingsStore.settings().daemonAddress??"":null,transcriptKey(s)]),
-    ()=>settingsStore.settings().stallMinutes);
+    ()=>settingsStore.settings().stallMinutes,()=>notificationCatalog(settingsStore.settings().locale));
+  const alerts=createAlerts({
+    settings:settingsStore.settings,roster:inboxRoster,
+    context:s=>JSON.stringify([shared.selected(),s.origin,s.machineId,
+      s.origin==="relay"?namespace("relay"):settingsStore.settings().daemonAddress??""]),
+    online:s=>!!s.origin && !machineOffline(s.origin,s.machineId),
+    title:sessionTitle,viewer:s=>viewerId(s.origin)??"",select:selectSession,activity:inbox.receive,
+  });
   const totalPendingApprovals = computed<number>(() => {
     let count = 0;
     for (const st of Object.values(transcripts())) {
@@ -1374,10 +1383,6 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
           continue;
         }
         if (before === after) continue;
-        if (live && ev.event.kind==="state_update") {
-          const owner=sessions().find(s=>s.sessionId===ev.sessionId && transcriptKey(s)===key);
-          if (owner) inbox.receive(owner,ev,live);
-        }
         if (next === prev) next = { ...prev };
         next[key] = {...after, liveEventAt: Math.max(before.liveEventAt ?? 0, live)};
       }
@@ -1651,7 +1656,11 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
           if (parsed.success) leases.update(prev=>new Map(prev).set(key,parsed.data));
         } else if (type==="mention.state") {
           const parsed = MentionState.safeParse(msg);
-          if (parsed.success) mentions.update(prev=>new Map(prev).set(key,parsed.data.pending));
+          if (parsed.success) {
+            mentions.update(prev=>new Map(prev).set(key,parsed.data.pending));
+            const owner=sessions().find(s=>s.sessionId===sid && s.origin===origin && (origin==="local" || s.machineId===machine));
+            if(owner) alerts.send(owner,parsed.data);
+          }
         } else if (Array.isArray(msg.viewers)) {
           const viewers = msg.viewers.map(v=>({...v,name:v?.name || v?.userId}));
           const parsed = Presence.safeParse({...msg,viewers});
@@ -1949,6 +1958,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         const key = transcriptKey({origin, machineId, sessionId:ev.sessionId});
         pendingEvents.push({ key, ev, cwd: owner?.cwd, live:liveTimestamp(owner,ev) });
         if (pendingEvents.length === 1) publishTimer = setTimeout(publishEvents, 16);
+        if(owner && ev.ts && Number.isFinite(ev.seq) && (owner.state!=="occupied" || ev.vendorTimestamp))
+          alerts.send(owner,{...ev,ts:ev.ts});
         break;
       }
 
@@ -4713,6 +4724,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     activeApprovals,
     totalPendingApprovals,
     inbox,
+    alerts,
     sessionWorking,
     sessionMentions,
     providerWorking,

@@ -68,7 +68,8 @@ export interface AppSettings {
   replyLanguage: import("../../packages/client/src/store/replyLanguage").ReplyLanguageSetting;
   theme: ThemePreference;
   themePreset: KaxThemeId;
-  notificationsEnabled: boolean;
+  notificationMode: import("../../packages/client/src/notifications/mode").NotificationMode;
+  notifyBackgroundTasks: boolean;
   stallMinutes:number;
   editorFontSize: number;
   editorSoftWrap: boolean;

@@ -14,6 +14,7 @@ import { loadEffortByVendor } from "../../packages/client/src/components/effort"
 import { loadHiddenModelSources, loadHiddenModels } from "../../packages/client/src/components/modelSources";
 import { loadSummaryCardSections, loadSummarySubagents } from "../../packages/client/src/components/summary/summaryModel";
 import { DEFAULT_STALL_MINUTES, isStallMinutes } from "../../packages/client/src/components/transcript/stallTiming";
+import { DEFAULT_NOTIFICATION_MODE, isNotificationMode } from "../../packages/client/src/notifications/mode";
 
 import { bindings, defaults } from "./keybindings";
 import { createProblems } from "./problems";
@@ -30,7 +31,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   localDisplayName:"Kax Native Shell",
   theme: "system",
   themePreset: "alaya-lab",
-  notificationsEnabled: true,
+  notificationMode: DEFAULT_NOTIFICATION_MODE,
+  notifyBackgroundTasks: true,
   stallMinutes:DEFAULT_STALL_MINUTES,
   editorFontSize: 13,
   editorSoftWrap: false,
@@ -75,7 +77,7 @@ function isDiffLayout(v: unknown): v is DiffLayoutPreference {
   return v === "split" || v === "unified";
 }
 
-export function normalizeSettings(raw: Partial<AppSettings> | null | undefined): AppSettings {
+export function normalizeSettings(raw: (Partial<AppSettings> & { notificationsEnabled?: boolean }) | null | undefined): AppSettings {
   if (!raw || typeof raw !== "object") {
     return { ...DEFAULT_SETTINGS };
   }
@@ -100,10 +102,9 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
       ? raw.themePreset
       : DEFAULT_SETTINGS.themePreset,
     stallMinutes:isStallMinutes(raw.stallMinutes)?raw.stallMinutes:DEFAULT_STALL_MINUTES,
-    notificationsEnabled:
-      typeof raw.notificationsEnabled === "boolean"
-        ? raw.notificationsEnabled
-        : DEFAULT_SETTINGS.notificationsEnabled,
+    notificationMode: isNotificationMode(raw.notificationMode) ? raw.notificationMode :
+      raw.notificationsEnabled === false ? "off" : DEFAULT_NOTIFICATION_MODE,
+    notifyBackgroundTasks: raw.notifyBackgroundTasks !== false,
     editorFontSize:
       typeof raw.editorFontSize === "number" && Number.isFinite(raw.editorFontSize)
         ? clamp(raw.editorFontSize, 11, 18)

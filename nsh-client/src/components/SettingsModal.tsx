@@ -12,8 +12,7 @@ import { KAX_THEME_LIST } from "../theme";
 import type { DiffLayoutPreference, SettingsSection, ThemePreference } from "../types";
 import { Icon, MenuCheck } from "../ui/icons";
 import { settingsFrame, SettingsSectionPicker } from "./SettingsSectionPicker";
-import { STALL_MINUTES_OPTIONS } from "../../../packages/client/src/components/transcript/stallTiming";
-import { settings as labels } from "../../../packages/client/src/i18n/catalogs/en/settings";
+import { NotificationSettings } from "./NotificationSettings";
 import { LOCALES, LOCALE_LABELS, resolveLocale } from "../../../packages/client/src/i18n/locale";
 import { REPLY_LANGUAGES, REPLY_LANGUAGE_LABELS, type ReplyLanguageSetting } from "../../../packages/client/src/store/replyLanguage";
 import { languageLabel, settingsLabels } from "../locale";
@@ -25,14 +24,7 @@ import {
   SETTINGS_DIALOG_SIZE,
 } from "../ui/tokens";
 
-const SECTIONS: { id: SettingsSection; label: string }[] = [
-  { id: "appearance", label: "Appearance" },
-  { id: "notifications", label: "Notifications" },
-  { id: "keybindings", label: "Keybindings" },
-  { id: "account", label: "Account" },
-  { id: "experiments", label: "Experiments" },
-  { id: "about", label: "About" },
-];
+const SECTIONS: SettingsSection[] = ["appearance","notifications","keybindings","account","experiments","about"];
 
 const THEME_OPTIONS: { id: ThemePreference; label: "modeSystem"|"modeLight"|"modeDark" }[] = [
   { id: "system", label: "modeSystem" },
@@ -141,9 +133,6 @@ const KEYBINDINGS_LIST: { action: string; chord: string }[] = [
  * Dual-pane 820×560 App Settings dialog mirroring `packages/client/src/components/SettingsModal.tsx`
  * (`w-44 bg-accent` navigation rail on left + section header & scrollable body on right).
  */
-const stallLabel = (minutes:number)=>minutes===0 ? labels.notifications.stallOff :
-  labels.notifications.stallAfter.replace("{{minutes}}",String(minutes));
-
 export function SettingsModal(props: { store: KaxStore; openExternal?:(url:string)=>Promise<boolean> }) {
   const { store } = props;
   const updates=store.updates;
@@ -158,8 +147,8 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
   const activeSection = () => store.settingsSection();
   const experiments=()=>settingsLabels(store.settings().locale).experiments;
   const frame = settingsFrame();
-  const activeLabel = () =>
-    SECTIONS.find((s) => s.id === activeSection())?.label ?? "Appearance";
+  const modal=()=>settingsLabels(store.settings().locale).modal;
+  const activeLabel=()=>modal()[activeSection()];
 
   const updateStatus=()=>updates.checking()?"Checking for updates...":updates.failure() ||
     (updates.checked() && !updates.release()?(runtimeShell.version?"Up to date (v"+runtimeShell.version+")":
@@ -170,7 +159,7 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
       testID="settings-dialog"
       open={store.settingsOpen()}
       animation="fade"
-      accessibilityLabel="Kax Settings"
+      accessibilityLabel={modal().title}
       backdropClass="bg-black/50"
       class={`${SETTINGS_DIALOG_SIZE} rounded-xl bg-background shadow-lg overflow-hidden flex-row`}
       onOpenChange={(e) => store.settingsOpen.set(e.open)}
@@ -178,16 +167,16 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
       <View class="flex-1 flex-row" onLayout={e=>frame.measure(e.bounds.size.width)}>
       {!frame.compact() ? <View testID="settings-rail" class="w-44 bg-accent p-2 flex-col gap-0.5">
         <View class="px-2 pt-1 pb-2">
-          <Text class="text-foreground text-sm font-semibold">Settings</Text>
+          <Text class="text-foreground text-sm font-semibold">{modal().title}</Text>
         </View>
-        {SECTIONS.map((s) => (
+        {SECTIONS.map((id) => (
           <Button
-            testID={`settings-nav-${s.id}`}
-            class={activeSection() === s.id ? "h-6 justify-center px-2 rounded-md bg-background" : "h-6 justify-center px-2 rounded-md hover:bg-background/60"}
-            onPress={() => store.settingsSection.set(s.id)}
+            testID={`settings-nav-${id}`}
+            class={activeSection() === id ? "h-6 justify-center px-2 rounded-md bg-background" : "h-6 justify-center px-2 rounded-md hover:bg-background/60"}
+            onPress={() => store.settingsSection.set(id)}
           >
             <Text class="text-foreground text-xs font-medium">
-              {s.label}
+              {modal()[id]}
             </Text>
           </Button>
         ))}
@@ -199,15 +188,15 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
           class="px-2 py-1.5 rounded-md hover:bg-row-hover items-start"
           onPress={() => store.resetSettings()}
         >
-          <Text class="text-muted-foreground text-xs">Reset to Defaults</Text>
+          <Text class="text-muted-foreground text-xs">{settingsLabels(store.settings().locale).keybindings.resetDefaults}</Text>
         </Button>
       </View> : null}
 
       {/* Right Content Pane */}
       <View class="flex-1 min-w-0 flex-col bg-background">
         <View class="h-[52px] px-4 flex-row items-center justify-between gap-2">
-          {frame.compact() ? <SettingsSectionPicker id="settings" label="Settings" value={activeSection()}
-            choices={SECTIONS.map(s=>({...s,select:()=>store.settingsSection.set(s.id)}))}/> :
+          {frame.compact() ? <SettingsSectionPicker id="settings" label={modal().title} value={activeSection()}
+            choices={SECTIONS.map(id=>({id,label:modal()[id],select:()=>store.settingsSection.set(id)}))}/> :
           <View class="flex-row items-center gap-1.5">
             <Text testID="settings-section-title" class="text-foreground text-sm font-medium">
               {activeLabel()}
@@ -215,6 +204,7 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
           </View>}
           <Button
             testID="settings-close-btn"
+            accessibilityLabel={modal().closeAria}
             class={ICON_BTN_24}
             onPress={() => store.settingsOpen.set(false)}
           >
@@ -325,59 +315,7 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
               </View>
             </View>
           ) : activeSection() === "notifications" ? (
-            <View class="gap-3">
-              <Text class={SECTION_LABEL}>NOTIFICATIONS</Text>
-              <View class="p-3.5 rounded-md bg-card border border-border gap-3">
-                <View class="flex-row items-center justify-between gap-3">
-                  <View class="flex-1">
-                    <Text class="text-foreground text-xs font-medium">Approval Alerts</Text>
-                    <Text class="text-muted-foreground text-[11px]">
-                      Send an OS notification and Dock/Taskbar badge count when an agent waits for approval
-                    </Text>
-                  </View>
-                  <Switch
-                    testID="settings-notifications-switch"
-                    checked={store.settings().notificationsEnabled}
-                    accessibilityLabel="Approval Alerts"
-                    trackClass="w-10 h-5 rounded-full bg-muted checked:bg-primary p-0.5 justify-center"
-                    thumbClass="w-4 h-4 rounded-full bg-background checked:translate-x-5"
-                    onChange={(e) => store.updateSettings({ notificationsEnabled: e.checked })}
-                  />
-                </View>
-                <View class="flex-row flex-wrap items-center gap-2 justify-between">
-                  <Text class="text-foreground text-xs font-medium">{labels.notifications.stall}</Text>
-                  <Menu placement="bottom" align="end" popupClass={"w-48 "+MENU_POPUP_CLASS}
-                    trigger={<Button testID="settings-stall-minutes" class="px-2 py-1 rounded-md bg-accent flex-row gap-1">
-                      <Text class="text-xs text-foreground">{stallLabel(store.settings().stallMinutes)}</Text>
-                      <Icon name="chevronDown" size={12}/>
-                    </Button>}>
-                    {STALL_MINUTES_OPTIONS.map(minutes=><MenuItem testID={"stall-after-"+minutes} class={MENU_ITEM_CLASS}
-                      onSelect={()=>store.updateSettings({stallMinutes:minutes})}>
-                      <MenuCheck selected={store.settings().stallMinutes===minutes}/>
-                      <Text class="text-xs text-foreground">{stallLabel(minutes)}</Text>
-                    </MenuItem>)}
-                  </Menu>
-                </View>
-                <Text class="text-muted-foreground text-[11px]">Mark background jobs as stuck when no update arrives within this time.</Text>
-
-                <View class="h-[1px] bg-divider" />
-
-                <View class="flex-row items-center justify-between gap-2">
-                  <Text class="text-muted-foreground text-xs">
-                    {`OS permission: ${store.notificationPermission()}`}
-                  </Text>
-                  {store.notificationPermission() === "default" ? (
-                    <Button
-                      testID="settings-request-notif-btn"
-                      class="px-2.5 py-1 rounded-md bg-accent hover:bg-row-selected"
-                      onPress={() => void store.requestNotificationPermission()}
-                    >
-                      <Text class="text-foreground text-xs">Request Permission</Text>
-                    </Button>
-                  ) : null}
-                </View>
-              </View>
-            </View>
+            <NotificationSettings store={store}/>
           ) : activeSection() === "keybindings" ? (
             <View class="gap-3">
               <Text class={SECTION_LABEL}>KEYBOARD SHORTCUTS</Text>

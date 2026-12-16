@@ -3544,6 +3544,11 @@ tab, the browser asks for permission when you pick a mode that notifies. Only th
 can notify, and over a relay only the sessions you have open, except for mentions; see
 [known limitations](./known-limitations.md#notifications-cover-the-workspace-you-are-in).
 
+In NSH, **Never** still leaves requests and activity in the inbox. Switching
+accounts or disconnecting a machine makes its old desktop alerts inactive.
+If you previously turned off approval alerts, desktop notifications stay off
+when you upgrade.
+
 ## 5. Where things are stored
 
 Everything KAX keeps on a machine is in `~/.kax` (`%USERPROFILE%\.kax` on Windows), or in
