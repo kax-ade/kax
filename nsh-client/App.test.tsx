@@ -12199,3 +12199,27 @@ test("Summary diff replies require the sending machine and the original chat",as
   reply("a");
   expect(await second).toBe(true);
 });
+
+test("draft location clear returns keyboard focus to the matching picker in Chinese",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:620,height:730});
+  await app.press("id:zh");
+  await app.press("id:draft-clear-folder");
+  await app.keyboard.press("enter");
+  expect(app.layout("id:draft-folder-0")).not.toBeNull();
+  await app.keyboard.press("escape");
+  await app.press("id:draft-clear-project");
+  await app.keyboard.press("enter");
+  expect(app.layout("id:draft-project-0")).not.toBeNull();
+  expect(app.texts()).toContain("\u6dfb\u52a0\u9879\u76ee");
+  await app.press("id:draft-project-1");
+  await app.press("id:draft-project-btn");
+  await app.keyboard.press("enter");
+  expect(app.layout("id:draft-project-1")).toBeNull();
+  expect(app.texts()).toContain("Design");
+  await app.press("id:draft-folder-btn");
+  await app.press("id:draft-folder-1");
+  await app.press("id:draft-folder-btn");
+  await app.keyboard.press("enter");
+  expect(app.layout("id:draft-folder-1")).toBeNull();
+  expect(app.texts()).toContain("C:/assets");
+});

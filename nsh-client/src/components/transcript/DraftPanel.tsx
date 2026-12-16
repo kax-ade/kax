@@ -11,7 +11,8 @@ import { ApprovalPicker } from "./ApprovalPicker";
 import { displayFamily, monoFamily } from "../../fonts";
 import type { KaxStore } from "../../store";
 import type { VendorName } from "../../types";
-import { Icon, MenuCheck } from "../../ui/icons";
+import { sidebarCatalog } from "../../locale";
+import { Icon } from "../../ui/icons";
 import { ModelEffortPicker, pickerCatalog } from "./ModelEffortPicker";
 import {
   COMPOSER_CARD,
@@ -41,12 +42,23 @@ export function DraftPanel(props: { store: KaxStore }) {
   const attachError = store.draftAttachError;
 
   const labels = () => pickerCatalog(store).spawn.draft;
+  const copy = computed(()=>sidebarCatalog(store.settings().locale));
+  const projectRows=new Map<string,ViewRef>();
+  const folderRows=new Map<string,ViewRef>();
+  const rowRef=(rows:Map<string,ViewRef>,key:string)=>(node:ViewRef|null)=>{
+    if(node)rows.set(key,node);
+    else rows.delete(key);
+  };
+  let projectTrigger:ViewRef|null=null;
+  let folderTrigger:ViewRef|null=null;
+  const hint=(value:string)=><Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{value}</Text></Tooltip>;
   const menu = store.draftLocationMenu;
   const adding = signal(false);
   function toggle(which: "project" | "folder", open: boolean) {
-    if (open) menu.set(which);
+    if (open && !locked()) menu.set(which);
     else if (menu() === which) menu.set(null);
   }
+  effect(()=>{if(locked() && menu())menu.set(null);});
   const clearStyle = "w-6 h-6 items-center justify-center rounded-full hover:bg-accent";
   const canAdd = () => store.shared.selected()
     ? store.shared.workspaces().some(w => w.workspaceId === store.shared.selected() && writable(w))
@@ -191,35 +203,40 @@ export function DraftPanel(props: { store: KaxStore }) {
           <View class="flex-row flex-wrap items-center gap-1.5 px-2 pt-2">
             <View class="flex-row items-center max-w-[192px]">
               <Menu placement="top" align="start" offset={8} popupClass={MENU_POPUP_CLASS + " w-[360px]"}
-                open={menu() === "project"} onOpenChange={e => toggle("project",e.open)}
-                trigger={<Button testID="draft-project-btn" disabled={locked()} class={COMPOSER_PILL + " shrink min-w-0"}
-                  tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{project() ? labels().changeProjectTooltip : labels().chooseProjectTooltip}</Text></Tooltip>}>
+                onOpen={()=>{if(project())projectRows.get(project()!.key)?.focus();}} onClose={()=>projectRows.clear()}
+                open={!locked() && menu() === "project"} onOpenChange={e => toggle("project",e.open)}
+                trigger={<Button testID="draft-project-btn" ref={node=>{projectTrigger=node;}} disabled={locked()} class={COMPOSER_PILL + " shrink min-w-0"}
+                  tooltip={hint(project() ? labels().changeProjectTooltip : labels().chooseProjectTooltip)}>
                   <Icon name="folder" size={13} tone="muted" />
                   <Text class="text-foreground text-xs truncate shrink">{project()?.root.name || labels().chooseProject}</Text>
                 </Button>}>
                 <Text class="px-2 py-1 text-xs text-muted-foreground">{labels().chooseProject}</Text>
                 {store.draftGroups().map((entry,index) => (
                   <MenuItem testID={"draft-project-"+index} class={MENU_ITEM_CLASS}
+                    ref={rowRef(projectRows,entry.key)} tooltip={hint(entry.root.name)}
+                    accessibilityState={{selected:project()?.key===entry.key}}
                     onSelect={() => { if (entry.key !== project()?.key) store.chooseDraftLocation(entry); }}>
-                    <MenuCheck selected={project()?.key === entry.key} />
+                    <Icon name={project()?.key === entry.key?"check":"folder"} size={14}/>
                     <Text class="text-xs text-popover-foreground flex-1 truncate">{entry.root.name}</Text>
                   </MenuItem>
                 ))}
-                {!store.draftGroups().length ? <Text class="px-2 py-1 text-xs text-muted-foreground">No projects yet.</Text> : null}
+                {!store.draftGroups().length ? <Text class="px-2 py-1 text-xs text-muted-foreground">{copy().workspace.page.projectsEmpty}</Text> : null}
                 {canAdd() ? <MenuItem testID="draft-add-project" class={MENU_ITEM_CLASS} onSelect={() => store.createProjectForDraft()}>
-                  <Icon name="plus" size={14}/><Text class="text-xs text-popover-foreground">Add project</Text>
+                  <Icon name="plus" size={14}/><Text class="text-xs text-popover-foreground">{copy().session.chatList.addProject}</Text>
                 </MenuItem> : null}
               </Menu>
               {project() ? <Button testID="draft-clear-project" class={clearStyle} disabled={locked()}
-                accessibilityLabel={labels().clearProject} onPress={() => store.chooseDraftLocation(null)}>
+                accessibilityLabel={labels().clearProject} tooltip={hint(labels().clearProject)}
+                onPress={()=>{menu.set(null);store.chooseDraftLocation(null);projectTrigger?.focus();}}>
                 <Icon name="x" size={13} tone="muted" />
               </Button> : null}
             </View>
-            {project() ? <View class="flex-row items-center max-w-[340px]">
+            {project() ? <View class="flex-row items-center max-w-[384px]">
               <Menu placement="top" align="start" offset={8} popupClass={MENU_POPUP_CLASS + " w-[360px]"}
-                open={menu() === "folder"} onOpenChange={e => toggle("folder",e.open)}
-                trigger={<Button testID="draft-folder-btn" disabled={locked()} class={COMPOSER_PILL + " min-w-0 shrink"}
-                  tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{store.draftFolder() ? store.spawnCwd() : labels().chooseFolderTooltip}</Text></Tooltip>}>
+                onOpen={()=>{if(store.draftFolder() && store.draftOnline())folderRows.get(pathKey(store.spawnCwd()))?.focus();}} onClose={()=>folderRows.clear()}
+                open={!locked() && menu() === "folder"} onOpenChange={e => toggle("folder",e.open)}
+                trigger={<Button testID="draft-folder-btn" ref={node=>{folderTrigger=node;}} disabled={locked()} class={COMPOSER_PILL + " min-w-0 shrink"}
+                  tooltip={hint(store.draftFolder() ? labels().changeFolderTooltip : labels().chooseFolderTooltip)}>
                   <Icon name="folderOpen" size={13} tone="muted" />
                   <Text class="text-foreground text-xs truncate shrink">{store.draftFolder() ? store.spawnCwd() : labels().chooseFolder}</Text>
                 </Button>}>
@@ -227,19 +244,22 @@ export function DraftPanel(props: { store: KaxStore }) {
                 {project()?.folders.map((folder,index) => {
                   const path = folder.path || folder.repoRoot || "";
                   return <MenuItem testID={"draft-folder-"+index} class={MENU_ITEM_CLASS} disabled={!store.draftOnline()}
+                    ref={rowRef(folderRows,pathKey(path))}
+                    accessibilityState={{selected:store.draftFolder()===folder}}
                     onSelect={() => store.chooseDraftLocation(project(), path)}>
-                    <MenuCheck selected={store.draftFolder() === folder}/>
+                    <Icon name={store.draftFolder() === folder?"check":"folderOpen"} size={14}/>
                     <Text style={{fontFamily:monoFamily()}} class="text-xs text-popover-foreground flex-1">{path}</Text>
                   </MenuItem>;
                 })}
-                {!project()?.folders.length ? <Text class="px-2 py-1 text-xs text-muted-foreground">No folders on this machine.</Text> : null}
+                {!project()?.folders.length ? <Text class="px-2 py-1 text-xs text-muted-foreground">{copy().project.panel.noFoldersHere}</Text> : null}
                 {canAdd() && !store.draftBlock() ? <MenuItem testID="draft-add-folder" class={MENU_ITEM_CLASS}
                   onSelect={() => adding.set(true)}>
                   <Icon name="plus" size={14}/><Text class="text-xs text-popover-foreground">{labels().addFolder}</Text>
                 </MenuItem> : null}
               </Menu>
               {store.draftFolder() ? <Button testID="draft-clear-folder" class={clearStyle} disabled={locked()}
-                accessibilityLabel={labels().clearFolder} onPress={() => store.chooseDraftLocation(project())}>
+                accessibilityLabel={labels().clearFolder} tooltip={hint(labels().clearFolder)}
+                onPress={()=>{menu.set(null);store.chooseDraftLocation(project());folderTrigger?.focus();}}>
                 <Icon name="x" size={13} tone="muted" />
               </Button> : null}
             </View> : null}
