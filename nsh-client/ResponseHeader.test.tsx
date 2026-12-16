@@ -46,3 +46,22 @@ test("reply headers wait for lifecycle evidence before inferring cancellation wi
   send("state_update",{state:"idle"});
   expect(row()?.outcome).toBe("cancelled");
 });
+
+test("history marks failed turns, allowing a recovered step to keep its own error",()=>{
+  let state=emptyTranscriptState();
+  const send=(kind:string,data:Record<string,unknown>)=>{
+    state=reduceSessionEvent(state,{type:"session.event",sessionId:"a",seq:state.lastSeq+1,event:{kind,data}});
+  };
+  send("user_message",{text:"Check the build"});
+  send("tool_call",{id:"test",name:"Bash",input:{command:"pnpm test"}});
+  send("tool_result",{id:"test",isError:true,output:"Failed"});
+  send("error",{message:"Transient failure"});
+  send("assistant_text",{text:"The retry passed."});
+  send("status",{phase:"turn/completed",detail:{turn:{status:"completed"}}});
+  send("user_message",{text:"Review"});
+  send("assistant_text",{text:"Partial answer"});
+  send("status",{phase:"turn/completed",detail:{turn:{status:"failed"}}});
+  const display=buildTranscriptDisplay(state,new WeakSet());
+  expect(display.rounds.map(round=>round.hasError)).toEqual([false,true]);
+  expect(display.items.some(row=>row.kind==="entry" && row.entry.kind==="error")).toBe(true);
+});

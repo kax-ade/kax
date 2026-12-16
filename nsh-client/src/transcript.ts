@@ -899,9 +899,6 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
       renderedCallIds.has(entry.toolCallId) &&
       !state.history && state.toolResults[entry.toolCallId]
     ) {
-      if (entry.isError && rounds.length > 0) {
-        rounds[rounds.length - 1].hasError = true;
-      }
       continue;
     }
 
@@ -920,7 +917,8 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
         prompt: summaryText(entry.text,SUMMARY_PROMPT_LIMIT),
         ts: entry.ts,
         endedAt:roundEnds[roundIdx],
-        hasError: false,
+        // Errors belong to the affected step. Only a failed turn tints the history dot.
+        hasError: projection.spans.get(entry.seq)?.outcome==="failed",
       });
       roundDisplayIndices.push(items.length);
       items.push({ kind: "entry", id: entry.id, entry, roundIndex: roundIdx, sent:projection.sentInputs.get(entry.seq) });
@@ -929,9 +927,6 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
 
     if (entry.kind === "assistant" && rounds.length > 0 && entry.text.trim()) {
       rounds[rounds.length - 1].answer = summaryText(entry.text,SUMMARY_ANSWER_LIMIT);
-    }
-    if (entry.kind === "error" && rounds.length > 0) {
-      rounds[rounds.length - 1].hasError = true;
     }
 
     items.push({ kind: "entry", id: entry.id, entry });
@@ -982,7 +977,7 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
     }
     rounds.unshift({id:anchor.id,index:0,label:"",prompt:"",ts:"",
       answer:last?.kind==="entry"?summaryText(last.entry.text,SUMMARY_ANSWER_LIMIT):undefined,
-      hasError:visible.some(row=>row.kind==="entry" && row.entry.kind==="error")});
+      hasError:false});
   }
   const vendor=session?.vendor;
   const identities=responseIdentities(events,vendor==="codex" || vendor==="claude" || vendor==="gemini"?{vendor}:{});
