@@ -41,10 +41,16 @@ function nativeFolderPicker(store:KaxStore, remote?:RemoteTarget|null) {
 
 const creation={
   en:{project:projectEn,pages:workspaceEn,here:"this workspace",workspace:"Workspace",unavailable:"Unavailable",creating:"Creating…",close:"Close",
+    otherMachines:"Choose an online machine above to add or remove its folders.",
+    separate:"Make {{path}} a separate project?",remove:"Unregister {{path}}? Files and chats stay on disk.",
     local:"Choose one or more local folders. Leave the name blank to use the first folder’s name.",placeholder:"Defaults to the first folder"},
   ja:{project:projectJa,pages:workspaceJa,here:"このワークスペース",workspace:"ワークスペース",unavailable:"利用不可",creating:"作成中…",close:"閉じる",
+    otherMachines:"フォルダーを追加または削除するには、上でオンラインのマシンを選択してください。",
+    separate:"{{path}} を独立したプロジェクトにしますか？",remove:"{{path}} の登録を解除しますか？ ファイルとチャットはディスクに残ります。",
     local:"ローカルフォルダーを 1 つ以上選択してください。名前を空欄にすると、最初のフォルダー名が使われます。",placeholder:"既定では最初のフォルダー名"},
   "zh-CN":{project:projectZh,pages:workspaceZh,here:"此工作区",workspace:"工作区",unavailable:"不可用",creating:"正在创建…",close:"关闭",
+    otherMachines:"在上方选择一台在线机器，即可添加或移除其文件夹。",
+    separate:"将 {{path}} 设为独立项目？",remove:"取消登记 {{path}}？文件和对话将保留在磁盘上。",
     local:"选择一个或多个本地文件夹。名称留空时将使用第一个文件夹的名称。",placeholder:"默认使用第一个文件夹的名称"},
 };
 export function creationLabels(store:KaxStore) {
@@ -437,7 +443,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
         </Button>
       </View>
     </View>
-    {move.pending() ? <MoveFolderConfirm move={move}/> : null}
+    {move.pending() ? <MoveFolderConfirm labels={copy().project.moveFolder} move={move}/> : null}
   </Scroll>;
 }
 

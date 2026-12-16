@@ -1,7 +1,6 @@
 import { computed, effect, keymap, Text, View } from "nsh";
 import { Button, Dialog } from "nsh/base";
 import type { KaxStore } from "../../store";
-import type { WorkspacePageId } from "../../types";
 import { Icon } from "../../ui/icons";
 import { ICON_BTN_24, SETTINGS_DIALOG_SIZE } from "../../ui/tokens";
 import { DragSpacer, WindowControls } from "../chrome/WindowControls";
@@ -9,23 +8,17 @@ import { ArchivedPage } from "./ArchivedPage";
 import { LocalHomePage } from "./LocalHomePage";
 import { WorkspaceHomePage } from "./WorkspaceHomePage";
 import { WorkspaceSettingsPage } from "./WorkspaceSettingsPage";
-import { workspace } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
 import { PluginStorePage } from "./PluginStorePage";
 import { ProjectsPage } from "./ProjectsPage";
 import { NewProjectPage, ImportProjectsPage, creationLabels } from "./NewProjectPage";
 import { SearchPage } from "./SearchPage";
 
-const PAGE_LABELS: Record<Exclude<WorkspacePageId,"newProject"|"importProjects">, string> = {
-  home: workspace.page.homeTitle,
-  projects: "Projects",
-  archived: "Archived",
-};
-
 export function WorkspaceDialogHost(props:{store:KaxStore}) {
   const store=props.store;
   const route=store.workspaceDialog;
-  const title=()=>route()==="search"?workspace.page.searchTitle:
-    route()==="plugins"?workspace.page.pluginsTitle:workspace.page.settingsTitle;
+  const labels=()=>creationLabels(store).pages.page;
+  const title=()=>route()==="search"?labels().searchTitle:
+    route()==="plugins"?labels().pluginsTitle:labels().settingsTitle;
   const close=store.closeWorkspaceDialog;
   effect(()=>{
     // Let the topmost native dialog handle Escape in the Store: its folder
@@ -46,7 +39,7 @@ export function WorkspaceDialogHost(props:{store:KaxStore}) {
     onOpenChange={e=>{if (!e.open) close();}}>
     <View class="flex-row items-center pl-4 pr-2 h-11">
       <Text class="flex-1 text-sm font-semibold text-foreground">{title()}</Text>
-      <Button testID="workspace-dialog-close" class={ICON_BTN_24} accessibilityLabel="Close" onPress={close}>
+      <Button testID="workspace-dialog-close" class={ICON_BTN_24} accessibilityLabel={creationLabels(store).close} onPress={close}>
         <Icon name="x" size={14} tone="muted"/>
       </Button>
     </View>
@@ -65,12 +58,18 @@ export function WorkspaceDialogHost(props:{store:KaxStore}) {
 export function WorkspacePageHost(props: { store: KaxStore }) {
   const { store } = props;
   const page = () => store.activeWorkspacePage();
+  const closeLabel=()=>{
+    const labels=creationLabels(store).pages.page;
+    if (store.selectedSessionId() || store.draftMode()) return labels.closeAria;
+    return store.shared.selected()?labels.closeToStartAria:labels.closeToHomeAria;
+  };
   const title=()=>{
     const route=page();
     if (!route) return "";
     if (route==="newProject") return creationLabels(store).project.panel.newTitle;
-    if (route==="importProjects") return creationLabels(store).pages.page.importProjectsTitle;
-    return route==="home" && store.shared.selected()?workspace.page.startTitle:PAGE_LABELS[route];
+    const labels=creationLabels(store).pages.page;
+    if (route==="home") return store.shared.selected()?labels.startTitle:labels.homeTitle;
+    return labels[`${route}Title`];
   };
 
   return (
@@ -96,7 +95,7 @@ export function WorkspacePageHost(props: { store: KaxStore }) {
             {page() !== "home" || store.selectedSessionId() || store.draftMode() ? <View class="pr-2">
               <Button
                 testID="workspace-page-close-btn"
-                accessibilityLabel="Close page"
+                accessibilityLabel={closeLabel()}
                 class={ICON_BTN_24}
                 onPress={() => store.closeWorkspacePage()}
               >

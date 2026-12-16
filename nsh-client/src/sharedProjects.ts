@@ -364,7 +364,7 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
     },async claim => {
       if (!confirm) throw new Error("This folder already belongs to another project.");
       const name = claim.kind === "relay" ? claim.projectName : claim.kind === "org" ? claim.project.name : undefined;
-      return confirm(name || "another project");
+      return confirm(name ?? "");
     });
     if (result.kind === "cancelled") return false;
     if (result.kind === "already") return true;

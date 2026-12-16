@@ -9,17 +9,11 @@ import { Icon } from "../../ui/icons";
 import { formatRelativeTime, ICON_BTN_24, MENU_ITEM_CLASS, MENU_POPUP_CLASS, SECTION_LABEL, SETTINGS_DIALOG_SIZE, TOOLTIP_CLASS } from "../../ui/tokens";
 import { moveConfirmation, MoveFolderConfirm } from "./MoveFolderConfirm";
 import { OwnerSection, ProjectAccessStatus, ProjectPermissions } from "./ProjectPermissions";
-import { field, FolderAdder, ProjectMachine, smallButton } from "./NewProjectPage";
+import { creationLabels, field, FolderAdder, ProjectMachine, smallButton } from "./NewProjectPage";
 import { settingsFrame, SettingsSectionPicker } from "../SettingsSectionPicker";
 import { localBinding } from "../../sessionView";
-import { project } from "../../../../packages/client/src/i18n/catalogs/en/project";
-import { machine as machineLabels } from "../../../../packages/client/src/i18n/catalogs/en/machine";
+import { machineCatalog } from "../../locale";
 import { arrangeDetected, type DetectedSort, type DetectedGroup } from "../../../../packages/client/src/components/machine/detectedFolders";
-
-const detected=machineLabels.folders;
-const sortOptions={sessions:detected.sortSessions,recent:detected.sortRecent,name:detected.sortName};
-const groupOptions={location:detected.groupLocation,parent:detected.groupParent,none:detected.groupNone};
-const countFolders=(n:number)=>(n===1?detected.folderCount_one:detected.folderCount_other).replace("{{count}}",String(n));
 
 const sections = ["General", "Folders", "Permissions"] as const;
 
@@ -79,8 +73,8 @@ export function ProjectSettings(props: {store: KaxStore}) {
     if (!editor || !canEditMachine() || folder.machineId !== machine()?.machineId || !folder.checkoutId) return;
     void run(async () => {
       await editor.detach(folder.checkoutId!,unregister,folder.projectId);
-      notice.set(folder.path + " is no longer in " + root().name + "." +
-        (!unregister && folder.projectId ? " It is still registered on this machine." : ""));
+      notice.set((!unregister && folder.projectId ? labels().unfiledOrg : labels().unfiledOrgOnly)
+        .replace(/{{(path|project)}}/g,(_,key)=>key==="path"?folder.path??"":root().name));
     });
   }
   const path = draftField(()=>JSON.stringify([entry().key,editor ? chosen() : root().machineId]),"");
@@ -89,7 +83,15 @@ export function ProjectSettings(props: {store: KaxStore}) {
   const sort = signal<DetectedSort>("sessions");
   const group = signal<DetectedGroup>("location");
   const busy = signal(false);
-  const labels=project.panel;
+  const project=()=>creationLabels(store).project;
+  const labels=()=>project().panel;
+  const settings=()=>project().settings;
+  const sectionTitle=(id:string)=>id==="General"?settings().general:id==="Folders"?settings().folders:settings().permissions;
+  const deletion=()=>project().delete;
+  const detected=()=>machineCatalog(store.settings().locale).folders;
+  const sortOptions=()=>({sessions:detected().sortSessions,recent:detected().sortRecent,name:detected().sortName});
+  const groupOptions=()=>({location:detected().groupLocation,parent:detected().groupParent,none:detected().groupNone});
+  const countFolders=(n:number)=>(n===1?detected().folderCount_one:detected().folderCount_other).replace("{{count}}",String(n));
   const here=()=>localProject()?root().machineId:editor?machine()?.machineId:undefined;
   const grouped = computed(() => {
     const {root, folders}=entry();
@@ -114,12 +116,12 @@ export function ProjectSettings(props: {store: KaxStore}) {
       {folderLabel(f)}
       {f.checkoutId && editable && canEditMachine() && f.machineId===machine()?.machineId ? <>
         <Button class={ICON_BTN_24} testID={"unfile-checkout-" + f.checkoutId} disabled={busy()}
-          accessibilityLabel={labels.unfileAria.replace("{{path}}",()=>f.path??"")}
-          tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{labels.unfile}</Text></Tooltip>}
+          accessibilityLabel={labels().unfileAria.replace("{{path}}",()=>f.path??"")}
+          tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{labels().unfile}</Text></Tooltip>}
           onPress={() => detach(f,false)}><Icon name="folderOpen" size={13}/></Button>
         {f.projectId ? <Button class={ICON_BTN_24} testID={"remove-checkout-" + f.checkoutId} disabled={busy()}
-          accessibilityLabel={labels.removeAria.replace("{{path}}",()=>f.path??"")}
-          tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{labels.remove}</Text></Tooltip>}
+          accessibilityLabel={labels().removeAria.replace("{{path}}",()=>f.path??"")}
+          tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{labels().remove}</Text></Tooltip>}
           onPress={() => detach(f,true)}><Icon name="x" size={13}/></Button> : null}
       </> : null}
     </View>;
@@ -143,7 +145,7 @@ export function ProjectSettings(props: {store: KaxStore}) {
       }
     }
   });
-  const confirm = signal<{text: string; label: string; run: () => Promise<void>} | null>(null);
+  const confirm = signal<{text: () => string; label: () => string; run: () => Promise<void>} | null>(null);
   let confirmedKey=entry().key;
   effect(()=>{
     const next=current()?.key;
@@ -182,7 +184,7 @@ export function ProjectSettings(props: {store: KaxStore}) {
       if (editor) await editor.rename(value);
       else store.updateSettings({projectNames: {...store.settings().projectNames, [entry().key]: value}});
       name.set(value);
-      notice.set("Renamed.");
+      notice.set(settings().renamed);
     });
   }
   function add(folder: string) {
@@ -198,7 +200,7 @@ export function ProjectSettings(props: {store: KaxStore}) {
         const completed = await store.shared.add(workspaceId,sharedId,target.machineId,folder,holder => move.ask(folder,holder));
         if (completed === false || !valid()) return;
         clearSubmitted();
-        const message=completed===true?labels.alreadyInProject:project.addFolder.added;
+        const message=completed===true?labels().alreadyInProject:project().addFolder.added;
         notice.set(message.replace(/{{(path|project)}}/g,(_,key)=>
           key==="project"?root().name:completed===true?folder:completed));
       });
@@ -215,7 +217,7 @@ export function ProjectSettings(props: {store: KaxStore}) {
     const filing=localFiling(store,root().machineId!,registeredPath,root().projectId!,valid);
     if (filing.already) {
       clearSubmitted();
-      notice.set(labels.alreadyInProject.replace(/{{(path|project)}}/g,(_,key)=>key==="path"?folder:root().name));
+      notice.set(labels().alreadyInProject.replace(/{{(path|project)}}/g,(_,key)=>key==="path"?folder:root().name));
       return;
     }
     if (filing.moveFrom!==undefined && !await move.ask(registeredPath,filing.moveFrom)) return;
@@ -224,7 +226,7 @@ export function ProjectSettings(props: {store: KaxStore}) {
     if (!valid()) return;
     clearSubmitted();
     if (!choosing()) switchTo("Folders");
-    notice.set(project.addFolder.added.replace(/{{(path|project)}}/g,(_,key)=>key==="path"?result.path??registeredPath:root().name));
+    notice.set(project().addFolder.added.replace(/{{(path|project)}}/g,(_,key)=>key==="path"?result.path??registeredPath:root().name));
   }
   function remove(folder: ProjectInfo, unfile: boolean) {
     const old = entry();
@@ -236,8 +238,8 @@ export function ProjectSettings(props: {store: KaxStore}) {
         live.folders.every(f=>f.origin!=="relay" && old.folders.some(p=>p.projectId===f.projectId && p.path===f.path));
     };
     confirm.set({
-      text: unfile ? "Make " + folder.path + " a separate project?" : "Unregister " + folder.path + "? Files and chats stay on disk.",
-      label: unfile ? "Make separate project" : "Remove folder",
+      text: () => (unfile ? creationLabels(store).separate : creationLabels(store).remove).replace("{{path}}",()=>folder.path??""),
+      label: () => unfile ? labels().unfile : labels().remove,
       run: async () => {
         await store.changeProject({remove: folder.projectId!},stillFiled);
         if (folder.projectId === old.root.projectId) {
@@ -255,10 +257,10 @@ export function ProjectSettings(props: {store: KaxStore}) {
         if (unfile) {
           try {
             await store.changeProject({path: folder.path!},sameMachine);
-            notice.set(labels.unfiledLocal.replace("{{path}}",()=>folder.path!));
+            notice.set(labels().unfiledLocal.replace("{{path}}",()=>folder.path!));
           } catch (err) {
             const message=err instanceof Error ? err.message : String(err);
-            throw new Error(labels.unfileReAddFailed.replace(/{{(path|message)}}/g,
+            throw new Error(labels().unfileReAddFailed.replace(/{{(path|message)}}/g,
               (_,key)=>key==="path"?folder.path!:message),{cause:err});
           }
         }
@@ -270,15 +272,17 @@ export function ProjectSettings(props: {store: KaxStore}) {
     const old = entry();
     if (!canManage()) return;
     if (editor) {
-      confirm.set({text:"Delete " + old.root.name + "? The project, its folder list and its members are deleted for everyone in " + workspace()?.name +
-        ". No machine’s folders are unregistered, and no file is touched.", label:"Delete project",
+      confirm.set({text:()=>deletion().confirmTitle.replace("{{name}}",()=>old.root.name)+" "+
+        deletion().confirmOrg.replace("{{workspace}}",()=>workspace()?.name??""), label:()=>deletion().confirm,
         run: async () => {
           await editor.remove();
           if (store.projectDialog() === route) store.projectDialog.set(null);
         }});
       return;
     }
-    confirm.set({text:"Remove " + old.root.name + " and unregister all its folders? Files and chats stay on disk.",label:"Remove project",
+    const detail=()=>old.folders.length===1?deletion().confirmLocal_one:deletion().confirmLocal_other;
+    confirm.set({text:()=>deletion().confirmTitle.replace("{{name}}",()=>old.root.name)+" "+
+      detail().replace("{{count}}",String(old.folders.length)),label:()=>deletion().confirm,
       run: async () => {
         // The confirmation covers these registrations only. Recheck inside
         // the daemon queue, after any earlier mutation has settled.
@@ -319,25 +323,25 @@ export function ProjectSettings(props: {store: KaxStore}) {
       {(Object.keys(options) as K[]).map(option => <MenuItem testID={id+"-"+option} class={MENU_ITEM_CLASS} onSelect={() => value.set(option)}><Text class="text-xs text-popover-foreground">{options[option]}</Text></MenuItem>)}
     </Menu>;
   const choosing = () => section() === "add";
-  const title = () => (choosing() ? "Add a folder to " : "Edit ") + root().name;
+  const title = () => choosing() ? project().addFolder.title.replace("{{project}}",()=>root().name) : labels().editTitle.replace("{{name}}",()=>root().name);
   return <Dialog testID="project-settings" open={true} animation="fade" accessibilityLabel={title()} backdropClass="bg-black/50"
     class={(choosing() ? "m-auto w-[672px] max-w-[90%] h-[640px] max-h-[85%]" : SETTINGS_DIALOG_SIZE) + " rounded-xl bg-background shadow-lg overflow-hidden"}
     onOpenChange={e => { if (!e.open) close(); }}>
     <View class="flex-row items-center gap-2 border-b border-divider px-4 py-2">
       <Text class="text-sm text-foreground font-semibold truncate flex-1">{title()}</Text>
-      <Button testID="project-close" class="h-9 w-9 justify-center items-center rounded-md hover:bg-accent" onPress={close} accessibilityLabel="Close">
+      <Button testID="project-close" class="h-9 w-9 justify-center items-center rounded-md hover:bg-accent" onPress={close} accessibilityLabel={creationLabels(store).close}>
         <Icon name="x" size={16}/>
       </Button>
     </View>
     {!current() ? <Text accessibilityLiveRegion="polite" class="text-muted-foreground p-6 text-sm">
-      {labels.gone.replace("{{name}}",()=>held().root.name)}
+      {labels().gone.replace("{{name}}",()=>held().root.name)}
     </Text> :
     choosing() ? <View class="flex-1 px-4 py-2 gap-3">
-      <Text class="text-xs text-muted-foreground">Choose a folder on this machine. A folder belongs to one project at a time, so adding it here moves it.</Text>
+      <Text class="text-xs text-muted-foreground">{project().addFolder.lead.replace("{{machine}}",()=>hostName(root().machineId || "local"))}</Text>
       <View class="flex-row flex-wrap gap-2">
-        <Input testID="detected-filter" accessibilityLabel={detected.filterAria} autoFocus class={field + " flex-1 min-w-44"} placeholder={detected.filterPlaceholder} value={query()} onChange={e => query.set(e.value)} />
-        {picker("detected-sort",detected.sortAria,sortOptions,sort)}
-        {picker("detected-group",detected.groupAria,groupOptions,group)}
+        <Input testID="detected-filter" accessibilityLabel={detected().filterAria} autoFocus class={field + " flex-1 min-w-44"} placeholder={detected().filterPlaceholder} value={query()} onChange={e => query.set(e.value)} />
+        {picker("detected-sort",detected().sortAria,sortOptions(),sort)}
+        {picker("detected-group",detected().groupAria,groupOptions(),group)}
       </View>
       <Scroll class="flex-1" contentClass="gap-3">
         {choices().map(({key:label,folders:rows}) => <View class="gap-1">
@@ -349,101 +353,102 @@ export function ProjectSettings(props: {store: KaxStore}) {
               <Text class="text-xs text-muted-foreground font-mono">{row.path}</Text>
             </View>
             <View class="items-end">
-              <Text class="text-xs text-muted-foreground">{row.sessionCount + (row.sessionCount === 1 ? " session" : " sessions")}</Text>
-              {Number.isFinite(Date.parse(row.lastActiveAt)) ? <Text class="text-xs text-muted-foreground">{"last used " + formatRelativeTime(row.lastActiveAt)}</Text> : null}
+              <Text class="text-xs text-muted-foreground">{(row.sessionCount===1?detected().sessionCount_one:detected().sessionCount_other).replace("{{count}}",String(row.sessionCount))}</Text>
+              {Number.isFinite(Date.parse(row.lastActiveAt)) ? <Text class="text-xs text-muted-foreground">{detected().lastUsed.replace("{{when}}",formatRelativeTime(row.lastActiveAt))}</Text> : null}
             </View>
-            <Button testID={"add-to-project-" + row.path} accessibilityLabel={detected.addAria.replace("{{path}}",()=>row.path)} class={smallButton + " bg-card"} disabled={busy() || !!confirm()} onPress={() => add(row.path)}><Text class="text-xs text-foreground">{detected.add}</Text></Button>
+            <Button testID={"add-to-project-" + row.path} accessibilityLabel={detected().addAria.replace("{{path}}",()=>row.path)} class={smallButton + " bg-card"} disabled={busy() || !!confirm()} onPress={() => add(row.path)}><Text class="text-xs text-foreground">{detected().add}</Text></Button>
           </View>)}
         </View>)}
         {!choices().length ? <Text class="text-muted-foreground text-xs">{candidates().length?
-          detected.detectedNoMatch.replace("{{query}}",()=>query().trim()):detected.detectedNone}</Text> : null}
+          detected().detectedNoMatch.replace("{{query}}",()=>query().trim()):detected().detectedNone}</Text> : null}
       </Scroll>
       {notice()?<Text accessibilityLiveRegion="polite" class="text-xs text-muted-foreground">{notice()}</Text>:null}
       <View class="flex-row items-center justify-between">
         <Text class="text-xs text-muted-foreground">{countFolders(candidates().length)}</Text>
         <Button testID="detected-done" disabled={busy() || !!confirm()} class={smallButton} onPress={()=>route.section==="add"?close():switchTo("Folders")}>
-          <Text class="text-sm text-foreground">{detected.done}</Text>
+          <Text class="text-sm text-foreground">{detected().done}</Text>
         </Button>
       </View>
     </View> : <View class="flex-1 flex-row" onLayout={e=>frame.measure(e.bounds.size.width)}>
       {!frame.compact() ? <View class="w-44 h-full p-2 bg-accent">
         <Text class="text-sm text-foreground font-semibold truncate px-2 pb-2">{root().name}</Text>
         {sections.map(s => <Button testID={"project-nav-" + s} disabled={busy()} class={"h-6 px-2 justify-center rounded-md " + (section() === s ? "bg-background" : "hover:bg-background/60")} onPress={() => switchTo(s)}>
-          <Text class="text-foreground text-xs font-medium">{s}</Text>
+          <Text class="text-foreground text-xs font-medium">{sectionTitle(s)}</Text>
         </Button>)}
       </View> : null}
       <View class="flex-1 min-w-0">
         <View class="flex-row items-center px-4 py-2">
-          {frame.compact() ? <SettingsSectionPicker id="project" value={section()} disabled={busy()} label="Project settings"
-            choices={sections.map(id=>({id,label:id,select:()=>switchTo(id)}))}/> :
-            <Text class="text-sm text-foreground font-medium">{section()}</Text>}
+          {frame.compact() ? <SettingsSectionPicker id="project" value={section()} disabled={busy()} label={settings().navAria}
+            choices={sections.map(id=>({id,label:sectionTitle(id),select:()=>switchTo(id)}))}/> :
+            <Text class="text-sm text-foreground font-medium">{sectionTitle(section())}</Text>}
         </View>
         <Scroll class="flex-1" contentClass="p-4">
           <View class="border-t border-divider pt-4 gap-3">
             {section() === "General" ? <>
-              <Text class="text-xs font-medium text-foreground">Name</Text>
+              <Text class="text-xs font-medium text-foreground">{settings().nameLabel}</Text>
               <View class="flex-row gap-2">
-                <Input testID="project-name" accessibilityLabel="Project name" class={field + " flex-1 max-w-xs"} value={name()}
+                <Input testID="project-name" accessibilityLabel={settings().nameAria} class={field + " flex-1 max-w-xs"} value={name()}
                   disabled={busy() || !canManage()} onChange={e => {name.set(e.value); notice.set(""); error.set("");}} onSubmit={rename} />
-                <Button testID="project-rename" class={smallButton} disabled={busy() || !canManage() || !changed()} onPress={rename}><Text class="text-foreground text-xs">Rename</Text></Button>
+                <Button testID="project-rename" accessibilityLabel={settings().renameAria} class={smallButton} disabled={busy() || !canManage() || !changed()} onPress={rename}><Text class="text-foreground text-xs">{settings().renameCta}</Text></Button>
               </View>
-              {editor?.roster() && !canManage() ? <Text class="text-xs text-muted-foreground">Only workspace owners, admins or project managers can rename or delete this project.</Text> : null}
-              {editor ? <OwnerSection editor={editor} busy={busy()} run={run}/> : null}
+              {editor?.roster() && !canManage() ? <Text class="text-xs text-muted-foreground">{settings().cannotRename}</Text> : null}
+              {editor ? <OwnerSection store={store} editor={editor} busy={busy()} run={run}/> : null}
               <View class="gap-2 border-t border-divider pt-4">
-                <Text class={SECTION_LABEL}>Delete project</Text>
-                <Text class="text-xs text-muted-foreground">{editor ? "Deletes " + root().name + " for everyone in " + workspace()?.name + ". Its folders stay on their machines and on disk, and its chats are kept." :
-                  "Deletes " + root().name + " from this machine’s projects. Its folders and their files stay on disk, and its chats are kept."}</Text>
-                <Button testID="project-delete" disabled={busy() || !canManage()} class={smallButton + " self-start"} onPress={removeAll}><Text class="text-destructive text-xs">Delete project…</Text></Button>
+                <Text class={SECTION_LABEL}>{deletion().heading}</Text>
+                <Text class="text-xs text-muted-foreground">{(editor ? deletion().leadOrg : deletion().leadLocal)
+                  .replace(/{{(name|workspace)}}/g,(_,key)=>key==="name"?root().name:workspace()?.name??"")}</Text>
+                <Button testID="project-delete" accessibilityLabel={deletion().ctaAria} disabled={busy() || !canManage()} class={smallButton + " self-start"} onPress={removeAll}><Text class="text-destructive text-xs">{deletion().cta}</Text></Button>
+                {editor?.roster() && !canManage() ? <Text class="text-xs text-muted-foreground">{deletion().cannotDelete}</Text> : null}
               </View>
-            </> : section() === "Permissions" ? editor ? <ProjectPermissions editor={editor} busy={busy()} run={run}/> :
-              <Text class="text-sm text-muted-foreground">No user permissions for local projects.</Text> : <>
+            </> : section() === "Permissions" ? editor ? <ProjectPermissions store={store} editor={editor} busy={busy()} run={run}/> :
+              <Text class="text-sm text-muted-foreground">{settings().localPermissions}</Text> : <>
               <View class="gap-1">
-                <Text class={SECTION_LABEL}>Folders</Text>
-                <Text class="text-xs text-muted-foreground">Where this project lives. Folders on this machine can be added and removed here; other machines are listed so you can see the whole project.</Text>
+                <Text class={SECTION_LABEL}>{labels().foldersLabel}</Text>
+                <Text class="text-xs text-muted-foreground">{labels().foldersLead}</Text>
               </View>
               {localProject() ? <>
-                <Text class="text-xs font-medium text-foreground">{labels.thisMachine.replace("{{machine}}",()=>hostName(root().machineId || "local"))}</Text>
+                <Text class="text-xs font-medium text-foreground">{labels().thisMachine.replace("{{machine}}",()=>hostName(root().machineId || "local"))}</Text>
                 <View class="gap-1">{hereFolders().map(folder =>
                   <View class="flex-row items-center gap-2 h-7 bg-accent px-2 rounded-md">
                     <Icon name="folder" size={14} />
                     {folderLabel(folder)}
-                    {!folder.parentProjectId ? <Text class="text-muted-foreground text-xs">names the project</Text> : null}
-                    {local() && entry().folders.length > 1 ? <Button testID={"unfile-" + folder.projectId} class={ICON_BTN_24} disabled={busy()} accessibilityLabel={"Make separate project: " + folder.path}
-                      tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">Make separate project</Text></Tooltip>}
+                    {!folder.parentProjectId ? <Text class="text-muted-foreground text-xs">{labels().rootFolder}</Text> : null}
+                    {local() && entry().folders.length > 1 ? <Button testID={"unfile-" + folder.projectId} class={ICON_BTN_24} disabled={busy()} accessibilityLabel={labels().unfileAria.replace("{{path}}",()=>folder.path??"")}
+                      tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{labels().unfile}</Text></Tooltip>}
                       onPress={() => remove(folder,true)}><Icon name="folderOpen" size={13}/></Button> : null}
-                    {local() ? <Button testID={"remove-folder-"+folder.projectId} class={ICON_BTN_24} disabled={busy()} accessibilityLabel={"Remove " + folder.path}
-                      tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">Remove folder</Text></Tooltip>}
+                    {local() ? <Button testID={"remove-folder-"+folder.projectId} class={ICON_BTN_24} disabled={busy()} accessibilityLabel={labels().removeAria.replace("{{path}}",()=>folder.path??"")}
+                      tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{labels().remove}</Text></Tooltip>}
                       onPress={() => remove(folder,false)}><Icon name="x" size={13}/></Button>:null}
                   </View>
                 )}</View>
                 {local()?<>
                 <FolderAdder store={store} destination={path.key()} value={path()} change={p => path.set(p)} add={add} busy={busy()} />
                 <Button testID="choose-detected" class="flex-row gap-2 items-center px-3 h-8 rounded-md hover:bg-accent self-start" onPress={() => switchTo("add")}>
-                  <Icon name="folderOpen" size={14} /><Text class="text-xs text-foreground font-medium">Choose from detected folders…</Text>
+                  <Icon name="folderOpen" size={14} /><Text class="text-xs text-foreground font-medium">{labels().detectedCta}</Text>
                 </Button>
                 </>:null}
               </> : null}
-              {editor && !editor.roster() ? <ProjectAccessStatus editor={editor}/> : null}
+              {editor && !editor.roster() ? <ProjectAccessStatus store={store} editor={editor}/> : null}
               {editor ? <View class="gap-2">
                 {editor.access().canWrite?<ProjectMachine store={store} shared machine={machine()} disabled={busy()} choose={id => chosen.set(id)} />:null}
                 {here()?<>
-                <Text class="text-xs font-medium text-foreground">{labels.thisMachine.replace("{{machine}}",()=>hostName(here()!))}</Text>
-                {hereFolders().length?<View class="gap-1" accessibilityLabel={labels.hereListAria}>
+                <Text class="text-xs font-medium text-foreground">{labels().thisMachine.replace("{{machine}}",()=>hostName(here()!))}</Text>
+                {hereFolders().length?<View class="gap-1" accessibilityLabel={labels().hereListAria}>
                   {hereFolders().map(f=>sharedRow(f,true))}
-                </View>:<Text class="text-muted-foreground text-xs">{labels.noFoldersHere}</Text>}
+                </View>:<Text class="text-muted-foreground text-xs">{labels().noFoldersHere}</Text>}
                 </>:null}
                 {editor.access().canWrite?<FolderAdder store={store} destination={path.key()} remote={machine() ? {store,machine:machine()!} : null} value={path()} change={p => { if (!chosen() && machine()) chosen.set(machine()!.machineId); path.set(p); }} add={add} busy={busy() || !canEditMachine()} />:null}
               </View> : null}
-              <Text class="text-foreground text-xs font-medium">{labels.otherMachines}</Text>
-              {!elsewhere().length ? <Text class="text-muted-foreground text-xs">{labels.noOtherMachines}</Text>:<>
-                {elsewhere().map(([id,folders])=><View class="gap-1" accessibilityLabel={labels.machineGroupAria.replace("{{machine}}",()=>hostName(id))}>
+              <Text class="text-foreground text-xs font-medium">{labels().otherMachines}</Text>
+              {!elsewhere().length ? <Text class="text-muted-foreground text-xs">{labels().noOtherMachines}</Text>:<>
+                {elsewhere().map(([id,folders])=><View class="gap-1" accessibilityLabel={labels().machineGroupAria.replace("{{machine}}",()=>hostName(id))}>
                   <View class="flex-row items-center gap-2">
                     <Text class="text-xs text-foreground font-medium">{hostName(id)}</Text>
-                    {!online().some(m=>m.machineId===id)?<Text class="text-xs text-muted-foreground">{labels.machineOffline}</Text>:null}
+                    {!online().some(m=>m.machineId===id)?<Text class="text-xs text-muted-foreground">{labels().machineOffline}</Text>:null}
                   </View>
                   {folders.map(f=>sharedRow(f,false))}
                 </View>)}
-                {editor?.access().canWrite ? <Text class="text-xs text-muted-foreground">Choose an online machine above to add or remove its folders.</Text>:null}
+                {editor?.access().canWrite ? <Text class="text-xs text-muted-foreground">{creationLabels(store).otherMachines}</Text>:null}
               </>}
             </>}
             {notice() ? <Text class="text-xs text-muted-foreground">{notice()}</Text> : null}
@@ -451,12 +456,12 @@ export function ProjectSettings(props: {store: KaxStore}) {
         </Scroll>
       </View>
     </View>}
-    {move.pending() ? <MoveFolderConfirm move={move}/> : null}
+    {move.pending() ? <MoveFolderConfirm labels={project().moveFolder} move={move}/> : null}
     {confirm() ? <View class="p-3 border-t border-divider gap-2">
-      <Text class="text-sm text-foreground">{confirm()?.text}</Text>
+      <Text class="text-sm text-foreground">{confirm()?.text()}</Text>
       <View class="flex-row gap-2 justify-end">
-        <Button class={smallButton} onPress={() => confirm.set(null)}><Text class="text-xs text-foreground">Cancel</Text></Button>
-        <Button testID="confirm-project-change" class={smallButton} onPress={() => void run(confirm()!.run)}><Text class="text-xs text-foreground">{confirm()?.label}</Text></Button>
+        <Button class={smallButton} onPress={() => confirm.set(null)}><Text class="text-xs text-foreground">{labels().cancel}</Text></Button>
+        <Button testID="confirm-project-change" class={smallButton} onPress={() => void run(confirm()!.run)}><Text class="text-xs text-foreground">{confirm()?.label()}</Text></Button>
       </View>
     </View> : null}
     {error() ? <Text class="p-3 text-destructive text-xs">{error()}</Text> : null}

@@ -3,7 +3,7 @@ import { Button, Dialog } from "nsh/base";
 import { pathKey, writable } from "../../projects";
 import { localFiling } from "../../localFiling";
 import type { KaxStore } from "../../store";
-import { FolderAdder } from "../pages/NewProjectPage";
+import { creationLabels, FolderAdder } from "../pages/NewProjectPage";
 import { moveConfirmation, MoveFolderConfirm } from "../pages/MoveFolderConfirm";
 
 export function DraftAddFolderDialog(props: { store: KaxStore; close: (picked: boolean) => void }) {
@@ -74,21 +74,22 @@ export function DraftAddFolderDialog(props: { store: KaxStore; close: (picked: b
       if (alive) busy.set(false);
     }
   }
-  const title = "Add a folder to " + project.root.name;
+  const copy=()=>creationLabels(store).project;
+  const title = () => copy().addFolder.title.replace("{{project}}",()=>project.root.name);
   return <>
-    <Dialog open accessibilityLabel={title} backdropClass="bg-black/50"
+    <Dialog open accessibilityLabel={title()} backdropClass="bg-black/50"
       class="m-auto w-[512px] max-w-[95%] p-5 rounded-xl bg-background gap-3"
       onOpenChange={e => { if (!e.open && !busy()) props.close(false); }}>
-      <Text class="text-base font-semibold text-foreground">{title}</Text>
+      <Text class="text-base font-semibold text-foreground">{title()}</Text>
       <Text class="text-sm text-muted-foreground">{store.machineDisplayName(machine,origin)}</Text>
       <FolderAdder store={store} destination={project.key} value={path()} change={v => path.set(v)} busy={busy()} remote={remote()} add={p => void add(p)} />
       {error() ? <Text class="text-xs text-destructive">{error()}</Text> : null}
       <View class="flex-row justify-end">
         <Button testID="draft-cancel-add" class="px-3 h-8 rounded-md hover:bg-accent" disabled={busy()} onPress={() => props.close(false)}>
-          <Text class="text-sm text-foreground">Cancel</Text>
+          <Text class="text-sm text-foreground">{copy().panel.cancel}</Text>
         </Button>
       </View>
     </Dialog>
-    {move.pending() ? <MoveFolderConfirm move={move} /> : null}
+    {move.pending() ? <MoveFolderConfirm labels={copy().moveFolder} move={move} /> : null}
   </>;
 }

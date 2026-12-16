@@ -2519,6 +2519,28 @@ test("shared workspaces cannot expose the local import list or auto registration
   expect(app.texts()).toContain("Importing local folders is available in your local workspace. A shared workspace keeps its own projects.");
 });
 
+test("project pages follow the language across the list, edit tooltip and machine folders", async () => {
+  const app = await open("./Projects.fixture.tsx", {platform:"windows",width:1100,height:900});
+  await app.press("id:existing-projects");
+  await app.press("id:zh-project");
+  expect(app.texts().filter(text=>text==="项目").length).toBe(2);
+  expect(app.texts()).toContain("2 个项目");
+  expect(app.texts()).toContain("添加项目");
+  expect(app.texts()).toContain("2 个位置 · 2 个对话");
+  await app.hover("id:edit-q");
+  await app.wait(650);
+  expect(app.texts()).toContain("编辑 Existing");
+  await app.press("id:edit-q");
+  expect(app.texts()).toContain("重命名");
+  expect(app.texts()).toContain("转移所有权");
+  await app.press("id:project-nav-Permissions");
+  expect(app.texts()).toContain("工作区角色（成员）");
+  await app.press("id:project-nav-Folders");
+  expect(app.texts()).toContain("在 Alpha 上");
+  expect(app.texts()).toContain("在其他机器上");
+  expect(app.texts()).toContain("Beta");
+});
+
 test("viewers can inspect projects across machines but cannot start project creation", async () => {
   const app = await open("./Projects.fixture.tsx", {platform:"windows",width:1100,height:900});
   await app.press("id:existing-projects");
@@ -5898,11 +5920,11 @@ test("shared settings rename, change and inherit roles, then transfer to a non-o
   await app.press("id:project-role-other");
   await app.press("id:role-viewer");
   await app.wait(50);
-  expect(app.texts()).toContain("Viewer");
+  expect(app.texts()).toContain("viewer");
   await app.press("id:project-role-other");
   await app.press("id:role-inherit");
   await app.wait(50);
-  expect(app.texts()).toContain("Workspace role (Member)");
+  expect(app.texts()).toContain("Workspace role (member)");
   await app.press("id:project-nav-General");
   await app.press("id:project-transfer");
   await app.press("id:new-owner");
