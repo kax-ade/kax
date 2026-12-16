@@ -2,10 +2,11 @@ import { Text, View } from "nsh";
 import { Button, TextView } from "nsh/base";
 import { fenceRenderer } from "./FenceCopy";
 import { textMenu } from "../../ui/Input";
-import { sessionCatalog } from "../../locale";
+import { elapsedMs } from "../../../../packages/client/src/components/transcript/elapsed";
+import { elapsedLabel, sessionCatalog } from "../../locale";
 import type { KaxStore } from "../../store";
 import type { Preview } from "../../roundIndex";
-import { ProviderIcon } from "../../ui/ProviderIcon";
+import { providerLabel, ProviderIcon } from "../../ui/ProviderIcon";
 import { formatTurnTimestamp } from "../../ui/tokens";
 import { describeToolCall } from "./ToolRun";
 import { TranscriptLog } from "./TranscriptLog";
@@ -27,6 +28,11 @@ export function HistoryRound(props:{store:KaxStore;preview:Preview;part:"prompt"
   const preview=props.preview;
   const row=preview.row;
   const open=preview.open;
+  const duration=row.durationMs??(row.complete?elapsedMs(row.startedAt,row.endedAt):undefined);
+  const label=()=>[providerLabel(props.store.activeSession()?.vendor??"")||"Assistant",
+    duration===undefined?undefined:session().round.ranFor.replace("{{duration}}",elapsedLabel(duration,session())),
+    row.outcome==="failed"?session().round.outcomeFailed:row.outcome==="cancelled"?session().round.outcomeCancelled:undefined,
+  ].filter(Boolean).join(" · ");
   const details=()=>history.details().get(preview);
   const prompt=()=>open()?details()?.items?.find(item=>item.kind==="entry" && item.entry.kind==="user"):undefined;
   const promptEntry=()=>{
@@ -51,9 +57,9 @@ export function HistoryRound(props:{store:KaxStore;preview:Preview;part:"prompt"
   </View>;
   if (props.part==="header") return <View class="mx-1 pt-4 pb-2 border-b border-border/50">
     <Button testID={(props.onPinnedToggle?"pinned-":"")+"history-toggle-"+row.id} class="flex-row items-center gap-2"
-      accessibilityState={{expanded:open()}} onPress={toggle}>
+      accessibilityState={{expanded:open()}} accessibilityLabel={[label(),open()?session().round.hideWork:session().round.showWork].filter(Boolean).join(" · ")} onPress={toggle}>
       <ProviderIcon vendor={props.store.activeSession()?.vendor??""}/>
-      <Text class="text-xs text-muted-foreground">{open()?session().round.hideWork:session().round.showWork}</Text>
+      <Text class={"text-xs shrink "+(row.outcome==="failed"?"text-destructive":"text-muted-foreground")}>{label()}</Text>
       <Text class="text-xs text-muted-foreground">{open()?"▾":"▸"}</Text>
     </Button>
   </View>;

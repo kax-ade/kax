@@ -1,3 +1,4 @@
+import { responseIdentities, type ResponseIdentity } from "../../packages/client/src/components/transcript/responseIdentity";
 import { LocalDaemon } from "kax-native";
 import { codexTitleText } from "../../packages/client/src/components/codex-title";
 import { extractToolFileTarget } from "./links";
@@ -17,7 +18,7 @@ import type {
 } from "./types";
 import { formatTurnTimestamp } from "./ui/tokens";
 import { DEFAULT_LOG_LEVEL, type LogLevel } from "../../packages/client/src/components/transcript/levels";
-import { attachmentsOf, DATA_PART, eventsToMessages, turnOrigin, type KaxLogData, type KaxSentPayload } from "../../packages/client/src/components/transcript/convert";
+import { attachmentsOf, DATA_PART, eventsToMessages, turnOrigin, type KaxLogData, type KaxRoundSpan, type KaxSentPayload } from "../../packages/client/src/components/transcript/convert";
 import { lifecycleKnown, sessionActivity } from "../../packages/client/src/components/transcript/activity";
 import { runningPlan } from "../../packages/client/src/components/transcript/board";
 import { screenInUse } from "../../packages/client/src/components/transcript/screen-in-use";
@@ -102,7 +103,7 @@ export type TranscriptDisplayItem =
   | { kind: "screen"; id: string; tool: string }
   | { kind: "turn_edits"; id: string; turn: TurnEdits; anchor: TranscriptEntry }
   | { kind:"turn_images"; id:string; images:TurnImage[] }
-  | { kind: "response"; id: string; anchor: TranscriptEntry; end?: string; latest: boolean; collapsible: boolean; expanded: boolean }
+  | { kind: "response"; id: string; anchor: TranscriptEntry; span?: KaxRoundSpan; identity?: ResponseIdentity; end?: string; latest: boolean; collapsible: boolean; expanded: boolean }
   | { kind: "entry"; id: string; entry: TranscriptEntry; roundIndex?: number; sent?:KaxSentPayload }
   | { kind: "tool_run"; id: string; calls: TranscriptEntry[]; results: Record<string, ToolResultDetail> };
 
@@ -708,7 +709,8 @@ function repeatedHelpers(events:WireEvent[],entries:TranscriptEntry[],results:Re
 // Keep the native prompt/markdown rows and their stable disclosure identities.
 function projectRows(state: SessionTranscriptState, roundEnds: string[], events: WireEvent[], level:LogLevel) {
   const sentInputs=new Map<number,KaxSentPayload>();
-  if (!state.history) return {entries:state.entries,toolResults:state.toolResults,sentInputs};
+  const spans=new Map<number,KaxRoundSpan>();
+  if (!state.history) return {entries:state.entries,toolResults:state.toolResults,sentInputs,spans};
   let round = -1;
   for (const { event, ts } of events) {
     const data=(event.data ?? {}) as Record<string, unknown>;
@@ -732,7 +734,10 @@ function projectRows(state: SessionTranscriptState, roundEnds: string[], events:
       // The shared projection owns the Debug/Trace gate. Never add its
       // diagnostic text to the source prompt, search, copy or rewind.
       const sent=message.metadata?.custom?.["sent"] as KaxSentPayload|undefined;
-      if(sent)sentInputs.set(Number(message.id.split(":")[1]),sent);
+      const seq=Number(message.id.split(":")[1]);
+      if(sent)sentInputs.set(seq,sent);
+      const span=message.metadata?.custom?.["round"] as KaxRoundSpan|undefined;
+      if(span)spans.set(seq,span);
       continue;
     }
     if (message.role === "tool") {
@@ -780,7 +785,7 @@ function projectRows(state: SessionTranscriptState, roundEnds: string[], events:
   }
   entries.sort((a, b) => a.seq - b.seq);
   const repeated=repeatedHelpers(events,entries,toolResults);
-  return {entries:repeated.size?entries.filter(e=>!repeated.has(e.seq)):entries,toolResults,sentInputs};
+  return {entries:repeated.size?entries.filter(e=>!repeated.has(e.seq)):entries,toolResults,sentInputs,spans};
 }
 
 /**
@@ -972,6 +977,8 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
       answer:last?.kind==="entry"?summaryText(last.entry.text,SUMMARY_ANSWER_LIMIT):undefined,
       hasError:visible.some(row=>row.kind==="entry" && row.entry.kind==="error")});
   }
+  const vendor=session?.vendor;
+  const identities=responseIdentities(events,vendor==="codex" || vendor==="claude" || vendor==="gemini"?{vendor}:{});
   for (const [i, start] of roundDisplayIndices.entries()) {
     const prompt = items[start];
     if (prompt.kind !== "entry") continue;
@@ -996,8 +1003,10 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
         const [slot]=planAgentRun([{type:DATA_PART.log,data:row.entry.log}],false);
         return slot?.kind==="part" && slot.visibility==="always";
       };
+      const span=projection.spans.get(prompt.entry.seq);
+      const identity=span?.promptIndex===undefined?undefined:identities.get(span.promptIndex);
       visible.push({
-        kind: "response", id: `response-${prompt.id}`, anchor: prompt.entry, end: roundEnds[i],
+        kind: "response", span, identity, id: `response-${prompt.id}`, anchor: prompt.entry, end: roundEnds[i],
         latest: i === roundDisplayIndices.length - 1, collapsible: !active && body.some(row => !keep(row)), expanded: open,
       });
       for (const row of body) {

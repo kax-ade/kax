@@ -6,7 +6,7 @@ import { AgentQuestionCard } from "./transcript/AgentQuestionCard";
 import { Clipboard, computed, effect, List, keymap, localeSettings, reduceMotion, windowSize, Scroll, signal, Text, View, type ListRef, type ViewRef } from "nsh";
 import { terminalAvailability } from "../../../packages/client/src/components/terminalAvailability";
 import { spawn } from "../../../packages/client/src/i18n/catalogs/en/spawn";
-import { sessionCatalog, sessionCommands, sidebarCatalog, spawnCatalog } from "../locale";
+import { elapsedLabel, sessionCatalog, sessionCommands, sidebarCatalog, spawnCatalog } from "../locale";
 import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
 import { BranchDialog } from "./transcript/BranchDialog";
 import { RewindDialog } from "./transcript/RewindDialog";
@@ -31,7 +31,7 @@ import { CommandResult, PromptBubble, SentInput } from "./transcript/PromptBubbl
 import { Speaker, speakerFor } from "./transcript/Speaker";
 import { Icon } from "../ui/icons";
 import { ProviderIcon, providerLabel } from "../ui/ProviderIcon";
-import { elapsedMs, elapsedParts } from "../../../packages/client/src/components/transcript/elapsed";
+import { elapsedMs } from "../../../packages/client/src/components/transcript/elapsed";
 import {
   ICON_BTN_24,
   MENU_ITEM_CLASS,
@@ -146,29 +146,33 @@ function ResponseHeader(props: { store: KaxStore; row: Extract<TranscriptDisplay
     const timer = setInterval(() => clock.set(Date.now()), 1000);
     return () => clearInterval(timer);
   });
+  const copy=()=>sessionCatalog(store.settings().locale);
+  const vendor=()=>row.identity?.vendor ?? store.activeSession()?.vendor;
+  const outcome=()=>running()?undefined:row.span?.outcome;
+  const verdict=()=>outcome()==="failed"?copy().round.outcomeFailed:outcome()==="cancelled"?copy().round.outcomeCancelled:"";
   const label = () => {
-    const sess = store.activeSession();
-    const ms = row.anchor.kind === "user"
-      ? elapsedMs(row.anchor.ts, running() ? new Date(clock()).toISOString() : row.end)
-      : undefined;
-    const parts = [sess?.vendor ? providerLabel(sess.vendor) : "Assistant", sess?.model];
-    if (ms !== undefined) {
-      const p = elapsedParts(ms);
-      const duration = p.unit === "hours" ? `${p.hours}h ${p.minutes}m` :
-        p.unit === "minutes" ? `${p.minutes}m ${p.seconds}s` : `${p.seconds}s`;
-      parts.push(`${running() ? "cooking" : "cooked"} for ${duration}`);
-    }
-    return parts.filter(Boolean).join(" · ");
+    const ms = row.anchor.kind !== "user" ? undefined : running()
+      ? elapsedMs(row.anchor.ts,new Date(clock()).toISOString())
+      : row.span?.durationMs ?? elapsedMs(row.anchor.ts,row.span?.endedAt||row.end);
+    const pieces=[vendor()?providerLabel(vendor()!):"Assistant", row.identity?.model, row.identity?.reasoningEffort];
+    if(ms!==undefined)pieces.push((running()?copy().round.runningFor:copy().round.ranFor)
+      .replace("{{duration}}",elapsedLabel(ms,copy())));
+    return pieces.filter(Boolean).join(" · ");
   };
+  const text=()=> <>
+    <ProviderIcon vendor={vendor()??""} working={running()} />
+    <Text class={"text-xs shrink truncate "+(outcome()==="failed"?"text-destructive":"text-muted-foreground group-hover:text-foreground")}>{label()}</Text>
+    {verdict()?<Text class={"text-xs "+(outcome()==="failed"?"text-destructive":"text-muted-foreground")}>{"· "+verdict()}</Text>:null}
+    {row.collapsible?<Text class="text-muted-foreground text-xs opacity-60">{row.expanded?"▾":"▸"}</Text>:null}
+  </>;
+  const id=(props.pinned?"pinned-":"")+"round-header-"+row.anchor.id;
   return (
     <View class="mx-1 pt-4 pb-2 border-b border-border/50">
-      <Button testID={`${props.pinned ? "pinned-" : ""}round-header-${row.anchor.id}`} disabled={!row.collapsible}
-        class="group flex-row items-center gap-1.5"
-        onPress={() => store.toggleRound(row.anchor)}>
-        <ProviderIcon vendor={store.activeSession()?.vendor ?? ""} working={running()} />
-        <Text class="text-muted-foreground text-xs group-hover:text-foreground shrink truncate">{label()}</Text>
-        {row.collapsible ? <Text class="text-muted-foreground text-xs opacity-60">{row.expanded ? "▾" : "▸"}</Text> : null}
-      </Button>
+      {row.collapsible?<Button testID={id} class="group flex-row items-center gap-1.5"
+        accessibilityState={{expanded:row.expanded}}
+        accessibilityLabel={[label(),verdict(),row.expanded?copy().round.hideWork:copy().round.showWork].filter(Boolean).join(" · ")}
+        onPress={() => store.toggleRound(row.anchor)}>{text()}</Button>
+        :<View testID={id} class="flex-row items-center gap-1.5">{text()}</View>}
     </View>
   );
 }

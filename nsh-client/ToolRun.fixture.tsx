@@ -153,6 +153,17 @@ mount(() => {
         push("tool_call",{id:"gen",name:"image_generation",input:{}});
         push("tool_result",{toolCallId:"gen",output:"out.png"});
       }}><Text>Images</Text></Button>
+      <Button testID="response-history" onPress={()=>batch(()=>{
+        store.settings.update(s=>({...s,locale:"ja"}));
+        push("user_message",{text:"First question"},"2026-10-10T10:00:00Z");
+        push("status",{phase:"session_metadata",vendor:"codex",model:"old-model",reasoningEffort:"high"});
+        push("assistant_text",{text:"Initial answer"},"2026-10-10T10:00:30Z");
+        push("status",{phase:"turn/completed",detail:{turn:{status:"failed",durationMs:8000}}},"2026-10-10T10:00:45Z");
+        push("binding_changed",{to:{vendor:"claude",model:"new-model"}});
+        push("user_message",{text:"Second question"},"2026-10-10T10:01:00Z");
+        push("assistant_text",{text:"Second answer"},"2026-10-10T10:01:03Z");
+        push("status",{phase:"turn_aborted",durationMs:3000},"2026-10-10T10:01:03Z");
+      })}><Text>Responses</Text></Button>
       <Button testID="late-title" onPress={()=>{
         store.connectionState.set("connected");
         emit(JSON.stringify({type:"project.list.result",projects:[{projectId:"repo",machineId:"local",name:"Repo",path:"/repo"}]}));

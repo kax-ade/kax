@@ -15,7 +15,7 @@ mount(()=>{
   const prompt=frame(12,"user_message",{text:"Check the working tree",fullText:"Use git. Check the working tree"});
   const answer=frame(44,"assistant_text",{text:"The working tree is clean.\n\n~~~sh\ngit status\n~~~"});
   const row={id:"old",head:prompt,prompt,tail:answer,response:answer,startedAt:ts,endedAt:ts,
-    toolCalls:1,complete:true,truncated:false};
+    toolCalls:1,complete:true,truncated:false,durationMs:7000,outcome:"failed"};
   const store=createKaxStore({
     onEvent(fn:typeof emit){emit=fn;},
     attachSession(){},
