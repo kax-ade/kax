@@ -2,6 +2,9 @@ import { batch, computed, effect, signal } from "nsh";
 import { session } from "../../packages/client/src/i18n/catalogs/en/session";
 import type { BranchPoint } from "../../packages/protocol/src/branch";
 import type { MachineModel, SessionSummary, TranscriptEntry } from "./types";
+import { contextRows } from "../../packages/client/src/components/modelIdentity";
+import { modelOptionFor } from "../../packages/client/src/components/modelOptions";
+import { resolveModelId } from "./models";
 
 type Origin = "local" | "relay";
 type Target = {origin:Origin; machineId:string; name:string; capabilities:string[]};
@@ -44,9 +47,10 @@ export function branchState(host:{
   });
   const models = computed(()=>{
     const t = target();
-    return t ? host.modelsFor(t.origin,t.machineId,vendor()) : [];
+    return t ? contextRows(host.modelsFor(t.origin,t.machineId,vendor())) : [];
   });
-  const resolved = () => models().find(m=>m.id === model()) ?? models().find(m=>m.id === "default");
+  const resolvedId = () => resolveModelId(models(),model());
+  const resolved = () => modelOptionFor(models(),resolvedId());
   const sourceOnline = () => !!source()?.origin && host.online(source()!.origin!,source()!.machineId);
   const valid = () => sourceOnline() && !intent()?.unresolved && selectable(vendor()) && !!cwd().trim() &&
     (!folders().length || folders().includes(cwd()));
@@ -65,7 +69,6 @@ export function branchState(host:{
     if (busy()) return;
     machine.set(id);
     cwd.set(same() ? source()!.cwd : "");
-    model.set(same() && vendor() === source()?.vendor ? source()?.model || "default" : "default");
   }
   function open(entry?:TranscriptEntry) {
     const s = host.active();
@@ -122,7 +125,7 @@ export function branchState(host:{
     if (busy() || !i?.source.origin || !t || !current(i) || !valid()) return;
     const s = i.source;
     const args = {sourceSessionId:s.sessionId,at:i.at,vendor:vendor(),
-      model:resolved()?.id === "default" ? undefined : resolved()?.id};
+      model:resolvedId() === "default" ? undefined : resolvedId()};
     const destination = { ...args, machineId:t.machineId,
       cwd:same() && s.cwd === cwd() ? undefined : cwd().trim(),
       followUp:followUp().trim() ? followUp() : undefined };
@@ -171,7 +174,7 @@ export function branchState(host:{
     // Leave lifecycle events to the normal roster refresh path too.
     return false;
   }
-  return {intent,available,targets,target,selectable,models,resolved,folders,same,valid,method,sourceOnline,
+  return {intent,available,targets,target,selectable,models,resolved,resolvedId,folders,same,valid,method,sourceOnline,
     open,pickVendor,pickMachine,submit,receive,close:()=>{if (!busy()) finish();},
     vendor,model,cwd,followUp,busy,error};
 }

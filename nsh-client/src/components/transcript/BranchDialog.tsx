@@ -30,6 +30,12 @@ function Picker(p:{id:string; aria:string; icon?:IconName; value:string; label:s
 
 export function BranchDialog(props:{store:KaxStore}) {
   const b = props.store.branch;
+  const modelLabel=()=>{
+    const row=b.resolved();
+    if (!row) return session.transcript.modelPlaceholder;
+    return row.longContextId && row.longContextId===b.resolvedId()
+      ? session.transcript.longContextPill.replace("{{model}}",()=>row.label) : row.label;
+  };
   const working=(vendor:string)=>props.store.providerWorking(b.target()?.origin??"local",b.target()?.machineId,vendor);
   const description = () => !b.intent()?.at ? l.dialogFromLatest :
     b.intent()?.at?.side === "user" ? l.dialogFromPrompt : l.dialogFromMessage;
@@ -55,7 +61,7 @@ export function BranchDialog(props:{store:KaxStore}) {
         <Picker id="provider" aria="Provider" working={working} disabled={b.busy()} value={b.vendor()} label={b.vendor()} choose={b.pickVendor}
           options={["claude","codex","gemini"].map(v=>({id:v,label:v,disabled:!b.selectable(v)}))}/>
         <Picker id="model" icon="cpu" aria="Model" disabled={b.busy()} value={b.resolved()?.id ?? ""}
-          label={b.resolved()?.label ?? "Model"} choose={v=>b.model.set(v)} options={b.models()}/>
+          label={modelLabel()} choose={v=>b.model.set(v)} options={b.models()}/>
         {b.folders().length ? <Picker id="folder" icon="folderOpen" aria={l.folderAria} disabled={b.busy()}
           value={b.cwd()} label={b.cwd() ? labelPath(b.cwd()) : l.folderPlaceholder} choose={v=>b.cwd.set(v)}
           options={b.folders().map(path=>({id:path,label:labelPath(path)}))}/> :

@@ -3,7 +3,7 @@ import { setupActions } from "./locale";
 import { messageCoinState } from "./messageCoins";
 import { olderRounds, roundIndex, withEarlierRounds } from "./roundIndex";
 import {syncHost,syncId,type SyncTab} from "./sync";
-import { vendorCatalog, visibleModelOptions } from "./models";
+import { resolveModelId, vendorCatalog, visibleModelOptions } from "./models";
 import { modelOptionFor, modelOptionsFor } from "../../packages/client/src/components/modelOptions";
 import { replyLanguageForMessage } from "../../packages/client/src/store/replyLanguage";
 import { askParentBlock, askParentDraft, subagentControls } from "../../packages/client/src/components/subagentActions";
@@ -442,11 +442,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const catalogKey = (origin:"local"|"relay", id:string) => origin === "local" ? "local" : "relay:"+id;
   const catalogFor = (origin:"local"|"relay",id:string) => catalogs().get(catalogKey(origin,id)) ?? [];
   const machineModels = () => catalogFor(spawnOrigin(),spawnMachineId());
-  // As in Tauri useAvailableModels, silence permits the vendor default.
-  // A non-empty advertisement is authoritative, even if it omits default.
   function draftModels(vendor:VendorName):MachineModel[] {
-    const rows=machineModels().filter(m=>m.vendor===vendor);
-    return rows.length?rows:[{vendor,id:"default",label:"Default"}];
+    return modelsFor(spawnOrigin(),spawnMachineId(),vendor);
   }
   const modelSettingsKey = (origin:"local"|"relay", id:string) =>
     origin==="local" ? daemonInfo()?.machineId || id : id;
@@ -517,8 +514,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     return endpoints().get(catalogKey(origin,machine))?.[vendor]??UNKNOWN_ENDPOINT;
   }
   function modelsFor(origin:"local"|"relay", id:string, vendor:string) {
+    const machine=origin==="local"?daemonInfo():remoteMachines().find(m=>m.machineId===id);
+    if (machine?.capabilities?.length && !machine.capabilities.includes(vendor)) return [];
+    // As in useAvailableModels, silence permits the vendor default. A
+    // non-empty advertisement is authoritative even when it omits default.
     const rows = catalogFor(origin,id).filter(m=>m.vendor === vendor);
-    return rows.some(m=>m.id === "default") ? rows : [{id:"default",label:"Default",vendor},...rows];
+    return rows.length ? rows : [{id:"default",label:"Default",vendor}];
   }
   function clearCatalogs(origin:"local"|"relay") {
     for (const key of reads.keys()) if ((key==="local")===(origin==="local")) finishProfiles(key);
@@ -879,11 +880,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     return visibleModelOptions(draftModels(vendor),vendor,settingsStore.settings(),machine,draftModel(),false,
       endpointFor(spawnOrigin(),machine,vendor).served);
   });
-  const resolvedDraftModel=computed(()=>{
-    const rows=draftCommandModels();
-    if (modelOptionFor(rows,draftModel())) return draftModel();
-    return rows.find(row=>row.id==="default")?.id;
-  });
+  const resolvedDraftModel=computed(()=>resolveModelId(draftCommandModels(),draftModel()));
   const canShareDraft=()=>!!shared.selected() && settingsStore.settings().remoteFeaturesExperiment;
   let commandRequest:{id:string;scope:string}|undefined;
   effect(()=>{
@@ -3386,9 +3383,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const selectedModel = computed(()=>{
     const chat=activeSession();
     const recorded=()=>activeTranscriptDisplay().recorded.model;
-    if (chat?.state==="occupied") return recorded() || chat.model || "default";
+    if (chat?.state==="occupied") return recorded() || chat.model;
     return chat?.pendingModel || (!chat?.model || (chat.model==="default" && chat.state!=="dead")
-      ? recorded() || chat?.model || "default" : chat.model);
+      ? recorded() || chat?.model : chat.model);
   });
   const modelBinding = computed(() => {
     const s = activeSession();

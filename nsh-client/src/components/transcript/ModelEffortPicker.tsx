@@ -68,7 +68,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   const origin=()=>draft?store.spawnOrigin():store.activeSession()?.origin??"local";
   const machineId = ()=>draft?store.modelSettingsKey(store.spawnOrigin(),store.spawnMachineId()):
     store.modelSettingsKey(store.activeSession()?.origin ?? "local",store.activeSession()?.machineId ?? "local");
-  const modelId = ()=>draft?store.resolvedDraftModel() ?? "":store.selectedModel();
+  const modelId = ()=>(draft?store.resolvedDraftModel():store.selectedModel()) ?? "";
   const options = computed(()=>store.effortOptions(store.activeSession(),draft,modelId()));
   const present = computed(()=>!!options()?.levels.length || (options()?.choice ?? "default")!=="default");
   const open = ()=>local() || (!draft && store.modelPickerOpen());
@@ -465,12 +465,12 @@ function menuRows(models:MachineModel[],props:ModelRowsProps):Row[] {
       props.store.endpointFor(props.origin,props.machineId,vendor).served);
     // A running model can outlive its advertisement. Fold it separately:
     // adding a missing 1M id to the raw catalog would invent a toggle.
-    const missing=!props.draft && !props.fork && vendor===props.vendor && !modelOptionFor(visible,props.modelId);
+    const missing=!!props.modelId && !props.draft && !props.fork && vendor===props.vendor && !modelOptionFor(visible,props.modelId);
     const own=missing?modelOptionsFor([{vendor,id:props.modelId,label:props.modelId,source:"custom"}],vendor):[];
     const groups=groupModelOptions([...own,...visible],vendor);
     return groups.flatMap((group,groupIndex)=>group.options.map((option,index)=>({
       ...option,vendor,
-      label:option.id==="default" && option.label==="Default"?pickerCatalog(props.store).spawn.effort.levels.default:option.label,
+      label:option.id==="default" && (option.label==="Default" || option.label==="default")?pickerCatalog(props.store).spawn.effort.levels.default:option.label,
       divider:index===0 && (providerIndex>0 || groupIndex>0),
       heading:groups.length>1 && !index?headings[group.family??"other"]:undefined,
     })));

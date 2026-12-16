@@ -2,6 +2,12 @@ import { modelOptionFor, modelOptionsFor, shownModelOptions, withoutHiddenModels
 import { modelFamily, optionFamily } from "../../packages/client/src/components/modelFamily";
 import type { AppSettings, MachineModel, VendorName } from "./types";
 
+// Match draftSpawn.resolveModel without importing the Tauri controller.
+// The displayed base row can also name a specific 1M choice on the wire.
+export function resolveModelId(rows:readonly {id:string;longContextId?:string}[],id:string) {
+  return modelOptionFor(rows,id)?id:rows.find(row=>row.id==="default")?.id;
+}
+
 export function vendorCatalog(models:MachineModel[],vendor:VendorName) {
   return models.filter(m=>m.vendor===vendor).map(row=>({...row,vendor,label:row.label ?? row.id,
     source:row.source==="custom"?"custom" as const:"vendor" as const}));

@@ -3,7 +3,7 @@ import type { MachineProvider } from "../../packages/protocol/src/binding";
 import { providerCan } from "../../packages/protocol/src/providers";
 import { vendorSelectable } from "../../packages/client/src/components/draft/vendorSelectable";
 import { contextRows } from "../../packages/client/src/components/modelIdentity";
-import { modelOptionFor } from "../../packages/client/src/components/modelOptions";
+import { resolveModelId } from "./models";
 import type { MachineAdvertisement } from "../../packages/client/src/components/terminalAvailability";
 import { session } from "../../packages/client/src/i18n/catalogs/en/session";
 import type { MachineModel, SessionSummary, VendorName } from "./types";
@@ -75,7 +75,7 @@ export function providerForkState(host:{
     if (!d || d.requestId) return d?.model;
     const frozen=exporting();
     if (frozen?.draft===d) return frozen.model;
-    return modelOptionFor(choices(),d.model)?d.model:"default";
+    return resolveModelId(choices(),d.model);
   });
   const error=signal("");
   const busy=signal(false);
@@ -152,7 +152,7 @@ export function providerForkState(host:{
       ?host.allowed(source()!,true):canChoose(d.vendor));
   const canSend=()=>{
     const d=draft();
-    return !!d && !busy() && !d.pending && !!d.text.trim() && valid(d);
+    return !!d && !busy() && !d.pending && !!d.text.trim() && valid(d) && !!selectedModel();
   };
   function args(d:Draft) {
     const s=source()!;

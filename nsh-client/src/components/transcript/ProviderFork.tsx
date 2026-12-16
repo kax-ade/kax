@@ -32,7 +32,7 @@ export function ProviderDraft(props:{store:KaxStore}) {
   const modelLabel=()=>{
     const model=f.selectedModel();
     const row=modelOptionFor(f.choices(),model);
-    if (!row) return model;
+    if (!row) return model ?? session.transcript.modelPlaceholder;
     return model===row.longContextId?session.transcript.longContextPill.replace("{{model}}",()=>row.label):row.label;
   };
   effect(()=>{

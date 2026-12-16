@@ -1708,6 +1708,18 @@ test("model picker shows the running 1M model using its base name",async()=>{
   expect(app.accessibility("id:composer-model-base")?.selected).toBe(true);
 });
 
+test("model picker localizes an explicit default binding missing from the catalog",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1100,height:950});
+  await app.press("id:stop");
+  await app.press("id:bound-default");
+  expect(app.texts()).not.toContain("default");
+  await app.press("id:composer-model-btn");
+  await app.press("id:effort-models");
+  expect(app.accessibility("id:composer-model-default")?.selected).toBe(true);
+  expect(app.texts()).toContain("默认");
+  expect(app.texts()).not.toContain("default");
+});
+
 test("model picker keeps an unadvertised running 1M model locked beside its base",async()=>{
   const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1100,height:950});
   await app.press("id:stop");
@@ -1716,6 +1728,7 @@ test("model picker keeps an unadvertised running 1M model locked beside its base
   await app.press("id:composer-model-btn");
   await app.press("id:effort-models");
   expect(app.accessibility("id:composer-model-base[1m]")?.selected).toBe(true);
+  expect(app.layout("id:composer-model-default")).toBeNull();
   expect(app.layout("id:composer-model-base")).not.toBeNull();
   expect(app.layout("id:composer-model-base-1m")).toBeNull();
   await app.press("id:composer-model-base[1m]");
@@ -1730,8 +1743,10 @@ test("model picker follows the app language through provider, model and effort s
   expect(app.texts()).toContain("请选择供应商。");
   await app.press("id:draft-model-btn");
   expect(app.texts()).toContain("配置供应商…");
-  await app.press("id:provider-codex");
+  await app.press("id:provider-gemini");
   expect(app.texts()).toContain("默认");
+  await app.press("id:provider-codex");
+  expect(app.layout("id:draft-model-codex-default")).toBeNull();
   await app.press("id:draft-model-codex-example");
   await app.press("id:draft-model-btn");
   expect(app.texts()).toContain("模型默认：中");
@@ -8295,6 +8310,37 @@ test("provider switch honors explicit local launch failures but accepts an older
   expect(store.providerFork.available()).toBe(false);
 });
 
+test("model availability distinguishes missing harvest from a provider excluded by the host",()=>{
+  const {store}=connectedStore();
+  store.catalogs.set(new Map([["relay:a",[{vendor:"claude",id:"stale",label:"Stale"}]]]));
+  expect(store.modelsFor("relay","a","codex").map(row=>row.id)).toEqual(["default"]);
+  store.remoteMachines.update(rows=>rows.map(row=>({...row,capabilities:["codex"]})));
+  expect(store.modelsFor("relay","a","claude")).toEqual([]);
+  expect(store.modelsFor("relay","a","codex").map(row=>row.id)).toEqual(["default"]);
+  store.remoteMachines.update(rows=>rows.map(row=>({...row,capabilities:[]})));
+  expect(store.modelsFor("relay","a","claude").map(row=>row.id)).toEqual(["stale"]);
+});
+
+test("provider switch requires a new selection when a replacement catalog omits default",async()=>{
+  const {store,roster,branches}=connectedStore();
+  store.draftMode.set(false);
+  roster({tracked:true});
+  const f=store.providerFork;
+  store.catalogs.set(new Map([["relay:a",[{vendor:"claude",id:"sonnet",label:"Sonnet"}]]]));
+  f.prepare("claude","sonnet");
+  f.confirm();
+  f.edit("Continue");
+  store.catalogs.set(new Map([["relay:a",[{vendor:"claude",id:"opus",label:"Opus"}]]]));
+  await f.send();
+  expect(branches.length).toBe(0);
+  expect(f.canSend()).toBe(false);
+  expect(f.selectedModel()).toBeUndefined();
+  f.edit("Continue","opus");
+  expect(f.canSend()).toBe(true);
+  await f.send();
+  expect(branches[0]?.model).toBe("opus");
+});
+
 test("provider switch resolves a removed model before export and pins that choice until launch",async()=>{
   const {store,roster,relay,branches}=connectedStore();
   store.draftMode.set(false);
@@ -10034,6 +10080,23 @@ test("an occupied chat forks once, without takeover or a second copy of the foll
   expect(b.intent()).toBeNull();
 });
 
+test("branch folds the 1M choice into one row and preserves its exact ID on the target machine",()=>{
+  const {store,relay,branches}=connectedStore();
+  store.draftMode.set(false);
+  store.remoteMachines.update(rows=>[...rows,{machineId:"b",name:"Beta",online:true,capabilities:["codex"]}]);
+  store.shared.permissions.set({a:"write",b:"write"});
+  for(const id of ["a","b"]) relay.emit({type:"machine.models.result",machineId:id,sourceMachineId:id,
+    models:[{vendor:"codex",id:"base",label:"Base"},{vendor:"codex",id:"base[1m]",label:"Base (1M context)"}]});
+  const b=store.branch;
+  b.open();
+  b.model.set("base[1m]");
+  b.pickMachine("b");
+  expect(b.models().map(m=>m.id)).toEqual(["base"]);
+  b.cwd.set("/other");
+  b.submit();
+  expect(branches[0]?.model).toBe("base[1m]");
+});
+
 test("cross-machine branch pins prompt, model and target; only a matching export may carry history", () => {
   const {store,calls,relay,branches} = connectedStore();
   store.draftMode.set(false);
@@ -10041,7 +10104,7 @@ test("cross-machine branch pins prompt, model and target; only a matching export
   store.shared.permissions.set({a:"write",b:"write"});
   for (const id of ["a","b"]) relay.emit({type:"machine.models.result",sourceMachineId:id,machineId:id,
     models:[{vendor:"codex",id,label:id}]});
-  expect(store.activeVendorModels().map(m=>m.id)).toEqual(["default","a"]);
+  expect(store.activeVendorModels().map(m=>m.id)).toEqual(["a"]);
   const b = store.branch;
   relay.emit({type:"session.event",sessionId:"chat",sourceMachineId:"a",seq:42,event:{kind:"user_message",data:{text:"First"}}});
   store.selectSession("chat");
@@ -10049,7 +10112,7 @@ test("cross-machine branch pins prompt, model and target; only a matching export
   expect(b.followUp()).toBe("First");
   b.pickMachine("b");
   expect(b.cwd()).toBe("");
-  expect(b.models().map(m=>m.id)).toEqual(["default","b"]);
+  expect(b.models().map(m=>m.id)).toEqual(["b"]);
   b.submit();
   expect(branches.length).toBe(0);
   b.cwd.set("/other");

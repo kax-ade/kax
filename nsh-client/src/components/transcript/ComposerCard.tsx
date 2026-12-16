@@ -349,9 +349,10 @@ export function ComposerCard(props: { store: KaxStore }) {
   const modelRows = computed(()=>contextRows(store.activeVendorModels()));
   const modelLabel = () => {
     const model = selectedModel();
+    if (!model) return pickerCatalog(store).session.transcript.modelPlaceholder;
     const row=modelOptionFor(modelRows(),model) ?? contextRows([{id:model,label:model}])[0];
     if (row?.longContextId===model) return pickerCatalog(store).session.transcript.longContextPill.replace("{{model}}",()=>row.label);
-    if (model==="default" && (!row?.label || row.label==="Default")) return pickerCatalog(store).spawn.effort.levels.default;
+    if (model==="default" && (!row?.label || row.label==="Default" || row.label==="default")) return pickerCatalog(store).spawn.effort.levels.default;
     return row?.label || model;
   };
 
