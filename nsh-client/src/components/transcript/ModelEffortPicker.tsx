@@ -68,7 +68,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   const origin=()=>draft?store.spawnOrigin():store.activeSession()?.origin??"local";
   const machineId = ()=>draft?store.modelSettingsKey(store.spawnOrigin(),store.spawnMachineId()):
     store.modelSettingsKey(store.activeSession()?.origin ?? "local",store.activeSession()?.machineId ?? "local");
-  const modelId = ()=>draft?store.draftModel():store.selectedModel();
+  const modelId = ()=>draft?store.resolvedDraftModel() ?? "":store.selectedModel();
   const options = computed(()=>store.effortOptions(store.activeSession(),draft,modelId()));
   const present = computed(()=>!!options()?.levels.length || (options()?.choice ?? "default")!=="default");
   const open = ()=>local() || (!draft && store.modelPickerOpen());
@@ -193,7 +193,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
     if (draft) batch(()=>{
       store.spawnVendor.set(row.vendor as VendorName);
       store.draftModel.set(id);
-      if (store.draftError()===spawn.draft.reasonProvider) store.draftError.set(null);
+      if (store.draftError()===spawn.draft.reasonProvider || store.draftError()===spawn.draft.reasonModel) store.draftError.set(null);
     });
     else if (target) fork.prepare(target,id);
     else store.setSessionModel(id);

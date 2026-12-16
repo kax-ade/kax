@@ -442,6 +442,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const catalogKey = (origin:"local"|"relay", id:string) => origin === "local" ? "local" : "relay:"+id;
   const catalogFor = (origin:"local"|"relay",id:string) => catalogs().get(catalogKey(origin,id)) ?? [];
   const machineModels = () => catalogFor(spawnOrigin(),spawnMachineId());
+  // As in Tauri useAvailableModels, silence permits the vendor default.
+  // A non-empty advertisement is authoritative, even if it omits default.
+  function draftModels(vendor:VendorName):MachineModel[] {
+    const rows=machineModels().filter(m=>m.vendor===vendor);
+    return rows.length?rows:[{vendor,id:"default",label:"Default"}];
+  }
   const modelSettingsKey = (origin:"local"|"relay", id:string) =>
     origin==="local" ? daemonInfo()?.machineId || id : id;
   // Keep the last discovery visible during a refresh, but never pin it
@@ -870,10 +876,13 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (!recovery.hasProvider()) return [];
     const vendor=spawnVendor();
     const machine=draftMachine();
-    const models=machineModels().filter(m=>m.vendor===vendor);
-    if(!models.some(m=>m.id==="default")) models.unshift({id:"default",label:"Default",vendor});
-    return visibleModelOptions(models,vendor,settingsStore.settings(),machine,draftModel(),false,
+    return visibleModelOptions(draftModels(vendor),vendor,settingsStore.settings(),machine,draftModel(),false,
       endpointFor(spawnOrigin(),machine,vendor).served);
+  });
+  const resolvedDraftModel=computed(()=>{
+    const rows=draftCommandModels();
+    if (modelOptionFor(rows,draftModel())) return draftModel();
+    return rows.find(row=>row.id==="default")?.id;
   });
   const canShareDraft=()=>!!shared.selected() && settingsStore.settings().remoteFeaturesExperiment;
   let commandRequest:{id:string;scope:string}|undefined;
@@ -2793,8 +2802,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const origin = spawnOrigin();
     const cwd = spawnCwd().trim();
     const vendor = spawnVendor();
-    const model = draftModel() !== "default" && machineModels().some(m => m.vendor === vendor && m.id === draftModel())
-      ? draftModel() : null;
+    const selected=resolvedDraftModel();
+    const model=selected==="default"?null:selected;
     const permMode = draftPermissionMode();
     const job: Spawn = { machine, origin, key: draftKey(), text: (initialPrompt ?? draftText()).trim() };
     const intent=parseSlashInput(job.text,draftCommands());
@@ -2836,6 +2845,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       if (!cwd || cwd === ".") throw new Error("Choose a project folder before starting a chat.");
       const folder = draftFolder();
       if (!folder) throw new Error("Choose a current folder in this project.");
+      if (!selected) throw new Error(spawn.draft.reasonModel);
       if (draftWorkspace !== shared.selected() || (draftWorkspace &&
         (origin !== "relay" || folder.workspaceId !== draftWorkspace || !folder.sharedId || !folder.checkoutId))) {
         throw new Error("Choose a current checkout in this workspace.");
@@ -2848,6 +2858,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       // A checkout can be replaced at the same path during registration or upload.
       const current = () => {
         const next = draftFolder();
+        if (pending===job && job.key===draftKey() && vendor===spawnVendor() && selected!==resolvedDraftModel())
+          throw new Error(spawn.draft.reasonModel);
         return pending === job && job.key === draftKey() && origin === spawnOrigin() && machine === draftMachine() &&
           !draftBlock() && !draftProviderProblem() && vendor===spawnVendor() &&
           cwd === spawnCwd().trim() && draftFiles() === files && draftText() === original &&
@@ -3156,7 +3168,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       const vendor=draft?spawnVendor():chat!.vendor;
       const path=draft?spawnCwd():chat!.cwd;
       const identity=JSON.stringify([shared.selected(),draft,draft?draftProject()?.key:chat!.sessionId,
-        vendor,path,draft?draftModel():chat!.pendingModel ?? chat!.model,
+        vendor,path,draft?resolvedDraftModel():chat!.pendingModel ?? chat!.model,
         draft?draftPermissionMode():chat!.permissionMode,effortOptions(chat,draft)?.send,
         (draft?draftFiles():composerFiles()).map(f=>f.id)]);
       return {origin,machineId,identity,context:vendor+" chat in "+path,
@@ -3213,7 +3225,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     // pill shows a pending switch or a model recorded in the transcript.
     const options=displayedId===undefined?undefined:modelOptionsFor(vendorCatalog(models,vendor),vendor);
     // Delivery still follows the running binding, as in effortForMessage.
-    const id=draft?draftModel():chat?.model ?? "default";
+    const id=draft?resolvedDraftModel() ?? "":chat?.model ?? "default";
     const base=id.replace(/\[1m\]$/i,"");
     const model=options?modelOptionFor(options,displayedId):models.find(m=>m.id===id || m.id===base);
     const levels = effortLevelsFor(vendor,model,cliEffortLevels(options ?? models)).filter(isEffortWord);
@@ -3226,7 +3238,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
   function chooseEffort(level:string,draft:boolean) {
     const chat = activeSession();
-    const options = effortOptions(chat,draft,draft?draftModel():selectedModel());
+    const options = effortOptions(chat,draft,draft?resolvedDraftModel() ?? "":selectedModel());
     if (!options || (draft?spawning() || draftBlock():!chat || writeBlock(chat)) ||
         (level!=="default" && !options.levels.includes(level))) return;
     if (draft) recovery.effort.set(level);
@@ -4627,6 +4639,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     draftOnline,
     draftCommands,
     draftCommandModels,
+    draftModels,
+    resolvedDraftModel,
     canShareDraft,
     draftMachine,
     draftFolder,

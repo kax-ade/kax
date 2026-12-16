@@ -62,7 +62,7 @@ mount(()=>{
     <View class="flex-1 bg-background items-center justify-center gap-2">
       <Button testID="local" onPress={()=>store.openMachineSettings("local","providers","local")}><Text>Local settings</Text></Button>
       <Button testID="lab" onPress={()=>store.openMachineSettings("lab","providers","relay")}><Text>Lab settings</Text></Button>
-      <ModelEffortPicker store={fixture} draft label="Models" rows={store.modelsFor("local","laptop","claude")}/>
+      <ModelEffortPicker store={fixture} draft label="Models" rows={store.draftModels("claude")}/>
       <ModelEffortPicker store={remote} label="Lab chat" rows={store.modelsFor("relay","lab","claude")}/>
       <Button testID="starting" onPress={()=>{store.daemonInfo.set(null);store.openMachineSettings("local","providers","local");}}>
         <Text>Connecting</Text>

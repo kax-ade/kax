@@ -1664,7 +1664,7 @@ test("provider settings fold aliases on the selected machine and hide upstream i
   expect(app.layout("id:hide-gateway/gpt-5")).toBeNull();
 });
 
-test("provider source filters apply across hosts and retain the selected 1M row and default",async()=>{
+test("provider source filters retain the selected 1M row without inventing a default",async()=>{
   const app=await open("./Providers.fixture.tsx",{platform:"windows",width:1050,height:780});
   await app.press("id:source-cli");
   expect(app.texts().includes("Remote only")).toBe(false);
@@ -1676,7 +1676,7 @@ test("provider source filters apply across hosts and retain the selected 1M row 
   await app.press("id:effort-models");
   expect(app.layout("id:draft-model-claude-gateway/gpt-5")).toBeNull();
   expect(app.layout("id:draft-model-claude-sonnet")).not.toBeNull();
-  expect(app.layout("id:draft-model-claude-default")).not.toBeNull();
+  expect(app.layout("id:draft-model-claude-default")).toBeNull();
   expect(app.layout("id:draft-model-claude-custom")).not.toBeNull();
 });
 
@@ -10800,6 +10800,11 @@ test("draft provider availability checks the selected machine before spawning an
 test("draft provider availability shows the local executable refusal without locking provider selection",async()=>{
   const app=await open("./Controls.fixture.tsx",{platform:"windows",width:1060,height:850});
   await app.type("id:draft-prompt-input","Hello");
+  expect(app.enabled("id:spawn-submit-btn")).toBe(false);
+  expect(app.texts()).toContain("Choose a model.");
+  await app.press("id:draft-model-btn");
+  await app.press("id:effort-models");
+  await app.press("id:draft-model-claude-sonnet");
   expect(app.enabled("id:spawn-submit-btn")).toBe(true);
   await app.press("id:no-cli");
   expect(app.enabled("id:spawn-submit-btn")).toBe(false);
@@ -10857,6 +10862,35 @@ test("draft target carries the selected machine's project and checkout for ident
   expect([starts[0].machineId,starts[0].projectId,starts[0].checkoutId,starts[0].orgProjectId])
     .toEqual(["b","beta","second","org"]);
   store.cancelDraft();
+});
+
+test("draft target refuses a vanished model unless the host offers a default",async()=>{
+  const {store,starts}=sharedDraft();
+  store.draftModel.set("old");
+  store.catalogs.set(new Map([["relay:b",[{vendor:"claude",id:"new",label:"New"}]]]));
+  await store.spawnNewSession();
+  expect(starts.length).toBe(0);
+  expect(store.draftError()).toBe("Choose a model.");
+  expect(store.draftText()).toBe("hello");
+  store.catalogs.set(new Map([["relay:b",[{vendor:"claude",id:"default",label:"Default"}]]]));
+  await store.spawnNewSession();
+  expect(starts.length).toBe(1);
+  expect(starts[0].model).toBeNull();
+  store.cancelDraft();
+});
+
+test("draft target keeps attachments and asks for a model when the catalog changes during upload",async()=>{
+  const {store,relay,starts}=sharedDraft();
+  store.draftFiles.set([{id:"x",name:"image.png",bytes:3,payload:"AP+A"}]);
+  Object.assign(relay,{uploadAttachment:async()=>{
+    store.catalogs.set(new Map([["relay:b",[{vendor:"claude",id:"new",label:"New"}]]]));
+    return "/repo/image.png";
+  }});
+  await store.spawnNewSession();
+  expect(starts.length).toBe(0);
+  expect(store.draftError()).toBe("Choose a model.");
+  expect(store.draftFiles().length).toBe(1);
+  expect(store.draftText()).toBe("hello");
 });
 
 test("draft target registers an unbound shared checkout on its host before spawning",async()=>{

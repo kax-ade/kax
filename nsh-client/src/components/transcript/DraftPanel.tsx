@@ -2,6 +2,7 @@ import { computed, effect, keymap, Overlay, Scroll, signal, Text, View, windowSi
 import { findSlashQuery, matchSlashRows, replaceSlashRow } from "../../../../packages/client/src/components/transcript/slashQuery";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import { modelOptionFor } from "../../../../packages/client/src/components/modelOptions";
+import { parseSlashInput } from "../../../../packages/client/src/components/transcript/slashCommands";
 import { providerLabel } from "../../ui/ProviderIcon";
 import { Button, Menu, MenuItem, Tooltip } from "nsh/base";
 import { Input } from "../../ui/Input";
@@ -51,15 +52,12 @@ export function DraftPanel(props: { store: KaxStore }) {
   const canAdd = () => store.shared.selected()
     ? store.shared.workspaces().some(w => w.workspaceId === store.shared.selected() && writable(w))
     : store.spawnOrigin() === "local" && store.draftOnline();
-  const models = (vendor: VendorName) => {
-    const rows = store.machineModels().filter(m => m.vendor === vendor);
-    return rows.some(m => m.id === "default") ? rows : [{ id: "default", label: "Default", vendor }, ...rows];
-  };
   const chosenLabel = () => {
     if (!store.draftHasProvider()) return pickerCatalog(store).session.transcript.modelPlaceholder;
-    const model=store.draftModel();
+    const model=store.resolvedDraftModel();
     const row=modelOptionFor(store.draftCommandModels(),model);
-    if (!row || (row.id==="default" && row.label==="Default")) return pickerCatalog(store).spawn.effort.levels.default;
+    if (!row) return pickerCatalog(store).session.transcript.modelPlaceholder;
+    if (row.id==="default" && row.label==="Default") return pickerCatalog(store).spawn.effort.levels.default;
     return row.longContextId===model?pickerCatalog(store).session.transcript.longContextPill.replace("{{model}}",()=>row.label):row.label;
   };
   const alternatives = store.recentFolders;
@@ -109,9 +107,15 @@ export function DraftPanel(props: { store: KaxStore }) {
     const tab=keymap.bind("tab",()=>choose(highlighted()),options);
     return ()=>{up();down();tab();};
   });
+  function canRunWithoutModel() {
+    const intent=parseSlashInput(store.draftText().trim(),store.draftCommands());
+    // Local actions (including /model and /share) do not start a session.
+    return !!intent && intent.kind!=="loop" && intent.kind!=="loopStatus";
+  }
   const canSend = () =>
     !store.spawning() && !store.draftBlock() && !store.draftProviderProblem() &&
-    !!store.draftFolder() && (!!store.draftText().trim() || attachments().length > 0);
+    !!store.draftFolder() && (!!store.draftText().trim() || attachments().length > 0) &&
+    (!!store.resolvedDraftModel() || canRunWithoutModel());
 
   async function pickAttachments() {
     attachError.set(null);
@@ -279,7 +283,7 @@ export function DraftPanel(props: { store: KaxStore }) {
               <ApprovalPicker store={store} draft/>
               <AssistanceActions store={store}/>
               <View class="flex-1" />
-              <ModelEffortPicker store={store} draft label={chosenLabel()} rows={VENDORS.flatMap(v=>models(v.id))}/>
+              <ModelEffortPicker store={store} draft label={chosenLabel()} rows={VENDORS.flatMap(v=>store.draftModels(v.id))}/>
             </View>
 
             {/* Circular 28×28 SendHorizontal button (`COMPOSER_SEND`) */}
@@ -310,6 +314,8 @@ export function DraftPanel(props: { store: KaxStore }) {
           <Text class="text-muted-foreground text-xs text-center">
             {project() ? "Choose a folder to start a new chat." : "Choose a project to start a new chat."}
           </Text>
+        ) : !store.resolvedDraftModel() ? (
+          <Text class="text-muted-foreground text-xs text-center">{pickerCatalog(store).spawn.draft.reasonModel}</Text>
         ) : null}
 
         {store.recovery.error() ? (
