@@ -13075,6 +13075,9 @@ test("video reference shows the source and file-only notice and removes only the
   const app=await open("./Video.fixture.tsx",{platform:"windows",width:690,height:480});
   expect(app.texts()).toContain("Source: clip.mp4 · 3 bytes · user-supplied file");
   expect(app.texts().join()).toContain("No native video input or frames are sent");
+  await app.press("id:zh");
+  expect(app.texts()).toContain("来源：clip.mp4 · 3 字节 · 用户提供的文件");
+  expect(app.accessibility("id:remove-attachment-clip")?.label).toBe("移除 clip.mp4");
   await app.press("id:remove-attachment-clip");
   expect(app.texts()).toContain("1 selected");
   expect(app.texts()).toContain("notes.txt");

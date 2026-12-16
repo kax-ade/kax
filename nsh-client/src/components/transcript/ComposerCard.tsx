@@ -463,7 +463,7 @@ export function ComposerCard(props: { store: KaxStore }) {
             </View>
           </> : <>
           {store.coins.key()?<MessageCoins store={store}/>:null}
-          <AttachmentChips files={attachments} disabled={()=>store.sending() || store.assistance.planLocked()}/>
+          <AttachmentChips locale={store.settings().locale} files={attachments} disabled={()=>store.sending() || store.assistance.planLocked()}/>
           <AssistanceCard store={store} send={text=>void store.sendMessage(text)}/>
           {store.activeSession()?.suspension ? <SuspensionNotice store={store}/> : <View class="px-3 pt-3 pb-1">
             <Input

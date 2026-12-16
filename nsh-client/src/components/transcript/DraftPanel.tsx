@@ -279,7 +279,7 @@ export function DraftPanel(props: { store: KaxStore }) {
               </Button> : null}
             </View> : null}
           </View>
-          <AttachmentChips files={attachments} disabled={locked}/>
+          <AttachmentChips locale={store.settings().locale} files={attachments} disabled={locked}/>
 
           <View class="px-3 pt-3 pb-1">
             <Input

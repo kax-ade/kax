@@ -1,8 +1,8 @@
 import { cleanup, computed, Scroll, signal, Text, Video, View } from "nsh";
 import { Button, Tooltip } from "nsh/base";
 import { VideoPreview } from "kax-native";
-import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
-import { spawn } from "../../../../packages/client/src/i18n/catalogs/en/spawn";
+import type { LocaleSetting } from "../../../../packages/client/src/i18n/locale";
+import { sessionCatalog, spawnCatalog } from "../../locale";
 import { isVideo, type PendingAttachment } from "../../attachments";
 import { Icon } from "../../ui/icons";
 
@@ -31,11 +31,11 @@ function prepare(file: PendingAttachment) {
   return {source,failed,close,fail};
 }
 
-function videoCard(file: PendingAttachment, {source,failed,fail}: ReturnType<typeof prepare>) {
-  const t = session.transcript;
+function videoCard(file: PendingAttachment, {source,failed,fail}: ReturnType<typeof prepare>, locale:LocaleSetting) {
+  const t = sessionCatalog(locale).transcript;
   const label = t.videoPreview.replace("{{name}}", () => file.name);
   return <View class="w-[256px] max-w-full gap-1 p-1">
-    {failed() ? <Text class="text-muted-foreground text-xs">Preview unavailable. You can still send the file.</Text> :
+    {failed() ? <Text class="text-muted-foreground text-xs">{t.videoPreviewUnavailable}</Text> :
       source() ? <Video class="w-full h-[144px] rounded bg-black" accessibilityLabel={label}
         src={source()} controls paused onError={fail}/> : null}
     <Text class="text-muted-foreground text-xs">{t.videoSource.replace("{{bytes}}", String(file.bytes))
@@ -45,10 +45,12 @@ function videoCard(file: PendingAttachment, {source,failed,fail}: ReturnType<typ
 }
 
 export function AttachmentChips(props: {
+  locale: LocaleSetting;
   files: (() => PendingAttachment[]) & { update(change: (items: PendingAttachment[]) => PendingAttachment[]): void };
   disabled: () => boolean;
 }) {
   // Keep the decoder source for each unchanged selection across sibling edits.
+  const labels=()=>spawnCatalog(props.locale).draft;
   const previews = new Map<PendingAttachment, ReturnType<typeof prepare>>();
   cleanup(() => previews.forEach(p => p.close()));
   const rows = computed(() => {
@@ -63,23 +65,23 @@ export function AttachmentChips(props: {
     }
     return files;
   });
-  return <>{rows().length ? <Scroll class="max-h-[306px]" accessibilityLabel={spawn.draft.attachmentsAria}>
-    <View class="px-3 pt-2.5 flex-row flex-wrap items-start gap-1.5">
+  return <>{rows().length ? <Scroll class="max-h-[306px]" accessibilityLabel={labels().attachmentsAria}>
+    <View class="px-3 pt-2 flex-row flex-wrap items-start gap-1">
       {rows().map(file => {
         const preview = previews.get(file);
-        const remove = spawn.draft.attachmentRemoveAria.replace("{{name}}", () => file.name);
-        return <View class="px-2 py-0.5 rounded-md bg-accent max-w-full">
-          <View class="flex-row items-center justify-between gap-1.5">
-            <Icon name="fileCode" size={12} tone="muted" />
-            <Text class="text-foreground text-xs max-w-[180px] truncate">{file.name}</Text>
+        const remove = labels().attachmentRemoveAria.replace("{{name}}", () => file.name);
+        return <View class="pl-1.5 pr-0.5 py-0.5 rounded-md bg-accent max-w-full">
+          <View class="flex-row items-center justify-between gap-1">
+            <Icon name={file.type?.startsWith("image/")?"image":"fileText"} size={12} tone="muted" />
+            <Text class={"text-foreground text-xs truncate "+(preview?"flex-1":"shrink max-w-[172px]")}>{file.name}</Text>
             <Button testID={"remove-attachment-"+file.id} disabled={props.disabled()} accessibilityLabel={remove}
               tooltip={<Tooltip><Text class="text-xs text-popover-foreground">{remove}</Text></Tooltip>}
-              class="w-6 h-6 rounded items-center justify-center hover:bg-row-selected"
+              class="w-6 h-6 shrink-0 rounded items-center justify-center hover:bg-row-selected focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
               onPress={() => props.files.update(items => items.filter(item => item.id !== file.id))}>
               <Icon name="x" size={12} tone="muted" />
             </Button>
           </View>
-          {preview ? videoCard(file, preview) : null}
+          {preview ? videoCard(file, preview, props.locale) : null}
         </View>;
       })}
     </View>
