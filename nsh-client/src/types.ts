@@ -80,7 +80,7 @@ export interface AppSettings {
   autoRegisterFolders: boolean;
   autoRegisterChosen: boolean;
   autoRegisteredFolders: string[];
-  summaryCardDefaultOpen: boolean;
+  summaryCard: import("../../packages/client/src/components/summary/summaryModel").SummaryCardPrefs;
   summaryFolds: import("../../packages/client/src/components/summary/summaryModel").SummaryCardSections;
   effortByVendor: Partial<Record<VendorName,string>>;
   hiddenModelSources: import("../../packages/client/src/components/modelSources").HiddenModelSources;

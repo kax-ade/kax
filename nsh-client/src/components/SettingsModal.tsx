@@ -407,46 +407,6 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
                     thumbClass="w-4 h-4 rounded-full bg-background checked:translate-x-5"
                     onChange={e=>store.updateSettings({turnLockExperiment:e.checked})}/>
                 </View>
-                <View class="flex-row items-center justify-between gap-3">
-                  <View class="flex-1">
-                    <Text class="text-foreground text-xs font-medium">
-                      Show Summary Card on Open
-                    </Text>
-                    <Text class="text-muted-foreground text-[11px]">
-                      Open the 288px Summary Card automatically (pinned at &gt;= 1144px, overlay when narrow)
-                    </Text>
-                  </View>
-                  <Switch
-                    checked={store.settings().summaryCardDefaultOpen}
-                    accessibilityLabel="Show Summary Card on Open"
-                    trackClass="w-10 h-5 rounded-full bg-muted checked:bg-primary p-0.5 justify-center"
-                    thumbClass="w-4 h-4 rounded-full bg-background checked:translate-x-5"
-                    onChange={(e) => {
-                      store.updateSettings({ summaryCardDefaultOpen: e.checked });
-                      store.summaryOpen.set(e.checked);
-                    }}
-                  />
-                </View>
-
-                <View class="h-[1px] bg-divider" />
-
-                <View class="flex-row items-center justify-between gap-3">
-                  <View class="flex-1">
-                    <Text class="text-foreground text-xs font-medium">
-                      Auto-Register Discovered Folders
-                    </Text>
-                    <Text class="text-muted-foreground text-[11px]">
-                      Add working directories from local chats into the Projects list
-                    </Text>
-                  </View>
-                  <Switch
-                    checked={store.settings().autoRegisterFolders}
-                    accessibilityLabel="Auto-Register Discovered Folders"
-                    trackClass="w-10 h-5 rounded-full bg-muted checked:bg-primary p-0.5 justify-center"
-                    thumbClass="w-4 h-4 rounded-full bg-background checked:translate-x-5"
-                    onChange={(e) => store.updateSettings({ autoRegisterFolders: e.checked })}
-                  />
-                </View>
               </View>
             </View>
           ) : (

@@ -15,7 +15,7 @@ import { DEFAULT_REPLY_LANGUAGE, isReplyLanguageSetting } from "../../packages/c
 import { parseRegistryUrl } from "../../packages/client/src/plugins/registryUrl";
 import { loadEffortByVendor } from "../../packages/client/src/components/effort";
 import { loadHiddenModelSources, loadHiddenModels } from "../../packages/client/src/components/modelSources";
-import { loadSummaryCardSections, loadSummarySubagents } from "../../packages/client/src/components/summary/summaryModel";
+import { DEFAULT_SUMMARY_CARD_PREFS, loadSummaryCardPrefs, loadSummaryCardSections, loadSummarySubagents, type SummaryCardMode } from "../../packages/client/src/components/summary/summaryModel";
 import { DEFAULT_STALL_MINUTES, isStallMinutes } from "../../packages/client/src/components/transcript/stallTiming";
 import { DEFAULT_NOTIFICATION_MODE, isNotificationMode } from "../../packages/client/src/notifications/mode";
 import { DEFAULT_LOG_LEVEL, isLogLevel } from "../../packages/client/src/components/transcript/levels";
@@ -48,7 +48,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoRegisterFolders: false,
   autoRegisterChosen: false,
   autoRegisteredFolders: [],
-  summaryCardDefaultOpen: false,
+  summaryCard: DEFAULT_SUMMARY_CARD_PREFS,
   summaryFolds: {},
   effortByVendor: {},
   hiddenModelSources: {},
@@ -84,7 +84,7 @@ function isDiffLayout(v: unknown): v is DiffLayoutPreference {
   return v === "split" || v === "unified";
 }
 
-export function normalizeSettings(raw: (Partial<AppSettings> & { notificationsEnabled?: boolean }) | null | undefined): AppSettings {
+export function normalizeSettings(raw: (Partial<AppSettings> & { notificationsEnabled?: boolean; summaryCardDefaultOpen?: boolean }) | null | undefined): AppSettings {
   if (!raw || typeof raw !== "object") {
     return { ...DEFAULT_SETTINGS };
   }
@@ -133,10 +133,10 @@ export function normalizeSettings(raw: (Partial<AppSettings> & { notificationsEn
     autoRegisterChosen: raw.autoRegisterChosen === true,
     autoRegisteredFolders: Array.isArray(raw.autoRegisteredFolders)
       ? raw.autoRegisteredFolders.filter(s => typeof s === "string") : [],
-    summaryCardDefaultOpen:
-      typeof raw.summaryCardDefaultOpen === "boolean"
-        ? raw.summaryCardDefaultOpen
-        : DEFAULT_SETTINGS.summaryCardDefaultOpen,
+    // Older clients wrote false for everyone by default. Preserve an explicit opt-in.
+    summaryCard: raw.summaryCard === undefined && raw.summaryCardDefaultOpen === true
+      ? { wide: true, narrow: true }
+      : loadSummaryCardPrefs(raw.summaryCard),
     summaryFolds: loadSummaryCardSections(raw.summaryFolds),
     effortByVendor: loadEffortByVendor(raw.effortByVendor),
     hiddenModelSources: loadHiddenModelSources(raw.hiddenModelSources),
@@ -188,6 +188,7 @@ export function createSettingsStore(nameChanged?:(name:string)=>void,
   const problems=createProblems();
   let writable=false;
   let early:Partial<AppSettings>|undefined;
+  let earlySummary:Partial<AppSettings["summaryCard"]>|undefined;
   const settings = signal<AppSettings>({ ...DEFAULT_SETTINGS });
   const palette=createPalette(settings);
   function paint(){
@@ -230,11 +231,12 @@ export function createSettingsStore(nameChanged?:(name:string)=>void,
     if(writable) {
       try {
         const normalized=parsed?normalizeSettings({...parsed,...early}):{...settings()};
+        if (earlySummary) normalized.summaryCard={...normalized.summaryCard,...earlySummary};
         if (!parsed && !early?.quickSetup) normalized.quickSetup=parseQuickSetup(null,true);
         if (previousSetup!==settings().quickSetup) normalized.quickSetup=settings().quickSetup;
         if (revision!==nameRevision) normalized.localDisplayName=settings().localDisplayName;
         apply(normalized);
-        if(early) void persist(settings());
+        if(early || earlySummary) void persist(settings());
         applyThemeSafe(normalized.theme);
         paint();
       } catch(error) {
@@ -242,6 +244,7 @@ export function createSettingsStore(nameChanged?:(name:string)=>void,
       }
     }
     early=undefined;
+    earlySummary=undefined;
     loaded.set(true);
     await refreshNotificationPermission();
     return settings();
@@ -273,7 +276,10 @@ export function createSettingsStore(nameChanged?:(name:string)=>void,
 
   function update(patch: Partial<AppSettings>): AppSettings {
     if (patch.autoRegisterFolders !== undefined) patch = {...patch,autoRegisterChosen:true};
-    if(!loaded()) early={...early,...patch};
+    if(!loaded()) {
+      early={...early,...patch};
+      if (patch.summaryCard) earlySummary=undefined;
+    }
     const prev = settings();
     const previousPalette=palette.active();
     const next = normalizeSettings({ ...prev, ...patch });
@@ -289,9 +295,21 @@ export function createSettingsStore(nameChanged?:(name:string)=>void,
     return next;
   }
 
+  function setSummaryOpen(mode: SummaryCardMode, open: boolean) {
+    const prefs = settings().summaryCard;
+    if (prefs[mode] === open) return;
+    if (!loaded()) {
+      // A click during startup must not overwrite the other mode still being read.
+      earlySummary={...earlySummary,[mode]:open};
+      apply({...settings(),summaryCard:{...prefs,[mode]:open}});
+    } else {
+      update({summaryCard:{...prefs,[mode]:open}});
+    }
+  }
+
   function reset(): AppSettings {
     const next = { ...DEFAULT_SETTINGS };
-    if(!loaded()) early=next;
+    if(!loaded()) {early=next;earlySummary=undefined;}
     apply(next);
     applyThemeSafe(next.theme);
     paint();
@@ -335,6 +353,7 @@ export function createSettingsStore(nameChanged?:(name:string)=>void,
     notificationPermission,
     load,
     update,
+    setSummaryOpen,
     reset,
     cycleTheme,
     refreshNotificationPermission,

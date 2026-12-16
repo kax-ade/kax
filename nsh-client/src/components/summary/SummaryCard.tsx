@@ -127,8 +127,8 @@ function PanelDisclosure(props:{label:string;rows:PluginPanelRow[];render:(row:P
   </Button>{open()?props.rows.map(props.render):null}</View>;
 }
 
-export function SummaryCard(props: { store: KaxStore; overlay?: boolean }) {
-  const { store, overlay = false } = props;
+export function SummaryCard(props: { store: KaxStore; onClose: ()=>void }) {
+  const { store } = props;
   const t=()=>summaryCatalog(store.settings().locale);
   const session=()=>sessionCatalog(store.settings().locale);
   const chat = ()=>store.composerDraft.key();
@@ -189,18 +189,16 @@ export function SummaryCard(props: { store: KaxStore; overlay?: boolean }) {
   }
   const doneSteps = () => plan().filter((s) => s.status === "completed").length;
 
-  return <View testID="summary-card" accessibilityLabel={t().card.aria} class={overlay
-    ? "w-[288px] flex-1 rounded-lg bg-card border border-border shadow-lg flex-col overflow-hidden"
-    : "w-[288px] border-l border-divider bg-card/40 flex-col overflow-hidden"}>
+  return <View testID="summary-card" accessibilityLabel={t().card.aria} class="w-full shrink rounded-md bg-popover shadow-md flex-col overflow-hidden">
     <View class="h-9 px-3 border-b border-divider flex-row items-center justify-between">
       <View class="flex-row items-center gap-1.5">
         <Icon name="listTodo" size={13} tone="muted"/>
         <Text class="text-foreground text-xs font-semibold">{{en:"Summary",ja:"概要","zh-CN":"摘要"}[resolveLocale(store.settings().locale,localeSettings().languages)]}</Text>
       </View>
       <Button testID="summary-close-btn" class={ICON_BTN_24} accessibilityLabel={t().card.close}
-        tooltip={tooltip(t().card.close)} onPress={()=>store.toggleSummary()}><Icon name="x" size={12}/></Button>
+        tooltip={tooltip(t().card.close)} onPress={props.onClose}><Icon name="x" size={12}/></Button>
     </View>
-    <Scroll class="flex-1" contentClass="px-3 py-1">
+    <Scroll class="shrink" contentClass="px-3 py-1">
       <Section store={store} id="core" label={t().core.groupTitle}>
         <View class="pl-2">
           {plan().length?<Section store={store} id="plan" label={t().plan.title} aside={doneSteps()+"/"+plan().length}>

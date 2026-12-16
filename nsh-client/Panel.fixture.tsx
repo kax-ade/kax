@@ -58,7 +58,7 @@ mount(()=>{
       </Button>
       <Text class="text-foreground">{action()}</Text>
     </View>
-    <SummaryCard store={fixture}/>
+    {store.settings().summaryCard.wide?<View class="w-[288px]"><SummaryCard store={fixture} onClose={()=>store.setSummaryOpen("wide",false)}/></View>:null}
     <View class="flex-1">
       <LoopSection store={store} row={{source:"vendor",mode:"interval",everySeconds:60,fires:1,status:"active",prompt:"Check"}}/>
       <AgentRows store={store} rows={[{key:"worker",status:"done",name:"Worker",tokens:3}]}/>

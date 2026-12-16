@@ -178,10 +178,10 @@ mount(() => {
       <Button testID="loops" onPress={()=>{
         store.connectionState.set("connected");
         emit(JSON.stringify({type:"session.commands",sessionId:"fixture",commands:[{name:"loop",source:"kax"}]}));
-        store.summaryOpen.set(true);
+        store.updateSettings({summaryCard:{wide:true,narrow:true}});
       }}><Text>Loops</Text></Button>
       <Button testID="vendor-loop" onPress={()=>{
-        store.summaryOpen.set(true);
+        store.updateSettings({summaryCard:{wide:true,narrow:true}});
         push("loop",{source:"vendor",status:"active",prompt:"Review results",schedule:{mode:"dynamic",delaySeconds:65},fires:1});
       }}><Text>Vendor</Text></Button>
       <Button testID="screen" onPress={()=>{

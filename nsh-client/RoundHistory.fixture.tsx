@@ -7,6 +7,8 @@ import type { KaxClient } from "kax-native";
 mount(()=>{
   let emit!:(raw:string)=>void;
   let reads=0;
+  let hold=false;
+  let release: (()=>void)|undefined;
   let failOnce=true;
   const ts="2026-10-23T08:12:00Z";
   const frame=(seq:number,kind:string,data:object)=>({seq,ts,event:{kind,data}});
@@ -26,7 +28,9 @@ mount(()=>{
         events:!roundId?[]:first?[prompt,frame(20,"tool_call",{id:"git",name:"Bash",input:{command:"git status"}})]:
           [frame(21,"tool_result",{toolCallId:"git",output:"nothing to commit"}),answer]};
       if(roundId)failOnce=false;
-      setTimeout(()=>emit(JSON.stringify(reply)),10);
+      const deliver=()=>emit(JSON.stringify(reply));
+      if (hold) release=deliver;
+      else setTimeout(deliver,10);
       return requestId;
     },
   } as unknown as KaxClient);
@@ -37,6 +41,8 @@ mount(()=>{
   emit(JSON.stringify({type:"session.list.result",sessions:[
     {sessionId:"fixture",machineId:"local",vendor:"codex",cwd:"/repo",state:"alive",lastSeq:0}]}));
   return <View class="flex-1 bg-background">
+    <Button testID="hold-read" onPress={()=>{hold=true;store.roundHistory.reload();}}><Text>Hold</Text></Button>
+    <Button testID="finish-read" onPress={()=>{hold=false;release?.();}}><Text>Finish</Text></Button>
     <Button testID="detail" onPress={()=>store.settings.update(s=>({...s,logLevel:s.logLevel==="debug"?"info":"debug"}))}><Text>Detail</Text></Button>
     <Button testID="long-history" onPress={()=>{
       answer.event.data={text:Array.from({length:80},(_,i)=>"Paragraph "+i).join("\n\n")};

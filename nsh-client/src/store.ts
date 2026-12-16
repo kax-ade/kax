@@ -233,8 +233,6 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const projectFromDraft = signal<{key: string; machine: string; workspace: string} | null>(null);
   const machineSettingsTarget = signal<MachineSettingsRequest | null>(null);
   const sidebarHidden = signal<boolean>(false);
-  const summaryOpen = signal<boolean>(false);
-  let summaryToggled = false;
   function toggleSummarySection(id:string) {
     const folds = settingsStore.settings().summaryFolds;
     settingsStore.update({summaryFolds:rememberSectionFold(folds,id,!folds[id])});
@@ -2718,11 +2716,6 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     sidebarHidden.update((v) => !v);
   }
 
-  function toggleSummary() {
-    summaryToggled = true;
-    summaryOpen.update((v) => !v);
-  }
-
   function rememberSearch(query: string) {
     const trimmed = query.trim();
     if (!trimmed) return;
@@ -4881,7 +4874,6 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       return ()=>{setupListeners.delete(listener);};
     },
     sidebarHidden,
-    summaryOpen,
     recentSearches,
     isSessionArchived,
     openWorkspacePage,
@@ -4914,7 +4906,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     sharingLocked,
     closeMachineSettings,
     toggleSidebar,
-    toggleSummary,
+    setSummaryOpen: settingsStore.setSummaryOpen,
     rememberSearch,
     clearRecentSearches,
     renameSession,
@@ -4932,9 +4924,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     notificationPermission: settingsStore.notificationPermission,
     loadSettings: async (read?:Parameters<typeof settingsStore.load>[0]) => {
       await recovery.ready;
-      const loaded = await settingsStore.load(read);
-      if (!summaryToggled) summaryOpen.set(loaded.summaryCardDefaultOpen);
-      return loaded;
+      return settingsStore.load(read);
     },
     updateSettings: settingsStore.update,
     localNameProblem,

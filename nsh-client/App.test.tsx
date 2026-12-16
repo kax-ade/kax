@@ -541,7 +541,7 @@ test("Phase 5 settings normalization, theme cycling, and notification migration"
     autoRegisterChosen: false,
     stallMinutes:10,
     autoRegisteredFolders: [],
-    summaryCardDefaultOpen: false,
+    summaryCard: {wide:true,narrow:false},
     summaryFolds: {},
     effortByVendor: {},
     hiddenModels: {lab:{claude:["custom"]}},
@@ -4949,6 +4949,8 @@ test("remote experiment hides saved accounts without signing out",async()=>{
   expect(app.layout("id:signin-request-one")!==null).toBe(true);
   await app.press("id:settings-nav-experiments");
   expect(app.texts()).toContain("Remote workspaces");
+  expect(app.texts().includes("Auto-Register Discovered Folders")).toBe(false);
+  expect(app.texts().includes("Show Summary Card on Open")).toBe(false);
   expect(app.texts()).toContain("Let plugins act without asking");
   expect(app.texts()).toContain("Experimental");
   await app.press("id:remote-features-switch");
@@ -7091,16 +7093,36 @@ test("older round index restarts from the newest page after a rewind and discard
   relay.emit({...page,requestId:"page-1",hasMore:true,cursor:"recent:older"});
   await tick();
   const history=store.roundHistory;
+  expect(history.reading()).toBe(true);
   const pending=history.expand(history.index()[0]);
   relay.emit({...page,requestId:"page-2",rounds:[],error:"round index changed; reload the index"});
   await tick();
+  expect(history.reading()).toBe(true);
   expect(relay.roundReads[3]).toBe("a|chat||recent:");
   relay.emit({...page,requestId:"page-4",rounds:[{...row,revision:"rewound"}]});
   relay.emit({...page,requestId:"page-3",roundId:"turn",events:[head]});
   await pending;
   await tick();
   expect(history.index()[0]?.row.revision).toBe("rewound");
+  expect(history.reading()).toBe(false);
   expect(history.details().size).toBe(0);
+  history.reload();
+  expect(history.reading()).toBe(true);
+  store.draftMode.set(true);
+  await tick();
+  expect(history.reading()).toBe(false);
+});
+
+test("older round index indicates background reading on the closed Summary toggle",async()=>{
+  const app=await open("./RoundHistory.fixture.tsx",{platform:"windows",width:900,height:650});
+  await app.waitFor("id:history-toggle-old");
+  await app.press("id:hold-read");
+  expect(app.layout("id:summary-toggle-reading")).not.toBeNull();
+  expect(app.accessibility("id:summary-toggle-btn")?.label).toBe("Show the chat summary (reading history…)");
+  await app.press("id:finish-read");
+  await app.waitFor("id:history-toggle-old");
+  expect(app.layout("id:summary-toggle-reading")).toBeNull();
+  expect(app.accessibility("id:summary-toggle-btn")?.label).toBe("Show the chat summary");
 });
 
 test("older round index pins the response control and keeps one active dot through a long answer",async()=>{
@@ -9761,7 +9783,7 @@ test("background command opens a read-only log, matches the owner and fetches a 
   const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1450,height:1100});
   await app.press("id:connect");
   await app.press("id:tasks");
-  await app.press("id:summary-toggle-btn");
+  expect(app.layout("id:summary-card")).not.toBeNull();
   await app.press("id:summary-shell-job-1");
   await app.wait(80);
   expect(app.texts()).toContain("Building…");
@@ -9889,10 +9911,63 @@ test("child tab asks the parent with the provider's child ID and retains unsent 
   expect(app.value("id:composer-input")).toContain("(id: reader) this message:\n\nKeep this note");
 });
 
+test("summary remembers narrow and wide choices across resizes without moving the conversation",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1500,height:1100});
+  await app.press("id:connect");
+  const card=()=>app.layout("id:summary-card");
+  const composer=()=>app.layout("id:composer-input")!;
+  const centered=composer();
+  expect(card()!.width).toBe(288);
+  await app.setViewport(1144,1100);
+  const grouped=composer();
+  expect(grouped.x).toBeLessThan(centered.x);
+  await app.press("id:summary-close-btn");
+  expect(card()).toBeNull();
+  expect(composer().x).toBe(grouped.x);
+  await app.setViewport(1143,1100);
+  expect(card()).toBeNull();
+  await app.press("id:summary-toggle-btn");
+  expect(card()).not.toBeNull();
+  await app.keyboard.press("escape");
+  expect(card()).toBeNull();
+  await app.keyboard.press("enter");
+  expect(card()).not.toBeNull();
+  await app.setViewport(1500,1100);
+  expect(card()).toBeNull();
+  expect(composer().x).toBe(centered.x);
+  await app.press("id:summary-toggle-btn");
+  await app.setViewport(1143,1100);
+  expect(card()).not.toBeNull();
+  await app.press("id:connect");
+  expect(card()).toBeNull();
+  await app.setViewport(1144,1100);
+  expect(card()).not.toBeNull();
+});
+
+test("summary retains the other mode when closing the card before settings load",async()=>{
+  let saved="";
+  const settings=createSettingsStore(undefined,async data=>{saved=data;});
+  const loading=settings.load(async()=>JSON.stringify({summaryCard:{wide:true,narrow:true}}));
+  settings.setSummaryOpen("wide",false);
+  await loading;
+  expect(normalizeSettings(JSON.parse(saved)).summaryCard).toEqual({wide:false,narrow:true});
+  settings.setSummaryOpen("narrow",false);
+  expect(normalizeSettings(JSON.parse(saved)).summaryCard).toEqual({wide:false,narrow:false});
+});
+
+test("summary opens the saved narrow popover independently of the wide setting",async()=>{
+  expect(normalizeSettings({summaryCardDefaultOpen:true}).summaryCard).toEqual({wide:true,narrow:true});
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1050,height:1100,
+    storage:{"kax.settings.v1":JSON.stringify({summaryCard:{wide:false,narrow:true}})}});
+  expect(app.layout("id:summary-card")).not.toBeNull();
+  await app.press("id:summary-toggle-btn");
+  expect(app.layout("id:summary-card")).toBeNull();
+});
+
 test("summary agents include live delegations before child sessions arrive and separate running from completed", async () => {
   const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1450,height:1050});
   await app.press("id:delegations");
-  await app.press("id:summary-toggle-btn");
+  expect(app.layout("id:summary-card")).not.toBeNull();
   expect(app.texts()).toContain("Inspecting part 2");
   expect(app.texts()).toContain("102 tokens");
   expect(app.texts()).toContain("1 more running agent");
@@ -9906,7 +9981,7 @@ test("summary agents include live delegations before child sessions arrive and s
 
 test("summary sections hide empty lists, remember folds and link sources to the MCP panel", async () => {
   const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1450,height:1100});
-  await app.press("id:summary-toggle-btn");
+  expect(app.layout("id:summary-card")).not.toBeNull();
   expect(app.texts()).toContain("Core");
   expect(app.texts()).toContain("No files written yet");
   expect(app.layout("id:summary-plan")).toBeNull();
@@ -9943,7 +10018,7 @@ test("summary sections honor startup preferences and reveal more than five outpu
 
 test("summary sections open completed edits in session Review", async () => {
   const app = await open("./ToolRun.fixture.tsx",{platform:"windows",width:1450,height:1000});
-  await app.press("id:summary-toggle-btn");
+  expect(app.layout("id:summary-card")).not.toBeNull();
   await app.press("id:edit");
   await app.press("id:apply-edit");
   await app.press("id:summary-output-/repo/header.ts");

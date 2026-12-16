@@ -116,6 +116,7 @@ export function withEarlierRounds(live:Display,older:Preview[]):Display {
 export function roundIndex(target:()=>Address|undefined,read:Read,level:()=>LogLevel=()=>DEFAULT_LOG_LEVEL) {
   const scope=computed(()=>target()?.key);
   const index=signal<Preview[]>([]);
+  const reading=signal(false);
   const details=signal(new Map<Preview,Details>());
   const pending=new Map<string,{finish:(page?:Page,error?:string)=>void;round?:string;key:string}>();
   let generation=0;
@@ -229,6 +230,7 @@ export function roundIndex(target:()=>Address|undefined,read:Read,level:()=>LogL
     const epoch=++generation;
     index.set([]);
     details.set(new Map());
+    reading.set(!!owner);
     if(owner)void load(owner,epoch).catch(error=>{
       // Rewind invalidated a page boundary. Retry once with fresh offsets;
       // engines with no index support still have their normal live replay.
@@ -236,16 +238,19 @@ export function roundIndex(target:()=>Address|undefined,read:Read,level:()=>LogL
         cancel();
         start(owner,false);
       }
+    }).finally(()=>{
+      // A stale request must not clear a replacement read after rewind or navigation.
+      if (epoch===generation) reading.set(false);
     });
   }
   effect(()=>{
     scope();
     untracked(()=>start(target()));
-    return cancel;
+    return ()=>{cancel();reading.set(false);};
   });
   function reload(){
     cancel();
     start(target());
   }
-  return {index,receive,details,expand,reload};
+  return {index,reading,receive,details,expand,reload};
 }

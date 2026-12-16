@@ -37,10 +37,11 @@ import {
   MENU_ITEM_CLASS,
   MENU_POPUP_CLASS,
   MENU_SEP_CLASS,
-  SUMMARY_PIN_MIN_PX,
   TOOLTIP_CLASS,
 } from "../ui/tokens";
 import { DragSpacer, WindowControls } from "./chrome/WindowControls";
+import { summaryCardLayout, SUMMARY_CARD_RESERVE_REM, SUMMARY_CARD_INSET_REM, SUMMARY_CARD_WIDTH_REM } from "../../../packages/client/src/components/summary/summaryModel";
+import { summaryCatalog } from "./summary/panel";
 import { SummaryCard } from "./summary/SummaryCard";
 import { petInstalled,petShown,togglePet } from "./DesktopPet";
 import { ComposerCard } from "./transcript/ComposerCard";
@@ -529,26 +530,37 @@ export function SessionColumn(props: { store: KaxStore }) {
     }
   }
 
-  const isWideForPinnedSummary = computed(
-    () => measuredPaneWidth() >= SUMMARY_PIN_MIN_PX,
-  );
-
-  const pinSummary = computed(
-    () =>
-      !store.draftMode() &&
-      store.activeSession() !== null &&
-      store.summaryOpen() &&
-      isWideForPinnedSummary(),
-  );
-
-  const showOverlaySummary = computed(
-    () =>
-      !store.draftMode() &&
-      store.activeSession() !== null &&
-      store.summaryOpen() &&
-      !isWideForPinnedSummary(),
-  );
-
+  // NSH currently hosts one live chat panel. Reserve the grouped column even
+  // when closed so the transcript and composer stay put across toggles.
+  const summaryLayout = computed(() => summaryCardLayout(measuredPaneWidth(), 1));
+  const railWidth = 28; // RoundNav's w-7; balance it when centering the conversation alone.
+  const summaryReserve = () => summaryLayout()==="grouped" ? SUMMARY_CARD_RESERVE_REM*16 :
+    summaryLayout()==="centered" ? railWidth : 0;
+  const summaryRight = () => summaryLayout()==="grouped"
+    ? Math.max(16, (measuredPaneWidth()-800-railWidth-summaryReserve())/2)
+    : SUMMARY_CARD_INSET_REM*16;
+  const summaryOpen = () => measuredPaneWidth()>0 && !store.draftMode() &&
+    store.settings().summaryCard[summaryLayout()==="popover"?"narrow":"wide"];
+  const summaryLabel = () => {
+    const card=summaryCatalog(store.settings().locale).card;
+    const label=summaryOpen()?card.hide:card.show;
+    return store.roundHistory.reading()?label+" ("+card.readingHistory+")":label;
+  };
+  const summaryHeight = signal(640);
+  let summaryTrigger: ViewRef | null = null;
+  let summaryPopup: ViewRef | null = null;
+  let focusSummary = false;
+  let returnSummaryFocus = false;
+  function summaryButton(onPress?:()=>void) {
+    return <Button ref={node=>{summaryTrigger=node;}} testID="summary-toggle-btn" accessibilityLabel={summaryLabel()}
+      accessibilityState={{expanded:summaryOpen()}} tooltip={<HeaderTooltip label={summaryLabel()}/>}
+      class={"relative "+(summaryOpen()?"w-6 h-6 rounded-md bg-accent items-center justify-center":ICON_BTN_24)}
+      onPress={onPress}>
+      <Icon name="listTodo" size={14} tone={summaryOpen()?"foreground":"muted"}/>
+      {store.roundHistory.reading()?<View testID="summary-toggle-reading"
+        class={"pointer-events-none absolute right-0.5 top-0.5 w-1.5 h-1.5 rounded-full bg-primary"+(reduceMotion()?"":" animate-pulse")}/>:null}
+    </Button>;
+  }
 
   const compactHeader = computed(
     () => measuredPaneWidth() > 0 && measuredPaneWidth() < 560,
@@ -642,26 +654,32 @@ export function SessionColumn(props: { store: KaxStore }) {
               <Text class="text-xs text-foreground">{action.label}</Text>
             </Button>):null}
 
-          {/* SummaryToggle (`ListTodo` 24px ghost button) */}
-          {store.activeSession() ? (
-            <Button
-              testID="summary-toggle-btn"
-              accessibilityLabel="Toggle summary"
-              tooltip={<HeaderTooltip label={store.summaryOpen() ? "Hide summary" : "Show summary"} />}
-              class={
-                store.summaryOpen()
-                  ? "w-6 h-6 rounded-md bg-accent items-center justify-center"
-                  : ICON_BTN_24
-              }
-              onPress={() => store.toggleSummary()}
-            >
-              <Icon
-                name="listTodo"
-                size={14}
-                tone={store.summaryOpen() ? "foreground" : "muted"}
-              />
-            </Button>
-          ) : null}
+          {store.activeSession() && !store.draftMode() ? summaryLayout()==="popover" ? (
+            <Popover placement="bottom" align="end" offset={6} margin={8} open={summaryOpen()}
+              onOpenChange={e=>{
+                focusSummary=e.open && e.reason==="triggerPress";
+                returnSummaryFocus=!e.open && (e.reason==="cancel" || e.reason==="triggerPress");
+                store.setSummaryOpen("narrow",e.open);
+              }}
+              onOpen={()=>{
+                if (focusSummary) summaryPopup?.focus();
+                focusSummary=false;
+              }}
+              onClose={()=>{
+                if (returnSummaryFocus) summaryTrigger?.focus();
+                returnSummaryFocus=false;
+              }}
+              onPosition={e=>summaryHeight.set(Math.min(640,e.available.height))}
+              popupStyle={{width:SUMMARY_CARD_WIDTH_REM*16,maxHeight:summaryHeight()}}
+              trigger={summaryButton()}>
+              <View ref={node=>{summaryPopup=node;}} focusable class="shrink">
+                <SummaryCard store={store} onClose={()=>{
+                  returnSummaryFocus=true;
+                  store.setSummaryOpen("narrow",false);
+                }}/>
+              </View>
+            </Popover>
+          ) : summaryButton(()=>store.setSummaryOpen("wide",!summaryOpen())) : null}
 
           {/* FolderOpen button (`SessionHeader.tsx:350`, folds into `...` below 560px) */}
           {!compactHeader() && store.workspaceFiles() ? (
@@ -833,7 +851,7 @@ export function SessionColumn(props: { store: KaxStore }) {
           ) : null}
 
           {/* Center Transcript Row: RoundNav + Virtualized List + optional pinned SummaryCard */}
-          <View class="flex-1 flex-row">
+          <View class="relative flex-1 flex-row" style={{paddingRight:summaryReserve()}}>
             <RoundNav
               locale={store.settings().locale}
               rounds={() => store.activeTranscriptDisplay().rounds}
@@ -920,17 +938,12 @@ export function SessionColumn(props: { store: KaxStore }) {
               {store.providerFork.draft()?<ProviderDraft store={store}/>:<ComposerCard store={store} />}
             </View>
 
-            {/* Pinned 288px SummaryCard at >= 1144px measured pane width */}
-            {pinSummary() ? <SummaryCard store={store} /> : null}
+            {summaryLayout()!=="popover" && summaryOpen() && store.activeSession() ? (
+              <View class="absolute top-3 bottom-3" style={{right:summaryRight(),width:SUMMARY_CARD_WIDTH_REM*16}}>
+                <SummaryCard store={store} onClose={()=>store.setSummaryOpen("wide",false)}/>
+              </View>
+            ) : null}
           </View>
-
-          {/* True floating SummaryCard overlay on narrow panes (< 1144px, never shifts transcript) */}
-          {showOverlaySummary() ? (
-            <View class="absolute top-2 right-3 bottom-2 max-h-[420px] z-20">
-              <SummaryCard store={store} overlay />
-            </View>
-          ) : null}
-
         </View>
       )}
       <BranchDialog store={store}/>

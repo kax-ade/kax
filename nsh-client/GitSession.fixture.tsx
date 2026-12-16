@@ -70,6 +70,6 @@ mount(()=>{
       <Text>{sent().join("|")}</Text>
       <Text>{JSON.stringify(tab())}</Text>
     </View>
-    <SummaryCard store={store}/>
+    {store.settings().summaryCard.wide?<View class="w-[288px]"><SummaryCard store={store} onClose={()=>store.setSummaryOpen("wide",false)}/></View>:null}
   </View></Window>;
 });

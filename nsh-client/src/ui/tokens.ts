@@ -62,9 +62,6 @@ export const MENU_SEP_CLASS = "h-[1px] my-1 bg-divider";
 export const TOOLTIP_CLASS =
   "px-2 py-1 rounded-md bg-popover border border-border shadow-md";
 
-/** Summary card pinned breakpoint (`docs/design-system.md`). */
-export const SUMMARY_PIN_MIN_PX = 1144;
-
 /** Compact relative timestamp (`now`, `4m`, `2h`, `3d`) for ChatList rows. */
 export function formatRelativeTime(iso?: string): string {
   if (!iso) return "";
