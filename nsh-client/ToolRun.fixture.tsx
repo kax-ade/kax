@@ -387,6 +387,19 @@ mount(() => {
       }}><Text>Plan</Text></Button>
       <Button testID="settle" onPress={()=>push("state_update",{state:"idle"})}><Text>Settle</Text></Button>
       <View class="flex-row gap-1">
+      <Button testID="helper-batch" onPress={() => {
+        push("user_message",{text:"Inspect branches"});
+        push("tool_call",{toolCallId:"wrapper",name:"functions.exec",input:{
+          input:"await eval(load('batch'))({cmd:'git branch',yield_time_ms:10}, 'git tag')",
+        }});
+        for(const [command,output] of [["git tag","v2.1"],["git branch","* topic"]]) {
+          const toolCallId="exec-"+seq;
+          push("tool_call",{name:"commandExecution",toolCallId,input:{command}});
+          push("tool_result",{toolCallId,output,exitCode:0,isError:false});
+        }
+        push("tool_result",{toolCallId:"wrapper",isError:false,
+          output:"Script completed\nWall time: 0.1 seconds\nOutput:\n* topic\nv2.1"});
+      }}><Text>Helpers</Text></Button>
       <Button testID="block-batch" onPress={() => {
         push("user_message", {text:"Compare"});
         push("tool_call", {toolCallId:"blocks",name:"exec",input:

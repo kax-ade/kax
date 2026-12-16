@@ -153,6 +153,53 @@ fn literal(source: &str) -> Option<(String, &str)> {
     Some((value, &source[strings.byte_offset()..]))
 }
 
+/// Batch helpers accept either a script or a literal exec_command request.
+/// Only timing and output limits are redundant once the complete output is
+/// verified. Keep wrappers carrying other information, such as a workdir.
+fn helper_argument(source: &str) -> Option<(String, &str)> {
+    let Some(mut rest) = source.trim_start().strip_prefix('{') else {
+        return literal(source);
+    };
+    let mut command = None;
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        rest = rest.trim_start();
+        if let Some(tail) = rest.strip_prefix('}') {
+            return Some((command?, tail));
+        }
+        let (field, tail) = if rest.starts_with(['\'', '"']) {
+            literal(rest)?
+        } else {
+            let end = rest.find(|c: char| !c.is_ascii_lowercase() && c != '_')?;
+            (rest[..end].to_owned(), &rest[end..])
+        };
+        rest = tail.trim_start().strip_prefix(':')?.trim_start();
+        if !seen.insert(field.clone()) {
+            return None;
+        }
+        match field.as_str() {
+            "cmd" => {
+                let (value, tail) = literal(rest)?;
+                command = Some(value);
+                rest = tail;
+            }
+            "yield_time_ms" | "max_output_tokens" => {
+                let end = rest.find(|c: char| !c.is_ascii_digit())?;
+                if end > 1 && rest.starts_with('0') {
+                    return None;
+                }
+                rest[..end].parse::<u32>().ok()?;
+                rest = &rest[end..];
+            }
+            _ => return None,
+        }
+        rest = rest.trim_start();
+        if !rest.starts_with('}') {
+            rest = rest.strip_prefix(',')?;
+        }
+    }
+}
+
 fn helper_commands(source: &str) -> Option<Vec<String>> {
     let mut source = source.trim();
     if let Some(header) = source.strip_prefix("// @exec:") {
@@ -182,7 +229,7 @@ fn helper_commands(source: &str) -> Option<Vec<String>> {
     }
     let mut commands = Vec::new();
     while commands.len() < 64 {
-        let (command, rest) = literal(source)?;
+        let (command, rest) = helper_argument(source)?;
         commands.push(command);
         let rest = rest.trim_start();
         let after_comma = rest.strip_prefix(',').map(str::trim_start);
@@ -275,6 +322,46 @@ mod tests {
         for (source, fold) in [
             ("await eval(load('batch'))('git status');", true),
             ("await eval(load('batch'))('git status', );", true),
+            (
+                "await eval(load('batch'))({cmd:'git status',yield_time_ms:10})",
+                true,
+            ),
+            (
+                r#"await eval(load('batch'))({"max_output_tokens":150, "cmd":"git status",})"#,
+                true,
+            ),
+            (
+                "await eval(load('batch'))({cmd:'git status',cmd:'git status'})",
+                false,
+            ),
+            (
+                "await eval(load('batch'))({cmd:'git status',workdir:'/other'})",
+                false,
+            ),
+            (
+                "await eval(load('batch'))({cmd:'git status',max_output_tokens:limit()})",
+                false,
+            ),
+            (
+                "await eval(load('batch'))({cmd:'git status',...extra})",
+                false,
+            ),
+            (
+                "await eval(load('batch'))({cmd:'git status',yield_time_ms:010})",
+                false,
+            ),
+            (
+                "await eval(load('batch'))({cmd:'git status',yield_time_ms:1,yield_time_ms:2})",
+                false,
+            ),
+            (
+                "await eval(load('batch'))({cmd:'git status',login:false})",
+                false,
+            ),
+            (
+                "await eval(load('batch'))({cmd:'git status',max_output_tokens:1e3})",
+                false,
+            ),
             ("await eval(load('batch'))(`git status`)", true),
             ("await eval(load('batch'))(`git ${'status'}`)", false),
             (

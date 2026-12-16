@@ -974,6 +974,19 @@ test("a successful stored helper only disappears when every command and result s
 });
 }
 
+test("stored helper with command options shows only the two native rows and their own output",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1100,height:950});
+  await app.press("id:helper-batch");
+  await app.waitFor("id:tool-run-toggle-tc-4");
+  await app.press("id:tool-run-toggle-tc-4");
+  expect(app.layout("id:tool-row-tc-3")).toBeNull();
+  await app.press("id:tool-toggle-tc-4");
+  expect(app.texts()).toContain("v2.1");
+  expect(app.texts()).not.toContain("* topic");
+  await app.press("id:tool-toggle-tc-6");
+  expect(app.texts()).toContain("* topic");
+});
+
 test("parallel stored helper keeps each native result when the second command finishes first",()=>{
   let state=emptyTranscriptState();
   function push(kind:string,data:Record<string,unknown>) {
