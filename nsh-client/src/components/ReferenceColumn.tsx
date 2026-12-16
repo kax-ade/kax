@@ -12,6 +12,7 @@ import {
   type TerminalRef,
 } from "nsh/base";
 import { fileTabDescription, fileTabTitle, VERBOSITY } from "../../../packages/client/src/workbench/tabDescription";
+import { CommandCode } from "./transcript/ToolRun";
 import { sessionCatalog } from "../locale";
 import { monoFamily } from "../fonts";
 import type { KaxStore } from "../store";
@@ -63,7 +64,7 @@ function CommandPreview(props: {store:KaxStore; details: Extract<ReviewReference
       <View selectable class="gap-3">
         <View class="gap-1.5">
           <Text class="text-[11px] text-muted-foreground font-medium">{t().agentInput}</Text>
-          <Text class="text-xs text-foreground" style={{fontFamily: monoFamily()}}>{"$ " + d.command}</Text>
+          <CommandCode id="preview" command={d.command} language={d.language}/>
         </View>
         {output(()=>t().cliOutput,d.output)}
         {d.combinedOutput || d.batchFailed ? <View class="gap-1">

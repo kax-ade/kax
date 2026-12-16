@@ -1,5 +1,5 @@
 import { computed, Scroll, signal, Text, View } from "nsh";
-import { Button, Tooltip } from "nsh/base";
+import { Button, TextView, Tooltip } from "nsh/base";
 import {
   describeTool, formatDuration, headerTarget, isLongOutput,
   runGroups, shellParameters, summarizeRun, toolOutcome, type ToolKind, type ToolDescription,
@@ -142,6 +142,17 @@ export function OrphanOutput(props:{store:KaxStore;entry:TranscriptEntry}) {
     active={()=>false} expanded={details} toggle={()=>details.update(v=>!v)}/>;
 }
 
+// Pass literal code to the native highlighter, never through Markdown or HTML.
+export function CommandCode(props:{id:string;command:string;language:string}) {
+  return <View testID={"command-code-"+props.id} class="flex-row items-start gap-1">
+    <Text style={{fontFamily:monoFamily()}} class="text-xs text-foreground leading-4">$</Text>
+    <TextView class="flex-1 min-w-0" selectable codeBlockLanguageLabel={false}
+    classes={{codeBlock:"bg-transparent border-0 rounded-none",codeBlockCode:"p-0 text-xs text-foreground leading-4"}}
+    styles={{codeBlockCode:{fontFamily:monoFamily()}}}
+    document={{blocks:[{type:"codeBlock",language:props.language,code:props.command,wrap:true}]}}/>
+  </View>;
+}
+
 function QuietToolCallRow(props: {
   store: KaxStore; entry: TranscriptEntry; result?: ToolResultDetail; active: () => boolean; expanded: () => boolean; toggle: () => void;
 }) {
@@ -169,9 +180,10 @@ function QuietToolCallRow(props: {
   const target = desc.filePath && (desc.activities?.length??0)<=1 ? trustedFileRef(desc.filePath) : undefined;
   const {command}=desc;
   const cli = command !== undefined && !desc.script && !desc.activities;
+  const language = raw.toolName === "PowerShell" ? "powershell" : "shellscript";
   const preview = cli && !outcome.running ? {
     command,
-    language: raw.toolName === "PowerShell" ? "powershell" : "shellscript",
+    language,
     output: result?.batch ? "" : outcome.output,
     sharedOutput: result?.batch === "shared",
     batchFailed: result?.batch === "combined" && result.isError,
@@ -316,7 +328,7 @@ function QuietToolCallRow(props: {
             </Button> : null}
           </View>
           {desc.command !== undefined || input ? <Text class="text-muted-foreground text-[11px] font-medium">{shell ? labels().agentInput : labels().input}</Text> : null}
-          {desc.command !== undefined ? <Text style={{fontFamily:monoFamily()}} class="text-foreground text-xs leading-4">{"$ "+desc.command}</Text> : null}
+          {desc.command !== undefined ? <CommandCode id={entry.id} command={desc.command} language={language}/> : null}
           {desc.command !== undefined && input ? <Text class="text-muted-foreground text-[11px]">{labels().arguments}</Text> : null}
           {input ? <CappedText store={store} entry={entry} text={input} /> : null}
           {result ? (

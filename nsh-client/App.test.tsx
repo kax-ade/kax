@@ -1066,7 +1066,8 @@ test("command preview matches out-of-order Codex text blocks to the command inde
   await app.press("id:block-batch");
   await app.press("id:tool-run-toggle-tc-3");
   await app.press("id:command-preview-tc-3-1");
-  expect(app.texts()).toContain("$ git tag");
+  expect(app.texts()).toContain("$");
+  expect(app.texts()).toContain("git tag");
   expect(app.texts()).toContain("v2.1");
   expect(app.texts().some(line=>line.includes("* topic"))).toBe(false);
 });
@@ -1076,7 +1077,8 @@ test("command preview opens only the requested completed operation from a Codex 
   await app.press("id:batch");
   await app.press("id:tool-run-toggle-tc-3");
   await app.press("id:command-preview-tc-3-1");
-  expect(app.texts()).toContain("$ git tag");
+  expect(app.texts()).toContain("$");
+  expect(app.texts()).toContain("git tag");
   expect(app.texts()).toContain("v1.2");
   expect(app.texts()).toContain("Exit code 0");
   expect(app.texts().includes("* feature")).toBe(false);
@@ -1098,11 +1100,25 @@ test("tool failure labels take space only while inspecting the row", async () =>
   expect(app.accessibility("id:tool-toggle-tc-1")?.expanded).toBe(true);
 });
 
+test("command preview and details keep long shell code literal and wrapped",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:810,height:1050});
+  await app.press("id:shell-code");
+  const code="echo 'literal [url](file) <tag>'\nexport COUNT=42\nprintf '%s' '"+ "abcdef".repeat(24)+"'";
+  for (const [trigger,blockId] of [["tool-toggle-tc-3","tc-3"],["command-preview-tc-3","preview"]]) {
+    await app.press("id:"+trigger);
+    expect(app.texts()).toContain(code);
+    const block=app.layout("id:command-code-"+blockId)!;
+    expect(block.width < 810).toBe(true);
+    expect(block.height).toBeGreaterThan(3*16);
+  }
+});
+
 test("command preview preserves uncapped output and the failure code", async () => {
   const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 900, height: 1000 });
   await app.press("id:failed-command");
   await app.press("id:command-preview-tc-1");
-  expect(app.texts()).toContain("$ git status");
+  expect(app.texts()).toContain("$");
+  expect(app.texts()).toContain("git status");
   expect(app.texts()).toContain("Exit code 2");
   expect(app.texts()).toContain("message\n".repeat(14)+"last");
   await app.press("id:bound-default");

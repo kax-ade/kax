@@ -386,6 +386,12 @@ mount(() => {
         push("tool_call",{id:"context",name:"Edit",input:{file_path:"a.ts",old_string:context+"old",new_string:context+"new"}});
         push("tool_result",{id:"context",output:"Success"});
       }}><Text>Context</Text></Button>
+      <Button testID="shell-code" onPress={()=>{
+        push("user_message",{text:"Check command"});
+        push("tool_call",{id:"shell-code",name:"Bash",input:{command:
+          "echo 'literal [url](file) <tag>'\nexport COUNT=42\nprintf '%s' '"+ "abcdef".repeat(24)+"'"}});
+        push("tool_result",{id:"shell-code",output:"sample",exitCode:0});
+      }}><Text>Code</Text></Button>
       <Button testID="wide" onPress={()=>{
         push("user_message",{text:"Long lines"});
         push("tool_call",{id:"wide",name:"fileChange",input:{changes:[
