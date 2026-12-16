@@ -88,6 +88,12 @@ mount(()=>{
         workspaceId:m.machineId==="west"?"studio":"elsewhere",online:false})))}>
         <Text>Scope machines</Text>
       </Button>
+      <Button testID="fixture-outage" onPress={()=>{
+        store.outage.lastRoster.set(Date.now());
+        store.shared.permissions.set({east:"none",west:"read"});
+        store.outage.cached.set(true);
+        store.daemonInfo.set({machineId:"east",bindings:[{workspaceId:"studio",relayUrl:"https://workspace.invalid",machineId:"west"}]});
+      }}><Text>Lost relay</Text></Button>
       <Button testID="fixture-empty" onPress={()=>store.remoteMachines.set([])}><Text>Empty roster</Text></Button>
       <Button testID="fixture-catalog" onPress={()=>void store.catalog.check(true)}><Text>Check catalog</Text></Button>
       {store.draftMode() && !store.activeWorkspacePage()?<Text>{"draft:"+store.shared.selected()+":"+store.spawnOrigin()+":"+store.draftMachine()}</Text>:null}

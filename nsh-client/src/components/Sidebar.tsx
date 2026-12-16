@@ -1,7 +1,7 @@
 import { keyLabel } from "../keybindings";
 import { computed, effect, platform, Scroll, signal, Text, View } from "nsh";
 import { catalogUpdates } from "../catalog";
-import { sidebarCatalog } from "../locale";
+import { machineCatalog, sidebarCatalog } from "../locale";
 import { NewWorkspaceDialog } from "./NewWorkspaceDialog";
 import { EngineNotice } from "./EngineNotice";
 import { AppUpdateNotice } from "./AppUpdateNotice";
@@ -18,6 +18,7 @@ import {
   navRowClass,
   TOOLTIP_CLASS,
 } from "../ui/tokens";
+import { localBinding } from "../sessionView";
 import { MachineAccessMark } from "./MachineAccess";
 import { MachineBadges, MachineStatusDot } from "./MachineRowMarks";
 import { ChatList } from "./ChatList";
@@ -60,8 +61,28 @@ export function Sidebar(props: { store: KaxStore }) {
     return !!target && !!host && target.machineId===host.machineId && !!target.relay===(host.origin==="relay");
   };
   const noHost=()=>store.relayState()==="connected"?copy().project.machineSwitcher.noMachines:copy().project.machineSwitcher.notConnected;
-  const isConnected=()=>chatHost()?.origin==="local" ? store.connectionState()==="connected" :
-    store.relayState()==="connected" && store.sidebarHosts().some(m=>m.machineId===chatHost()?.machineId && m.online);
+  const here=()=>chatHost()?.origin==="local" || (!!chatHost() && localBinding(store)===chatHost()?.machineId);
+  const scope=computed(()=>{
+    const host=chatHost();
+    const workspace=store.shared.selected() || (host?.origin==="relay"?
+      store.sidebarHosts().find(m=>m.machineId===host.machineId)?.workspaceId:undefined);
+    const name=workspace?store.shared.workspaces().find(w=>w.workspaceId===workspace)?.name ?? workspace:
+      host?.origin==="local"?"Local":"No workspace";
+    if(!host) return name;
+    const badge=here()?" ("+copy().session.chatList.thisMachineBadge+")":"";
+    return (host.origin==="local" && name===host.name?"":name+" - ")+host.name+badge;
+  });
+  const machineHint=(name:string,placement:"top"|"bottom"="top")=><Tooltip placement={placement} class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{name}</Text></Tooltip>;
+  const liveness=(id:string,online?:boolean)=>online===undefined || store.outage.cached()?copy().session.chatList.machineLivenessUnknown:
+    store.dialFailures()[id]?.reason || (online?copy().project.machineSwitcher.online:copy().project.machineSwitcher.offline);
+  const accessLabel=(id:string)=>{
+    const labels=machineCatalog(store.settings().locale);
+    const shared=store.shared.sharing().get(id);
+    if(shared!==undefined) return shared?labels.sharing.stateShared:labels.sharing.statePrivate;
+    const access=store.shared.machineAccess(id);
+    return access==="write" || access==="read" || access==="none"?labels.access[access]:"";
+  };
+  const selectLabel=(name:string)=>copy().project.machineSwitcher.selectMachineAria.replace("{{name}}",()=>name);
   const chatLabel=()=>chatHost()?copy().project.projectActions.newChatTitle.replace("{{machine}}",()=>chatHost()!.name):
     copy().workspace.nav.newChatNoMachine;
 
@@ -111,26 +132,25 @@ export function Sidebar(props: { store: KaxStore }) {
           trigger={
             <Button
               testID="machine-switcher-btn"
-              accessibilityLabel={copy().project.machineSwitcher.trigger}
+              accessibilityLabel={copy().project.machineSwitcher.trigger} accessibilityDescription={scope()}
+              tooltip={machineHint(scope(),"bottom")}
               class="flex-1 px-2 py-1.5 rounded-md bg-background hover:bg-accent flex-row items-center gap-2"
             >
-              <View
-                class={
-                  isConnected()
-                    ? "w-2 h-2 rounded-full bg-ok"
-                    : "w-2 h-2 rounded-full bg-muted-foreground/45"
-                }
-              />
+              <View class="w-3 h-3 shrink-0 items-center justify-center">
+                {chatHost()?.origin==="relay"?<MachineAccessMark store={store} machineId={chatHost()!.machineId}/>:null}
+              </View>
               <Text class="text-foreground text-sm font-medium truncate flex-1">
                 {chatHost()?.name ?? noHost()}
               </Text>
-              {!store.shared.selected() && isThisMachineSelected() ? (
+              {here() ? (
                 <View class="px-1.5 py-0.5 rounded bg-accent">
                   <Text class="text-muted-foreground text-[10px] font-medium">
                     {copy().session.chatList.thisMachineBadge}
                   </Text>
                 </View>
               ) : null}
+              {chatHost()?.origin==="relay" && store.outage.cached() ?
+                <Text class="text-[11px] px-1 rounded bg-accent text-muted-foreground">{copy().connection.relayOffline.cachedMark}</Text>:null}
               <Icon name="chevronsUpDown" size={14} tone="muted" />
             </Button>
           }
@@ -141,6 +161,8 @@ export function Sidebar(props: { store: KaxStore }) {
           </Text>:null}
           {!store.shared.selected()?<MenuItem
             testID="switcher-machine-local"
+            accessibilityLabel={selectLabel(store.machineDisplayName(localMachineId(),"local"))}
+            accessibilityDescription={copy().session.chatList.thisMachineBadge+", "+(store.connectionState()==="connected"?copy().project.machineSwitcher.online:copy().project.machineSwitcher.offline)}
             role="menuitemradio"
             checked={!store.shared.selected() && isThisMachineSelected()}
             class={MENU_ITEM_CLASS}
@@ -166,20 +188,22 @@ export function Sidebar(props: { store: KaxStore }) {
               <MenuItem
                 testID={`switcher-machine-${m.machineId}`}
                 role="menuitemradio"
+                accessibilityLabel={selectLabel(m.name||m.machineId)}
+                accessibilityDescription={[accessLabel(m.machineId),liveness(m.machineId,m.online),localBinding(store)===m.machineId?copy().session.chatList.thisMachineBadge:"",
+                  store.outage.cached()?copy().connection.relayOffline.cachedMark:""].filter(Boolean).join(", ")}
                 checked={active}
                 class={MENU_ITEM_CLASS}
                 onSelect={() => store.selectSidebarMachine(m.machineId)}
               >
                 <MenuCheck selected={active} tone="foreground" />
-                <MachineAccessMark store={store} machineId={m.machineId}/>
                 <View class="flex-1 flex-col">
-                  <Text class="text-popover-foreground text-sm font-medium truncate">
+                  <Text tooltip={machineHint(m.name||m.machineId)} class="text-popover-foreground text-sm font-medium truncate">
                     {m.name || m.machineId}
                   </Text>
                   <View class="flex-row items-center gap-1.5">
+                    <MachineAccessMark store={store} machineId={m.machineId}/>
                     <MachineStatusDot store={store} machineId={m.machineId} online={m.online} compact/>
-                    {!store.outage.cached() && m.online!==undefined && !store.dialFailures()[m.machineId] && store.shared.machineAccess(m.machineId)!=="none" ?
-                      <Text class="text-muted-foreground text-xs">{m.online ? copy().project.machineSwitcher.online : copy().project.machineSwitcher.offline}</Text> : null}
+                    <Text class="text-muted-foreground text-xs shrink truncate">{liveness(m.machineId,m.online)}</Text>
                     <MachineBadges store={store} machineId={m.machineId} compact/>
                   </View>
                 </View>

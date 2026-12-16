@@ -7893,6 +7893,34 @@ test("workspace plugins count upgrades on the selected machine and open its cata
   expect(app.layout("id:plugin-update-badge")).toBeNull();
 });
 
+test("workspace machine switcher describes the selected host and drops stale names on an empty roster",async()=>{
+  const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1100,height:820});
+  const trigger="id:machine-switcher-btn";
+  expect(app.accessibility(trigger)?.description).toBe("North - east");
+  await app.press(trigger);
+  expect(app.accessibility("id:switcher-machine-west")?.label).toBe("show west");
+  expect(app.accessibility("id:switcher-machine-west")?.description).toContain("online");
+  await app.press("id:switcher-machine-west");
+  await app.hover(trigger);
+  await app.waitFor("text:North - west");
+  await app.press("id:fixture-empty");
+  expect(app.accessibility(trigger)?.description).toBe("North");
+  await app.press("id:fixture-local");
+  expect(app.accessibility(trigger)?.description).toBe("Local (this machine)");
+});
+
+test("workspace machine switcher marks the bound computer and treats cached liveness as unknown",async()=>{
+  const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1100,height:820});
+  await app.press("id:fixture-outage");
+  await app.press("id:machine-switcher-btn");
+  const row=app.accessibility("id:switcher-machine-west")!;
+  expect(row.description).toContain("You can watch here, but not type");
+  expect(row.description).toContain("liveness unknown");
+  expect(row.description).toContain("cached");
+  await app.press("id:switcher-machine-west");
+  expect(app.accessibility("id:machine-switcher-btn")?.description).toBe("North - west (this machine)");
+});
+
 test("workspace machine settings follow the switcher even when the local engine is offline",async()=>{
   const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1100,height:820});
   await app.press("id:machine-switcher-btn");
