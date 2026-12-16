@@ -17,7 +17,7 @@ import type {
 } from "./types";
 import { formatTurnTimestamp } from "./ui/tokens";
 import { DEFAULT_LOG_LEVEL, type LogLevel } from "../../packages/client/src/components/transcript/levels";
-import { attachmentsOf, DATA_PART, eventsToMessages, turnOrigin, type KaxLogData } from "../../packages/client/src/components/transcript/convert";
+import { attachmentsOf, DATA_PART, eventsToMessages, turnOrigin, type KaxLogData, type KaxSentPayload } from "../../packages/client/src/components/transcript/convert";
 import { lifecycleKnown, sessionActivity } from "../../packages/client/src/components/transcript/activity";
 import { runningPlan } from "../../packages/client/src/components/transcript/board";
 import { screenInUse } from "../../packages/client/src/components/transcript/screen-in-use";
@@ -103,7 +103,7 @@ export type TranscriptDisplayItem =
   | { kind: "turn_edits"; id: string; turn: TurnEdits; anchor: TranscriptEntry }
   | { kind:"turn_images"; id:string; images:TurnImage[] }
   | { kind: "response"; id: string; anchor: TranscriptEntry; end?: string; latest: boolean; collapsible: boolean; expanded: boolean }
-  | { kind: "entry"; id: string; entry: TranscriptEntry; roundIndex?: number }
+  | { kind: "entry"; id: string; entry: TranscriptEntry; roundIndex?: number; sent?:KaxSentPayload }
   | { kind: "tool_run"; id: string; calls: TranscriptEntry[]; results: Record<string, ToolResultDetail> };
 
 // Preserve settled part identity so the shared image extractor can reuse parsed blocks.
@@ -707,7 +707,8 @@ function repeatedHelpers(events:WireEvent[],entries:TranscriptEntry[],results:Re
 // call can span several wire events (native commands, polls, and task results).
 // Keep the native prompt/markdown rows and their stable disclosure identities.
 function projectRows(state: SessionTranscriptState, roundEnds: string[], events: WireEvent[], level:LogLevel) {
-  if (!state.history) return state;
+  const sentInputs=new Map<number,KaxSentPayload>();
+  if (!state.history) return {entries:state.entries,toolResults:state.toolResults,sentInputs};
   let round = -1;
   for (const { event, ts } of events) {
     const data=(event.data ?? {}) as Record<string, unknown>;
@@ -727,6 +728,13 @@ function projectRows(state: SessionTranscriptState, roundEnds: string[], events:
   const toolResults: Record<string, ToolResultDetail> = Object.create(null);
   const frames = new Map(events.map(event => [event.seq, event]));
   for (const message of eventsToMessages(events, "native",level)) {
+    if (message.role==="user" && message.id) {
+      // The shared projection owns the Debug/Trace gate. Never add its
+      // diagnostic text to the source prompt, search, copy or rewind.
+      const sent=message.metadata?.custom?.["sent"] as KaxSentPayload|undefined;
+      if(sent)sentInputs.set(Number(message.id.split(":")[1]),sent);
+      continue;
+    }
     if (message.role === "tool") {
       toolResults[message.toolCallId] = {
         text: formatJsonPreview(message.result), raw:message.result, isError: message.isError === true,
@@ -771,7 +779,7 @@ function projectRows(state: SessionTranscriptState, roundEnds: string[], events:
   }
   entries.sort((a, b) => a.seq - b.seq);
   const repeated=repeatedHelpers(events,entries,toolResults);
-  return {entries:repeated.size?entries.filter(e=>!repeated.has(e.seq)):entries,toolResults};
+  return {entries:repeated.size?entries.filter(e=>!repeated.has(e.seq)):entries,toolResults,sentInputs};
 }
 
 /**
@@ -902,7 +910,7 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
         hasError: false,
       });
       roundDisplayIndices.push(items.length);
-      items.push({ kind: "entry", id: entry.id, entry, roundIndex: roundIdx });
+      items.push({ kind: "entry", id: entry.id, entry, roundIndex: roundIdx, sent:projection.sentInputs.get(entry.seq) });
       continue;
     }
 

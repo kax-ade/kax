@@ -1000,6 +1000,19 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     waitingKey = key;
   });
   const expandedRounds = new WeakSet<TranscriptEntry>();
+  // A virtualized prompt can remount on every chunk. Keep the disclosure
+  // with its turn, but forget open payloads when leaving diagnostic levels.
+  const sentState=()=>signal(false);
+  let sentChoices=new WeakMap<object,ReturnType<typeof sentState>>();
+  effect(()=>{
+    const level=settingsStore.settings().logLevel;
+    if(level!=="debug" && level!=="trace")sentChoices=new WeakMap();
+  });
+  function sentDisclosure(turn:object){
+    const open=sentChoices.get(turn)??sentState();
+    sentChoices.set(turn,open);
+    return open;
+  }
   const roundRevision = signal(0);
   function toggleRound(prompt: TranscriptEntry) {
     if (!expandedRounds.delete(prompt)) expandedRounds.add(prompt);
@@ -4722,6 +4735,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     activeTranscriptDisplay,
     roundHistory:history,
     toggleRound,
+    sentDisclosure,
     activeSummaryHasContent,
     activeApprovals,
     totalPendingApprovals,

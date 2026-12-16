@@ -20,11 +20,12 @@ mount(()=>{
   function push(kind:string,data:object) {
     receive(JSON.stringify({type:"session.event",sessionId,seq:++seq,event:{kind,data}}));
   }
-  push("user_message",{text:"Check the build"});
+  push("user_message",{text:"Check the build",fullText:"Use pnpm.\nCheck the build",injected:[{kind:"instructions",chars:10}]});
   push("state_update",{state:"running"});
   push("status",{phase:"running",reason:"Terminal disconnected"});
   push("transcript_line",{text:"build diagnostic",parsed:{code:24}});
   push("assistant_text",{text:"The build finished."});
+  push("state_update",{state:"idle"});
   return <View class="flex-1 bg-background">
     <Button testID="open-detail" onPress={()=>store.openSettings("appearance")}><Text class="text-foreground">Appearance</Text></Button>
     <SessionColumn store={fixture}/>

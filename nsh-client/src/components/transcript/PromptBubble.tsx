@@ -4,6 +4,7 @@ import { session } from "../../../../packages/client/src/i18n/catalogs/en/sessio
 import { misc } from "../../../../packages/client/src/i18n/catalogs/en/misc";
 import type { KaxStore } from "../../store";
 import type { TranscriptEntry } from "../../types";
+import type { KaxSentPayload } from "../../../../packages/client/src/components/transcript/convert";
 import { Icon } from "../../ui/icons";
 import { MentionedText } from "./MentionedText";
 import { ReplyMarkdown } from "./ReplyMarkdown";
@@ -16,6 +17,24 @@ function choice(entry:TranscriptEntry) {
   const state=choices.get(entry)??disclosure();
   choices.set(entry,state);
   return state;
+}
+
+export function SentInput(props:{store:KaxStore;turn:object;id:string;sent:KaxSentPayload}) {
+  const open=props.store.sentDisclosure(props.turn);
+  const label=()=>{
+    const chars=props.sent.injected.reduce((n,span)=>n+(Number.isSafeInteger(span?.chars) && span.chars>0?span.chars:0),0);
+    return "full input sent to the model"+(chars>0?" (+"+chars.toLocaleString()+" injected chars)":"");
+  };
+  return <View class="max-w-[85%] self-end gap-1">
+    <Button class="flex-row items-center gap-1" testID={"sent-input-"+props.id} accessibilityLabel={label()}
+      accessibilityState={{expanded:open()}} onPress={()=>open.set(!open())}>
+      <Text class="text-xs text-muted-foreground">{open()?"▾":"▸"}</Text>
+      <Text class="text-xs text-muted-foreground shrink">{label()}</Text>
+    </Button>
+    {open()?<Scroll class="max-h-64"><View selectable>
+      <Text class="text-xs text-muted-foreground font-mono">{props.sent.fullText}</Text>
+    </View></Scroll>:null}
+  </View>;
 }
 
 export function CommandResult(props:{entry:TranscriptEntry}) {

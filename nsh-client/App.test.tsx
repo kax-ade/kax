@@ -6873,7 +6873,8 @@ test("older round index binds pages to the active host, skips repeated replay an
   const read=history.expand(old);
   const reply={type:"session.rounds.result",sessionId:"chat",machineId:"a",sourceMachineId:"a",requestId:"page-3",
     roundId:"older",rounds:[],count:1,hasMore:false,
-    events:[{seq:782,ts,event:{kind:"permission_request",data:{requestId:"old",tool:"bash",command:"test"}}},
+    events:[{seq:781,ts,event:{kind:"user_message",data:{text:"Live",fullText:"earlier instructions"}}},
+      {seq:782,ts,event:{kind:"permission_request",data:{requestId:"old",tool:"bash",command:"test"}}},
       {seq:783,ts,event:{kind:"transcript_line",data:{text:"earlier payload"}}}]};
   relay.emit({...reply,sourceMachineId:"b",error:"Wrong host"});
   relay.emit(reply);
@@ -6881,9 +6882,15 @@ test("older round index binds pages to the active host, skips repeated replay an
   expect(history.details().get(old)?.error).toBe(undefined);
   expect(store.activeApprovals().length).toBe(0);
   const rawVisible=()=>history.details().get(old)?.items?.some(row=>row.kind==="entry" && row.entry.log?.body==="earlier payload");
+  const sentVisible=()=>history.details().get(old)?.items?.some(row=>row.kind==="entry" && row.sent?.fullText==="earlier instructions");
+  expect(rawVisible()).toBe(false);
+  expect(sentVisible()).toBe(false);
+  store.settings.update(p=>({...p,logLevel:"debug"}));
+  expect(sentVisible()).toBe(true);
   expect(rawVisible()).toBe(false);
   store.settings.update(p=>({...p,logLevel:"trace"}));
   expect(rawVisible()).toBe(true);
+  expect(sentVisible()).toBe(true);
   expect(relay.roundReads.length).toBe(3);
   expect(store.activeTranscript().lastSeq).toBe(1);
   const cycle=history.expand(middle);
@@ -6988,6 +6995,11 @@ test("older round index shows the answer, retries a failed read and pairs tools 
   await app.press("id:history-retry-old");
   await app.waitFor("text:nothing to commit");
   expect(app.texts()).toContain("The working tree is clean.");
+  await app.press("id:detail");
+  await app.press("text:full input sent to the model");
+  expect(app.texts()).toContain("Use git. Check the working tree");
+  await app.press("id:detail");
+  expect(app.texts()).not.toContain("Use git. Check the working tree");
   expect(app.layout("id:copy-fence-0")).not.toBeNull();
   await app.press("id:history-toggle-old");
   expect(app.texts()).not.toContain("nothing to commit");
@@ -8895,6 +8907,30 @@ test("transcript detail keeps a steer inside the folded turn even at errors only
   expect(display.items.filter(row=>row.kind==="entry" && row.entry.log?.note==="Keep the tests").length).toBe(1);
 });
 
+test("transcript detail protects injected text until Debug and a separate disclosure",async()=>{
+  const app=await open("./TranscriptDetail.fixture.tsx",{platform:"windows",width:1024,height:900});
+  await app.waitUntil(()=>app.texts().includes("The build finished."));
+  const exposed=()=>app.texts().some(t=>t.includes("Use pnpm."));
+  for(const level of ["debug","info","trace"]){
+    expect(exposed()).toBe(level==="info");
+    await app.press("id:open-detail");
+    await app.press("id:settings-log");
+    await app.press("id:settings-log-"+level);
+    await app.press("id:settings-close-btn");
+    expect(exposed()).toBe(false);
+    if(level==="info"){
+      expect(app.layout("id:sent-input-u-1")).toBeNull();
+    }else{
+      await app.waitFor("id:sent-input-u-1");
+      expect(app.texts()).toContain("full input sent to the model (+10 injected chars)");
+      await app.press("id:sent-input-u-1");
+      expect(exposed()).toBe(true);
+      if(level==="trace")await app.press("id:round-header-u-1");
+      expect(exposed()).toBe(true);
+    }
+  }
+});
+
 test("transcript detail reveals payloads only after choosing Trace and expanding the log",async()=>{
   const app=await open("./TranscriptDetail.fixture.tsx",{platform:"windows",width:1024,height:900});
   await app.waitUntil(()=>app.texts().includes("The build finished."));
@@ -8904,6 +8940,7 @@ test("transcript detail reveals payloads only after choosing Trace and expanding
   await app.press("id:settings-log");
   await app.press("id:settings-log-trace");
   await app.press("id:settings-close-btn");
+  await app.press("id:round-header-u-1");
   await app.waitFor("id:log-native:4:0");
   expect(app.accessibility("id:log-native:4:0")?.label).toBe("Trace: Raw transcript line");
   expect(app.texts().some(t=>t.includes("build diagnostic"))).toBe(false);

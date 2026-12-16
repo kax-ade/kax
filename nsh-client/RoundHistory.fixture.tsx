@@ -10,7 +10,7 @@ mount(()=>{
   let failOnce=true;
   const ts="2026-10-23T08:12:00Z";
   const frame=(seq:number,kind:string,data:object)=>({seq,ts,event:{kind,data}});
-  const prompt=frame(12,"user_message",{text:"Check the working tree"});
+  const prompt=frame(12,"user_message",{text:"Check the working tree",fullText:"Use git. Check the working tree"});
   const answer=frame(44,"assistant_text",{text:"The working tree is clean.\n\n~~~sh\ngit status\n~~~"});
   const row={id:"old",head:prompt,prompt,tail:answer,response:answer,startedAt:ts,endedAt:ts,
     toolCalls:1,complete:true,truncated:false};
@@ -37,6 +37,7 @@ mount(()=>{
   emit(JSON.stringify({type:"session.list.result",sessions:[
     {sessionId:"fixture",machineId:"local",vendor:"codex",cwd:"/repo",state:"alive",lastSeq:0}]}));
   return <View class="flex-1 bg-background">
+    <Button testID="detail" onPress={()=>store.settings.update(s=>({...s,logLevel:s.logLevel==="debug"?"info":"debug"}))}><Text>Detail</Text></Button>
     <Button testID="long-history" onPress={()=>{
       answer.event.data={text:Array.from({length:80},(_,i)=>"Paragraph "+i).join("\n\n")};
       store.roundHistory.reload();

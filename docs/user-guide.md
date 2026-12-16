@@ -550,6 +550,8 @@ continuation instructions do not become the title; a name you choose yourself ta
 Session activity, including session summaries and compaction notices, uses the same compact
 rows as tool calls. Open a row to read its details. Warnings and errors keep visible severity
 labels; **Settings > Appearance > Transcript detail** controls which activity levels are shown.
+At **debug** or **trace**, expand **full input sent to the model** below a prompt to inspect
+the extra instructions sent with it. This appears only when the session recorded the full input.
 In NSH, choose **trace** to inspect raw transcript lines. Expand a line to
 read the payload. It stays separate from the assistant's answer, including
 in the preview you see when hovering over a history dot.

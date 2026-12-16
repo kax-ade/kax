@@ -27,7 +27,7 @@ import { WaitingAgents } from "./transcript/WaitingAgents";
 import { BackgroundTasks } from "./transcript/BackgroundTasks";
 import type { SessionSummary, VendorName } from "../types";
 import { PresenceAvatars } from "./ViewerCard";
-import { CommandResult, PromptBubble } from "./transcript/PromptBubble";
+import { CommandResult, PromptBubble, SentInput } from "./transcript/PromptBubble";
 import { Speaker, speakerFor } from "./transcript/Speaker";
 import { Icon } from "../ui/icons";
 import { ProviderIcon, providerLabel } from "../ui/ProviderIcon";
@@ -332,6 +332,7 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
                   <ImageStrip store={store} id={"user-"+entry.id} images={images} files={files} label={session.images.attachments}/>
                 </View>:null}
                 {held ? <Text class="text-xs italic text-muted-foreground">{session.mentions.heldNotice}</Text> : null}
+                {cur.sent?<SentInput store={store} turn={entry} id={entry.id} sent={cur.sent}/>:null}
                 <MessageActions store={store} entry={entry}/>
               </View>
             );

@@ -9,6 +9,7 @@ import { ProviderIcon } from "../../ui/ProviderIcon";
 import { formatTurnTimestamp } from "../../ui/tokens";
 import { describeToolCall } from "./ToolRun";
 import { TranscriptLog } from "./TranscriptLog";
+import { SentInput } from "./PromptBubble";
 
 // Reuse formatting and copy controls, without live command actions, media
 // downloads or file probes for text from a historical snapshot.
@@ -28,10 +29,11 @@ export function HistoryRound(props:{store:KaxStore;preview:Preview;part:"prompt"
   const open=preview.open;
   const details=()=>history.details().get(preview);
   const prompt=()=>open()?details()?.items?.find(item=>item.kind==="entry" && item.entry.kind==="user"):undefined;
-  const question=()=>{
+  const promptEntry=()=>{
     const entry=prompt();
-    return (entry?.kind==="entry"?entry.entry.text:preview.prompt)||session().round.summaryUntitled;
+    return entry?.kind==="entry"?entry:undefined;
   };
+  const question=()=>(promptEntry()?.entry.text??preview.prompt)||session().round.summaryUntitled;
   function toggle(){
     props.onPinnedToggle?.();
     open.set(!open());
@@ -42,6 +44,10 @@ export function HistoryRound(props:{store:KaxStore;preview:Preview;part:"prompt"
     <View selectable class="self-end max-w-[85%] bg-muted rounded-xl px-3 py-2">
       <Text class="text-foreground text-sm">{question()}</Text>
     </View>
+    {(()=>{
+      const sent=promptEntry()?.sent;
+      return sent?<SentInput store={props.store} turn={preview} id={preview.dot.id} sent={sent}/>:null;
+    })()}
   </View>;
   if (props.part==="header") return <View class="mx-1 pt-4 pb-2 border-b border-border/50">
     <Button testID={(props.onPinnedToggle?"pinned-":"")+"history-toggle-"+row.id} class="flex-row items-center gap-2"
