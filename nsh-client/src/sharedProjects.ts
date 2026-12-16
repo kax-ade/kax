@@ -77,9 +77,11 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
   let retrySessions=false;
 
   const offline=signal(false);
+  const connection=signal(0);
   function clear(keepSnapshot=false) {
     generation++;
     offline.set(keepSnapshot);
+    connection.set(generation);
     permissions.set(null);
     sharing.set(new Map());
     manageable.set(new Set());
@@ -374,6 +376,6 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
     catch (err) { error.set("Checkout saved. Could not refresh chats: " + String(err)); }
     return result.path;
   }
-  return {workspaces,selected,error,clear,refresh,create,add,register,settle,edit,workspaceEditor,writableMachine,loadAccess,permissions,accessError,
+  return {workspaces,selected,offline,connection,error,clear,refresh,create,add,register,settle,edit,workspaceEditor,writableMachine,loadAccess,permissions,accessError,
     machineAccess,checkingAccess,sharing,manageable};
 }

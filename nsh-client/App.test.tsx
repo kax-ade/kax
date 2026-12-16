@@ -6159,6 +6159,77 @@ test("a peer rename updates an untouched project name but preserves an edit in p
   expect(app.texts().includes("Renamed.")).toBe(false);
 });
 
+test("shared settings revoke controls offline and reload the owner on reconnect",async()=>{
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1000,height:900,clock:{}});
+  await app.press("id:shared");
+  await app.type("id:new-project-name","Studio");
+  await app.press("id:projects-submit");
+  await app.wait(50);
+  await app.press("id:failed-refresh");
+  await app.press("id:outage");
+  await app.press("id:edit-p");
+  await app.press("id:project-nav-General");
+  await app.wait(50);
+  expect(app.enabled("id:project-transfer")).toBe(true);
+  await app.press("id:project-delete");
+  expect(app.layout("id:confirm-project-change")).not.toBeNull();
+  await app.wait(850);
+  expect(app.layout("id:confirm-project-change")).toBeNull();
+  expect(app.texts()).toContain("Unavailable while the relay network is disconnected");
+  expect(app.layout("id:project-transfer")).toBeNull();
+  expect(app.enabled("id:project-delete")).toBe(false);
+  await app.wait(1600);
+  expect(app.texts()).toContain("Error: Could not refresh members");
+  expect(app.enabled("id:project-delete")).toBe(false);
+  await app.press("id:retry-project-access");
+  await app.wait(50);
+  expect(app.texts()).toContain("Taylor");
+  expect(app.layout("id:project-transfer")).toBeNull();
+});
+
+test("shared settings close open role menus and retry the relay from Permissions",async()=>{
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1000,height:900,clock:{}});
+  await app.press("id:shared");
+  await app.type("id:new-project-name","Studio");
+  await app.press("id:projects-submit");
+  await app.wait(50);
+  await app.press("id:outage");
+  await app.press("id:edit-p");
+  await app.press("id:project-nav-Permissions");
+  await app.wait(50);
+  await app.press("id:project-role-other");
+  expect(app.layout("id:role-viewer")).not.toBeNull();
+  await app.wait(850);
+  expect(app.layout("id:role-viewer")).toBeNull();
+  await app.press("id:retry-project-relay");
+  expect(app.enabled("id:retry-project-relay")).toBe(false);
+  await app.wait(300);
+  expect(app.texts()).toContain("Taylor");
+  expect(app.layout("id:project-role-other")).toBeNull();
+  expect(app.layout("id:role-viewer")).toBeNull();
+});
+
+test("shared settings dismiss a selected transfer recipient when the relay disconnects", async()=>{
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1000,height:900,clock:{}});
+  await app.press("id:shared");
+  await app.type("id:new-project-name","Studio");
+  await app.press("id:projects-submit");
+  await app.wait(50);
+  await app.press("id:outage");
+  await app.press("id:edit-p");
+  await app.press("id:project-nav-General");
+  await app.wait(50);
+  await app.press("id:project-transfer");
+  await app.press("id:new-owner");
+  await app.press("id:recipient-other");
+  expect(app.enabled("id:confirm-transfer")).toBe(true);
+  await app.wait(900);
+  expect(app.layout("id:confirm-transfer")).toBeNull();
+  await app.wait(1600);
+  expect(app.texts()).toContain("Taylor");
+  expect(app.layout("id:confirm-transfer")).toBeNull();
+});
+
 test("shared settings rename, change and inherit roles, then transfer to a non-owner", async () => {
   const app = await open("./Projects.fixture.tsx", { platform: "windows", width: 1000, height: 900 });
   await app.press("id:shared");

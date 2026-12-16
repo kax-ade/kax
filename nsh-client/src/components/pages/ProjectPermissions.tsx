@@ -1,5 +1,6 @@
 import { signal, Text, View } from "nsh";
 import { Button, Dialog, Menu, MenuItem } from "nsh/base";
+import { sidebarCatalog } from "../../locale";
 import type { KaxStore } from "../../store";
 import { Icon } from "../../ui/icons";
 import { MENU_ITEM_CLASS, MENU_POPUP_CLASS, SECTION_LABEL } from "../../ui/tokens";
@@ -10,10 +11,19 @@ type Props = { store:KaxStore; editor:Editor; busy:boolean; run:(work:()=>Promis
 
 export function ProjectAccessStatus(props: Pick<Props,"editor"|"store">) {
   const editor=props.editor;
-  return editor.failure() ? <View class="flex-row items-center gap-2">
+  const store=props.store;
+  const offline=()=>sidebarCatalog(store.settings().locale).connection.relayOffline;
+  return <>{store.shared.offline() ? <View class="flex-row items-center gap-2">
+    <Text role="alert" class="text-xs text-destructive flex-1">{offline().controlTooltip}</Text>
+    {store.outage.cached() ? <Button testID="retry-project-relay" class={smallButton}
+      accessibilityLabel={offline().retryAria} disabled={!store.relayAccountId() || store.relayState()==="connecting"}
+      onPress={()=>void store.outage.retry()}>
+      <Text class="text-xs text-foreground">{offline().retry}</Text>
+    </Button> : null}
+  </View> : editor.failure() ? <View class="flex-row items-center gap-2">
     <Text class="text-xs text-destructive flex-1">{editor.failure()}</Text>
-    <Button class={smallButton} onPress={() => void editor.load()}><Text class="text-xs text-foreground">{creationLabels(props.store).pages.members.retry}</Text></Button>
-  </View> : <Text class="text-xs text-muted-foreground">{creationLabels(props.store).project.settings.permissionsLoading}</Text>;
+    <Button testID="retry-project-access" class={smallButton} onPress={() => void editor.load()}><Text class="text-xs text-foreground">{creationLabels(props.store).pages.members.retry}</Text></Button>
+  </View> : <Text class="text-xs text-muted-foreground">{creationLabels(props.store).project.settings.permissionsLoading}</Text>}</>;
 }
 
 export function OwnerSection(props: Props) {
@@ -69,7 +79,7 @@ export function ProjectPermissions(props:Props) {
   const roles=()=>creationLabels(props.store).pages.members.role;
   const roleName=(role:keyof ReturnType<typeof roles>)=>Object.hasOwn(roles(),role) ? roles()[role] : role;
   const users = () => [...new Set([...editor.access().directory,...editor.access().members].map(m => m.userId))];
-  return !editor.roster() ? <ProjectAccessStatus store={props.store} editor={editor}/> : <View accessibilityLabel={labels().permissionUsersAria}>
+  return <>{!editor.roster() ? <ProjectAccessStatus store={props.store} editor={editor}/> : <View accessibilityLabel={labels().permissionUsersAria}>
     {users().map(userId => {
       const inherited = editor.access().directory.find(m => m.userId === userId);
       const explicit = editor.access().members.find(m => m.userId === userId);
@@ -92,5 +102,5 @@ export function ProjectPermissions(props:Props) {
           </Menu>}
       </View>;
     })}
-  </View>;
+  </View>}</>;
 }

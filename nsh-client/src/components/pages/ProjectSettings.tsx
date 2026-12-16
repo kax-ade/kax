@@ -51,8 +51,24 @@ export function ProjectSettings(props: {store: KaxStore}) {
   const online = () => store.remoteMachines().filter(m => m.online);
   const chosen = signal("");
   const machine = () => online().find(m => m.machineId === chosen());
-  const editor = root().sharedId ? store.shared.edit(root().workspaceId!,root().sharedId!) : undefined;
-  if (editor) void editor.load();
+  const {workspaceId,sharedId}=root();
+  const account=store.relayAccountId();
+  const server=store.relayUrl();
+  const editor=computed(()=>{
+    if (!sharedId || !workspaceId) return undefined;
+    store.shared.connection();
+    return store.shared.edit(workspaceId,sharedId);
+  });
+  effect(()=>{
+    const session=editor();
+    if (!session) return;
+    if (store.relayAccountId()!==account || store.relayUrl()!==server || store.shared.selected()!==workspaceId) {
+      if (store.projectDialog()===route) store.projectDialog.set(null);
+      return;
+    }
+    if (store.shared.offline() || store.relayState()!=="connected") return;
+    untracked(()=>void session.load());
+  });
   // A roster can arrive after the dialog opens. Once selected, never replace
   // that destination just because another machine comes online first.
   const preferred = () => {
@@ -62,22 +78,22 @@ export function ProjectSettings(props: {store: KaxStore}) {
     return filter!=="all" && filter!=="local" ? filter : undefined;
   };
   effect(()=>{
-    if (!editor || chosen()) return;
-    const id=preferred() ?? (editor.access().canWrite ? online()[0]?.machineId : undefined);
+    if (!editor() || chosen()) return;
+    const id=preferred() ?? (editor()!.access().canWrite ? online()[0]?.machineId : undefined);
     if (id) chosen.set(id);
   });
-  const canManage = () => local() || editor?.access().canManage;
+  const canManage = () => local() || editor()?.access().canManage;
   const move = moveConfirmation();
-  const canEditMachine = () => !!machine() && editor?.access().canWrite && store.shared.writableMachine(machine()!.machineId);
+  const canEditMachine = () => !!machine() && editor()?.access().canWrite && store.shared.writableMachine(machine()!.machineId);
   function detach(folder:ProjectInfo, unregister:boolean) {
-    if (!editor || !canEditMachine() || folder.machineId !== machine()?.machineId || !folder.checkoutId) return;
+    if (!editor() || !canEditMachine() || folder.machineId !== machine()?.machineId || !folder.checkoutId) return;
     void run(async () => {
-      await editor.detach(folder.checkoutId!,unregister,folder.projectId);
+      await editor()!.detach(folder.checkoutId!,unregister,folder.projectId);
       notice.set((!unregister && folder.projectId ? labels().unfiledOrg : labels().unfiledOrgOnly)
         .replace(/{{(path|project)}}/g,(_,key)=>key==="path"?folder.path??"":root().name));
     });
   }
-  const path = draftField(()=>JSON.stringify([entry().key,editor ? chosen() : root().machineId]),"");
+  const path = draftField(()=>JSON.stringify([entry().key,editor() ? chosen() : root().machineId]),"");
   const name = signal(root().name);
   const query = signal("");
   const sort = signal<DetectedSort>("sessions");
@@ -92,7 +108,7 @@ export function ProjectSettings(props: {store: KaxStore}) {
   const sortOptions=()=>({sessions:detected().sortSessions,recent:detected().sortRecent,name:detected().sortName});
   const groupOptions=()=>({location:detected().groupLocation,parent:detected().groupParent,none:detected().groupNone});
   const countFolders=(n:number)=>(n===1?detected().folderCount_one:detected().folderCount_other).replace("{{count}}",String(n));
-  const here=()=>localProject()?root().machineId:editor?machine()?.machineId:undefined;
+  const here=()=>localProject()?root().machineId:editor()?machine()?.machineId:undefined;
   const grouped = computed(() => {
     const {root, folders}=entry();
     const groups=new Map<string,ProjectInfo[]>();
@@ -149,7 +165,10 @@ export function ProjectSettings(props: {store: KaxStore}) {
   let confirmedKey=entry().key;
   effect(()=>{
     const next=current()?.key;
-    if (next!==confirmedKey) confirm.set(null);
+    if (next!==confirmedKey || (sharedId && store.shared.offline())) {
+      confirm.set(null);
+      untracked(()=>move.answer(false));
+    }
     confirmedKey=next??"";
   });
   function close() {
@@ -181,7 +200,7 @@ export function ProjectSettings(props: {store: KaxStore}) {
     if (!canManage() || !changed()) return;
     void run(async () => {
       const value = name().trim();
-      if (editor) await editor.rename(value);
+      if (editor()) await editor()!.rename(value);
       else store.updateSettings({projectNames: {...store.settings().projectNames, [entry().key]: value}});
       name.set(value);
       notice.set(settings().renamed);
@@ -195,7 +214,7 @@ export function ProjectSettings(props: {store: KaxStore}) {
     const clearSubmitted = () => path.update(value=>value === original ? "" : value,key);
     const {sharedId,workspaceId} = root();
     const target = machine();
-    if (sharedId && workspaceId && target && editor?.access().canWrite) {
+    if (sharedId && workspaceId && target && editor()?.access().canWrite) {
       void run(async () => {
         const completed = await store.shared.add(workspaceId,sharedId,target.machineId,folder,holder => move.ask(folder,holder));
         if (completed === false || !valid()) return;
@@ -271,11 +290,12 @@ export function ProjectSettings(props: {store: KaxStore}) {
   function removeAll() {
     const old = entry();
     if (!canManage()) return;
-    if (editor) {
+    const session=editor();
+    if (session) {
       confirm.set({text:()=>deletion().confirmTitle.replace("{{name}}",()=>old.root.name)+" "+
         deletion().confirmOrg.replace("{{workspace}}",()=>workspace()?.name??""), label:()=>deletion().confirm,
         run: async () => {
-          await editor.remove();
+          await session.remove();
           if (store.projectDialog() === route) store.projectDialog.set(null);
         }});
       return;
@@ -391,16 +411,16 @@ export function ProjectSettings(props: {store: KaxStore}) {
                   disabled={busy() || !canManage()} onChange={e => {name.set(e.value); notice.set(""); error.set("");}} onSubmit={rename} />
                 <Button testID="project-rename" accessibilityLabel={settings().renameAria} class={smallButton} disabled={busy() || !canManage() || !changed()} onPress={rename}><Text class="text-foreground text-xs">{settings().renameCta}</Text></Button>
               </View>
-              {editor?.roster() && !canManage() ? <Text class="text-xs text-muted-foreground">{settings().cannotRename}</Text> : null}
-              {editor ? <OwnerSection store={store} editor={editor} busy={busy()} run={run}/> : null}
+              {editor()?.roster() && !canManage() ? <Text class="text-xs text-muted-foreground">{settings().cannotRename}</Text> : null}
+              {editor() ? <OwnerSection store={store} editor={editor()!} busy={busy()} run={run}/> : null}
               <View class="gap-2 border-t border-divider pt-4">
                 <Text class={SECTION_LABEL}>{deletion().heading}</Text>
-                <Text class="text-xs text-muted-foreground">{(editor ? deletion().leadOrg : deletion().leadLocal)
+                <Text class="text-xs text-muted-foreground">{(editor() ? deletion().leadOrg : deletion().leadLocal)
                   .replace(/{{(name|workspace)}}/g,(_,key)=>key==="name"?root().name:workspace()?.name??"")}</Text>
                 <Button testID="project-delete" accessibilityLabel={deletion().ctaAria} disabled={busy() || !canManage()} class={smallButton + " self-start"} onPress={removeAll}><Text class="text-destructive text-xs">{deletion().cta}</Text></Button>
-                {editor?.roster() && !canManage() ? <Text class="text-xs text-muted-foreground">{deletion().cannotDelete}</Text> : null}
+                {editor()?.roster() && !canManage() ? <Text class="text-xs text-muted-foreground">{deletion().cannotDelete}</Text> : null}
               </View>
-            </> : section() === "Permissions" ? editor ? <ProjectPermissions store={store} editor={editor} busy={busy()} run={run}/> :
+            </> : section() === "Permissions" ? editor() ? <ProjectPermissions store={store} editor={editor()!} busy={busy()} run={run}/> :
               <Text class="text-sm text-muted-foreground">{settings().localPermissions}</Text> : <>
               <View class="gap-1">
                 <Text class={SECTION_LABEL}>{labels().foldersLabel}</Text>
@@ -428,16 +448,16 @@ export function ProjectSettings(props: {store: KaxStore}) {
                 </Button>
                 </>:null}
               </> : null}
-              {editor && !editor.roster() ? <ProjectAccessStatus store={store} editor={editor}/> : null}
-              {editor ? <View class="gap-2">
-                {editor.access().canWrite?<ProjectMachine store={store} shared machine={machine()} disabled={busy()} choose={id => chosen.set(id)} />:null}
+              {editor() && !editor()!.roster() ? <ProjectAccessStatus store={store} editor={editor()!}/> : null}
+              {editor() ? <View class="gap-2">
+                {editor()!.access().canWrite?<ProjectMachine store={store} shared machine={machine()} disabled={busy()} choose={id => chosen.set(id)} />:null}
                 {here()?<>
                 <Text class="text-xs font-medium text-foreground">{labels().thisMachine.replace("{{machine}}",()=>hostName(here()!))}</Text>
                 {hereFolders().length?<View class="gap-1" accessibilityLabel={labels().hereListAria}>
                   {hereFolders().map(f=>sharedRow(f,true))}
                 </View>:<Text class="text-muted-foreground text-xs">{labels().noFoldersHere}</Text>}
                 </>:null}
-                {editor.access().canWrite?<FolderAdder store={store} destination={path.key()} remote={machine() ? {store,machine:machine()!} : null} value={path()} change={p => { if (!chosen() && machine()) chosen.set(machine()!.machineId); path.set(p); }} add={add} busy={busy() || !canEditMachine()} />:null}
+                {editor()!.access().canWrite?<FolderAdder store={store} destination={path.key()} remote={machine() ? {store,machine:machine()!} : null} value={path()} change={p => { if (!chosen() && machine()) chosen.set(machine()!.machineId); path.set(p); }} add={add} busy={busy() || !canEditMachine()} />:null}
               </View> : null}
               <Text class="text-foreground text-xs font-medium">{labels().otherMachines}</Text>
               {!elsewhere().length ? <Text class="text-muted-foreground text-xs">{labels().noOtherMachines}</Text>:<>
@@ -448,7 +468,7 @@ export function ProjectSettings(props: {store: KaxStore}) {
                   </View>
                   {folders.map(f=>sharedRow(f,false))}
                 </View>)}
-                {editor?.access().canWrite ? <Text class="text-xs text-muted-foreground">{creationLabels(store).otherMachines}</Text>:null}
+                {editor()?.access().canWrite ? <Text class="text-xs text-muted-foreground">{creationLabels(store).otherMachines}</Text>:null}
               </>}
             </>}
             {notice() ? <Text class="text-xs text-muted-foreground">{notice()}</Text> : null}

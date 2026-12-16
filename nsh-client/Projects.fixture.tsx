@@ -20,13 +20,17 @@ mount(() => {
   let members = [{...directory[0],role:"owner"}];
   const existing = signal(false);
   let failNext = false;
+  let refusePermissions=false;
   let accessAttempt = 0;
   let withdraw = false;
   const fixtureTree = ():string => JSON.stringify({workspaces:fake.workspaces()});
   const fake = sharedProjectStore({
     relayUserId:"me",relayUrl:null,updateWorkspace:async()=>"",
     workspaceMembers:async () => JSON.stringify(directory),
-    projectMembers:async () => JSON.stringify(members),
+    projectMembers:async () => {
+      if (refusePermissions) {refusePermissions=false;throw Error("Could not refresh members");}
+      return JSON.stringify(members);
+    },
     renameOrgProject:async (projectId,name) => JSON.stringify({projectId,name,workspaceId:"studio"}),
     deleteOrgProject:async id => { actions.update(a => [...a,"delete:"+id]); return ""; },
     setProjectRole:async (_,id,role) => {
@@ -71,6 +75,13 @@ mount(() => {
   store.connectionState.set("connected");
   store.daemonUrl.set("ws://127.0.0.1:7878");
   const managed: typeof store = { ...store, localProjects:projects,
+      outage:{...store.outage,retry:async()=>{
+        store.relayState.set("connecting");
+        await new Promise<void>(resolve=>setTimeout(resolve,200));
+        await fake.refresh();
+        store.relayState.set("connected");
+        store.outage.cached.set(false);
+      }},
       browseLocal:()=>new Promise<string>((resolve,reject)=>{
         complete=()=>{
           if (failNext) { failNext=false; reject(new Error("Picker error")); }
@@ -229,7 +240,16 @@ mount(() => {
     <Button testID="connect-beta" onPress={()=>store.remoteMachines.set([{machineId:"b",name:"Beta",online:true,capabilities:[]}])}>
       <Text>Connect Beta</Text>
     </Button>
+    <Button testID="failed-refresh" onPress={()=>{setTimeout(()=>{refusePermissions=true;},1000);}}><Text>Refuse refresh</Text></Button>
+    <Button testID="outage" onPress={()=>setTimeout(()=>{
+      store.outage.cached.set(true);
+      fake.clear(true);
+      store.relayState.set("disconnected");
+      members=[{...directory[1],role:"owner"}];
+      setTimeout(()=>{if (store.relayState()==="disconnected") void managed.outage.retry();},1200);
+    },800)}><Text>Outage</Text></Button>
     <Button testID="shared" onPress={() => {
+      store.relayAccountId.set("studio-account");
       store.settings.set({...store.settings(),remoteFeaturesExperiment:true});
       store.relayState.set("connected");
       store.remoteMachines.set(["a","b"].map(machineId => ({machineId,name:machineId==="a"?"Alpha":"Beta",online:true,capabilities:[]})));
