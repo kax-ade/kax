@@ -402,6 +402,9 @@ headings, **Body** for everyday text and **Mono** for code independently. In Ala
 **Use theme fonts** applies its bundled Geologica heading and body fonts without changing your
 monospace choice. Selecting a theme alone preserves your font preferences; all fonts work offline.
 
+**Export theme** saves the selected built-in theme to `~/.kax/gui/themes/<id>.json`.
+Exporting it again replaces that file. The exported theme keeps its own font recommendations.
+
 ### Installing an app update
 
 In NSH builds configured with an update feed, the app checks at launch and

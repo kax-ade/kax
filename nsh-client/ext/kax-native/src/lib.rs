@@ -28,6 +28,7 @@ mod feedback;
 mod plugins;
 mod relay;
 mod tool_batch;
+mod themes;
 
 /// Identity and command type come from this connection, never the editable answer.
 fn question_answer(
@@ -204,6 +205,13 @@ pub struct LocalDaemon;
 
 #[module]
 impl LocalDaemon {
+    /// Export a bundled palette as a GUI configuration document.
+    pub async fn export_theme(id: String) -> Result<(), String> {
+        tokio::task::spawn_blocking(move || themes::export(&resolve_state_dir(None), &id))
+            .await
+            .map_err(|_| "Theme export failed.".to_string())?
+    }
+
     /// Only the local CLI may inspect or manage this machine's engine.
     pub async fn engine(action: String, receipt: Option<String>) -> Result<String, String> {
         tokio::task::spawn_blocking(move || engine::run(&action, receipt.as_deref()))

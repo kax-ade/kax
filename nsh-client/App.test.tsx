@@ -8877,6 +8877,23 @@ test("appearance fonts apply early edits and resets without restarting",async()=
   expect(monoFamily()).toBe(family(DEFAULT_FONTS,"mono"));
 });
 
+test("appearance exports the selected theme without adopting its font recommendations",async()=>{
+  const app=await open("./Fonts.fixture.tsx",{platform:"windows",width:1060,height:850});
+  await app.press("id:edit");
+  await app.press("id:settings-font-display");
+  await app.press("id:font-choice-Fraunces");
+  expect(app.layout("id:settings-theme-fonts")).not.toBeNull();
+  await app.press("id:settings-export-theme");
+  expect(app.texts()).toContain("alaya-lab");
+  expect(app.texts()).toContain("Fraunces");
+  await app.press("id:settings-palette");
+  await app.press("id:settings-preset-quiet-editorial");
+  expect(app.layout("id:settings-theme-fonts")).toBeNull();
+  await app.press("id:settings-export-theme");
+  expect(app.texts()).toContain("quiet-editorial");
+  expect(app.texts()).toContain("Fraunces");
+});
+
 test("appearance fonts recover each role independently and the theme keeps the code font",async()=>{
   expect(normalizeSettings({fonts:{display:"Fraunces",body:"Instrument Serif",mono:"Space Mono"}}).fonts)
     .toEqual({display:"Fraunces",body:"Geologica",mono:"Space Mono"});

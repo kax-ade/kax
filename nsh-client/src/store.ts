@@ -174,6 +174,19 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     catch (e) { localNameProblem.set(e instanceof Error?e.message:String(e)); }
   }
   const settingsStore = createSettingsStore(publishName);
+  const exportingTheme=signal(false);
+  async function exportTheme(){
+    if(exportingTheme())return;
+    exportingTheme.set(true);
+    try{
+      await LocalDaemon.exportTheme(settingsStore.settings().themePreset);
+      settingsStore.problems.clear("Theme export");
+    }catch(error){
+      settingsStore.problems.report("Theme export",error);
+    }finally{
+      exportingTheme.set(false);
+    }
+  }
   function replyLanguage() {
     const prefs=settingsStore.settings();
     return replyLanguageForMessage(prefs.replyLanguage,prefs.locale,localeSettings().languages)??null;
@@ -4713,6 +4726,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     diagnosticsSnapshot:()=>LocalDaemon.diagnosticsSnapshot(),
     officialRelay:()=>LocalDaemon.officialRelay(),
     thirdPartyNotices:()=>LocalDaemon.thirdPartyNotices(),
+    exportTheme,exportingTheme,
     changelog:()=>LocalDaemon.changelog(),
     feedbackScreenshot:()=>LocalDaemon.feedbackScreenshot(),
     redactionHome:()=>LocalDaemon.redactionHome(),

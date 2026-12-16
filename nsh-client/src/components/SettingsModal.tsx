@@ -276,6 +276,10 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
               <ReplyLanguage store={store}/>
               <FontOptions store={store}/>
               <TranscriptDetail store={store}/>
+              <Button testID="settings-export-theme" class="self-start px-3 h-8 justify-center border border-input rounded-md hover:bg-accent"
+                disabled={store.exportingTheme()} onPress={()=>void store.exportTheme()}>
+                <Text class="text-sm text-foreground">{settingsLabels(store.settings().locale).appearance.exportTheme}</Text>
+              </Button>
               <View class="gap-2">
                 <Text class={SECTION_LABEL}>EDITOR & DIFF</Text>
                 <View class="p-3.5 rounded-md bg-card border border-border gap-3">
