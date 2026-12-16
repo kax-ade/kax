@@ -85,6 +85,7 @@ use tokio::sync::{mpsc, oneshot};
 pub use git::LocalGit;
 pub use plugins::NativePlugins;
 mod video;
+mod dropped;
 pub use video::VideoPreview;
 pub use relay::{RelayAccounts, RelayFleetClient};
 
@@ -207,6 +208,13 @@ pub struct LocalDaemon;
 
 #[module]
 impl LocalDaemon {
+    /// Read a local file dropped into the composer, independently of its chat machine.
+    pub async fn dropped_attachment(uri: String) -> Result<String, String> {
+        tokio::task::spawn_blocking(move || dropped::read(&uri))
+            .await
+            .map_err(|_| "Could not read dropped file.".to_string())?
+    }
+
     /// Theme contributions belong to this desktop build, not the current machine.
     pub fn bundled_themes() -> String {
         #[cfg(bundled_zero_theme)]

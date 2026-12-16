@@ -607,6 +607,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const focusChat = signal(0);
   const picked = draftField<PickedUser[]>(chatKey,[]);
   const composerAttachError = draftField<string | null>(chatKey, null);
+  const attachmentReads = draftField(chatKey, 0);
   const composerFiles = draftField<PendingAttachment[]>(chatKey, []);
   const sending = draftField(chatKey, false);
 
@@ -2353,7 +2354,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       const scope = JSON.stringify([url,accountId]);
       const matches = (key:string) => JSON.parse(key)[0] === scope;
       transcriptCache.update(cache => Object.fromEntries(Object.entries(cache).filter(([key]) => !matches(key))));
-      for (const field of [composerDraft, composerFiles, composerAttachError, picked, sending,
+      for (const field of [composerDraft, composerFiles, attachmentReads, composerAttachError, picked, sending,
         draftFiles, draftAttachError, selectedView]) field.forget(matches);
       recovery.forget(matches);
       relayAccounts.update(rows=>rows.flatMap(a=>a.accountId!==accountId || a.userId!==userId || a.relayUrl!==url
@@ -3419,12 +3420,32 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         "recipients" in failure ? failure.recipients : undefined))) dismissFailure(failure);
   }
 
+  // Reads outlive the view when a user switches tabs. Keep both the result and
+  // the send interlock on the draft that received the files.
+  async function readComposerAttachments(read:()=>Promise<{files:PendingAttachment[];error:string|null}>) {
+    const target=chatKey();
+    const locked=()=>chatKey()===target && (sending() || composerBlock() || assistance.planLocked() || activeSession()?.suspension);
+    if(locked()) return;
+    attachmentReads.update(n=>n+1,target);
+    composerAttachError.set(null);
+    try {
+      const {files,error}=await read();
+      if(locked()) return;
+      if(files.length) composerFiles.update(prev=>[...prev,...files],target);
+      if(error) composerAttachError.update(()=>error,target);
+    } catch(err) {
+      if(!locked()) composerAttachError.update(()=>err instanceof Error?err.message:"Could not attach files",target);
+    } finally {
+      attachmentReads.update(n=>Math.max(0,n-1),target);
+    }
+  }
+
   async function sendMessage(explicitText?: string) {
     publishEvents();
     const base = (explicitText ?? composerDraft()).trim();
     const files = composerFiles();
     const sess = activeSession();
-    if (!sess?.origin || (!base && !files.length) || sending() || composerBlock()) return false;
+    if (!sess?.origin || (!base && !files.length) || attachmentReads() || sending() || composerBlock()) return false;
     const target = chatKey();
     const original = composerDraft();
     sending.set(true);
@@ -5106,6 +5127,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     pickPerson,
     draftMentions,
     composerFiles,
+    attachmentReads,
+    readComposerAttachments,
     composerAttachError,
     draftAttachError,
     draftAttachmentBlock,

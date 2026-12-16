@@ -1,3 +1,4 @@
+import { LocalDaemon } from "kax-native";
 import { Picker, type InputRef, type PasteEvent } from "nsh";
 import { isVideoReference, videoReferencePrompt } from "../../packages/client/src/components/transcript/videoReference";
 import { usesWindowsPaths } from "../../packages/protocol/src/paths";
@@ -64,6 +65,24 @@ export function pasteIntoComposer(event:PasteEvent, input:InputRef|undefined, at
   if(event.text) input?.insertText(event.text);
 }
 
+function attachmentId() {
+  return Date.now()+"-"+Math.random().toString(36).slice(2,8);
+}
+
+export async function readDroppedAttachments({uris,mimeTypes}:{uris:string[];mimeTypes:string[]}) {
+  const files:PendingAttachment[]=[];
+  const errors:string[]=[];
+  for(const [i,uri] of uris.entries()) {
+    try {
+      const data=JSON.parse(await LocalDaemon.droppedAttachment(uri));
+      files.push({...data,id:attachmentId(),type:mimeTypes[i]});
+    } catch(error) {
+      errors.push(error instanceof Error?error.message:"Could not read dropped file.");
+    }
+  }
+  return {files,error:[...new Set(errors)].join(" ")||null};
+}
+
 export async function readAttachments(picked: readonly (File|null|undefined)[]) {
   const files: PendingAttachment[] = [];
   const errors: string[] = [];
@@ -86,7 +105,7 @@ export async function readAttachments(picked: readonly (File|null|undefined)[]) 
       continue;
     }
     files.push({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      id: attachmentId(),
       name,
       type: file.type,
       payload: bytesToBase64(buf),

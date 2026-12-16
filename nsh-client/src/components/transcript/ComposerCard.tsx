@@ -13,7 +13,7 @@ import { ContextControls } from "./ContextControls";
 import { QueueStrip } from "./QueueStrip";
 import { McpStrip } from "../McpPanel";
 import { SuspensionNotice } from "./SuspensionNotice";
-import { MAX_ATTACHMENT_BYTES, pasteIntoComposer, pickAttachmentsForSend, readAttachments } from "../../attachments";
+import { MAX_ATTACHMENT_BYTES, pasteIntoComposer, pickAttachmentsForSend, readAttachments, readDroppedAttachments } from "../../attachments";
 import { AttachmentChips } from "./AttachmentChips";
 import { spawn } from "../../../../packages/client/src/i18n/catalogs/en/spawn";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
@@ -72,21 +72,10 @@ export function ComposerCard(props: { store: KaxStore }) {
   const attachError = store.composerAttachError;
 
   const composerLocked=()=>store.sending() || !!store.composerBlock() || store.assistance.planLocked();
-  async function pickAttachments(pasted?:(File|undefined)[]) {
-    attachError.set(null);
-    const target = attachments.key();
-    try {
-      const { files: staged, error } = await (pasted?readAttachments(pasted):pickAttachmentsForSend());
-      if (staged.length > 0) {
-        attachments.update((prev) => [...prev, ...staged], target);
-      }
-      if (error) {
-        attachError.update(() => error, target);
-      }
-    } catch (err) {
-      // Never mutate user draft text on picker cancellation or failure
-      attachError.update(() => err instanceof Error ? err.message : "Could not attach files", target);
-    }
+  const dragging=signal(false);
+  const canDrop=()=>!composerLocked() && !occupied() && !store.activeSession()?.suspension;
+  function pickAttachments(pasted?:(File|undefined)[]) {
+    return store.readComposerAttachments(()=>pasted?readAttachments(pasted):pickAttachmentsForSend());
   }
 
   const caret=signal<number|null>(null);
@@ -186,7 +175,7 @@ export function ComposerCard(props: { store: KaxStore }) {
   }
 
   function submitText(raw?: string) {
-    if (store.assistance.planLocked()) return;
+    if (store.assistance.planLocked() || store.attachmentReads()) return;
     if (raw!==undefined && slashMatches().length) return chooseSlash(slashIndex());
     if (raw !== undefined && people().length) return pickPerson(selectedPerson());
     const base = (raw ?? store.composerDraft()).trim();
@@ -342,7 +331,7 @@ export function ComposerCard(props: { store: KaxStore }) {
     return ()=>{up();down();tab();};
   });
   const canSend = () =>
-    !store.composerBlock() && !store.coins.busy() && !store.assistance.planLocked() &&
+    !store.attachmentReads() && !store.composerBlock() && !store.coins.busy() && !store.assistance.planLocked() &&
     (store.composerDraft().trim().length > 0 || attachments().length > 0) &&
     !store.sending();
 
@@ -451,7 +440,13 @@ export function ComposerCard(props: { store: KaxStore }) {
         {store.draftMentions().length ? <Text class="text-muted-foreground text-xs py-1">{session.mentions.composerNotice}</Text>:null}
 
         {/* Unified COMPOSER_CARD (`composer-chrome.ts`) */}
-        <View class={COMPOSER_CARD} style={store.palette.pop()}>
+        <View class={COMPOSER_CARD+(dragging() && canDrop()?" ring-2 ring-inset ring-primary-ink":"")} style={store.palette.pop()}
+          onFileDragEnter={e=>dragging.set(canDrop() && e.uris.length>0)}
+          onFileDragLeave={()=>dragging.set(false)}
+          onFileDrop={e=>{
+            dragging.set(false);
+            if(canDrop() && e.uris.length) void store.readComposerAttachments(()=>readDroppedAttachments(e));
+          }}>
           <View ref={node=>anchor.set(node)} style={{pointerEvents:"none"}} class="absolute left-2 right-2 top-0 bottom-0"/>
           {occupied() ? <>
             <OccupiedNotice store={store} />

@@ -1512,6 +1512,44 @@ for (const [fixture,input] of [["Controls","draft-prompt-input"],["Typeahead","c
   });
 }
 
+test("live composer file drop holds Send until local reading finishes",async()=>{
+  const app=await open("./Typeahead.fixture.tsx",{platform:"windows",width:920,height:900});
+  await app.paste("id:composer-input",{text:"Review this"});
+  await app.press("id:read");
+  expect(app.accessibility("id:send-btn")?.disabled).toBe(true);
+  await app.keyboard.press("enter");
+  expect(app.value("id:composer-input")).toBe("Review this");
+  await app.press("id:switch-chat");
+  await app.paste("id:composer-input",{text:"Different chat"});
+  expect(app.accessibility("id:send-btn")?.disabled).toBe(false);
+  await app.press("id:finish");
+  await app.wait(60);
+  expect(app.texts()).not.toContain("report.txt");
+  await app.press("id:switch-chat");
+  await app.waitFor("text:report.txt");
+  expect(!!app.accessibility("id:send-btn")?.disabled).toBe(false);
+});
+
+test("live composer file drop keeps duplicate filenames independent and skips links",async()=>{
+  const app=await open("./Typeahead.fixture.tsx",{platform:"windows",width:920,height:900});
+  const path=LocalDaemon.stageAttachment(null,"diagram.png","AP+A").replaceAll("\\","/");
+  const name=path.split("/").pop()!;
+  const uri="file://"+(path.startsWith("/")?"":"/")+path.split("/").map(part=>/^[A-Za-z]:$/.test(part)?part:encodeURIComponent(part)).join("/");
+  const field="id:composer-input";
+  await app.paste(field,{text:"Check both."});
+  await app.dropFiles(field,["https://example.com/ignored.png",uri,uri]);
+  await app.waitFor("text:"+name);
+  expect(app.texts().filter(t=>t===name).length).toBe(2);
+  expect(app.value(field)).toBe("Check both.");
+  expect(app.layout("id:composer-attach-error")).toBeNull();
+  await app.press("label:remove "+name+" >> nth=0");
+  expect(app.texts().filter(t=>t===name).length).toBe(1);
+  await app.dropFiles(field,[uri+".missing",uri,uri+".missing"]);
+  await app.waitFor("id:composer-attach-error");
+  expect(app.texts().join(" ").split("Could not read dropped file.").length).toBe(2);
+  expect(app.texts().filter(t=>t===name).length).toBe(2);
+});
+
 test("image paste with no draft folder keeps only the clipboard text",async()=>{
   const app=await open("./Controls.fixture.tsx",{platform:"windows",width:920,height:880});
   await app.press("id:draft-clear-folder");
