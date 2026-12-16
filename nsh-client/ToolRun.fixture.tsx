@@ -24,6 +24,11 @@ mount(() => {
     attachSession(id:string){childLog.set("attach:"+id);},
     stopSubagent(id:string,child:string){childLog.set("stop:"+id+":"+child);},
     subagentAction(id:string,kind:string,child:string,text:string){childLog.set([kind,id,child,text].join(":"));},
+    async vcsStatus(machine:string,root:string,ignored?:boolean) {
+      if(machine!=="local" || root!=="/repo" || !ignored) throw Error("Unexpected checkout query");
+      return JSON.stringify({root,available:true,files:[{path:"dist/",status:"ignored"},{path:"build.log",status:"ignored"},
+        {path:".github/check.yml",status:"modified"}]});
+    },
     statFile(machineId:string,path:string) {
       const requestId="stat-"+(++probes);
       const reply={type:"fs.stat.result",machineId,path,requestId,stat:{size:3,isDir:false}};
@@ -392,6 +397,14 @@ mount(() => {
           "echo 'literal [url](file) <tag>'\nexport COUNT=42\nprintf '%s' '"+ "abcdef".repeat(24)+"'"}});
         push("tool_result",{id:"shell-code",output:"sample",exitCode:0});
       }}><Text>Code</Text></Button>
+      <Button testID="ignored-edits" onPress={()=>{
+        store.connectionState.set("connected");
+        push("user_message",{text:"Build changes"});
+        push("tool_call",{id:"build",name:"fileChange",input:{changes:
+          [".github/check.yml","dist/app.js","dist2/widget.ts","build.log"].map(path=>({path,kind:{type:"add"},diff:"file contents"}))}});
+        push("tool_result",{id:"build",output:"completed"});
+        push("state_update",{state:"idle"});
+      }}><Text>Build files</Text></Button>
       <Button testID="checkout-edits" onPress={()=>{
         emit(JSON.stringify({type:"project.list.result",projects:[{projectId:"repo",machineId:"local",name:"Repo",path:"/repo",
           vcs:{kind:"git",capabilities:{isolation:"worktree"}}}]}));

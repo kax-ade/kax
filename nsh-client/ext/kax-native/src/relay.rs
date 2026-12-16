@@ -2281,6 +2281,7 @@ impl RelayFleetClient {
         this: Instance<Self>,
         machine_id: String,
         root: String,
+        ignored: Option<bool>,
     ) -> Result<String, String> {
         let (pool, pending) = this.with(|c| {
             let (p, _) = c.pool()?;
@@ -2297,7 +2298,7 @@ impl RelayFleetClient {
         SessionTransport::send(
             pool.as_ref(),
             &ClientCommand::VcsStatusRequest(VcsStatusRequest {
-                ignored: None,
+                ignored,
                 machine_id,
                 request_id: request_id.clone(),
                 root,

@@ -70,7 +70,7 @@ import {
   RelayFleetClient,
 } from "kax-native";
 import { markdownTarget, parseFileTarget } from "./links";
-import { fileChecks, machineHomes } from "./fileChecks";
+import { fileChecks, ignoredPaths, machineHomes } from "./fileChecks";
 import { createSettingsStore } from "./settings";
 import { createUpdates } from "./updates";
 import { createCatalog } from "./catalog";
@@ -224,6 +224,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const pluginListeners=new Set<MachineListener>();
   const providerControlListeners=new Set<MachineListener>();
   const fileActionListeners=new Set<MachineListener>();
+  const ignored=ignoredPaths((origin,machine,root)=>
+    (origin==="relay"?relayClient:localClient).vcsStatus(machine,root,true));
   const probes=fileChecks((origin,machine,path)=>{
     if (machineOffline(origin,machine)) throw Error(session.images.videoUnavailable);
     return (origin==="relay"?relayClient:localClient).statFile(machine,path);
@@ -4609,7 +4611,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       if (relayState() !== "connected") return;
       const mid = activeMachineId();
       void relayClient
-        .vcsStatus(mid, dir)
+        .vcsStatus(mid, dir, null)
         .then((raw) => {
           if(!current()) return;
           const res = JSON.parse(raw) as {
@@ -4753,6 +4755,11 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     readChatImage,imageOwner,openImage,
     evidenceTarget,evidenceEmpty,stageEvidence,insertEvidence,
     replies,
+    ignoredFiles(origin:"local"|"relay",machine:string,root:string) {
+      if (machineOffline(origin,machine)) return [];
+      const scope=origin==="local" ? JSON.stringify([localHostGeneration(),daemonUrl(),daemonInfo()?.pid]) : fileScope(origin);
+      return ignored(origin,scope,machine,root);
+    },
     checkFile:probes.check,
     ownsFileMachine,registerFileFolder,
     fileProjects:(origin:"local"|"relay",machine:string)=>

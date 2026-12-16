@@ -1,5 +1,5 @@
 import { expect, open, test } from "nsh/test";
-import { fileChecks, machineHomes } from "./src/fileChecks";
+import { fileChecks, ignoredPaths, machineHomes } from "./src/fileChecks";
 import { imageRows } from "./src/components/transcript/ChatMedia";
 import { mediaPath, planVideos } from "./src/videoMentions";
 import { allocateVideos } from "../packages/client/src/components/markdown/videoMentions";
@@ -860,6 +860,19 @@ test("turn edits expose the actual linked branch and its directory on hover",asy
   expect(app.texts()).toContain("FixTests");
   await app.hover("text:FixTests");
   await app.waitFor("text:/linked");
+});
+
+test("turn edits fold VCS ignored directories and files but retain dotfiles and similar paths",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1100,height:1100});
+  await app.press("id:ignored-edits");
+  await app.waitFor("id:turn-outside-build");
+  expect(app.layout("id:turn-file-build-.github/check.yml")).not.toBeNull();
+  expect(app.layout("id:turn-file-build-dist2/widget.ts")).not.toBeNull();
+  expect(app.layout("id:turn-file-build-dist/app.js")).toBeNull();
+  await app.press("id:turn-outside-build");
+  expect(app.layout("id:turn-file-build-dist/app.js")).not.toBeNull();
+  expect(app.layout("id:turn-file-build-build.log")).not.toBeNull();
+  expect(app.texts().filter(text=>text==="ignored").length).toBe(2);
 });
 
 test("wide diffs keep code on one line and scroll without moving the file header", async () => {
@@ -5684,6 +5697,26 @@ test("reply file link shares home requests only within one machine and context a
   expect(await lookup("relay","a","east")).toBeUndefined();
   expect(await lookup("local","a","west")).toBe("/users/west");
   expect(calls).toBe(4);
+});
+
+test("ignored files share one pending read per checkout and never cross machines or accounts",async()=>{
+  const calls:string[]=[];
+  const lookup=ignoredPaths(async(origin,machine,root)=>{
+    calls.push(origin+":"+machine);
+    return JSON.stringify({root:machine==="wrong"?"/different":root,available:true,
+      files:[{status:"ignored",path:"out/"+machine}]});
+  });
+  const paths=(machine:string,account="one")=>lookup("relay",account,machine,"/repo");
+  expect(paths("a")).toEqual([]);
+  expect(paths("a")).toEqual([]);
+  expect(paths("b")).toEqual([]);
+  paths("wrong");
+  await new Promise<void>(resolve=>setTimeout(resolve,0));
+  expect(paths("a")).toEqual(["out/a"]);
+  expect(paths("b")).toEqual(["out/b"]);
+  expect(paths("wrong")).toEqual([]);
+  expect(paths("a","two")).toEqual([]);
+  expect(calls).toEqual(["relay:a","relay:b","relay:wrong","relay:a"]);
 });
 
 test("reply file link limits concurrent probes and discards abandoned requests",async()=>{

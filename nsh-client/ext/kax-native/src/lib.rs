@@ -1312,6 +1312,7 @@ impl KaxClient {
         this: Instance<Self>,
         machine_id: String,
         root: String,
+        ignored: Option<bool>,
     ) -> Result<String, String> {
         let (client, pending) = this.with(|c| {
             Ok::<_, String>((c.active_transport()?, Arc::clone(&c.pending)))
@@ -1325,7 +1326,7 @@ impl KaxClient {
             .insert(request_id.clone(), tx);
 
         client.send(&ClientCommand::VcsStatusRequest(VcsStatusRequest {
-            ignored: None,
+            ignored,
             machine_id,
             request_id: request_id.clone(),
             root,

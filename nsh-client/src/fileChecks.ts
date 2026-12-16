@@ -1,3 +1,5 @@
+import { signal } from "nsh";
+import type { VcsStatusResult } from "../../packages/protocol/src/vcs";
 import { FsRootsResult, FsStatResult } from "../../packages/protocol/src/fs";
 
 type Origin = "local" | "relay";
@@ -81,4 +83,36 @@ export function fileChecks(send: (origin:Origin,machine:string,path:string) => s
   return {check,receive(origin:Origin,raw:Record<string,unknown>) {
     if (typeof raw.requestId === "string") waiting.get(raw.requestId)?.(origin,raw);
   }};
+}
+
+/** One VCS status read per touched checkout, shared by all mounted turns.
+ * Unknown paths stay visible. As in Tauri, refresh on the next render after 30s. */
+export function ignoredPaths(read:(origin:Origin,machine:string,root:string)=>Promise<string>) {
+  const cache=new Map<string,{expires:number;paths:ReturnType<typeof signal<string[]>>}>();
+  return (origin:Origin,scope:string,machine:string,root:string)=>{
+    const key=JSON.stringify([origin,scope,machine,root]);
+    const prior=cache.get(key);
+    if (prior && prior.expires>Date.now()) return prior.paths();
+    const item={expires:Infinity,paths:prior?.paths ?? signal<string[]>([])};
+    // Bound retained directory lists without evicting other mounted turns
+    // mid-request. An expired entry will be read again on the next render.
+    if (cache.size>=64) {
+      const now=Date.now();
+      for(const [id,held] of cache) if(held.expires<=now) cache.delete(id);
+    }
+    cache.set(key,item);
+    async function refresh() {
+      try {
+        const result=JSON.parse(await read(origin,machine,root)) as VcsStatusResult;
+        if (result.root===root && result.available && !result.error)
+          return result.files.filter(f=>f.status==="ignored").map(f=>f.path.replaceAll("\\","/"));
+      } catch { /* Unsupported checkouts cannot tell us what to fold. */ }
+      return [];
+    }
+    void refresh().then(paths=>{
+      item.expires=Date.now()+30000;
+      item.paths.set(paths);
+    });
+    return item.paths();
+  };
 }

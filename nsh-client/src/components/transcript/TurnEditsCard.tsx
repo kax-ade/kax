@@ -33,11 +33,18 @@ export function TurnEditsCard(props: {store: KaxStore; turn: TurnEdits; anchor: 
         ? [{name:p.name, machineId:p.machineId, projectId:p.projectId, path:p.path, vcs:p.vcs, health:"ok" as const}] : []);
     const git=chat && store.machinePlugins()[chat.machineId]?.find(p=>p.manifest.id==="kax.git-panel");
     const showGit=git?.enabled && !git.blocked?.length;
-    const scope = scopeTurnFiles(turn.files, {
+    const context = {
       cwd: chat?.cwd, repoRoot: chat?.repoRoot, projectId: chat?.projectId, projects,
       worktrees: new Map(projects.map(p=>[p.projectId,chat?.origin==="local"
         ? store.worktrees.rows()[p.projectId] ?? [] : store.headerTree.relayRows(p.machineId,p.projectId)])),
-    });
+    };
+    const touched=scopeTurnFiles(turn.files,context);
+    const ignored=new Map(touched.checkouts.map(({root})=>[root,
+      chat?.origin ? store.ignoredFiles(chat.origin,chat.machineId,root) : []]));
+    const scope = scopeTurnFiles(turn.files,{...context,isIgnored:({root},relative)=>{
+      const path=relative.replaceAll("\\","/");
+      return ignored.get(root)?.some(p=>p.endsWith("/") ? path.startsWith(p) : path===p) ?? false;
+    }});
     const grouped = scope.checkouts.length > 1;
     const files = grouped ? scope.checkouts.flatMap(c => order(scope.workspace.filter(e => e.checkout === c))) :
       order(scope.workspace.length ? scope.workspace : scope.outside);
@@ -66,6 +73,7 @@ export function TurnEditsCard(props: {store: KaxStore; turn: TurnEdits; anchor: 
         trigger={<Button testID={"turn-file-"+turn.key+"-"+file.path} accessibilityLabel={file.path}
         onPress={() => open(file.path)} class="flex-row items-center gap-2 px-3 py-1 hover:bg-accent">
         <Text class="flex-1 text-xs truncate text-muted-foreground" style={{fontFamily:monoFamily()}}>{dir}<Text class={color}>{name}</Text></Text>
+        {entry.ignored ? <Text class="text-xs text-muted-foreground">{t.card.ignored}</Text> : null}
         {entry.temp ? <Text class="text-xs text-muted-foreground">{t.card.temp}</Text> : null}
         {file.change === "added" || file.change === "deleted" ? <Text class={"text-xs "+color}>{t[file.change]}</Text> : null}
         {file.binary ? <Text class="text-xs text-muted-foreground">{t.card.binary}</Text> :
