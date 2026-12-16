@@ -8,8 +8,11 @@ mount(()=>{
   let emit!:(raw:string)=>void;
   let reads=0;
   let hold=false;
+  let stale:(()=>void)|undefined;
   let release: (()=>void)|undefined;
   let failOnce=true;
+  let refusal:string|undefined;
+  let empty=false;
   const ts="2026-10-23T08:12:00Z";
   const frame=(seq:number,kind:string,data:object)=>({seq,ts,event:{kind,data}});
   const prompt=frame(12,"user_message",{text:"Check the working tree",fullText:"Use git. Check the working tree"});
@@ -23,13 +26,14 @@ mount(()=>{
       const requestId="history-"+(++reads);
       const first=cursor==="forward:";
       const reply={type:"session.rounds.result",requestId,machineId,sessionId,roundId,count:1,
-        rounds:roundId?[]:[row],hasMore:first,cursor:first?"forward:2":undefined,
-        error:roundId && failOnce?"History unavailable":undefined,
+        rounds:roundId || empty?[]:[row],hasMore:first,cursor:first?"forward:2":undefined,
+        error:roundId && failOnce?"History unavailable":refusal,
         events:!roundId?[]:first?[prompt,frame(20,"tool_call",{id:"git",name:"Bash",input:{command:"git status"}})]:
           [frame(21,"tool_result",{toolCallId:"git",output:"nothing to commit"}),answer]};
       if(roundId)failOnce=false;
+      refusal=undefined;
       const deliver=()=>emit(JSON.stringify(reply));
-      if (hold) release=deliver;
+      if (hold) {stale=release; release=deliver;}
       else setTimeout(deliver,10);
       return requestId;
     },
@@ -41,7 +45,11 @@ mount(()=>{
   emit(JSON.stringify({type:"session.list.result",sessions:[
     {sessionId:"fixture",machineId:"local",vendor:"codex",cwd:"/repo",state:"alive",lastSeq:0}]}));
   return <View class="flex-1 bg-background">
+    <Button testID="connection-reset" onPress={()=>{refusal="connection reset";store.roundHistory.reload();}}><Text>Disconnect</Text></Button>
+    <Button testID="empty-read" onPress={()=>{hold=false;empty=true;store.roundHistory.reload();}}><Text>Empty</Text></Button>
+    <Button testID="legacy" onPress={()=>{refusal="unsupported command";store.roundHistory.reload();}}><Text>Legacy</Text></Button>
     <Button testID="hold-read" onPress={()=>{hold=true;store.roundHistory.reload();}}><Text>Hold</Text></Button>
+    <Button testID="late-read" onPress={()=>stale?.()}><Text>Late</Text></Button>
     <Button testID="finish-read" onPress={()=>{hold=false;release?.();}}><Text>Finish</Text></Button>
     <Button testID="detail" onPress={()=>store.settings.update(s=>({...s,logLevel:s.logLevel==="debug"?"info":"debug"}))}><Text>Detail</Text></Button>
     <Button testID="long-history" onPress={()=>{

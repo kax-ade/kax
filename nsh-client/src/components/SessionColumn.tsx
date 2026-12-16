@@ -136,7 +136,7 @@ function QuietThoughtRow(props: { text: string }) {
   );
 }
 
-function ResponseHeader(props: { store: KaxStore; row: Extract<TranscriptDisplayItem, { kind: "response" }>; pinned?: boolean }) {
+function ResponseHeader(props: { store: KaxStore; row: Extract<TranscriptDisplayItem, { kind: "response" }>; onPinnedToggle?: () => void }) {
   const { store, row } = props;
   const running = () => row.latest && store.activeTranscriptDisplay().roundOpen;
   const clock = signal(Date.now());
@@ -161,17 +161,17 @@ function ResponseHeader(props: { store: KaxStore; row: Extract<TranscriptDisplay
   };
   const text=()=> <>
     <ProviderIcon vendor={vendor()??""} working={running()} />
-    <Text class={"text-xs shrink truncate "+(outcome()==="failed"?"text-destructive":"text-muted-foreground group-hover:text-foreground")}>{label()}</Text>
+    <Text class={"text-xs shrink min-w-0 "+(outcome()==="failed"?"text-destructive":"text-muted-foreground group-hover:text-foreground")}>{label()}</Text>
     {verdict()?<Text class={"text-xs "+(outcome()==="failed"?"text-destructive":"text-muted-foreground")}>{"· "+verdict()}</Text>:null}
     {row.collapsible?<Text class="text-muted-foreground text-xs opacity-60">{row.expanded?"▾":"▸"}</Text>:null}
   </>;
-  const id=(props.pinned?"pinned-":"")+"round-header-"+row.anchor.id;
+  const id=(props.onPinnedToggle?"pinned-":"")+"round-header-"+row.anchor.id;
   return (
     <View class="mx-1 pt-4 pb-2 border-b border-border/50">
       {row.collapsible?<Button testID={id} class="group flex-row items-center gap-1.5"
         accessibilityState={{expanded:row.expanded}}
         accessibilityLabel={[label(),verdict(),row.expanded?copy().round.hideWork:copy().round.showWork].filter(Boolean).join(" · ")}
-        onPress={() => store.toggleRound(row.anchor,running())}>{text()}</Button>
+        onPress={() => {props.onPinnedToggle?.();store.toggleRound(row.anchor,running());}}>{text()}</Button>
         :<View testID={id} class="flex-row items-center gap-1.5">{text()}</View>}
     </View>
   );
@@ -885,6 +885,16 @@ export function SessionColumn(props: { store: KaxStore }) {
                 }}
                 empty={
                   <View class="flex-1 items-center justify-center p-10 gap-2">
+                    {store.roundHistory.opening()?<>
+                      <Text accessibilityLiveRegion="polite" class="text-muted-foreground text-sm">
+                        {store.roundHistory.opening()==="delayed"?copy().transcript.openDelayed:copy().transcript.loading}
+                      </Text>
+                      {store.roundHistory.opening()==="delayed"?
+                        <Button testID="history-retry-opening" class="rounded border border-border px-2 py-1 hover:bg-accent"
+                          onPress={()=>store.roundHistory.reload()}>
+                          <Text class="text-sm text-foreground">{copy().transcript.retryOpen}</Text>
+                        </Button>:null}
+                    </>:<>
                     <Text class="text-foreground text-base font-semibold">
                       {store.activeSession()
                         ? "No messages yet"
@@ -907,6 +917,7 @@ export function SessionColumn(props: { store: KaxStore }) {
                         </Button>
                       </View>
                     ) : null}
+                    </>}
                   </View>
                 }
               >
@@ -918,15 +929,15 @@ export function SessionColumn(props: { store: KaxStore }) {
                     {(() => {
                       const row=pinnedResponse();
                       if (!row) return null;
+                      const anchor=()=>{
+                        const index=store.activeTranscriptDisplay().items.indexOf(row);
+                        if(index<0)return;
+                        wheel=undefined;
+                        transcriptListRef?.scrollToIndex({index,animated:false});
+                      };
                       return row.kind==="history"
-                        ? <HistoryRound store={store} preview={row.preview} part="header" onPinnedToggle={()=>{
-                            const index=store.activeTranscriptDisplay().items.indexOf(row);
-                            if (index>=0) {
-                              wheel=undefined;
-                              transcriptListRef?.scrollToIndex({index,animated:false});
-                            }
-                          }}/>
-                        : <ResponseHeader store={store} row={row} pinned/>;
+                        ? <HistoryRound store={store} preview={row.preview} part="header" onPinnedToggle={anchor}/>
+                        : <ResponseHeader store={store} row={row} onPinnedToggle={anchor}/>;
                     })()}
                   </View>
                 </View>

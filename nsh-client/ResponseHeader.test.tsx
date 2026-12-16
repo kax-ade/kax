@@ -65,3 +65,54 @@ test("history marks failed turns, allowing a recovered step to keep its own erro
   expect(display.rounds.map(round=>round.hasError)).toEqual([false,true]);
   expect(display.items.some(row=>row.kind==="entry" && row.entry.kind==="error")).toBe(true);
 });
+
+test("opening a pinned reply reveals the work immediately below the header in a long answer",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:900,height:720});
+  await app.press("id:round");
+  await app.press("id:fragment");
+  await app.scroll("id:transcript-list",600);
+  const id="id:pinned-round-header-u-2";
+  await app.press(id);
+  await app.wait(100);
+  const tool=app.layout("id:tool-row-tc-3")!;
+  const list=app.layout("id:transcript-list")!;
+  const header=app.layout(id)!;
+  expect(tool.y>=header.y+header.height).toBe(true);
+  expect(tool.y+tool.height).toBeLessThan(list.y+list.height);
+});
+
+test("slow history can be retried before timeout and ignores a late reply from the old request",async()=>{
+  const app=await open("./RoundHistory.fixture.tsx",{platform:"windows",width:900,height:750,clock:{}});
+  await app.wait(50);
+  await app.press("id:hold-read");
+  expect(app.texts()).toContain("Loading this conversation...");
+  await app.wait(1300);
+  expect(app.layout("id:history-retry-opening")).toBeNull();
+  await app.wait(250);
+  await app.press("id:history-retry-opening");
+  await app.press("id:late-read");
+  await app.wait(100);
+  expect(app.layout("id:history-toggle-old")).toBeNull();
+  expect(app.texts()).toContain("Loading this conversation...");
+  await app.press("id:finish-read");
+  await app.wait(1600);
+  expect(app.layout("id:history-toggle-old")).not.toBeNull();
+  await app.press("id:empty-read");
+  await app.wait(1600);
+  expect(app.texts()).toContain("No messages yet");
+  expect(app.layout("id:history-retry-opening")).toBeNull();
+});
+
+test("history retries a transient disconnect and leaves unsupported legacy engines on live replay",async()=>{
+  const app=await open("./RoundHistory.fixture.tsx",{platform:"windows",width:900,height:750,clock:{}});
+  await app.wait(50);
+  await app.press("id:connection-reset");
+  await app.wait(100);
+  expect(app.layout("id:history-toggle-old")).toBeNull();
+  await app.wait(1100);
+  expect(app.layout("id:history-toggle-old")).not.toBeNull();
+  await app.press("id:legacy");
+  await app.wait(3500);
+  expect(app.layout("id:history-toggle-old")).toBeNull();
+  expect(app.layout("id:history-retry-opening")).toBeNull();
+});

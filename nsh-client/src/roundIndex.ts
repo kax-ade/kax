@@ -117,6 +117,9 @@ export function roundIndex(target:()=>Address|undefined,read:Read,level:()=>LogL
   const scope=computed(()=>target()?.key);
   const index=signal<Preview[]>([]);
   const reading=signal(false);
+  const opening=signal<"loading"|"delayed"|undefined>(undefined);
+  let delay:ReturnType<typeof setTimeout>|undefined;
+  let retry:ReturnType<typeof setTimeout>|undefined;
   const details=signal(new Map<Preview,Details>());
   const pending=new Map<string,{finish:(page?:Page,error?:string)=>void;round?:string;key:string}>();
   let generation=0;
@@ -224,23 +227,47 @@ export function roundIndex(target:()=>Address|undefined,read:Read,level:()=>LogL
   }
   function cancel(){
     generation++;
+    clearTimeout(delay);
+    clearTimeout(retry);
+    opening.set(undefined);
     for(const request of pending.values())request.finish();
   }
-  function start(owner:Address|undefined,restart=true){
+  function start(owner:Address|undefined,restart=true,backoff=1000){
     const epoch=++generation;
     index.set([]);
     details.set(new Map());
     reading.set(!!owner);
-    if(owner)void load(owner,epoch).catch(error=>{
+    if(!owner)return;
+    opening.set("loading");
+    delay=setTimeout(()=>{
+      if(epoch===generation && target()?.key===owner.key)opening.set("delayed");
+    },1500);
+    void load(owner,epoch).then(()=>{
+      if(epoch===generation)opening.set(undefined);
+    }).catch(error=>{
       // Rewind invalidated a page boundary. Retry once with fresh offsets;
       // engines with no index support still have their normal live replay.
       if(restart && epoch===generation && target()?.key===owner.key && /round index changed/i.test(String(error))){
         cancel();
         start(owner,false);
+      } else if(epoch===generation && target()?.key===owner.key){
+        // Do not replace an already usable first page when a backfill fails.
+        const problem=String(error);
+        if(index().length || /unsupported|unknown command/i.test(problem)){
+          opening.set(undefined);
+          return;
+        }
+        opening.set("delayed");
+        if(/connection|disconnect|timed out|timeout/i.test(problem)){
+          retry=setTimeout(()=>{
+            if(epoch===generation && target()?.key===owner.key)
+              start(owner,false,Math.min(backoff*2,30000));
+          },backoff);
+        }
       }
     }).finally(()=>{
       // A stale request must not clear a replacement read after rewind or navigation.
-      if (epoch===generation) reading.set(false);
+      if (epoch===generation) {clearTimeout(delay);reading.set(false);}
     });
   }
   effect(()=>{
@@ -252,5 +279,5 @@ export function roundIndex(target:()=>Address|undefined,read:Read,level:()=>LogL
     cancel();
     start(target());
   }
-  return {index,reading,receive,details,expand,reload};
+  return {index,reading,opening,receive,details,expand,reload};
 }
