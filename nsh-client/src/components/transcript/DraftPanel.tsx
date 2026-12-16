@@ -40,6 +40,7 @@ export function DraftPanel(props: { store: KaxStore }) {
   const locked=()=>store.spawning() || store.assistance.planLocked();
   const attachments = store.draftFiles;
   const attachError = store.draftAttachError;
+  const attachBlock = store.draftAttachmentBlock;
 
   const labels = () => pickerCatalog(store).spawn.draft;
   const copy = computed(()=>sidebarCatalog(store.settings().locale));
@@ -125,7 +126,7 @@ export function DraftPanel(props: { store: KaxStore }) {
   }
   const canSend = () =>
     !locked() && !store.draftBlock() && !store.draftProviderProblem() &&
-    !!store.draftFolder() && (!!store.draftText().trim() || attachments().length > 0) &&
+    !!store.draftFolder() && (!attachments().length || !attachBlock()) && (!!store.draftText().trim() || attachments().length > 0) &&
     (!!store.resolvedDraftModel() || canRunWithoutModel());
 
   // Keep the input's accessible description in step with the visible reason.
@@ -138,6 +139,7 @@ export function DraftPanel(props: { store: KaxStore }) {
     if(!store.draftFolder()) return {text:project()?labels().reasonFolder:labels().reasonProject};
     if(!store.draftHasProvider()) return {text:labels().reasonProvider};
     if(!store.resolvedDraftModel() && !canRunWithoutModel()) return {text:labels().reasonModel};
+    if(attachments().length && attachBlock()) return {text:attachBlock()};
     if(!store.draftText().trim() && !attachments().length) return {text:labels().reasonText};
     return undefined;
   });
@@ -145,11 +147,8 @@ export function DraftPanel(props: { store: KaxStore }) {
     store.recovery.overflow()?labels().overflowNote.replaceAll("{{limit}}",String(MAX_DRAFT_TEXT)):undefined;
 
   async function pickAttachments() {
+    if (locked() || attachBlock()) return;
     attachError.set(null);
-    if (!store.draftFolder()) {
-      attachError.set(labels().attachNoFolder);
-      return;
-    }
     const target = attachments.key();
     try {
       const { files: staged, error } = await pickAttachmentsForSend();
@@ -303,19 +302,24 @@ export function DraftPanel(props: { store: KaxStore }) {
           {/* Single Bottom Toolbar Row (`COMPOSER_TOOLBAR`) */}
           <View class="px-2 pb-2 flex-row flex-wrap items-center justify-between gap-1">
             <View class="flex-row flex-wrap items-center gap-1 flex-1">
-              <Button
-                testID="draft-attach-btn" disabled={locked()}
-                accessibilityLabel={labels().attachAria}
-                tooltip={
-                  <Tooltip placement="top" offset={6} class={TOOLTIP_CLASS}>
-                    <Text class="text-popover-foreground text-xs">{labels().attachAria}</Text>
-                  </Tooltip>
-                }
-                class={COMPOSER_ICON_BTN}
-                onPress={() => void pickAttachments()}
-              >
-                <Icon name="paperclip" size={14} tone="muted" />
-              </Button>
+              {/* NSH skips disabled buttons on Tab. Keep their explanation in the tab order. */}
+              <View focusable={!locked() && !!attachBlock()} accessibilityLabel={attachBlock()}
+                tooltip={attachBlock()?hint(attachBlock()!):undefined}>
+                <Button
+                  testID="draft-attach-btn" disabled={locked()}
+                  accessibilityLabel={labels().attachAria} accessibilityDescription={attachBlock()}
+                  accessibilityState={{disabled:locked() || !!attachBlock()}}
+                  tooltip={attachBlock()?undefined:
+                    <Tooltip placement="top" offset={6} class={TOOLTIP_CLASS}>
+                      <Text class="text-popover-foreground text-xs">{labels().attachAria}</Text>
+                    </Tooltip>
+                  }
+                  class={COMPOSER_ICON_BTN+(attachBlock()?" opacity-40":"")}
+                  onPress={() => void pickAttachments()}
+                >
+                  <Icon name="paperclip" size={14} tone="muted" />
+                </Button>
+              </View>
 
               <ApprovalPicker store={store} draft/>
               <AssistanceActions store={store}/>

@@ -7228,14 +7228,16 @@ test("1:1 Visual Parity Headless UI: Sidebar collapse, Workspace Pages, DraftPan
   expect(app.texts()).toContain("Archived");
   await app.press("id:workspace-page-close-btn");
 
-  // 2b. Centered Tauri DraftPanel ("What are we working on?") + real attachment picker
-  app.onPick(() => [{ name: "architecture.md", data: new Uint8Array([35, 32, 75]) }]);
+  // 2b. Centered Tauri DraftPanel with an explained paperclip when no folder is selected.
   await app.press("id:new-chat-btn");
   expect(app.layout("id:draft-card")?.width).toBe(672);
   expect(app.texts()).toContain("What are we working on?");
-  await app.press("id:draft-attach-btn");
-  expect(app.texts().includes("architecture.md")).toBe(false);
-  expect(app.texts()).toContain("Choose a folder first - attached files are saved in it.");
+  const reason="Choose a folder first - attached files are saved in it.";
+  expect(app.accessibility("id:draft-attach-btn")?.disabled).toBe(true);
+  expect(app.accessibility("id:draft-attach-btn")?.description).toBe(reason);
+  await app.hover("id:draft-attach-btn");
+  await app.waitFor("text:"+reason);
+  expect(app.enabled("id:draft-attach-btn")).toBe(false);
 
   // 2c. Notification Inbox popover from WorkspaceRail bell
   await app.press("id:rail-approvals-btn");
@@ -12971,6 +12973,52 @@ test("draft Add folder returns to the same project and selects the confirmed reg
   expect(app.texts()).toContain("My app");
   expect(app.texts()).toContain("C:/NewFolder");
   expect(app.value("id:draft-prompt-input")).toBe("Keep this prompt");
+});
+
+test("draft attachments explain a missing folder from the keyboard and ignore Enter",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:920,height:880});
+  let picked=false;
+  app.onPick(()=>{picked=true;return [];});
+  await app.press("id:draft-clear-folder");
+  await app.type("id:draft-prompt-input","read");
+  await app.keyboard.press("tab");
+  await app.waitFor("text:Choose a folder first - attached files are saved in it.");
+  await app.keyboard.press("enter");
+  expect(picked).toBe(false);
+});
+
+test("a folder with a newline still supports a text-only draft",async()=>{
+  const {store,relay,calls}=connectedStore();
+  const path="/repo/one\ntwo";
+  relay.emit({type:"project.list.result",sourceMachineId:"a",projects:[{projectId:"beta",machineId:"a",name:"Beta",path}]});
+  store.openNewChatDraft(path,"a");
+  store.spawnVendor.set("claude");
+  store.draftText.set("hello");
+  expect(store.draftAttachmentBlock()).toBe("Files cannot be attached to this folder.");
+  await store.spawnNewSession();
+  expect(calls.join()).toBe("relay:spawn");
+});
+
+test("draft attachments stay pending when switching to a folder that cannot represent file paths",async()=>{
+  const {store,relay,calls}=connectedStore();
+  const invalid="/repo/one\ntwo";
+  relay.emit({type:"project.list.result",sourceMachineId:"a",projects:[
+    {projectId:"alpha",machineId:"a",name:"Alpha",path:"/repo"},
+    {projectId:"beta",machineId:"a",name:"Beta",path:invalid},
+  ]});
+  store.openNewChatDraft("/repo","a");
+  store.spawnVendor.set("claude");
+  store.draftText.set("read this");
+  store.draftFiles.set([{id:"x",name:"image.png",bytes:3,payload:"AP+A"}]);
+  const original=store.draftProject();
+  store.chooseDraftLocation(store.draftGroups().find(p=>p.root.projectId==="beta")!,invalid);
+  await store.spawnNewSession();
+  expect(store.draftError()).toBe("Files cannot be attached to this folder.");
+  expect(calls.length).toBe(0);
+  expect(store.draftFiles().length).toBe(1);
+  store.chooseDraftLocation(original,"/repo");
+  await store.spawnNewSession();
+  expect(calls.join()).toBe("relay:a:/repo:image.png:AP+A,relay:spawn");
 });
 
 test("a draft uploads binary attachments only at send time, on the selected host, before spawning", async () => {

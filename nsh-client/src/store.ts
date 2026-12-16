@@ -890,6 +890,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const draftProject = computed(() => draftGroups().find(p => p.key === draftProjectKey()) ?? null);
   const draftFolder = computed(() => draftProject()?.folders.find(p =>
     !!spawnCwd() && pathKey(p.path || p.repoRoot || "") === pathKey(spawnCwd())));
+  // The prompt references each staged file on its own line, like Tauri's placeable().
+  const draftAttachmentBlock=computed(()=>{
+    const labels=spawnCatalog(settingsStore.settings().locale).draft;
+    if(!draftFolder()) return labels.attachNoFolder;
+    return /[\r\n]/.test(spawnCwd())?labels.attachUnplaceable:undefined;
+  });
   const fallback:SlashCommand[]=KAX_COMMANDS.map(name=>({name,source:"kax"}));
   const commandScope=computed(()=>draftMode() && recovery.hasProvider() && draftOnline() && draftFolder() ?
     JSON.stringify([draftKey(),draftMachine(),spawnVendor(),spawnCwd(),draftFolder()?.checkoutId]) : "");
@@ -2953,6 +2959,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       }
       const original = draftText();
       const files = draftFiles();
+      if(files.length && draftAttachmentBlock()) throw new Error(draftAttachmentBlock());
       const group = draftProjectKey();
       if (group) job.location = {key:locationKey(),location:{projectKey:group,path:cwd}};
       let projectId = folder.projectId;
@@ -5101,6 +5108,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     composerFiles,
     composerAttachError,
     draftAttachError,
+    draftAttachmentBlock,
     sending,
     composerBlock,
     takeover,
