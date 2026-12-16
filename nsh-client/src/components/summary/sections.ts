@@ -6,7 +6,7 @@ export const GIT_SECTION="kax.git-panel:kax.git-panel.summary";
 
 export interface FrameTarget {
   origin:"local"|"relay"; context:string; rosterMachine:string; pluginId:string; contributionId:string;
-  version:string; entry:string; anchors:PluginAnchors; methods:{name:string;contributionId:string;context:PluginAnchors}[];
+  version:string; permissions:string[]; entry:string; anchors:PluginAnchors; methods:{name:string;contributionId:string;context:PluginAnchors}[];
 }
 export interface OfferedSection {
   id:string;installedAt:string;title?:string;icon?:{glyph:string};compact:boolean;frame?:FrameTarget;
@@ -56,7 +56,7 @@ export function summarySections(store:KaxStore){
             !name.startsWith("kax-plugin-bridge.")).map(name=>({name,contributionId,context}));
       });
       const frame={origin:host.origin,context:host.context,rosterMachine:machine,pluginId,contributionId:c.id,
-        version:row.manifest.version,entry,anchors,methods};
+        version:row.manifest.version,permissions:row.manifest.permissions,entry,anchors,methods};
       return [{...base,frame}];
     });
   }).sort((a,b)=>a.installedAt===b.installedAt?(a.id<b.id?-1:a.id>b.id?1:0):a.installedAt<b.installedAt?-1:1);

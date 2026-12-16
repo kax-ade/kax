@@ -103,5 +103,5 @@ export function localWorktrees(
     }
     return false;
   }
-  return {idle,list,remove,handle,error,rows};
+  return {idle,list,remove,handle,error,rows,status};
 }

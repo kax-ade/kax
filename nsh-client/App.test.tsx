@@ -12181,3 +12181,21 @@ test("an unnamed lock cannot be force-stopped and read-only child sessions never
   expect(store.takeover.target()).toBeNull();
   expect(calls.join()).toBe("relay:normal");
 });
+
+test("Summary diff replies require the sending machine and the original chat",async()=>{
+  const {store,relay}=connectedStore();
+  store.draftMode.set(false);
+  let next=0;
+  Object.assign(relay,{sectionDiff:()=>"diff-"+(++next)});
+  const send=()=>store.readSectionDiff(new AbortController().signal,"working",4096);
+  const reply=(sourceMachineId:string)=>relay.emit({type:"vcs.diff.result",requestId:"diff-"+next,
+    sessionId:"chat",sourceMachineId,target:"working",files:[],truncated:false,error:sourceMachineId});
+  const first=send();
+  reply("east");
+  reply("a");
+  expect((await first).error).toBe("a");
+  const second=send().then(()=>false,()=>true);
+  store.selectedSessionId.set("another-chat");
+  reply("a");
+  expect(await second).toBe(true);
+});

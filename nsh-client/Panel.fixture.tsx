@@ -20,19 +20,25 @@ mount(()=>{
   const action=signal("");
   const relay=signal("");
   const selected=signal("");
-  const plugin={enabled:true,manifest:{id:"example.tasks",name:"Tasks",version:"1.0.0",permissions:["panel"],
+  const plugin={enabled:true,manifest:{id:"example.tasks",name:"Tasks",version:"1.0.0",permissions:["panel","data:sessions"],
     contributions:[{kind:"panelSection",panel:"summary",sizeHint:"compact",id:"example.tasks.info",title:"Build reports",
       scope:{min:"session",max:"session"},entry:"frame/tasks.html"}]}};
   const fixture={...store,
     sectionHost:()=>({origin:"local" as const,machineId:relay()||"local",context:"scope",writable:false,sessionId:"fixture",workspacePath:"/repo"}),
+    sectionSessions:()=>[{sessionId:"fixture",machineId:"local",origin:"local" as const,cwd:"/repo",name:"Read report",
+      startedAt:"2026-09-03T00:00:00Z",vendor:"codex",status:"running",lastSeq:0}],
     sectionDocument:async()=>`<script>addEventListener("message",e=>{
       if(e.data?.type!=="kax-plugin-bridge.init")return;
       const p=e.ports[0];
       function show(label){p.postMessage({...e.data,type:"kax-plugin-bridge.call",nonce:String(Date.now()),ts:Date.now(),
         method:"kax-plugin-bridge.panel.render",params:{version:1,blocks:[{kind:"section",id:"build",title:"Build status",
           rows:[{id:"one",text:label,action:{id:"refresh"}}]}]}})}
-      p.onmessage=m=>{if(m.data.type==="kax-plugin-bridge.panel.action")show("Updated report")};
-      show("Read report");
+      p.onmessage=m=>{
+        if(m.data.type==="kax-plugin-bridge.panel.action")show("Updated report");
+        if(m.data.nonce==="chat")show(m.data.result?.name??"No chat data");
+      };
+      p.postMessage({...e.data,type:"kax-plugin-bridge.call",nonce:"chat",ts:Date.now(),
+        method:"plugin.data.sessions.summary",params:{sessionId:e.data.sessionId}});
     })</script>`,
     gitSummaryTarget:()=>selected()||null,
     async readGitSummary(){

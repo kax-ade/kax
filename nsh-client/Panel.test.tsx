@@ -1,3 +1,4 @@
+import { readSectionData } from "./src/components/summary/data";
 import { collectReviews } from "./src/components/summary/forge";
 import { summarySections } from "./src/components/summary/sections";
 import { createKaxStore } from "./src/store";
@@ -223,4 +224,35 @@ test("an exact history URL wins over a matching number on a different forge",()=
   const {prs}=reviewSections(reviews,{ok:true,complete:true,items:[{repository:"org/app",number:4,url}]});
   expect(prs?.rows?.map(r=>r.detail)).toEqual([{message:"summary.git.prSourceGh"},{message:"summary.git.prSourceBoth"}]);
   expect(prs?.title).toEqual({message:"summary.git.reviewsTitle"});
+});
+
+test("Summary data is limited to its bound chat, hides local paths and checks the requested permission",async()=>{
+  const store=createKaxStore();
+  const host={origin:"local" as const,machineId:"desk",writable:false,sessionId:"same",workspacePath:"/private/repo",context:"test"};
+  const plugin={enabled:true,manifest:{id:"example.panel",name:"Test",version:"1.0.0",permissions:["panel","data:sessions"],
+    contributions:[{kind:"panelSection",id:"example.panel.summary",entry:"frame/panel.html",panel:"summary",
+      title:"Demo",scope:{min:"session",max:"session"}}]}};
+  store.settings.update(s=>({...s,installedPlugins:["example.panel"]}));
+  store.machinePlugins.set({desk:[plugin]});
+  const chat={sessionId:"same",origin:"local" as const,machineId:"desk",cwd:"/private/repo",name:"Bound chat",
+    vendor:"codex",status:"running",startedAt:"2026-09-03T00:00:00Z",lastSeq:0};
+  store.daemonInfo.set({machineId:"desk"});
+  const fixture={...store,sectionHost:()=>host,
+    sectionSessions:()=>[chat,{...chat,sessionId:"other",name:"Wrong chat"},
+      {...chat,origin:"relay" as const,machineId:"east",name:"Wrong machine"}]};
+  const target=summarySections(fixture)[0]!.frame!;
+  const read=(method:string,params:unknown)=>readSectionData(fixture,target,"frame",method,params,new AbortController().signal);
+  const result=JSON.stringify(await read("plugin.data.sessions.list",{}));
+  expect(result).toContain("Bound chat");
+  expect(result).not.toContain("Wrong");
+  expect(result).not.toContain("private");
+  for(const [method,params] of [["sessions.summary",{sessionId:"other"}],["vcs.summary",{sessionId:"same"}],
+    ["sessions.list",{machineId:"east"}]] as const){
+    let refused=false;
+    try{await read("plugin.data."+method,params);}catch{refused=true;}
+    expect(refused).toBe(true);
+  }
+  store.settings.update(s=>({...s,disabledAppPlugins:["example.panel"]}));
+  const disabled=await read("plugin.data.sessions.list",{}).then(()=>false,()=>true);
+  expect(disabled).toBe(true);
 });

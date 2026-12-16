@@ -1476,6 +1476,27 @@ impl KaxClient {
         Ok(id)
     }
 
+    /// Frame diffs travel on the attributed event stream, with a smaller budget.
+    pub fn section_diff(
+        &self,
+        session_id: String,
+        target: String,
+        max_bytes: i64,
+    ) -> Result<String, String> {
+        let client = self.active_transport()?;
+        let request_id = format!("section-diff-{}", uuid::Uuid::new_v4());
+        let command = ClientCommand::VcsDiffCmd(VcsDiffCmd {
+            request_id: request_id.clone(),
+            session_id,
+            target,
+            file_offset: None,
+            max_bytes: Some(max_bytes.clamp(1, 32 * 1024)),
+            r#type: VcsDiffCmd::TYPE.to_owned(),
+        });
+        client.send(&command);
+        Ok(request_id)
+    }
+
     /// Read branch review requests and referenced issues for the selected session.
     pub fn vcs_remote(&self, session_id: String) -> Result<String, String> {
         let client = self.active_transport()?;
@@ -1495,6 +1516,7 @@ impl KaxClient {
         machine_id: String,
         session_id: String,
         before: Option<String>,
+        budget: Option<i64>,
     ) -> Result<String, String> {
         let client = self.active_transport()?;
         let request_id = format!("git-history-{}", uuid::Uuid::new_v4());
@@ -1503,7 +1525,7 @@ impl KaxClient {
             machine_id,
             session_id,
             before,
-            max_bytes: Some(48 * 1024),
+            max_bytes: Some(budget.unwrap_or(48 * 1024).clamp(1, 48 * 1024)),
             max_lines: None,
             r#type: SessionHistoryCmd::TYPE.to_owned(),
         });

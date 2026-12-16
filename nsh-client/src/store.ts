@@ -1481,7 +1481,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       for (const receive of nameListeners) receive(origin,msg);
       if (type==="machine.name.result") return;
     }
-    if (type==="vcs.summary.result" || type==="vcs.remote.result" || type==="session.history.result") {
+    if (type==="vcs.diff.result" || type==="vcs.summary.result" || type==="vcs.remote.result" || type==="session.history.result") {
       for (const receive of gitListeners) receive(origin,msg);
       return;
     }
@@ -4429,8 +4429,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     return readGit(signal,VcsSummaryResult,(client,id)=>client.vcsSummary(id));
   }
   const readGitRemote=(signal:AbortSignal)=>readGit(signal,VcsRemoteResult,(client,id)=>client.vcsRemote(id));
-  const readGitHistory=(signal:AbortSignal,before?:string)=>readGit(signal,SessionHistoryResult,
-    (client,id,machine)=>client.gitHistory(machine,id,before));
+  const readSectionDiff=(signal:AbortSignal,target:string,limit:number)=>readGit(signal,VcsDiffResult,
+    (client,id)=>client.sectionDiff(id,target,limit));
+  const readGitHistory=(signal:AbortSignal,before?:string,budget?:number)=>readGit(signal,SessionHistoryResult,
+    (client,id,machine)=>client.gitHistory(machine,id,before,budget));
   let dirTicket=0,gitTicket=0;
   let lastOwner=untracked(checkoutOwner);
   let lastTarget=untracked(checkoutTarget);
@@ -5044,7 +5046,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     dirEntries,
     dirLoading,
     dirError,
-    gitStatus,gitSummaryTarget,readGitSummary,readGitRemote,readGitHistory,openGitCommit,
+    gitStatus,gitSummaryTarget,readGitSummary,readGitRemote,readGitHistory,readSectionDiff,openGitCommit,
     savingFileId,
     fileStatusMessage,
     machineDisplayName,
@@ -5133,6 +5135,15 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       localClient.assetsPreview(tab.machineId,tab.root,instance,JSON.stringify(ticket)):Promise.resolve(null),
     cancelAssetPreviews:(instance:string)=>localClient.cancelAssetPreviews(instance),
     syncDocument:(tab:SyncTab)=>sync.current(tab)?localClient.syncDocument(tab.machineId):Promise.resolve(null),
+    sectionSessions:(origin:"local"|"relay",machine:string)=>(origin==="local"?localSessions():relaySessions())
+      .filter(s=>s.machineId===machine && registeredChat(s)),
+    sectionFiles:(origin:"local"|"relay",machine:string,id:string)=>worktreeFiles().get(presenceKey(origin,machine,id)),
+    sectionTurn:(origin:"local"|"relay",machine:string,id:string)=>leases().get(presenceKey(origin,machine,id)),
+    sectionEvents:(s:SessionSummary)=>{
+      const events=[];
+      for(let node=transcriptCache()[transcriptKey(s)]?.history;node;node=node.previous)events.push(node.event);
+      return events.reverse();
+    },
     sectionHost:()=>{
       const chat=activeSession();
       if(!chat?.origin || !registeredChat(chat) || draftMode() || activeWorkspacePage() ||

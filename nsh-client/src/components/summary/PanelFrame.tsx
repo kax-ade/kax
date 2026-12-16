@@ -1,3 +1,4 @@
+import { readSectionData } from "./data";
 import { resolveTheme } from "../../../../packages/client/src/theme/resolve";
 import { cleanup, colorScheme, effect, signal, Text, View, WebView, type WebViewRef } from "nsh";
 import { PLUGIN_PANEL_ACTION, PLUGIN_PANEL_RENDER, PLUGIN_PANEL_RESIZE, PluginPanelDocument, PluginPanelResize,
@@ -62,6 +63,8 @@ export function PanelFrame(props:{store:KaxStore;target:FrameTarget;current:()=>
   const document=signal<PluginPanelDocumentMsg|undefined>(undefined);
   const failed=signal(false);
   const seen=new Map<string,number>();
+  const lifetime=new AbortController();
+  let reads=0;
   const pending=new Map<string,{nonce:string;contributionId:string;context:FrameTarget["anchors"];timer:ReturnType<typeof setTimeout>}>();
   let closed=false;
   let view:WebViewRef|undefined;
@@ -95,6 +98,7 @@ export function PanelFrame(props:{store:KaxStore;target:FrameTarget;current:()=>
   function stop(){
     if(closed)return;
     closed=true;
+    lifetime.abort();
     off();
     for(const job of pending.values())clearTimeout(job.timer);
     pending.clear();
@@ -136,8 +140,17 @@ export function PanelFrame(props:{store:KaxStore;target:FrameTarget;current:()=>
         explicitHeight=true;
         return reply(nonce,{height:height()});
       }
+      if(reads+pending.size>=32)throw Error();
+      if(method.startsWith("plugin.data.")){
+        reads++;
+        void readSectionData(store,target,instanceId,method,payload,lifetime.signal).then(result=>{
+          if(new TextEncoder().encode(JSON.stringify(result??null)).length>64*1024)throw Error();
+          reply(nonce,result);
+        }).catch(()=>reply(nonce,null,"This Summary request is unavailable.")).finally(()=>{reads--;});
+        return;
+      }
       const service=target.methods.find(m=>m.name===method);
-      if(!service || pending.size>=32)throw Error();
+      if(!service)throw Error();
       const {context,contributionId}=service;
       const id=store.sectionCall(target.origin,JSON.stringify({type:"plugin.call",pluginId:target.pluginId,
         contributionId,context,instanceId,method,params:payload}));
