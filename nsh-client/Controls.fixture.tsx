@@ -24,6 +24,7 @@ mount(() => {
     {vendor:"claude",id:"sonnet[1m]",label:"Sonnet (1M context)"},
     {vendor:"claude",id:"opus[1m]",label:"Opus (1M context)",origin:"cli"},
   ]]]));
+  keymap.bind("f8",()=>store.remoteMachines.set([{machineId:"worker-west-0135",name:"West laptop",online:true,capabilities:[]}]),{when:"always",forFocus:true});
   const fixture: typeof store = {
     ...store,
     previewFolder: async path => path.replace(/\/subfolder$/, ""),
@@ -71,7 +72,7 @@ mount(() => {
           }}><Text>Missing</Text></Button>
         </View>
         <SessionRow store={store} session={{
-          vendor: "codex", sessionId: "fixture", lastSeq: 1, machineId: "local",
+          vendor: "codex", sessionId: "fixture", lastSeq: 1, machineId: "worker-west-0135",origin:"relay",
           model:"vendor/large-reasoning-model-with-a-long-name",
           endpoint:"https://user:p@ss@proxy.test/v1?token=secret#part",
           spawnSource:"codex-cli",startedAt:new Date(Date.now()-7200000).toISOString(),

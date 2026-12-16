@@ -2998,6 +2998,9 @@ test("sidebar hover strips provider credentials, query and fragment",async()=>{
   await app.hover("id:session-row-fixture");
   expect(app.texts()).toContain("vendor/large-reasoning-model-with-a-long-name");
   expect(app.texts()).toContain("https://proxy.test/v1");
+  expect(app.texts()).toContain("worker-west-0135");
+  await app.keyboard.press("f8");
+  expect(app.texts()).toContain("West laptop");
   expect(app.texts().some(text=>text.includes("secret") || text.includes("user:p") || text.includes("#part"))).toBe(false);
 });
 

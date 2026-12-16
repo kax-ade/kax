@@ -313,7 +313,13 @@ export function SessionRow(props: {
   const renameAria=()=>labels().renameSessionAria.replace("{{title}}",()=>store.sessionTitle(session));
   const pinAria=()=> (pinned()?labels().unpinSessionAria:labels().pinSessionAria).replace("{{title}}",()=>store.sessionTitle(session));
   const actionClass = "absolute pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto w-6 h-6 rounded-md items-center justify-center hover:bg-accent opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100";
-  const machine = () => store.machineDisplayName(session.machineId, session.origin);
+  const machine = () => {
+    const id=session.machineId;
+    if (session.origin==="local" || (!session.origin && (id==="local" || id===store.daemonInfo()?.machineId))) {
+      return store.settings().localDisplayName || store.machineDisplayName(id,"local");
+    }
+    return store.remoteMachines().find(m=>m.machineId===id)?.name || id;
+  };
   const cardBelow = () => windowSize().width < store.settings().sidebarWidth + 332;
 
   return (
@@ -444,7 +450,7 @@ export function SessionRow(props: {
         onMouseLeave={()=>card.change({open:false,reason:"hover"})}
         accessibilityLabel={labels().sessionCardAria.replace("{{title}}",()=>store.sessionTitle(session))}>
         <View class="flex-row items-start gap-2">
-          <Text class="text-sm font-medium flex-1 max-h-[60px] overflow-hidden text-popover-foreground">{store.sessionTitle(session)}</Text>
+          <Text class="text-sm font-medium flex-1 text-popover-foreground" style={{numberOfLines:3}}>{store.sessionTitle(session)}</Text>
           <Text class="text-muted-foreground text-[11px]">{relTime()}</Text>
         </View>
         <View class="flex-row items-start gap-2" accessibilityLabel={labels().sessionCardProvider}>
