@@ -38,6 +38,12 @@ mount(() => {
   keymap.bind("f6",()=>store.catalogs.update(c=>new Map(c).set("local",[
     ...c.get("local")!,{vendor:"claude",id:"latest",label:"Latest"},
   ])),{when:"always",forFocus:true});
+  keymap.bind("f7",()=>store.catalogs.set(new Map([["local",[
+    {vendor:"claude",id:"base",label:"Base"},
+    {vendor:"claude",id:"v1",label:"V1"},
+    {vendor:"claude",id:"v2",label:"V2"},
+    {vendor:"claude",id:"v.2",label:"V.2"},
+  ]]])),{when:"always",forFocus:true});
   return (
     <View class="flex-1">
       {store.machineSettingsTarget()?.section==="providers"?<Text>Opened provider settings</Text>:null}

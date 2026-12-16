@@ -1955,6 +1955,7 @@ test("draft effort dial reserves Ultra light for the effort view and respects re
     await app.keyboard.press("end");
     expect(app.layout("id:effort-edge")).not.toBeNull();
     expect(!!app.layout("id:effort-orbit")).toBe(!reducedMotion);
+    expect(!!app.layout("id:effort-sparks")).toBe(!reducedMotion);
     await app.setColorScheme("dark");
     expect(!!app.layout("id:effort-highlight")).toBe(!reducedMotion);
     await app.setColorScheme("light");
@@ -1962,6 +1963,7 @@ test("draft effort dial reserves Ultra light for the effort view and respects re
     expect(app.layout("id:effort-slider")!.width).toBe(width);
     await app.press("id:effort-models");
     expect(app.layout("id:effort-edge")).toBeNull();
+    expect(app.layout("id:effort-sparks")).toBeNull();
     await app.press("id:models-back");
     await app.press("id:effort-reset");
     expect(app.layout("id:effort-edge")).toBeNull();
@@ -2046,6 +2048,16 @@ test("draft model list leaves room for settings and scrolls to the last model in
   expect(app.layout("id:provider-claude")!.y).toBe(rail.y);
   await app.press("id:draft-model-claude-choice-29");
   expect(app.texts()).toContain("Choice 29");
+});
+
+test("draft model list distinguishes version punctuation while typing",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:540,height:760,clock:{}});
+  await app.keyboard.press("f7");
+  await app.press("id:draft-model-btn");
+  await app.press("id:effort-models");
+  for(const key of ["v",".","2","enter"]) await app.keyboard.press(key);
+  expect(app.layout("id:models-back")).toBeNull();
+  expect(app.texts()).toContain("V.2");
 });
 
 test("draft model list keeps focus and the typed prefix when the machine refreshes its catalog",async()=>{

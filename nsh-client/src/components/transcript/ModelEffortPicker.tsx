@@ -1,5 +1,6 @@
-import { Animated, batch, cleanup, colorScheme, computed, createMotion, effect, inputModality, keymap, localeSettings, LayoutAnimation, reduceMotion, Scroll, signal, Text, token, untracked, View, windowSize, type ViewRef } from "nsh";
+import { Animated, batch, Canvas, cleanup, colorScheme, computed, createMotion, effect, inputModality, keymap, localeSettings, LayoutAnimation, reduceMotion, Scroll, signal, Text, token, untracked, View, windowSize, type ViewRef } from "nsh";
 import { Button, Popover, Tooltip } from "nsh/base";
+import { createSparks, glowOf, RINGING_GLOW, SPARKING_GLOW, type SparkSource } from "../../../../packages/client/src/components/effortSparks";
 import { effortLabel } from "../../../../packages/client/src/components/effort";
 import { contextRows, LONG_CONTEXT_SUFFIX, nameModel, splitModifier } from "../../../../packages/client/src/components/modelIdentity";
 import type { EndpointModels } from "../../../../packages/client/src/components/machine/modelEntries";
@@ -231,6 +232,8 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
     <View>
     {!browsing()?<View class="px-2 py-1 gap-1">
       {current()==="ultra"?<UltraEdge/>:null}
+      {glowOf(current())>=SPARKING_GLOW && !reduceMotion()?
+        <EffortSparks glow={glowOf(current())} reach={Math.max(0,levels().indexOf(current()))/Math.max(1,levels().length-1)}/>:null}
       <View class="flex-row justify-end">
         <View tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{t().reset}</Text></Tooltip>}>
           <Button testID="effort-reset" accessibilityLabel={t().reset} class="flex-row items-center gap-1 px-2 py-1 rounded hover:bg-accent disabled:opacity-40"
@@ -289,10 +292,6 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   </Popover>;
 }
 
-// Match the Tauri effort panel's absolute scale: a provider whose highest
-// level is High still gets the normal accent, not Ultra's pink glow.
-const glowOf=(level:string)=>glows.get(level)??0;
-const glows=new Map([["low",0.05],["medium",0.2],["high",0.4],["xhigh",0.6],["max",0.8],["ultra",1]]);
 const violet="#b8a2ff",pink="#ef9fdc";
 
 // Clip the rotating light behind an inset panel, leaving just its 1.5px
@@ -352,18 +351,24 @@ function EffortLabel(props:{level:string;text:string}) {
   </View>;
 }
 
-function Spark(props:{index:number;count:number;reach:number;end:string}) {
-  const i=props.index;
-  const motion=createMotion({enter:{
-    keyframes:{opacity:[0,0.85,0],translateY:[0,-20-i%5*6],translateX:[0,i%9-4]},
-    duration:700+i%7*65,delay:i*41,iterations:"infinite",
-  }});
-  cleanup(()=>motion.stop());
-  return <View class="absolute rounded-full" style={{...motion.style,width:2+i%2,height:2+i%2,
-    left:`${(i*13%props.count+0.5)*props.reach*100/props.count}%`,top:2,backgroundColor:props.end}}/>;
+function EffortSparks(props:SparkSource) {
+  const draw=createSparks();
+  const time=signal(0);
+  let last=0;
+  function tick(now:number) {
+    time.set(now);
+    frame=requestAnimationFrame(tick);
+  }
+  let frame=requestAnimationFrame(tick);
+  cleanup(()=>cancelAnimationFrame(frame));
+  return <Canvas testID="effort-sparks" class="absolute -inset-1.5 pointer-events-none" accessibilityElementsHidden
+    draw={(context,size)=>{
+      const now=time();
+      draw(context,last?(now-last)/1000:0,props,size.width,size.height-32,[token("primary"),violet,pink,"white"]);
+      last=now;
+    }}/>;
 }
 
-const sparkCount=new Map([["medium",4],["high",8],["xhigh",14],["max",21],["ultra",32]]);
 function EffortDial(props:{aria:string;description:string;text:string;levels:readonly string[];stops:readonly string[];current:string;disabled:boolean;choose:(level:string)=>void;
   setDial:(node:ViewRef|undefined)=>void;focus:(value:boolean)=>void}) {
   let node:ViewRef|undefined;
@@ -372,7 +377,7 @@ function EffortDial(props:{aria:string;description:string;text:string;levels:rea
   const stop=()=>props.stops.indexOf(props.current);
   const unset=()=>stop()<0;
   const glow=()=>glowOf(props.current);
-  const hot=()=>glow()>=0.8;
+  const hot=()=>glow()>=RINGING_GLOW;
   const mid=()=>hot()?violet:token("primary");
   const end=()=>props.current==="ultra"?pink:mid();
   const pulse=createMotion(),ring=createMotion(),shine=createMotion();
@@ -407,17 +412,14 @@ function EffortDial(props:{aria:string;description:string;text:string;levels:rea
     }}
     ref={ref=>{node=ref;props.setDial(ref);}} onFocusIn={()=>props.focus(true)} onFocusOut={()=>props.focus(false)}
     onTouchStart={e=>{if(!props.disabled)node?.focus();pick(e.locationX);}} onTouchMove={e=>pick(e.locationX)}>
-    {!reduceMotion() && sparkCount.has(props.current)?<View class="absolute inset-x-[14px] top-0 h-7 pointer-events-none">
-      {Array.from({length:sparkCount.get(props.current)??0},(_,i)=>
-        <Spark index={i} count={sparkCount.get(props.current)??1} reach={Math.max(10,position()-14)/track()} end={end()}/>)}
-    </View>:null}
     {!unset()?<View class="absolute left-0 h-7 rounded-full bg-primary overflow-hidden pointer-events-none"
       style={{width:position()+14,backgroundImage:"linear-gradient(90deg, "+token("primary")+" 25%, "+mid()+" 70%, "+end()+")"}}>
       {!reduceMotion()?<View class="absolute h-7 w-24" style={{transform:shine.transform,opacity:0.25+0.75*glow(),
         backgroundImage:"linear-gradient(100deg, transparent 20%, #ffffffb3 45%, transparent 60%)"}}/>:null}
     </View>:null}
-    {!unset()?<View class="absolute size-[30px] rounded-full bg-white shadow-md pointer-events-none"
-      style={{left:position()-15,transform:pulse.transform}}>
+    {!unset()?<View class="absolute size-[30px] rounded-full bg-white pointer-events-none"
+      style={{left:position()-15,transform:pulse.transform,
+        boxShadow:"0 1px 4px #00000059, 0 0 "+(2+22*glow())+"px "+(6*glow())+"px color-mix(in srgb, "+end()+" "+100*glow()+"%, transparent)"}}>
       {hot() && !reduceMotion()?<View class="absolute -inset-1.5 rounded-full"
         style={{...ring.style,borderWidth:2,borderColor:end()}}/>:null}
     </View>:null}
@@ -526,6 +528,21 @@ function ModelRows(props:ModelRowsProps) {
   }
   // Rebinding keys when rows arrive must not start a new typeahead.
   let selection="", search="", searchAt=0;
+  // NSH shortcuts cover the unshifted keys. Use the logical character for
+  // any others instead of assuming e.g. Shift+; means colon on every layout.
+  const bound="abcdefghijklmnopqrstuvwxyz0123456789.-/[]";
+  function type(letter:string) {
+    if (!props.open || !props.focused || props.disabled) return;
+    const now=Date.now();
+    search=(now-searchAt<700?search:"")+letter;
+    searchAt=now;
+    const prefix=[...search].every(c=>c===letter)?letter:search;
+    const items=rows();
+    const start=items.findIndex(item=>id(item)===active())+1;
+    const match=[...items.slice(start),...items.slice(0,start)]
+      .find(item=>(item.label||item.id).toLowerCase().startsWith(prefix));
+    if (match) highlight(match);
+  }
   effect(()=>{
     if (!props.open || props.disabled) {selection="";search="";return;}
     const items = rows();
@@ -559,16 +576,10 @@ function ModelRows(props:ModelRowsProps) {
       up:()=>move(index()-1), down:()=>move(index()+1), home:()=>move(0), end:()=>move(-1),
       left:()=>context(false),right:()=>context(true),
     };
-    for (const letter of "abcdefghijklmnopqrstuvwxyz0123456789") keys[letter]=()=>{
-      const now = Date.now();
-      search = (now-searchAt<700?search:"")+letter;
-      searchAt = now;
-      const prefix = [...search].every(c=>c===letter)?letter:search;
-      const start = index()+1;
-      const match = [...items.slice(start),...items.slice(0,start)]
-        .find(row=>(row.label||row.id).toLowerCase().startsWith(prefix));
-      if (match) highlight(match);
-    };
+    for (const char of bound) {
+      keys[char]=()=>type(char);
+      if (/[a-z]/.test(char)) keys["shift+"+char]=()=>type(char);
+    }
     return keymap.bind(keys,{when:"notEditing",forFocus:true});
   });
   // Leave room for Back, padding and Configure providers, as in effort-panel.css.
@@ -576,6 +587,12 @@ function ModelRows(props:ModelRowsProps) {
     {rows().map(row=><View class={row.divider?"mt-1 pt-1 border-t border-border":""}>
       {row.heading?<Text class="text-muted-foreground text-xs px-2 py-1">{row.heading}</Text>:null}
       <View class={"flex-row items-center"+(row.longContextOnly || row.longContextId?" gap-2 pr-2":"")}
+        onKeyDown={({key,modifiers,defaultPrevented})=>{
+          if (!defaultPrevented && key.length===1 && key!==" " && !modifiers.platform &&
+            (modifiers.altGraph || (!modifiers.control && !modifiers.alt)) && !bound.includes(key.toLowerCase())) {
+            type(key.toLowerCase());
+          }
+        }}
         onMouseMove={()=>{if(!props.disabled && (!props.focused || active()!==id(row))) highlight(row);}}>
       <Button testID={id(row)} ref={node=>{if(node)refs.set(id(row),node);else refs.delete(id(row));}}
         role="option" accessibilityLabel={row.label||row.id} focusable={!props.disabled && active()===id(row)}

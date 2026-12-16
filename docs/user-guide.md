@@ -2691,7 +2691,8 @@ Both actions keep the prompt you typed.
 In a fresh NSH draft, open **Model**, pick a provider and select one of its
 models to enable Send. Browsing a provider and closing the menu leaves the draft
 unchanged. Open the selected model again to adjust effort or switch models.
-Use Up and Down or type a model name to highlight a model. Press Enter
+Use Up and Down or type a model name, including version dots and hyphens,
+to highlight a model. Press Enter
 to select it. In a new chat, Tab moves from the model list to **Configure
 providers** and Shift+Tab returns to the highlighted model.
 
