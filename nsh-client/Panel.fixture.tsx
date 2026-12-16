@@ -1,3 +1,6 @@
+import { McpPanel } from "./src/components/McpPanel";
+import { LoopSection } from "./src/components/summary/LoopSection";
+import { AgentRows } from "./src/components/summary/AgentRows";
 import { mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { Button } from "nsh/base";
@@ -49,11 +52,17 @@ mount(()=>{
         path:"nested/file.ts",code:"M",staged:false,unstaged:true,untracked:false,
       }]})}><Text class="text-foreground">Edit</Text></Button>
       <Button testID="session" onPress={()=>selected.set("work")}><Text class="text-foreground">Attach</Text></Button>
+      <Button testID="zh" onPress={()=>store.settings.update(s=>({...s,locale:"zh-CN"}))}><Text>Chinese</Text></Button>
       <Button testID="ja" onPress={()=>store.settings.set({...store.settings(),locale:"ja"})}>
         <Text class="text-foreground">Japanese</Text>
       </Button>
       <Text class="text-foreground">{action()}</Text>
     </View>
     <SummaryCard store={fixture}/>
+    <View class="flex-1">
+      <LoopSection store={store} row={{source:"vendor",mode:"interval",everySeconds:60,fires:1,status:"active",prompt:"Check"}}/>
+      <AgentRows store={store} rows={[{key:"worker",status:"done",name:"Worker",tokens:3}]}/>
+      <McpPanel store={store}/>
+    </View>
   </View></Window>;
 });

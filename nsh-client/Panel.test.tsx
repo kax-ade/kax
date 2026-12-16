@@ -62,6 +62,9 @@ test("clean Git summary refreshes, keeps file actions and changes language",asyn
   expect(app.texts()).toContain("nested/file.ts");
   await app.press("id:ja");
   expect(app.texts()).toContain("未コミットの変更");
+  expect(app.texts()).toContain("出力");
+  expect(app.texts()).toContain("まだファイルは書き込まれていません");
+  expect(app.texts()).not.toContain("Summary");
 });
 
 test("Git summary shows session commits, upstream and typed changes and opens the selected target",async()=>{
@@ -128,4 +131,15 @@ test("Git reviews remain visible on summary failure and deduplicate repository i
   const {document}=gitDocument({isRepo:false,branch:"",files:[],error:"failed"},"en",undefined,reviews);
   expect(JSON.stringify(document)).toContain("prSourceBoth");
   expect(JSON.stringify(document)).toContain("https://github.com/org/app/pull/42");
+});
+
+test("an open Summary, agent, loop and MCP panel follow the Chinese language switch",async()=>{
+  const app=await open("./Panel.fixture.tsx",{platform:"windows",width:1050,height:860});
+  await app.press("id:zh");
+  expect(app.texts()).toContain("摘要");
+  expect(app.texts()).toContain("产出");
+  expect(app.texts()).toContain("循环");
+  expect(app.texts().join(" ")).toContain("已触发 1 次");
+  expect(app.texts()).toContain("3 个令牌");
+  expect(app.texts()).toContain("MCP 服务器");
 });

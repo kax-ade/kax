@@ -1,3 +1,5 @@
+import { localeSettings } from "nsh";
+import { resolveLocale, type LocaleSetting } from "../../../../packages/client/src/i18n/locale";
 import type { readReviews } from "./reviews";
 import type { VcsRepoSummary } from "../../../../packages/protocol/src/vcs";
 import { PluginPanelDocument, type PluginPanelRow } from "../../../../packages/protocol/src/plugin-panel";
@@ -8,6 +10,9 @@ import type { GitStatusState } from "../../types";
 import { basenameOf } from "../../workspace";
 
 export const catalogs={en,ja,"zh-CN":zh};
+export function summaryCatalog(locale:LocaleSetting){
+  return catalogs[resolveLocale(locale,localeSettings().languages)];
+}
 export function panelText(label:PluginPanelRow["text"],locale:keyof typeof catalogs){
   if(typeof label==="string") return label;
   let value:unknown={summary:catalogs[locale]};

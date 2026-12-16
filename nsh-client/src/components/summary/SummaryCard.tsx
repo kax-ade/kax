@@ -4,7 +4,7 @@ import { PluginIconGlyph } from "../../../../packages/protocol/src/plugins";
 import { pluginArtwork } from "../../ui/pluginArtwork";
 import type { PluginPanelDocumentMsg, PluginPanelRow, PluginPanelSection } from "../../../../packages/protocol/src/plugin-panel";
 import { resolveLocale } from "../../../../packages/client/src/i18n/locale";
-import { gitDocument, panelText, panelUrl } from "./panel";
+import { gitDocument, panelText, panelUrl, summaryCatalog } from "./panel";
 import { Button, Tooltip } from "nsh/base";
 import type { KaxStore } from "../../store";
 import { Icon } from "../../ui/icons";
@@ -13,8 +13,7 @@ import { AgentRows } from "./AgentRows";
 import { LoopSection } from "./LoopSection";
 import { statusLabel } from "../McpPanel";
 import { sortForDisplay } from "../../../../packages/client/src/components/transcript/mcp";
-import { summary as t } from "../../../../packages/client/src/i18n/catalogs/en/summary";
-import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
+import { sessionCatalog } from "../../locale";
 
 const row = "px-1 py-1 flex-row items-center gap-1.5 rounded";
 const rowClass = row+" hover:bg-row-hover";
@@ -44,7 +43,8 @@ function Section(props:{store:KaxStore;id:string;label:string;aside?:string;plug
   </View>;
 }
 
-function Rows<T>(props:{id:string;chat:string;items:readonly T[];render:(item:T)=>ReturnType<typeof View>}) {
+function Rows<T>(props:{store:KaxStore;id:string;chat:string;items:readonly T[];render:(item:T)=>ReturnType<typeof View>}) {
+  const t=()=>summaryCatalog(props.store.settings().locale);
   const expanded = signal<string|null>(null);
   const all = ()=>expanded()===props.chat;
   const hidden = ()=>props.items.length-5;
@@ -52,7 +52,7 @@ function Rows<T>(props:{id:string;chat:string;items:readonly T[];render:(item:T)
     {props.items.slice(0,all()?undefined:5).map(props.render)}
     {hidden()>0?<Button testID={"summary-more-"+props.id} class={rowClass} accessibilityState={{expanded:all()}}
       onPress={()=>expanded.set(all()?null:props.chat)}>
-      <Text class="text-muted-foreground text-xs">{all()?t.card.less:(hidden()===1?t.card.more_one:t.card.more_other).replace("{{count}}",String(hidden()))}</Text>
+      <Text class="text-muted-foreground text-xs">{all()?t().card.less:(hidden()===1?t().card.more_one:t().card.more_other).replace("{{count}}",String(hidden()))}</Text>
     </Button>:null}
   </View>;
 }
@@ -103,7 +103,7 @@ function PluginPanelContent(props:{store:KaxStore;document:PluginPanelDocumentMs
         {line.meta?<Text class="text-xs text-muted-foreground truncate" tooltip={tooltip(line.meta.map(text).join(" · "))}>{line.meta.map(text).join(" · ")}</Text>:null}
       </View>)}
       {block.empty?<Text class={block.tone==="negative"?"text-xs text-destructive":"text-xs text-muted-foreground"}>{text(block.empty)}</Text>:null}
-      {block.rows?<Rows id={id} chat={props.store.composerDraft.key()} items={block.rows} render={rowView}/>:null}
+      {block.rows?<Rows store={props.store} id={id} chat={props.store.composerDraft.key()} items={block.rows} render={rowView}/>:null}
       {block.notes?.map(note=><Text class="text-muted-foreground text-xs">{text(note)}</Text>)}
       {block.disclosure?<PanelDisclosure label={text(block.disclosure.title)} rows={block.disclosure.rows} render={rowView}/>:null}
     </View>;
@@ -129,6 +129,8 @@ function PanelDisclosure(props:{label:string;rows:PluginPanelRow[];render:(row:P
 
 export function SummaryCard(props: { store: KaxStore; overlay?: boolean }) {
   const { store, overlay = false } = props;
+  const t=()=>summaryCatalog(store.settings().locale);
+  const session=()=>sessionCatalog(store.settings().locale);
   const chat = ()=>store.composerDraft.key();
   const board = computed(()=>store.activeTranscriptDisplay().board());
   const plan = computed(()=>board().plan ?? []);
@@ -187,32 +189,32 @@ export function SummaryCard(props: { store: KaxStore; overlay?: boolean }) {
   }
   const doneSteps = () => plan().filter((s) => s.status === "completed").length;
 
-  return <View testID="summary-card" accessibilityLabel={t.card.aria} class={overlay
+  return <View testID="summary-card" accessibilityLabel={t().card.aria} class={overlay
     ? "w-[288px] flex-1 rounded-lg bg-card border border-border shadow-lg flex-col overflow-hidden"
     : "w-[288px] border-l border-divider bg-card/40 flex-col overflow-hidden"}>
     <View class="h-9 px-3 border-b border-divider flex-row items-center justify-between">
       <View class="flex-row items-center gap-1.5">
         <Icon name="listTodo" size={13} tone="muted"/>
-        <Text class="text-foreground text-xs font-semibold">Summary</Text>
+        <Text class="text-foreground text-xs font-semibold">{{en:"Summary",ja:"概要","zh-CN":"摘要"}[resolveLocale(store.settings().locale,localeSettings().languages)]}</Text>
       </View>
-      <Button testID="summary-close-btn" class={ICON_BTN_24} accessibilityLabel={t.card.close}
-        tooltip={tooltip(t.card.close)} onPress={()=>store.toggleSummary()}><Icon name="x" size={12}/></Button>
+      <Button testID="summary-close-btn" class={ICON_BTN_24} accessibilityLabel={t().card.close}
+        tooltip={tooltip(t().card.close)} onPress={()=>store.toggleSummary()}><Icon name="x" size={12}/></Button>
     </View>
     <Scroll class="flex-1" contentClass="px-3 py-1">
-      <Section store={store} id="core" label={t.core.groupTitle}>
+      <Section store={store} id="core" label={t().core.groupTitle}>
         <View class="pl-2">
-          {plan().length?<Section store={store} id="plan" label={t.plan.title} aside={doneSteps()+"/"+plan().length}>
+          {plan().length?<Section store={store} id="plan" label={t().plan.title} aside={doneSteps()+"/"+plan().length}>
             <View class="gap-1">{plan().map(step=><View class="flex-row items-start gap-1.5">
               <Icon name={step.status==="completed"?"circleCheck":step.status==="in_progress"?"circleDot":"circle"}
                 size={12} tone={step.status==="completed"?"ok":step.status==="in_progress"?"primaryInk":"muted"}/>
               <Text class={step.status==="completed"?"text-muted-foreground text-xs line-through flex-1":"text-foreground text-xs flex-1"}>{step.content}</Text>
             </View>)}</View>
           </Section>:null}
-          {subagents().length?<Section store={store} id="subagents" label={t.subagents.title} aside={String(subagents().length)}>
+          {subagents().length?<Section store={store} id="subagents" label={t().subagents.title} aside={String(subagents().length)}>
             <AgentRows store={store} rows={subagents()}/>
           </Section>:null}
-          <Section store={store} id="outputs" label={t.outputs.title}>
-            {outputs().length?<Rows id="outputs" chat={chat()} items={outputs()} render={out=>
+          <Section store={store} id="outputs" label={t().outputs.title}>
+            {outputs().length?<Rows store={store} id="outputs" chat={chat()} items={outputs()} render={out=>
               <Button testID={"summary-output-"+out.path} class={rowClass} tooltip={tooltip(out.path)}
                 onPress={()=>out.image?void store.openFileInReference(out.path):store.openReview({kind:"session"},out.path)}>
                 <Icon name="fileEdit" size={12} tone="muted"/>
@@ -221,37 +223,37 @@ export function SummaryCard(props: { store: KaxStore; overlay?: boolean }) {
                   <Text class="text-ok text-xs">{"+"+out.added}</Text>
                   <Text class="text-destructive text-xs">{"−"+out.removed}</Text>
                 </View>}
-              </Button>}/>:<Text class="text-muted-foreground text-xs">{t.outputs.empty}</Text>}
+              </Button>}/>:<Text class="text-muted-foreground text-xs">{t().outputs.empty}</Text>}
           </Section>
         </View>
       </Section>
       {loop() ? <LoopSection store={store} row={loop()!}/> : null}
-      {board().shells.length?<Section store={store} id="shells" label={t.shells.title}>
-        <Rows id="shells" chat={chat()} items={board().shells} render={shell=><Button class={rowClass}
-          testID={"summary-shell-"+shell.taskId} tooltip={tooltip(session.shells.open.replace("{{title}}",()=>shell.label))}
+      {board().shells.length?<Section store={store} id="shells" label={t().shells.title}>
+        <Rows store={store} id="shells" chat={chat()} items={board().shells} render={shell=><Button class={rowClass}
+          testID={"summary-shell-"+shell.taskId} tooltip={tooltip(session().shells.open.replace("{{title}}",()=>shell.label))}
           onPress={()=>store.openBackgroundShell(shell.taskId)}>
           <Icon name="terminal" size={14} tone="muted"/>
           <Text class="text-xs text-foreground flex-1 truncate">{shell.label}</Text>
           <Text class={shell.status==="failed"?"text-xs text-destructive":"text-xs text-muted-foreground"}>
-            {(shell.status==="failed"?session.shells.statusFailed:shell.status==="done"?session.shells.statusDone:session.shells.statusRunning)+
-              (shell.exitCode===undefined?"":" · "+session.shells.exitCode.replace("{{code}}",String(shell.exitCode)))}
+            {(shell.status==="failed"?session().shells.statusFailed:shell.status==="done"?session().shells.statusDone:session().shells.statusRunning)+
+              (shell.exitCode===undefined?"":" · "+session().shells.exitCode.replace("{{code}}",String(shell.exitCode)))}
           </Text>
         </Button>}/>
       </Section>:null}
-      {servers().length?<Section store={store} id="sources" label={t.sources.title}>
-        <Rows id="sources" chat={chat()} items={servers()} render={server=>{
+      {servers().length?<Section store={store} id="sources" label={t().sources.title}>
+        <Rows store={store} id="sources" chat={chat()} items={servers()} render={server=>{
           const broken = server.status==="failed" || server.status==="needs-auth";
           return <Button testID={"summary-source-"+server.name} class={rowClass} onPress={()=>store.openMcp()}
-            tooltip={tooltip(t.sources.open.replace("{{name}}",()=>server.name))}>
+            tooltip={tooltip(t().sources.open.replace("{{name}}",()=>server.name))}>
             <Icon name="plug" size={14} tone={broken?"destructive":"muted"}/>
             <Text class="text-xs text-foreground flex-1 truncate">{server.name}</Text>
-            <Text class={broken?"text-xs text-destructive":"text-xs text-muted-foreground"}>{statusLabel(server.status)}</Text>
+            <Text class={broken?"text-xs text-destructive":"text-xs text-muted-foreground"}>{statusLabel(server.status,session().mcp)}</Text>
           </Button>;
         }}/>
       </Section>:null}
       {gitSection() && !summary()?.notRepo && (summary()?.repo || summary()?.error || store.gitStatus().isRepo || store.gitStatus().error) && git().document?
         gitSection()?.sizeHint==="compact"?
-          <Section store={store} id="kax.git-panel:kax.git-panel.summary" label={gitSection()?.title || t.git.groupTitle}
+          <Section store={store} id="kax.git-panel:kax.git-panel.summary" label={gitSection()?.title || t().git.groupTitle}
             pluginIcon={gitSection()?.icon?.glyph || "puzzle"}>{renderGit(git())}</Section>:
           renderGit(git()):null}
     </Scroll>
