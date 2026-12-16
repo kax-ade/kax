@@ -2828,6 +2828,9 @@ test("project folders stay visible when the selected machine disconnects without
   await app.type("id:project-path","/local-only");
   await app.wait(650);
   expect(app.texts()).toContain("offline");
+  expect(app.texts()).toContain("On Alpha");
+  expect(app.texts().includes("No machine available")).toBe(false);
+  expect(app.value("id:project-path")).toBe("/local-only");
   expect(app.texts().filter(t=>t==="/app").length).toBe(2);
   expect(app.layout("id:remove-checkout-a")).toBeNull();
   expect(app.layout("id:remove-checkout-b")).toBeNull();

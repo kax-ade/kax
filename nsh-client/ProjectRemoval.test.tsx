@@ -6,11 +6,16 @@ const gone="Blue sky is no longer a project here — it was removed, or the work
 test("removing the root preserves the promoted folder's own project name",async()=>{
   const app=await launch();
   await app.press("id:named");
+  await app.hover("id:project-rail-title");
+  await app.waitFor("text:/code");
   await app.press("id:project-nav-Folders");
   await app.press("id:remove-folder-one");
   await app.press("id:confirm-project-change");
   await app.waitUntil(()=>app.texts().includes("Removed: one"));
   await app.press("id:project-nav-General");
+  await app.hover("id:project-rail-title");
+  await app.waitFor("text:/docs");
+  expect(app.accessibility("id:project-nav-General")?.selected).toBe(true);
   expect(app.texts()).toContain("Edit My Library");
   expect(app.value("id:project-name")).toBe("My Library");
   expect(app.texts()).toContain("Names: 1");

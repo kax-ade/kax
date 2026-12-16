@@ -45,6 +45,7 @@ export function ProjectSettings(props: {store: KaxStore}) {
   });
   const entry = () => current() ?? held();
   const root = () => entry().root;
+  const projectPath=()=>root().path ?? entry().folders[0]?.path ?? (root().sharedId?"org:"+root().sharedId:entry().key);
   const localProject = () => !root().sharedId && root().origin !== "relay";
   const local = () => localProject() && !!root().projectId && root().machineId === store.daemonInfo()?.machineId;
   const workspace = () => store.shared.workspaces().find(w => w.workspaceId === root().workspaceId);
@@ -108,7 +109,9 @@ export function ProjectSettings(props: {store: KaxStore}) {
   const sortOptions=()=>({sessions:detected().sortSessions,recent:detected().sortRecent,name:detected().sortName});
   const groupOptions=()=>({location:detected().groupLocation,parent:detected().groupParent,none:detected().groupNone});
   const countFolders=(n:number)=>(n===1?detected().folderCount_one:detected().folderCount_other).replace("{{count}}",String(n));
-  const here=()=>localProject()?root().machineId:editor()?machine()?.machineId:undefined;
+  // Keep the chosen machine's folders in place when it disconnects. Only
+  // machine() (the live target) may authorize browsing and edits.
+  const here=()=>localProject()?root().machineId:editor()?chosen() || undefined:undefined;
   const grouped = computed(() => {
     const {root, folders}=entry();
     const groups=new Map<string,ProjectInfo[]>();
@@ -390,9 +393,13 @@ export function ProjectSettings(props: {store: KaxStore}) {
         </Button>
       </View>
     </View> : <View class="flex-1 flex-row" onLayout={e=>frame.measure(e.bounds.size.width)}>
-      {!frame.compact() ? <View class="w-44 h-full p-2 bg-accent">
-        <Text class="text-sm text-foreground font-semibold truncate px-2 pb-2">{root().name}</Text>
-        {sections.map(s => <Button testID={"project-nav-" + s} disabled={busy()} class={"h-6 px-2 justify-center rounded-md " + (section() === s ? "bg-background" : "hover:bg-background/60")} onPress={() => switchTo(s)}>
+      {!frame.compact() ? <View accessibilityLabel={settings().navAria} class="w-44 h-full p-2 bg-accent">
+        <View testID="project-rail-title" tooltip={<Tooltip class={TOOLTIP_CLASS}>
+          <Text class="text-xs font-mono text-popover-foreground max-w-96">{projectPath()}</Text>
+        </Tooltip>}>
+          <Text class="text-sm text-foreground font-semibold truncate px-2 pb-2">{root().name}</Text>
+        </View>
+        {sections.map(s => <Button testID={"project-nav-" + s} selected={section()===s} disabled={busy()} class={"h-6 px-2 justify-center rounded-md " + (section() === s ? "bg-background" : "hover:bg-background/60")} onPress={() => switchTo(s)}>
           <Text class="text-foreground text-xs font-medium">{sectionTitle(s)}</Text>
         </Button>)}
       </View> : null}
@@ -450,9 +457,12 @@ export function ProjectSettings(props: {store: KaxStore}) {
               </> : null}
               {editor() && !editor()!.roster() ? <ProjectAccessStatus store={store} editor={editor()!}/> : null}
               {editor() ? <View class="gap-2">
-                {editor()!.access().canWrite?<ProjectMachine store={store} shared machine={machine()} disabled={busy()} choose={id => chosen.set(id)} />:null}
+                {editor()!.access().canWrite?<ProjectMachine store={store} shared machine={machine()} offlineName={chosen() && !machine() ? hostName(chosen()) : undefined} disabled={busy()} choose={id => chosen.set(id)} />:null}
                 {here()?<>
-                <Text class="text-xs font-medium text-foreground">{labels().thisMachine.replace("{{machine}}",()=>hostName(here()!))}</Text>
+                <View class="flex-row items-center gap-2">
+                  <Text class="text-xs font-medium text-foreground shrink truncate">{labels().thisMachine.replace("{{machine}}",()=>hostName(here()!))}</Text>
+                  {!machine()?<Text class="text-xs text-muted-foreground">{labels().machineOffline}</Text>:null}
+                </View>
                 {hereFolders().length?<View class="gap-1" accessibilityLabel={labels().hereListAria}>
                   {hereFolders().map(f=>sharedRow(f,true))}
                 </View>:<Text class="text-muted-foreground text-xs">{labels().noFoldersHere}</Text>}

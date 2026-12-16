@@ -144,7 +144,7 @@ export function FolderAdder(props: {
 
 export function ProjectMachine(props: {
   store: KaxStore; shared: boolean; machine?: {name:string;machineId:string}; disabled: boolean; choose: (id:string) => void;
-  requireWrite?:boolean;
+  requireWrite?:boolean; offlineName?:string;
 }) {
   const copy=()=>creationLabels(props.store);
   return <>
@@ -152,7 +152,7 @@ export function ProjectMachine(props: {
           <Menu placement="bottom" align="start" popupClass={MENU_POPUP_CLASS + " w-64"}
             trigger={<Button testID="project-machine" accessibilityLabel={copy().project.panel.machineAria}
               disabled={!props.shared || props.disabled} class={field + " flex-row items-center justify-between"}>
-              <Text class="text-xs text-foreground">{props.machine?.name ?? copy().project.panel.machinePlaceholder}</Text>
+              <Text class="text-xs text-foreground shrink truncate">{props.machine?.name ?? props.offlineName ?? copy().project.panel.machinePlaceholder}</Text>
               <Icon name="chevronDown" size={14} />
             </Button>}>
             {props.store.remoteMachines().filter(m => m.online).map(m => <MenuItem testID={"project-machine-" + m.machineId}
