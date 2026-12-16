@@ -35,7 +35,10 @@ export function imageOutput(text:string,raw?:unknown):string {
   } catch { return text; }
 }
 
-function tile(store:KaxStore,image:TurnImage) {
+type GalleryImage=TurnImage & {alt?:string};
+type RowItem=GalleryImage | {kind:"other";render:()=>ReturnType<typeof View>};
+
+function tile(store:KaxStore,image:GalleryImage) {
   const owner=store.imageOwner();
   const machine=store.activeSession()?.machineId ?? "";
   const path=image.kind==="file"?mediaPath(image.path,store.activeSession()?.cwd??""):undefined;
@@ -78,7 +81,7 @@ function tile(store:KaxStore,image:TurnImage) {
     gif.set(undefined);
     issue.set("unavailable");
   });
-  return {image,owner,path,url,gif,failure,failed,load};
+  return {image,label:image.alt?.trim() || image.name,owner,path,url,gif,failure,failed,load};
 }
 
 function ZoomPicture(props:{store:KaxStore;url:string;name:string;id:string;actual:boolean;toggle:()=>void;failed:()=>void}) {
@@ -176,7 +179,7 @@ function AttachedFile(props:{store:KaxStore;id:string;file:ReturnType<typeof par
   </View>;
 }
 
-export function ImageStrip(props:{store:KaxStore;id:string;images:readonly TurnImage[];label:string;
+export function ImageStrip(props:{store:KaxStore;id:string;images:readonly RowItem[];label:string;size?:"row"|"inline";
   files?:ReturnType<typeof partAttachments>}) {
   const viewerAction="size-9 items-center justify-center rounded-md hover:bg-white/15 focus:bg-white/15 disabled:opacity-40";
   let closeButton:ViewRef|undefined;
@@ -185,8 +188,14 @@ export function ImageStrip(props:{store:KaxStore;id:string;images:readonly TurnI
   const labels=()=>imageLabels(props.store);
   const openLabel=()=>commonCatalog(props.store.settings().locale).contextMenu.openTab;
   const files=props.files ?? [];
-  const tiles=props.images.map(image=>tile(props.store,image));
-  if (!tiles.length && !files.length) return null;
+  if (!props.images.length && !files.length) return null;
+  const tiles:ReturnType<typeof tile>[]=[];
+  const entries=props.images.map(image=>{
+    if (image.kind==="other") return image;
+    const t=tile(props.store,image);
+    const i=tiles.push(t)-1;
+    return {kind:"tile" as const,t,i};
+  });
   const index=signal(-1);
   const actual=signal(false);
   const selected=()=>tiles[index()];
@@ -218,17 +227,20 @@ export function ImageStrip(props:{store:KaxStore;id:string;images:readonly TurnI
     return keymap.bind({left:()=>show(index()-1),right:()=>show(index()+1),escape:close},{when:"always",forFocus:true});
   });
   return <View>
-    {tiles.length?<Scroll horizontal class="h-[118px]" accessibilityLabel={props.label}>
-      <View class="flex-row gap-2">
-        {tiles.map((t,i)=><View class="relative group">
-          {t.gif()?<ChatGif store={props.store} source={t.gif()!} id={props.id+"-"+i} name={t.image.name}
+    {entries.length?<View class="flex-row flex-wrap gap-2 items-start" role="group" accessibilityLabel={props.label}>
+      {entries.map(entry=>{
+        if (entry.kind==="other") return entry.render();
+        const {t,i}=entry;
+        return <View class={props.size==="row"?"relative group flex-1 min-w-44 max-w-96 h-44":
+          props.size==="inline"?"relative group w-[420px] max-w-full h-60":"relative group w-[152px] h-[112px]"}>
+          {t.gif()?<ChatGif store={props.store} source={t.gif()!} id={props.id+"-"+i} name={t.label}
             open={()=>show(i)} fallback={()=>t.gif.set(undefined)}/>:
           <Button testID={"image-"+props.id+"-"+i}
-          class="w-[152px] h-[112px] rounded-md border border-border bg-muted overflow-hidden items-center justify-center hover:border-primary"
-          accessibilityLabel={t.failure()?labels().retry:labels().open.replace("{{name}}",()=>t.image.name)}
+          class="w-full h-full rounded-md border border-border bg-muted overflow-hidden items-center justify-center hover:border-primary"
+          accessibilityLabel={t.failure()?labels().retry:labels().open.replace("{{name}}",()=>t.label)}
           onPress={()=>{if (t.failure()) void t.load();else show(i);}}>
           {t.url()?<Image testID={"image-content-"+props.id+"-"+i} class="w-full h-full object-contain"
-            src={t.url()} onError={t.failed} accessibilityLabel={t.image.name}/>:
+            src={t.url()} onError={t.failed} accessibilityLabel={t.label}/>:
             <Text class="text-xs text-muted-foreground text-center">{t.failure()?t.failure()+" · "+labels().retry:labels().loading}</Text>}
           </Button>}
           {t.owner && t.url()?<Button testID={"image-tab-"+props.id+"-"+i} accessibilityLabel={openLabel()}
@@ -238,16 +250,16 @@ export function ImageStrip(props:{store:KaxStore;id:string;images:readonly TurnI
           {t.image.kind==="file"?<View class="absolute top-1 left-1">
             <FileActions store={props.store} file={t.image.path} id={props.id+"-"+i}/>
           </View>:null}
-        </View>)}
-      </View>
-    </Scroll>:null}
+        </View>;
+      })}
+    </View>:null}
     {files.length?<View class={"flex-row flex-wrap gap-1.5"+(props.id.startsWith("user-")?" justify-end":"")} accessibilityLabel={labels().files}>
       {files.map((file,i)=><AttachedFile store={props.store} id={props.id+"-"+i} file={file}/>)}
     </View>:null}
-    {selected()?<Dialog open animation="none" autoFocus={false} onOpen={()=>closeButton?.focus()} onOpenChange={e=>{if(!e.open) close();}} accessibilityLabel={selected()?.image.name}
+    {selected()?<Dialog open animation="none" autoFocus={false} onOpen={()=>closeButton?.focus()} onOpenChange={e=>{if(!e.open) close();}} accessibilityLabel={selected()?.label}
       backdropClass="bg-black/85" class="w-full h-full">
       <View class="flex-row h-12 gap-2 items-center px-3">
-        <Text class="flex-1 text-white text-sm truncate">{selected()?.image.name}</Text>
+        <Text class="flex-1 text-white text-sm truncate">{selected()?.label}</Text>
         {tiles.length>1?<Text class="text-xs text-white/70">{labels().lightboxPosition.replace("{{index}}",String(index()+1)).replace("{{count}}",String(tiles.length))}</Text>:null}
         <Button testID="lightbox-zoom" class={viewerAction} disabled={!selected()?.url()} accessibilityLabel={zoomLabel()}
           tooltip={hint(zoomLabel)} accessibilityState={{selected:actual()}} onPress={()=>actual.update(v=>!v)}>
@@ -270,7 +282,7 @@ export function ImageStrip(props:{store:KaxStore;id:string;images:readonly TurnI
         <View class="flex-1 h-full pb-6">
           {(()=>{
             const t=selected();
-            return t?.url()?<ZoomPicture store={props.store} id="lightbox-picture" url={t.url()} name={t.image.name}
+            return t?.url()?<ZoomPicture store={props.store} id="lightbox-picture" url={t.url()} name={t.label}
               actual={actual()} toggle={()=>actual.update(v=>!v)} failed={t.failed}/>:
               <View class="flex-1 items-center justify-center">
                 <Text role={t?.failure()?"alert":"text"} accessibilityLiveRegion={t?.failure()?"assertive":"polite"} class="text-xs text-white">{t?.failure()||labels().loading}</Text>

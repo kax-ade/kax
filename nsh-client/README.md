@@ -26,6 +26,7 @@ Kax uses one default Session + Reference layout with no separate Workstation/Wor
   - UI Studio, Sync and Asset Library receive the app language on open and when it changes, without reloading the panel. The pinned Files heading and folder chooser also follow the app language.
   - Projects uses the app language for counts, settings, roles and folder moves. Shared project cards count locations and chats across machines; edit a project to inspect its folders by machine.
   - Hover a session for its provider, model, machine and folder. Pin and Archive appear in the time slot. Archived chats can be pinned or unpinned there or from the menu; they stay archived until restored or messaged. Hover a project for its folders, a round dot for the question and final answer, or a tool's file target for its full path.
+  - Consecutive Markdown pictures and videos wrap side by side. Arrow keys in the viewer step through the pictures in order, including repeated files. Videos keep their own player and remote URLs stay links.
   - Hover or focus an animated chat image for playback, seek, loop, and enlarge controls. Paused controls stay visible. In the full-window viewer, use Left/Right to move between pictures, click the image to toggle actual size, or press Escape to return to the chat.
   - The response header stays at the top of long answers. Click it to inspect intermediate work. Click a tool group and then a step to inspect its input and output.
   - `src/workspace.ts`: pure Session + Reference layout & memory state machine (I1–I4).

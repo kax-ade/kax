@@ -1,5 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import { fileChecks, machineHomes } from "./src/fileChecks";
+import { imageRows } from "./src/components/transcript/ChatMedia";
 import { mediaPath, planVideos } from "./src/videoMentions";
 import { allocateVideos } from "../packages/client/src/components/markdown/videoMentions";
 import { createKaxStore, listedSessions } from "./src/store";
@@ -8585,6 +8586,20 @@ test("image viewer focuses Close, restores its opener, resets zoom on wrap and f
   expect(app.layout("id:lightbox-close")).toBeNull();
 });
 
+test("Markdown pictures stay out of galleries across prose, links and code, and group inside quotes",()=>{
+  const picture={type:"image" as const,src:"pic.png"};
+  const lone={type:"paragraph" as const,content:[picture]};
+  const {rows,blocks}=imageRows([
+    lone,{type:"paragraph",content:[{type:"link",url:"https://example.invalid",content:[picture]}]},lone,
+    {type:"paragraph",content:[{type:"text",text:"Caption"},picture]},lone,
+    {type:"codeBlock",code:"![](other.png)"},lone,
+    {type:"blockquote",children:[{type:"paragraph",content:[picture,{type:"break"},{type:"image",src:"next.png"}]},lone]},
+  ]);
+  expect(rows.length).toBe(1);
+  expect(rows[0].map(image=>image.src)).toEqual(["pic.png","next.png","pic.png"]);
+  expect(blocks.slice(0,-1).map(block=>block.type)).toEqual(["paragraph","paragraph","paragraph","paragraph","paragraph","codeBlock","paragraph"]);
+});
+
 test("mentioned videos omit embeds and try project roots after the cwd",()=>{
   const plan=planVideos({blocks:[
     {type:"paragraph",content:[{type:"text",text:"Saved out/demo.mp4 and out/other.mp4"}]},
@@ -8618,11 +8633,22 @@ test("embedded media reads on the chat machine, retries the clip and leaves remo
   expect(app.texts()).toContain("Remote");
   await app.press("id:retry-video-out/my clip.mp4");
   await app.wait(120);
-  expect(app.layout("id:video-out/my clip.mp4")!.height).toBeGreaterThan(180);
+  expect(app.layout("id:video-out/my clip.mp4")!.height).toBeGreaterThan(150);
   await app.press("id:loop-video-out/my clip.mp4");
   expect(app.layout("id:looping-out/my clip.mp4")).not.toBeNull();
-  await app.press("id:image-inline-out.png-0");
-  expect(app.texts()).toContain("out.png");
+  await app.press("id:image-row-0-0");
+  expect(app.texts()).toContain("Poster");
+  expect(app.texts()).toContain("1 of 2");
+  await app.keyboard.press("right");
+  expect(app.texts()).toContain("Second");
+  expect(app.texts()).toContain("2 of 2");
+  await app.keyboard.press("escape");
+  expect(app.layout("id:looping-out/my clip.mp4")).not.toBeNull();
+  expect(app.layout("id:image-inline-.kax/attachments/sample.png-0")!.height).toBe(240);
+  await app.press("id:image-inline-.kax/attachments/sample.png-0");
+  expect(app.layout("id:lightbox-next")).toBeNull();
+  await app.keyboard.press("escape");
+  expect(app.layout("id:lightbox-close")).toBeNull();
 });
 
 test("reply fence ignores late success for older code and allows retry after clipboard rejection",async()=>{

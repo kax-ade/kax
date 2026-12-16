@@ -430,7 +430,7 @@ mount(() => {
       }}><Text>Clips</Text></Button>
       <Button testID="media" onPress={()=>{
         store.connectionState.set("connected");
-        push("assistant_text",{text:"![Recording](out/my%20clip.mp4)\n\n![Poster](out.png)\n\n![Remote](https://example.invalid/clip.mp4)"});
+        push("assistant_text",{text:"![Recording](out/my%20clip.mp4)\n\n![Poster](out.png)\n\n![Remote](https://example.invalid/clip.mp4) ![Second](out.png)\n\nCaption.\n\n![After](.kax/attachments/sample.png)"});
       }}><Text>Media</Text></Button>
       <Button testID="fragment" onPress={() => push("assistant_text", { text: "Partial answer.\n\n".repeat(28) })}><Text>Fragment</Text></Button>
       <Button testID="essay" onPress={() => {

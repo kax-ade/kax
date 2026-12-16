@@ -5,13 +5,13 @@ import { textMenu } from "../../ui/Input";
 import { FILE_LINK, ReplyFile } from "./ReplyFile";
 import { hasFilePath } from "../../../../packages/client/src/components/transcript/filePaths";
 import { allocateVideos, type MentionedVideo } from "../../../../packages/client/src/components/markdown/videoMentions";
-import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
+import { sessionCatalog } from "../../locale";
 import type { KaxStore } from "../../store";
 import type { TranscriptEntry } from "../../types";
 import { runnableReplyCommand } from "../../../../packages/client/src/replyCommands/text";
 import { ReplyActions } from "./ReplyActions";
 import { planVideos, VIDEO_BLOCK } from "../../videoMentions";
-import { ChatVideo, embeddedMedia } from "./ChatMedia";
+import { ChatVideo, embeddedMedia, ChatMediaRow, IMAGE_ROW, imageRows } from "./ChatMedia";
 import { ChatLinkPreview, LINK, linkPreviews } from "./ChatLinkPreview";
 
 // A long answer can fill several screens inside one virtualized list row.
@@ -47,6 +47,7 @@ function NearbyVideo(props:{store:KaxStore;path:string}) {
 
 export function ReplyMarkdown(props:{store:KaxStore;text:string;entry?:TranscriptEntry;promptInk?:string}) {
   const store = props.store;
+  const labels=()=>sessionCatalog(store.settings().locale).images;
   const chat = store.activeSession();
   const origin = chat?.origin;
   const renderImage = (image:{src:string;alt?:string}) => embeddedMedia(store,image);
@@ -63,8 +64,14 @@ export function ReplyMarkdown(props:{store:KaxStore;text:string;entry?:Transcrip
     return <TextView {...menu} classes={classes()} markdown={props.text} options={options} selectable renderImage={renderImage}
       renderCodeBlock={renderCode} onLinkPress={link}/>;
   }
-  if (!origin || !chat) return <TextView {...menu} classes={classes()} document={linkPreviews(TextView.parse(props.text,options),false,store.activeCwd())}
-    selectable renderImage={renderImage} renderCodeBlock={renderCode} onLinkPress={link}/>;
+  if (!origin || !chat) {
+    const parsed=linkPreviews(TextView.parse(props.text,options),false,store.activeCwd());
+    const grouped=imageRows(parsed.blocks);
+    return <TextView {...menu} classes={classes()} document={{...parsed,blocks:grouped.blocks}}
+      selectable renderImage={renderImage} renderCodeBlock={renderCode} onLinkPress={link}
+      renderCustom={node=>node.name===IMAGE_ROW?<ChatMediaRow store={store} index={Number(node.attributes?.row)}
+        items={grouped.rows[Number(node.attributes?.row)]!}/>:null}/>;
+  }
   const machine = chat.machineId;
   const context = store.pluginContext(origin);
   function scope() {
@@ -127,8 +134,8 @@ export function ReplyMarkdown(props:{store:KaxStore;text:string;entry?:Transcrip
     const overflow = <View class="max-w-full gap-2">
       {expanded()?selection().more.map(video=><NearbyVideo store={store} path={video.absolute}/>):null}
       {more() && !expanded() ? <Button testID="more-videos" class="p-2 rounded hover:bg-accent" onPress={()=>expanded.set(true)}>
-        <Text class="text-xs text-muted-foreground underline">{(more()===1 ? session.images.moreVideos_one :
-          session.images.moreVideos_other).replace("{{count}}",String(more()))}</Text>
+        <Text class="text-xs text-muted-foreground underline">{(more()===1 ? labels().moreVideos_one :
+          labels().moreVideos_other).replace("{{count}}",String(more()))}</Text>
       </Button> : null}
     </View>;
     return <View class={selection().shown.length || more()?"flex-row flex-wrap items-start gap-2":"hidden"}>
@@ -148,8 +155,10 @@ export function ReplyMarkdown(props:{store:KaxStore;text:string;entry?:Transcrip
   const blocks=prepared.blocks.flatMap((block,i)=>block.type==="codeBlock" && fenced &&
     runnableReplyCommand(block.code,block.language??"") && complete(i,block.code)?
     [block,{type:"custom" as const,name:"reply-command",attributes:{index:String(i)}}]:[block]);
-  return <TextView {...menu} classes={classes()} document={{...prepared,blocks}} selectable renderCodeBlock={renderCode} onLinkPress={link}
+  const grouped=imageRows(blocks);
+  return <TextView {...menu} classes={classes()} document={{...prepared,blocks:grouped.blocks}} selectable renderCodeBlock={renderCode} onLinkPress={link}
     renderImage={renderImage} renderCustom={node=>node.name===VIDEO_BLOCK ? players(Number(node.attributes?.block)) :
+      node.name===IMAGE_ROW?<ChatMediaRow store={store} index={Number(node.attributes?.row)} items={grouped.rows[Number(node.attributes?.row)]!}/>:
       node.name==="reply-command"?(()=>{
         const index=Number(node.attributes?.index);
         const block=prepared.blocks[index];

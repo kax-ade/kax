@@ -107,7 +107,7 @@ export function ChatGif(props:{
   const openLabel=()=>labels().open.replace("{{name}}",()=>props.name);
   const playLabel=()=>playing()?labels().pause:labels().play;
   const action="size-7 items-center justify-center rounded bg-secondary hover:bg-accent";
-  return <View class="relative w-[152px] h-[112px] rounded-md overflow-hidden bg-muted"
+  return <View class="relative w-full h-full rounded-md overflow-hidden bg-muted"
     ref={v=>{if(host===v)return;host=v;clearTimeout(observer);if(v)void observe(v);}}>
     <Button class="flex-1 w-full rounded-md border border-border overflow-hidden" testID={"image-"+props.id} accessibilityLabel={openLabel()} onPress={props.open}>
       {src()?<Image src={src()} class="w-full h-full object-contain" accessibilityLabel={props.name}
