@@ -192,8 +192,7 @@ export function WorkspaceSettingsPage(props:{store:KaxStore}) {
           <Text class="text-xs text-muted-foreground">Reconnect to view workspace archives.</Text>}
       </Scroll> : inviteTarget() ? <Scroll class="flex-1" contentClass="p-4 gap-2">
         <Text class="text-sm text-foreground font-medium">{"Invite someone to "+(active()?.name ?? "")}</Text>
-        {inviting() ? <WorkspaceInvite store={store}/> :
-          <Text class="text-xs text-muted-foreground">Only the workspace owner and admins can invite people. Ask one of them for a link.</Text>}
+        <WorkspaceInvite store={store} canManage={inviting()}/>
       </Scroll> : memberTarget() ? <Scroll class="flex-1" contentClass="p-4">
         {store.relayState() === "connected" ? <WorkspaceMembers store={store}/> :
           <Text class="text-xs text-muted-foreground">Reconnect to view workspace members.</Text>}

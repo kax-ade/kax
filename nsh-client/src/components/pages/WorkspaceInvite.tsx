@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, effect, signal, Text, untracked, View } from "nsh";
+import { cleanup, Clipboard, effect, localeSettings, signal, Text, untracked, View } from "nsh";
 import { Button, Menu, MenuItem, Tooltip } from "nsh/base";
 import { Input } from "../../ui/Input";
 import type { RedeemableRole } from "../../../../packages/protocol/src/relay";
@@ -6,6 +6,10 @@ import { expiresInWords } from "../../../../packages/client/src/components/works
 import { workspaceInviteLink, workspaceWebInviteLink } from "../../../../packages/client/src/relay/invite";
 import { signin } from "../../../../packages/client/src/i18n/catalogs/en/signin";
 import { workspace } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
+import { connection } from "../../../../packages/client/src/i18n/catalogs/en/connection";
+import { connection as ja } from "../../../../packages/client/src/i18n/catalogs/ja/connection";
+import { connection as zh } from "../../../../packages/client/src/i18n/catalogs/zh-CN/connection";
+import { resolveLocale } from "../../../../packages/client/src/i18n/locale";
 import type { KaxStore } from "../../store";
 import { Icon } from "../../ui/icons";
 import { MENU_ITEM_CLASS, MENU_POPUP_CLASS, TOOLTIP_CLASS } from "../../ui/tokens";
@@ -49,11 +53,22 @@ export function CopyField(props:{label:string;value:string;write?:typeof Clipboa
   </View>;
 }
 
-export function WorkspaceInvite(props:{store:KaxStore}) {
+const offlineLabels={en:connection,ja,"zh-CN":zh};
+const restricted="Only the workspace owner and admins can invite people.";
+
+export function WorkspaceInvite(props:{store:KaxStore;canManage:boolean}) {
+  return <View class="gap-4">
+    <Text class="text-xs text-muted-foreground">Send them the link or the code. Once they have signed in to this server, they paste it into + → Join on the left rail and land in this workspace.</Text>
+    {/* Remount on access changes to discard the previous manager's codes and drafts. */}
+    {props.canManage?<InviteForm store={props.store} manage/>:<InviteForm store={props.store} manage={false}/>}
+  </View>;
+}
+
+function InviteForm(props:{store:KaxStore;manage:boolean}) {
   const store = props.store;
   const manager = untracked(store.inviteManager);
   cleanup(manager.close);
-  effect(()=>{if (manager.live()) untracked(manager.load);});
+  effect(()=>{if (props.manage && manager.live()) untracked(manager.load);});
   const single = signal<RedeemableRole>("member");
   const reusable = signal<RedeemableRole>("member");
   const addressed = signal<RedeemableRole>("member");
@@ -61,17 +76,19 @@ export function WorkspaceInvite(props:{store:KaxStore}) {
   const days = signal("7");
   const email = signal("");
   const notice = signal("");
-  const disabled = () => manager.busy() || !manager.live();
+  const disabled = () => !props.manage || manager.busy() || !manager.live();
+  const reason=()=>!props.manage?restricted:manager.live()?undefined:
+    offlineLabels[resolveLocale(store.settings().locale,localeSettings().languages)].relayOffline.controlTooltip;
   const invite = manager.invite;
   const validLimit = () => /^\d+$/.test(uses()) && Number(uses()) <= 2147483647 &&
     /^\d+$/.test(days()) && Number(days()) >= 1 && Number(days()) <= 30;
   function failure(...kinds:string[]) {
     return manager.error() && kinds.includes(manager.failing() ?? "") ?
-      <Text class="text-xs text-destructive">{manager.error()}</Text> : null;
+      <Text role="alert" class="text-xs text-destructive">{manager.error()}</Text> : null;
   }
   function role(id:string, pick:typeof single) {
     return <Menu placement="bottom" align="start" popupClass={MENU_POPUP_CLASS+" w-40"}
-      trigger={<Button testID={id+"-role"} accessibilityLabel={id+" role"} class={field+" flex-row items-center gap-2"}
+      trigger={<Button testID={id+"-role"} accessibilityLabel={id==="single"?"invite role":id==="email"?"addressed invite role":"reusable invite role"} class={field+" flex-row items-center gap-2"}
         disabled={disabled()}><Text class="text-xs text-foreground">{pick()}</Text><Icon name="chevronDown" size={12}/></Button>}>
       {(["admin","member","viewer"] as const).map(r=><MenuItem testID={id+"-"+r} class={MENU_ITEM_CLASS} onSelect={()=>pick.set(r)}>
         <Text class="text-xs text-popover-foreground">{r}</Text>
@@ -85,20 +102,27 @@ export function WorkspaceInvite(props:{store:KaxStore}) {
   async function send() {
     if (!email().trim()) return;
     notice.set("");
-    if (await manager.write({kind:"email",email:email().trim(),role:addressed()})) {
-      notice.set("Invitation sent.");
+    const to=email().trim();
+    const sent=await manager.write({kind:"email",email:to,role:addressed()});
+    if (sent && typeof sent!=="boolean") {
+      notice.set("Invited "+(sent.invitedUserDisplayName || to)+" as "+sent.role+".");
       email.set("");
     }
   }
   return <View class="gap-4">
-    <Text class="text-xs text-muted-foreground">Send them the link or the code. Once they have signed in to this server, they paste it into + → Join on the left rail and land in this workspace.</Text>
     <View class="gap-2">
       <Text class="text-xs text-foreground">Role</Text>
-      <View class="flex-row flex-wrap gap-2">
+      <View class="self-start" tooltip={props.manage && reason()?<Tooltip class={TOOLTIP_CLASS}>
+        <Text class="text-xs text-popover-foreground">{reason()}</Text></Tooltip>:undefined}>
         {role("single",single)}
+      </View>
+      <Text class="text-xs text-muted-foreground">A workspace has one owner, so an invite cannot grant it.</Text>
+      <View class="self-start" tooltip={reason()?<Tooltip class={TOOLTIP_CLASS}>
+        <Text class="text-xs text-popover-foreground">{reason()}</Text></Tooltip>:undefined}>
         {action("invite-create",invite()?"Create another invite":"Create invite",()=>manager.write({kind:"single",role:single()}))}
       </View>
     </View>
+    {!props.manage?<Text class="text-xs text-muted-foreground">{restricted+" Ask one of them for a link."}</Text>:<>
     {!manager.live() ? <Text class="text-xs text-warn">Reconnect to manage invitations.</Text> : null}
     {manager.loadError() ? <View class="gap-1">
       <Text class="text-xs text-destructive">{manager.loadError()}</Text>
@@ -145,7 +169,7 @@ export function WorkspaceInvite(props:{store:KaxStore}) {
       <Text class="text-sm font-medium text-foreground">Invite by email</Text>
       <Text class="text-xs text-muted-foreground">Send a direct invitation to an existing account on this server. They will see it under + → Join.</Text>
       <View class="flex-row flex-wrap gap-2">
-        <Input testID="invite-email" accessibilityLabel="Email" class={field+" flex-1 min-w-32"} value={email()}
+        <Input testID="invite-email" accessibilityLabel="invitee email" placeholder="teammate@example.com" class={field+" flex-1 min-w-32"} value={email()}
           disabled={disabled()} onChange={e=>{notice.set("");email.set(e.value);}} onSubmit={()=>void send()}/>
         {role("email",addressed)}
         {action("invite-send","Send invitation",send,!email().trim())}
@@ -166,10 +190,11 @@ export function WorkspaceInvite(props:{store:KaxStore}) {
         <Text class="text-sm text-foreground">{item.displayName || item.userId}</Text>
         {item.message ? <Text class="text-xs text-muted-foreground">{item.message}</Text> : null}
         <View class="flex-row gap-2">
-          {action("approve-"+item.userId,"Approve",()=>manager.write({kind:"approve",user:item.userId}))}
+          {action("approve-"+item.userId,"Approve (viewer)",()=>manager.write({kind:"approve",user:item.userId}))}
           {action("deny-"+item.userId,"Deny",()=>manager.write({kind:"deny",user:item.userId}))}
         </View>
       </View>)}
     </View> : null}
+    </>}
   </View>;
 }

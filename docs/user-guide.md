@@ -2714,11 +2714,13 @@ In NSH the new chat header names the machine. Its close button discards that
 draft and its attachments. If the machine refuses to start a chat, the sidebar
 keeps the reason visible until you dismiss it or try starting another chat.
 
-In NSH, select **+** on the left rail. On **Create**, name the workspace and
-choose **Trusted relay** or **Private**. On **Join**, paste an invite code or
+In NSH, select **+** on the left rail. With a tab focused, use Left or Right
+to switch between **Create** and **Join**. On **Create**, name the workspace and
+choose **Trusted relay** or **Private** with the arrow keys. On **Join**, paste an invite code or
 link for the connected server, accept or decline an invitation, or request
-access to a public workspace. Use the Tauri client to enroll a machine with
-an auth key.
+access to a public workspace. You can also paste a machine auth key here to
+enroll this computer. A trusted workspace requires your consent before
+enrollment. Editing the key clears that consent.
 
 You can also open the workspace switcher above **New chat** and select **New
 workspace…** to create one on the connected relay. Enter the name and press
@@ -3333,6 +3335,8 @@ There are three ways to bring people into a workspace:
 
 Only the workspace owner and admins can create invites, send invitations, or review join requests.
 A workspace has one owner, so an invite can never grant ownership.
+NSH shows the recipient and role after an email invitation succeeds. Approving
+a public join request grants viewer access.
 
 In NSH, copy a single-use code or link before leaving **Invite**. The page does not keep
 those codes. If **Copy** fails, select the value and copy it manually. **copy requested**

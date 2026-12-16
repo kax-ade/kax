@@ -39,7 +39,7 @@ mount(()=>{
       if (action.kind==="public") return JSON.stringify([{workspaceId:"studio",name:"Already joined",memberCount:1},
         {workspaceId:"new",name:"Garden",memberCount:2}]);
       if (action.kind==="invitations") return JSON.stringify([{id:"offer",workspaceId:"third",workspaceName:"Studio",role:"viewer",
-        invitedByDisplayName:"Mo",invitedByUserId:"u",invitedUserId:"me",invitedUserDisplayName:"Alice",status:"pending",
+        invitedByDisplayName:"",invitedByUserId:"inviter-42",invitedUserId:"me",invitedUserDisplayName:"Alice",status:"pending",
         createdAt:"2026-01-01T12:00:00Z",decidedAt:null}]);
       requests.update(rows=>[...rows,action.kind+":"+(action.code ?? action.id ?? action.trustMode)]);
       created=action.name || "Joined";
@@ -81,6 +81,7 @@ mount(()=>{
     <WorkspaceRail store={store}/>
     <View testID="fixture-sidebar" class="w-[280px]"><Sidebar store={store}/></View>
     <View class="flex-1">
+      <Button testID="fixture-zh" onPress={()=>store.updateSettings({locale:"zh-CN"})}><Text>中文</Text></Button>
       <Button testID="no-servers" onPress={()=>store.relayAccounts.set([])}><Text>Clear accounts</Text></Button>
       <Button testID="fixture-local" onPress={()=>store.switchWorkspace("local")}><Text>Open Local</Text></Button>
       <Button testID="fixture-scope" onPress={()=>store.remoteMachines.update(ms=>ms.map(m=>({...m,

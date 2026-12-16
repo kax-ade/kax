@@ -5,7 +5,7 @@ import { Button, Dialog, Tooltip } from "nsh/base";
 import { notifications as t } from "../../../packages/client/src/i18n/catalogs/en/notifications";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import { ServerMenu } from "./ServerMenu";
-import { project } from "../../../packages/client/src/i18n/catalogs/en/project";
+import { sidebarCatalog } from "../locale";
 import { initials } from "../../../packages/client/src/lib/initials";
 import type { KaxStore } from "../store";
 import { Icon } from "../ui/icons";
@@ -22,6 +22,7 @@ function RailTooltip(props: { label: string }) {
 /** The rail switches workspaces. Machine selection stays in the sidebar. */
 export function WorkspaceRail(props: { store: KaxStore }) {
   const { store } = props;
+  const rail=()=>sidebarCatalog(store.settings().locale).project.workspaceRail;
   const inboxOpen = signal<boolean>(false);
   const adding = signal(false);
   const autoHide = () => store.settings().railAutoHide;
@@ -44,7 +45,7 @@ export function WorkspaceRail(props: { store: KaxStore }) {
     revealed.set(true);
   };
   const leave = () => hovered.set(false);
-  const pinTitle = () => autoHide() ? project.workspaceRail.keepRailOpenTitle : project.workspaceRail.autoHideRailTitle;
+  const pinTitle = () => autoHide() ? rail().keepRailOpenTitle : rail().autoHideRailTitle;
   effect(() => {
     if (!store.settingsOpen()) return keymap.bind(shortcut(store.settings(),"toggleRailAutoHide"),toggle,{when:"always",overFocused:true});
   });
@@ -105,7 +106,7 @@ export function WorkspaceRail(props: { store: KaxStore }) {
           ) : null}
           <Button
             testID="rail-local-btn"
-            accessibilityLabel={project.workspaceRail.localAria}
+            accessibilityLabel={rail().localAria}
             selected={isLocalSelected()}
             tooltip={<RailTooltip label="Local" />}
             class={
@@ -168,8 +169,8 @@ export function WorkspaceRail(props: { store: KaxStore }) {
         {remote()?<View class="pt-2 shrink-0 items-center">
           <Button
             testID="rail-fleet-btn"
-            accessibilityLabel={project.workspaceRail.addWorkspaceAria}
-            tooltip={<RailTooltip label={project.workspaceRail.addWorkspaceTitle} />}
+            accessibilityLabel={rail().addWorkspaceAria}
+            tooltip={<RailTooltip label={rail().addWorkspaceTitle} />}
             class="w-9 h-9 rounded-full bg-accent hover:bg-row-selected items-center justify-center"
             onPress={() => adding.set(true)}
           >
@@ -223,7 +224,7 @@ export function WorkspaceRail(props: { store: KaxStore }) {
         <View class="my-1.5 h-[1px] w-8 shrink-0 bg-accent" />
         <Button
           testID="rail-pin"
-          accessibilityLabel={autoHide() ? project.workspaceRail.keepRailOpenAria : project.workspaceRail.autoHideRailAria}
+          accessibilityLabel={autoHide() ? rail().keepRailOpenAria : rail().autoHideRailAria}
           tooltip={<RailTooltip label={pinTitle() + " (" + keyLabel(store.settings(),"toggleRailAutoHide") + ")"} />}
           class="w-9 h-9 rounded-lg hover:bg-accent items-center justify-center"
           onPress={toggle}

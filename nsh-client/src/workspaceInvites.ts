@@ -76,7 +76,10 @@ export function workspaceInvites(client:Pick<RelayFleetClient,"workspaceInvite"|
         if (result.workspaceId!==id || result.role!==action.role ||
             (action.kind==="email" ? !result.id : !result.code)) throw new Error("Invalid workspace invitation.");
         if (action.kind==="single") invite.set(result);
-        if (action.kind==="email") pending.update(prev=>[result,...prev.filter(i=>i.id!==result.id)]);
+        if (action.kind==="email") {
+          pending.update(prev=>[result,...prev.filter(i=>i.id!==result.id)]);
+          return result as WorkspaceInvitationInfo;
+        }
         if (action.kind==="reusable") links.update(prev=>[result,...prev.filter(i=>i.id!==result.id)]);
       }
       return true;

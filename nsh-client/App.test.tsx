@@ -5019,6 +5019,28 @@ test("workspace rail ignores an invitation accepted on an earlier account",async
   expect(store.workspaceRequest()).toBe(false);
 });
 
+test("workspace rail navigates Create and Join by keyboard and retains the draft trust selection",async()=>{
+  const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:960,height:760});
+  await app.press("id:fixture-zh");
+  await app.press("id:rail-fleet-btn");
+  await app.press("id:admission-tab-create");
+  await app.keyboard.press("right");
+  await app.waitFor("id:accept-offer",{timeout:1500});
+  expect(app.texts()).toContain("viewer · 由 inviter-42 邀请");
+  expect(app.texts()).toContain("2 位成员");
+  await app.keyboard.press("home");
+  await app.type("id:admission-name","Wing");
+  await app.press("id:admission-trusted");
+  await app.keyboard.press("down");
+  expect(app.accessibility("id:admission-private")?.checked).toBe("true");
+  await app.press("id:admission-tab-create");
+  await app.keyboard.press("end");
+  expect(app.accessibility("id:admission-code")?.name).toBe("邀请链接或邀请码");
+  await app.keyboard.press("right");
+  await app.press("id:admission-create");
+  await app.waitUntil(()=>app.texts().includes("create:private"));
+});
+
 test("workspace rail prevents duplicate names and sends the selected trust mode",async()=>{
   const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1100,height:930});
   await app.press("id:rail-fleet-btn");
@@ -5436,11 +5458,18 @@ test("workspace invite generates scoped links, handles invitations and clears co
   await app.type("id:invite-email","test@example.invalid");
   await app.press("id:invite-send");
   expect(app.texts()).toContain("Ellis");
+  expect(app.texts()).toContain("Invited Ellis as member.");
+  expect(app.texts()).toContain("Approve (viewer)");
   await app.press("id:approve-dee");
   expect(app.texts()).toContain("approve::dee");
   expect(app.texts().includes("Join studio")).toBe(false);
   await app.press("id:revoke");
   expect(app.texts().includes("sample+code")).toBe(false);
+  expect(app.texts().includes("Invited Ellis as member.")).toBe(false);
+  expect(app.layout("id:invite-send")).toBeNull();
+  expect(app.enabled("id:invite-create")).toBe(false);
+  await app.hover("id:invite-create");
+  await app.waitUntil(()=>app.texts().includes("Only the workspace owner and admins can invite people."),{timeout:1200});
 });
 
 test("workspace members ignore stale rosters and refuse owner and revoked writes", async () => {
