@@ -467,7 +467,7 @@ mount(() => {
         push("tool_result", { id: "1", output: "clean", exitCode: 0 });
         push("tool_result", { id: "2", output: "unchanged", exitCode: 0 });
       }}><Text>Finish</Text></Button>
-      {store.hasReferenceColumn()?<ReferenceColumn store={store}/> : <SessionColumn store={store} />}
+      {store.activeWorkspacePage()==="home"?<Text>{"Home · "+store.activeSession()?.sessionId+" · "+store.activeSession()?.state}</Text>:store.hasReferenceColumn()?<ReferenceColumn store={store}/> : <SessionColumn store={store} />}
     </View>
   );
 });

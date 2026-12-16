@@ -3,10 +3,10 @@ import { PermissionPrompt } from "./transcript/PermissionPrompt";
 import { resolveLocale } from "../../../packages/client/src/i18n/locale";
 import { AgentTerminal, DiffSummary, SessionViewSwitch } from "./SessionViews";
 import { AgentQuestionCard } from "./transcript/AgentQuestionCard";
-import { Clipboard, computed, effect, List, localeSettings, reduceMotion, windowSize, Scroll, signal, Text, View, type ListRef, type ViewRef } from "nsh";
+import { Clipboard, computed, effect, List, keymap, localeSettings, reduceMotion, windowSize, Scroll, signal, Text, View, type ListRef, type ViewRef } from "nsh";
 import { terminalAvailability } from "../../../packages/client/src/components/terminalAvailability";
 import { spawn } from "../../../packages/client/src/i18n/catalogs/en/spawn";
-import { sessionCatalog, spawnCatalog } from "../locale";
+import { sessionCatalog, sessionCommands, sidebarCatalog, spawnCatalog } from "../locale";
 import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
 import { BranchDialog } from "./transcript/BranchDialog";
 import { RewindDialog } from "./transcript/RewindDialog";
@@ -420,6 +420,9 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
  */
 export function SessionColumn(props: { store: KaxStore }) {
   const { store } = props;
+  const copy=()=>sessionCatalog(store.settings().locale);
+  const commands=()=>sessionCommands(store.settings().locale);
+  const rail=()=>sidebarCatalog(store.settings().locale).project.workspaceRail;
   const visibleRows = signal<number[]>([]);
   const visibleRounds = computed(() => {
     const { items, roundDisplayIndices } = store.activeTranscriptDisplay();
@@ -581,8 +584,8 @@ export function SessionColumn(props: { store: KaxStore }) {
         {store.sidebarHidden() ? (
           <Button
             testID="header-restore-sidebar-btn"
-            accessibilityLabel="Show sidebar"
-            tooltip={<HeaderTooltip label={"Show sidebar ("+keyLabel(store.settings(),"toggleSidebar")+")"} />}
+            accessibilityLabel={rail().showSidebarAria}
+            tooltip={<HeaderTooltip label={rail().showSidebarTitle+" ("+keyLabel(store.settings(),"toggleSidebar")+")"} />}
             class={ICON_BTN_24}
             onPress={() => store.toggleSidebar()}
           >
@@ -592,19 +595,20 @@ export function SessionColumn(props: { store: KaxStore }) {
 
         {/* A draft belongs to the machine selected for the new chat. */}
         {!store.draftMode() && store.activeSession() ? (
-          <Input
-            testID="active-session-title"
-            accessibilityLabel="Session title"
-            style={{
-              width: Math.min(titleMaxWidth(), Math.max(64, titleDraft().length * 9 + 20)),
-            }}
-            class="shrink px-1.5 py-0.5 rounded-md bg-transparent hover:bg-accent focus:bg-accent text-foreground text-base font-semibold tracking-tight"
-            value={titleDraft()}
-            disabled={!!store.filing.reason(store.activeSession()!,true)}
-            onChange={e=>titleEdit.set({initial:titleEdit()?.initial ?? displayTitle(),value:e.value,owner:store.chatKey()})}
-            onBlur={() => commitTitleRename()}
-            onSubmit={() => commitTitleRename()}
-          />
+          <View class="relative shrink min-w-16" style={{maxWidth:titleMaxWidth()}}>
+            {/* Size the edit field with the actual glyphs, including CJK and emoji. */}
+            <Text accessible={false} class="pointer-events-none opacity-0 px-4 py-0.5 text-base font-semibold truncate">{titleDraft() || " "}</Text>
+            <Input
+              testID="active-session-title"
+              accessibilityLabel={copy().sessionHeader.nameAria}
+              class="absolute inset-0 px-1.5 py-0.5 rounded-md bg-transparent hover:bg-accent focus:bg-accent text-foreground text-base font-semibold tracking-tight"
+              value={titleDraft()}
+              disabled={!!store.filing.reason(store.activeSession()!,true)}
+              onChange={e=>titleEdit.set({initial:titleEdit()?.initial ?? displayTitle(),value:e.value,owner:store.chatKey()})}
+              onBlur={() => commitTitleRename()}
+              onSubmit={() => commitTitleRename()}
+            />
+          </View>
         ) : (
           <Text
             testID="active-session-title"
@@ -630,8 +634,8 @@ export function SessionColumn(props: { store: KaxStore }) {
         <View class="flex-row items-center gap-1 pr-2">
           {store.activeSession()?.suspension ?
             <View tooltip={<HeaderTooltip label={store.activeSession()?.suspension?.reason === "rewound" ?
-              session.rewind.suspended : session.providerFork.suspended}/>}>
-              <Text class="text-muted-foreground text-xs">{session.providerFork.suspendedLabel}</Text>
+              copy().rewind.suspended : copy().providerFork.suspended}/>}>
+              <Text class="text-muted-foreground text-xs">{copy().providerFork.suspendedLabel}</Text>
             </View> : null}
           {store.activeSession()?.branchedFrom ? <BranchOrigin store={store}/> : null}
           {tree.ref() && !narrowHeader()?<View class="max-w-[140px] shrink" tooltip={<HeaderTooltip label={tree.ref()}/>}>
@@ -675,8 +679,8 @@ export function SessionColumn(props: { store: KaxStore }) {
           {!compactHeader() && store.workspaceFiles() ? (
             <Button
               testID="open-files-btn"
-              accessibilityLabel="Open workspace files"
-              tooltip={<HeaderTooltip label="Workspace files" />}
+              accessibilityLabel={copy().sessionHeader.files}
+              tooltip={<HeaderTooltip label={copy().sessionHeader.files} />}
               class={ICON_BTN_24}
               onPress={store.openWorkspaceFiles}
             >
@@ -688,8 +692,8 @@ export function SessionColumn(props: { store: KaxStore }) {
           {!compactHeader() && !store.hasReferenceColumn() ? (
             <Button
               testID="open-previewer-btn"
-              accessibilityLabel="Toggle reference pane"
-              tooltip={<HeaderTooltip label="Open reference pane (Ctrl+\\)" />}
+              accessibilityLabel={commands().preview}
+              tooltip={<HeaderTooltip label={commands().preview+" ("+keymap.label("mod+\\")+")"} />}
               class={ICON_BTN_24}
               onPress={() => store.openPreviewPlaceholder()}
             >
@@ -706,8 +710,8 @@ export function SessionColumn(props: { store: KaxStore }) {
             trigger={
               <Button
                 testID="session-header-more"
-                accessibilityLabel="More actions"
-                tooltip={<HeaderTooltip label="More actions" />}
+                accessibilityLabel={copy().branch.headerMenuAria}
+                tooltip={<HeaderTooltip label={copy().branch.headerMenuAria} />}
                 class={ICON_BTN_24}
               >
                 <Icon name="moreHorizontal" size={14} tone="muted" />
@@ -731,7 +735,7 @@ export function SessionColumn(props: { store: KaxStore }) {
                 onSelect={store.openWorkspaceFiles}
               >
                 <Icon name="folderOpen" size={14} tone="muted" />
-                <Text class="text-popover-foreground text-xs flex-1">Workspace files</Text>
+                <Text class="text-popover-foreground text-xs flex-1">{copy().sessionHeader.files}</Text>
               </MenuItem>
             ) : null}
 
@@ -741,7 +745,7 @@ export function SessionColumn(props: { store: KaxStore }) {
                 onSelect={() => store.openPreviewPlaceholder()}
               >
                 <Icon name="split" size={14} tone="muted" />
-                <Text class="text-popover-foreground text-xs flex-1">Open reference pane</Text>
+                <Text class="text-popover-foreground text-xs flex-1">{commands().preview}</Text>
               </MenuItem>
             ) : null}
 
@@ -751,8 +755,8 @@ export function SessionColumn(props: { store: KaxStore }) {
               onSelect={() => store.openDiffInReference(null)}
             >
               <Icon name="gitBranch" size={14} tone="muted" />
-              <Text class="text-popover-foreground text-xs flex-1">Open Git diff</Text>
-              <Text class="text-muted-foreground text-[10px]">Ctrl+G</Text>
+              <Text class="text-popover-foreground text-xs flex-1">{commands().diff}</Text>
+              <Text class="text-muted-foreground text-[10px]">{keymap.label("mod+g")}</Text>
             </MenuItem>
 
             <MenuItem
@@ -762,8 +766,8 @@ export function SessionColumn(props: { store: KaxStore }) {
               onSelect={() => void store.openTerminalInReference()}
             >
               <Icon name="terminal" size={14} tone="muted" />
-              <Text class="text-popover-foreground text-xs flex-1">Open terminal</Text>
-              <Text class="text-muted-foreground text-[10px]">Ctrl+J</Text>
+              <Text class="text-popover-foreground text-xs flex-1">{commands().terminal}</Text>
+              <Text class="text-muted-foreground text-[10px]">{keymap.label("mod+j")}</Text>
             </MenuItem>
 
             {store.activeSession() ? (
@@ -772,7 +776,7 @@ export function SessionColumn(props: { store: KaxStore }) {
                 {store.branch.available() ? <MenuItem testID="session-branch" class={MENU_ITEM_CLASS}
                   onSelect={()=>store.branch.open()}>
                   <Icon name="split" size={14} tone="muted"/>
-                  <Text class="text-popover-foreground text-xs flex-1">{session.branch.headerFromHere}</Text>
+                  <Text class="text-popover-foreground text-xs flex-1">{copy().branch.headerFromHere}</Text>
                 </MenuItem> : null}
                 <MenuItem
                   testID="interrupt-btn"
@@ -781,7 +785,7 @@ export function SessionColumn(props: { store: KaxStore }) {
                   onSelect={() => store.interruptActiveSession()}
                 >
                   <Icon name="stop" size={14} tone="destructive" />
-                  <Text class="text-destructive text-xs flex-1">Stop agent</Text>
+                  <Text class="text-destructive text-xs flex-1">{commands().stop}</Text>
                 </MenuItem>
                 <MenuItem
                   testID="session-header-archive"
@@ -795,7 +799,13 @@ export function SessionColumn(props: { store: KaxStore }) {
                   }}
                 >
                   <Icon name="archive" size={14} tone="muted" />
-                  <Text class="text-popover-foreground text-xs flex-1">{store.activeSession()?.done ? "Restore chat" : "Archive chat"}</Text>
+                  <Text class="text-popover-foreground text-xs flex-1">{store.activeSession()?.done ? commands().restore : commands().archive}</Text>
+                </MenuItem>
+                <MenuSeparator class={MENU_SEP_CLASS} />
+                <MenuItem testID="session-close" class={MENU_ITEM_CLASS} onSelect={()=>store.openWorkspacePage("home")}>
+                  <Icon name="x" size={14} tone="muted"/>
+                  <Text class="text-popover-foreground text-xs flex-1">{copy().sessionHeader.closeInMenu}</Text>
+                  <Text class="text-muted-foreground text-[10px]">{keyLabel(store.settings(),"closeSession")}</Text>
                 </MenuItem>
               </>
             ) : null}

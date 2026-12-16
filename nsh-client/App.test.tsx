@@ -8455,6 +8455,19 @@ test("archived page hover action restores the last chat and shows the empty hint
   expect(app.texts().join(" ").includes("Sending a message in it")).toBe(false);
 });
 
+test("the localized session menu closes only the view and leaves the agent running",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1050,height:920});
+  await app.press("id:running-long");
+  await app.press("id:session-header-more");
+  expect(app.texts()).toContain("チャットを閉じる");
+  expect(app.texts()).toContain("エージェントを停止");
+  expect(app.texts()).toContain("チャットをアーカイブ");
+  await app.press("id:session-close");
+  await app.wait(80);
+  expect(app.texts()).toContain("Home · fixture · alive");
+  expect(app.layout("id:active-session-title")).toBeNull();
+});
+
 test("sidebar fallback titles do not pin a placeholder when a prompt arrives mid-focus",async()=>{
   const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1050,height:920,clock:{}});
   await app.press("id:late-title");

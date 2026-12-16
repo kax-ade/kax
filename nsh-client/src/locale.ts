@@ -111,6 +111,16 @@ export function activityLabel(at:number,labels:ReturnType<typeof sidebarCatalog>
   return new Date(at).toLocaleDateString(undefined,{month:"short",day:"numeric"});
 }
 
+// Commands the native session header adds to the desktop menu.
+const headerCommands={
+  en:{preview:"Open reference pane",diff:"Open Git diff",terminal:"Open terminal",stop:"Stop agent",restore:"Restore chat",archive:"Archive chat"},
+  ja:{preview:"参照ペインを開く",diff:"Git 差分を開く",terminal:"ターミナルを開く",stop:"エージェントを停止",restore:"チャットを復元",archive:"チャットをアーカイブ"},
+  "zh-CN":{preview:"打开参考窗格",diff:"打开 Git 差异",terminal:"打开终端",stop:"停止智能体",restore:"恢复对话",archive:"归档对话"},
+};
+export function sessionCommands(locale:LocaleSetting){
+  return headerCommands[resolveLocale(locale,localeSettings().languages)];
+}
+
 export function sessionCatalog(locale:LocaleSetting) {
   return sidebarCatalog(locale).session;
 }

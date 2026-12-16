@@ -216,6 +216,8 @@ mount(() => {
       <Text>View only</Text>
     </Button>
     <Button testID="existing-projects" onPress={() => {
+      store.relayAccountId.set("studio-account");
+      store.relayState.set("connected");
       existing.set(true);
       store.remoteMachines.set(["a","b"].map(machineId=>({machineId,name:machineId==="a"?"Alpha":"Beta",online:true,capabilities:[]})));
       fake.workspaces.set([{...workspace,projects:["p","q"].map(projectId=>({
