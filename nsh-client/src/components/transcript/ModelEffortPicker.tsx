@@ -212,6 +212,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
     popupStyle={{maxWidth:Math.max(0,windowSize().width-16)}}
     popupClass="w-[300px] p-1.5 rounded-lg bg-popover border border-border shadow-md"
     trigger={<Button ref={node=>trigger.set(node)} testID={prefix+"-btn"} disabled={disabled()} accessibilityLabel={copy().session.transcript.modelAria}
+      accessibilityDescription={hint()}
       tooltip={hint()?<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{hint()}</Text></Tooltip>:undefined}
       class={COMPOSER_PILL+" shrink min-w-0"}>
       <ProviderIcon vendor={unchosen()?undefined:vendor()} working={props.working}/>
@@ -231,22 +232,26 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
     {!browsing()?<View class="px-2 py-1 gap-1">
       {current()==="ultra"?<UltraEdge/>:null}
       <View class="flex-row justify-end">
-        <Button testID="effort-reset" class="flex-row items-center gap-1 px-2 py-1 rounded hover:bg-accent disabled:opacity-40"
-          disabled={locked() || atDefault()} onPress={()=>choose(options()?.defaultLevel ?? "default")}>
-          <Icon name="rotateCcw" size={12}/><Text class="text-muted-foreground text-[11px]">{t().reset}</Text>
-        </Button>
+        <View tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{t().reset}</Text></Tooltip>}>
+          <Button testID="effort-reset" accessibilityLabel={t().reset} class="flex-row items-center gap-1 px-2 py-1 rounded hover:bg-accent disabled:opacity-40"
+            disabled={locked() || atDefault()} onPress={()=>choose(options()?.defaultLevel ?? "default")}>
+            <Icon name="rotateCcw" size={12}/><Text class="text-muted-foreground text-[11px]">{t().reset}</Text>
+          </Button>
+        </View>
       </View>
       <View class="flex-row items-center justify-center gap-1.5">
         <EffortLabel level={current()} text={label(current())}/>
         {current()===options()?.defaultLevel?<Text class="text-[10px] text-muted-foreground">{"("+label("default").toLocaleLowerCase()+")"}</Text>:null}
       </View>
       <Button testID="effort-models" ref={node=>modelButton.set(node)} class="flex-row justify-center items-center rounded hover:bg-accent p-1 gap-1"
+        accessibilityLabel={props.label}
+        tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{props.label}</Text></Tooltip>}
         onPress={()=>browsing.set(true)}>
         <ProviderIcon vendor={unchosen()?undefined:vendor()}/><Text class="shrink truncate text-xs text-muted-foreground">{props.label}</Text>
         <Icon name="chevronRight" size={12} tone="muted"/>
       </Button>
       <Text class="text-center text-[11px] min-h-8 text-muted-foreground">{detail()}</Text>
-      {showSlider()?<EffortDial aria={t().aria} text={label(current())} levels={levels()} stops={keyStops()} current={current()} disabled={locked()} choose={choose}
+      {showSlider()?<EffortDial aria={t().aria} description={detail()} text={label(current())} levels={levels()} stops={keyStops()} current={current()} disabled={locked()} choose={choose}
         setDial={node=>dial.set(node)} focus={value=>dialFocused.set(value)}/>:null}
       {options()?.offered===false?<Text class="text-center text-xs text-muted-foreground">{t().notOffered}</Text>:null}
     </View>:<Scroll style={{maxHeight:Math.max(0,menuHeight()-14)}}>
@@ -359,7 +364,7 @@ function Spark(props:{index:number;count:number;reach:number;end:string}) {
 }
 
 const sparkCount=new Map([["medium",4],["high",8],["xhigh",14],["max",21],["ultra",32]]);
-function EffortDial(props:{aria:string;text:string;levels:readonly string[];stops:readonly string[];current:string;disabled:boolean;choose:(level:string)=>void;
+function EffortDial(props:{aria:string;description:string;text:string;levels:readonly string[];stops:readonly string[];current:string;disabled:boolean;choose:(level:string)=>void;
   setDial:(node:ViewRef|undefined)=>void;focus:(value:boolean)=>void}) {
   let node:ViewRef|undefined;
   cleanup(()=>{props.focus(false);props.setDial(undefined);});
@@ -393,7 +398,7 @@ function EffortDial(props:{aria:string;text:string;levels:readonly string[];stop
   }
   return <View class="my-3 h-7 justify-center rounded-full bg-muted focus-visible:ring-1 focus-visible:ring-primary" testID="effort-slider"
     onLayout={e=>width.set(e.bounds.size.width)} role="adjustable" focusable={!props.disabled}
-    accessibilityLabel={props.aria} accessibilityState={{disabled:props.disabled}}
+    accessibilityLabel={props.aria} accessibilityDescription={props.description} accessibilityState={{disabled:props.disabled}}
     accessibilityValue={{min:0,max:props.stops.length-1,now:Math.max(0,stop()),text:props.text}}
     accessibilityActions={[{name:"increment"},{name:"decrement"}]}
     onAccessibilityAction={e=>{

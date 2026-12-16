@@ -1868,8 +1868,18 @@ test("model picker follows the app language through provider, model and effort s
   await app.press("id:draft-model-codex-example");
   await app.press("id:draft-model-btn");
   expect(app.texts()).toContain("模型默认：中");
+  const hoverCopy=async(id:string,label:string)=>{
+    const count=()=>app.texts().filter(text=>text===label).length;
+    const before=count();
+    await app.hover("id:"+id);
+    await app.waitUntil(()=>count()>before,{timeout:1200});
+  };
+  await hoverCopy("effort-reset","重置为默认");
+  await hoverCopy("effort-models","Example");
+  expect(app.accessibility("id:effort-slider")?.description).toBe("模型默认：中");
   await app.keyboard.press("end");
   expect(app.texts()).toContain("极致");
+  expect(app.accessibility("id:effort-slider")?.description).toBe("Codex 高于“最高”的一档，适合很长很难的任务。");
   await app.press("id:effort-reset");
   expect(app.texts()).toContain("模型默认：中");
 });
@@ -8873,13 +8883,15 @@ test("busy chats explain unavailable model changes while keeping effort adjustab
   expect(app.texts()).toContain("Wait for the current turn to finish before changing the model.");
   expect(app.enabled("id:composer-model-next")).toBe(false);
   await app.keyboard.press("escape");
+  await app.press("id:bound-default");
+  expect(app.accessibility("id:composer-model-btn")?.description).toBe("请等待当前回合结束后再更改模型。");
   await app.press("id:settle");
   await app.press("id:stop");
   await app.press("id:efforts");
   await app.press("id:composer-model-btn");
   await app.press("id:effort-models");
   await app.waitUntil(()=>app.enabled("id:composer-model-next"));
-  expect(app.texts().includes("Wait for the current turn to finish before changing the model.")).toBe(false);
+  expect(app.texts().includes("请等待当前回合结束后再更改模型。")).toBe(false);
 });
 
 test("reasoning effort picker follows the deferred model and accepts its highest level",async()=>{
@@ -11442,6 +11454,9 @@ test("occupied settings omit absent policies, ignore pending picks and read Clau
   expect(app.layout("id:composer-permission-btn")).toBeNull();
   expect(app.layout("id:composer-native-approval-policy")).toBeNull();
   expect(app.enabled("id:composer-model-btn")).toBe(false);
+  await app.hover("id:composer-model-btn");
+  await app.waitUntil(()=>app.texts().includes("This session cannot be written to from here."),{timeout:1200});
+  expect(app.accessibility("id:composer-model-btn")?.description).toBe("This session cannot be written to from here.");
   expect(app.texts()).toContain("Default");
   expect(app.texts()).toContain("active");
   expect(app.texts().includes("Takes effect next turn")).toBe(false);

@@ -2002,6 +2002,9 @@ The new chat's header says **Branched from** and names the chat it came from; cl
 In a new NSH chat, hover over an unavailable provider in the model menu
 to see why it cannot be selected. The explanation follows the app language.
 Any diagnostic from the machine appears in its original language.
+In the effort panel, hover over the model to read its full name. Reset
+returns to the model's default effort. Screen readers announce the
+selected effort and its explanation as you adjust the dial.
 
 To switch a KAX-managed chat to another provider, open its model and effort popup, click the
 provider and model button, choose a provider, then choose its model. Confirming the warning opens

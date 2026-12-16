@@ -1,5 +1,5 @@
 import { batch, computed, effect, localeSettings, openUrl, signal, untracked } from "nsh";
-import { setupActions, spawnCatalog } from "./locale";
+import { sessionCatalog, setupActions, spawnCatalog } from "./locale";
 import { messageCoinState } from "./messageCoins";
 import { olderRounds, roundIndex, withEarlierRounds } from "./roundIndex";
 import {syncHost,syncId,type SyncTab} from "./sync";
@@ -3409,8 +3409,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       activeTranscriptDisplay().activity.kind === "running";
   };
   const modelPickerDisabled = computed(()=>!modelBinding() || activeSession()?.tracked !== true || modelBusy());
-  const modelPickerReason = computed(()=>!modelBinding()?session.transcript.modelUnavailableWhy:
-    modelBusy()?session.transcript.modelBusyWhy:undefined);
+  const modelPickerReason = computed(()=>{
+    const copy=sessionCatalog(settingsStore.settings().locale).transcript;
+    return !modelBinding()?copy.modelUnavailableWhy:modelBusy()?copy.modelBusyWhy:undefined;
+  });
   function openModelPicker() {
     publishEvents();
     if (modelPickerDisabled()) return false;
@@ -3435,7 +3437,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (modelId === (pending ?? selectedModel())) return true;
     const restart = s.state !== "dead" && !vendorCanSetModel(s.vendor as VendorName);
     if (modelBusy()) {
-      workspaceNotice.set(session.transcript.modelBusyWhy);
+      workspaceNotice.set(sessionCatalog(settingsStore.settings().locale).transcript.modelBusyWhy);
       return false;
     }
     if (restart && !confirmed) {
