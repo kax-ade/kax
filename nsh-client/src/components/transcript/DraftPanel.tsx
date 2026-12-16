@@ -1,6 +1,5 @@
 import { computed, effect, keymap, Overlay, Scroll, signal, Text, View, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { findSlashQuery, matchSlashRows, replaceSlashRow } from "../../../../packages/client/src/components/transcript/slashQuery";
-import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import { modelOptionFor } from "../../../../packages/client/src/components/modelOptions";
 import { parseSlashInput } from "../../../../packages/client/src/components/transcript/slashCommands";
 import { providerLabel } from "../../ui/ProviderIcon";
@@ -23,7 +22,6 @@ import {
   MENU_POPUP_CLASS,
   TOOLTIP_CLASS,
 } from "../../ui/tokens";
-import { spawn } from "../../../../packages/client/src/i18n/catalogs/en/spawn";
 import { MAX_DRAFT_TEXT } from "../../../../packages/client/src/store/drafts";
 import { DraftAddFolderDialog } from "./DraftAddFolderDialog";
 import { pathKey, writable } from "../../projects";
@@ -41,7 +39,7 @@ export function DraftPanel(props: { store: KaxStore }) {
   const attachments = store.draftFiles;
   const attachError = store.draftAttachError;
 
-  const labels = spawn.draft;
+  const labels = () => pickerCatalog(store).spawn.draft;
   const menu = store.draftLocationMenu;
   const adding = signal(false);
   function toggle(which: "project" | "folder", open: boolean) {
@@ -120,7 +118,7 @@ export function DraftPanel(props: { store: KaxStore }) {
   async function pickAttachments() {
     attachError.set(null);
     if (!store.draftFolder()) {
-      attachError.set(labels.attachNoFolder);
+      attachError.set(labels().attachNoFolder);
       return;
     }
     const target = attachments.key();
@@ -155,7 +153,7 @@ export function DraftPanel(props: { store: KaxStore }) {
       <View class="w-full max-w-[672px] items-center gap-5">
         {/* Centered display prompt heading (`spawn-draft-recent-folders.png`) */}
         <Text class="text-foreground text-2xl font-semibold tracking-tight text-center">
-          What are we working on?
+          {labels().greeting}
         </Text>
 
         {/* Single Unified COMPOSER_CARD (`composer-chrome.ts`) */}
@@ -165,12 +163,12 @@ export function DraftPanel(props: { store: KaxStore }) {
             onPosition={e=>available.set(Math.max(0,e.available.height))}
             onPressOutside={()=>dismissed.set(true)} onCancel={()=>dismissed.set(true)}
             style={{width:Math.min(320,Math.max(1,windowSize().width-16))}}>
-            <Scroll testID="slash-command-menu" role="listbox" accessibilityLabel={session.commands.pickerAria}
+            <Scroll testID="slash-command-menu" role="listbox" accessibilityLabel={pickerCatalog(store).session.commands.pickerAria}
               ref={node=>{list=node;}} style={{height:Math.min(288,available(),rows().length*32+10)}}
               class="rounded-lg bg-popover border border-border shadow-lg" contentClass="p-1">
               {rows().map((row,index)=>{
                 const name=row.kind==="argument"?row.value:row.command.name;
-                const t=session.commands;
+                const t=pickerCatalog(store).session.commands;
                 const refused=row.kind==="command" && (!!row.command.refusal || row.command.source==="kax" &&
                   !["model","loop"].includes(name) && !(name==="share" && store.canShareDraft()));
                 const description=row.kind==="argument"?row.label:row.command.refusal==="vendorLacksCapability"?
@@ -194,11 +192,11 @@ export function DraftPanel(props: { store: KaxStore }) {
               <Menu placement="top" align="start" offset={8} popupClass={MENU_POPUP_CLASS + " w-[360px]"}
                 open={menu() === "project"} onOpenChange={e => toggle("project",e.open)}
                 trigger={<Button testID="draft-project-btn" disabled={store.spawning()} class={COMPOSER_PILL + " shrink min-w-0"}
-                  tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{project() ? labels.changeProjectTooltip : labels.chooseProjectTooltip}</Text></Tooltip>}>
+                  tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{project() ? labels().changeProjectTooltip : labels().chooseProjectTooltip}</Text></Tooltip>}>
                   <Icon name="folder" size={13} tone="muted" />
-                  <Text class="text-foreground text-xs truncate shrink">{project()?.root.name || labels.chooseProject}</Text>
+                  <Text class="text-foreground text-xs truncate shrink">{project()?.root.name || labels().chooseProject}</Text>
                 </Button>}>
-                <Text class="px-2 py-1 text-xs text-muted-foreground">{labels.chooseProject}</Text>
+                <Text class="px-2 py-1 text-xs text-muted-foreground">{labels().chooseProject}</Text>
                 {store.draftGroups().map((entry,index) => (
                   <MenuItem testID={"draft-project-"+index} class={MENU_ITEM_CLASS}
                     onSelect={() => { if (entry.key !== project()?.key) store.chooseDraftLocation(entry); }}>
@@ -212,7 +210,7 @@ export function DraftPanel(props: { store: KaxStore }) {
                 </MenuItem> : null}
               </Menu>
               {project() ? <Button testID="draft-clear-project" class={clearStyle} disabled={store.spawning()}
-                accessibilityLabel={labels.clearProject} onPress={() => store.chooseDraftLocation(null)}>
+                accessibilityLabel={labels().clearProject} onPress={() => store.chooseDraftLocation(null)}>
                 <Icon name="x" size={13} tone="muted" />
               </Button> : null}
             </View>
@@ -220,11 +218,11 @@ export function DraftPanel(props: { store: KaxStore }) {
               <Menu placement="top" align="start" offset={8} popupClass={MENU_POPUP_CLASS + " w-[360px]"}
                 open={menu() === "folder"} onOpenChange={e => toggle("folder",e.open)}
                 trigger={<Button testID="draft-folder-btn" disabled={store.spawning()} class={COMPOSER_PILL + " min-w-0 shrink"}
-                  tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{store.draftFolder() ? store.spawnCwd() : labels.chooseFolderTooltip}</Text></Tooltip>}>
+                  tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{store.draftFolder() ? store.spawnCwd() : labels().chooseFolderTooltip}</Text></Tooltip>}>
                   <Icon name="folderOpen" size={13} tone="muted" />
-                  <Text class="text-foreground text-xs truncate shrink">{store.draftFolder() ? store.spawnCwd() : labels.chooseFolder}</Text>
+                  <Text class="text-foreground text-xs truncate shrink">{store.draftFolder() ? store.spawnCwd() : labels().chooseFolder}</Text>
                 </Button>}>
-                <Text class="px-2 py-1 text-xs text-muted-foreground">{labels.chooseFolder}</Text>
+                <Text class="px-2 py-1 text-xs text-muted-foreground">{labels().chooseFolder}</Text>
                 {project()?.folders.map((folder,index) => {
                   const path = folder.path || folder.repoRoot || "";
                   return <MenuItem testID={"draft-folder-"+index} class={MENU_ITEM_CLASS} disabled={!store.draftOnline()}
@@ -236,11 +234,11 @@ export function DraftPanel(props: { store: KaxStore }) {
                 {!project()?.folders.length ? <Text class="px-2 py-1 text-xs text-muted-foreground">No folders on this machine.</Text> : null}
                 {canAdd() && !store.draftBlock() ? <MenuItem testID="draft-add-folder" class={MENU_ITEM_CLASS}
                   onSelect={() => adding.set(true)}>
-                  <Icon name="plus" size={14}/><Text class="text-xs text-popover-foreground">{labels.addFolder}</Text>
+                  <Icon name="plus" size={14}/><Text class="text-xs text-popover-foreground">{labels().addFolder}</Text>
                 </MenuItem> : null}
               </Menu>
               {store.draftFolder() ? <Button testID="draft-clear-folder" class={clearStyle} disabled={store.spawning()}
-                accessibilityLabel={labels.clearFolder} onPress={() => store.chooseDraftLocation(project())}>
+                accessibilityLabel={labels().clearFolder} onPress={() => store.chooseDraftLocation(project())}>
                 <Icon name="x" size={13} tone="muted" />
               </Button> : null}
             </View> : null}
@@ -256,7 +254,7 @@ export function DraftPanel(props: { store: KaxStore }) {
               style={{ minHeight: 66, maxHeight: 192 }}
               multiline
               submitBehavior="submit"
-              placeholder="Ask anything"
+              placeholder={labels().placeholder}
               value={store.draftText()}
               onChange={e=>{dismissed.set(false);selected.set(0);list?.scrollTo({y:0});store.draftText.set(e.value);}}
               onSubmit={(e) => submitDraft(e.text)}
@@ -268,10 +266,10 @@ export function DraftPanel(props: { store: KaxStore }) {
             <View class="flex-row flex-wrap items-center gap-1 flex-1">
               <Button
                 testID="draft-attach-btn" disabled={store.spawning()}
-                accessibilityLabel="Attach files"
+                accessibilityLabel={labels().attachAria}
                 tooltip={
                   <Tooltip placement="top" offset={6} class={TOOLTIP_CLASS}>
-                    <Text class="text-popover-foreground text-xs">Attach files</Text>
+                    <Text class="text-popover-foreground text-xs">{labels().attachAria}</Text>
                   </Tooltip>
                 }
                 class={COMPOSER_ICON_BTN}
@@ -289,7 +287,7 @@ export function DraftPanel(props: { store: KaxStore }) {
             {/* Circular 28×28 SendHorizontal button (`COMPOSER_SEND`) */}
             <Button
               testID="spawn-submit-btn"
-              accessibilityLabel="Start chat"
+              accessibilityLabel={labels().sendAria}
               class={COMPOSER_SEND}
               disabled={!canSend()}
               onPress={() => submitDraft()}
@@ -312,7 +310,7 @@ export function DraftPanel(props: { store: KaxStore }) {
           </Text>
         ) : !store.draftFolder() ? (
           <Text class="text-muted-foreground text-xs text-center">
-            {project() ? "Choose a folder to start a new chat." : "Choose a project to start a new chat."}
+            {project() ? labels().reasonFolder : labels().reasonProject}
           </Text>
         ) : !store.resolvedDraftModel() ? (
           <Text class="text-muted-foreground text-xs text-center">{pickerCatalog(store).spawn.draft.reasonModel}</Text>
@@ -322,7 +320,7 @@ export function DraftPanel(props: { store: KaxStore }) {
           <Text class="text-destructive text-xs text-center">Draft recovery unavailable. Copy your text before closing.</Text>
         ) : store.recovery.overflow() ? (
           <Text testID="draft-overflow" class="text-muted-foreground text-xs text-center">
-            {labels.overflowNote.replaceAll("{{limit}}",String(MAX_DRAFT_TEXT))}
+            {labels().overflowNote.replaceAll("{{limit}}",String(MAX_DRAFT_TEXT))}
           </Text>
         ) : null}
         {/* Centered RecentFolders pill chips (`spawn-draft-recent-folders.png`) */}
@@ -332,7 +330,7 @@ export function DraftPanel(props: { store: KaxStore }) {
               <Button
                 class="px-2.5 py-1 rounded-full max-w-[256px] bg-card border border-border hover:bg-accent"
                 disabled={store.spawning()}
-                accessibilityLabel={labels.recentChipAria.replace("{{path}}", () => chip.path)}
+                accessibilityLabel={labels().recentChipAria.replace("{{path}}", () => chip.path)}
                 tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{chip.path}</Text></Tooltip>}
                 onPress={() => {
                   const entry = store.draftGroups().find(p => p.folders.some(f => pathKey(f.path || f.repoRoot || "") === pathKey(chip.path)));

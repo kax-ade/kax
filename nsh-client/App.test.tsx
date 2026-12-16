@@ -1767,10 +1767,29 @@ test("model picker keeps an unadvertised running 1M model locked beside its base
   expect(app.layout("id:model-rebind-confirm")).toBeNull();
 });
 
+test("live composer localizes approval details alongside the model picker",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1100,height:950});
+  await app.press("id:bound-default");
+  expect(app.accessibility("id:composer-attach-btn")?.name).toBe("附加文件");
+  expect(app.accessibility("id:composer-permission-btn")?.name).toBe("此会话的授权方式: 需要批准");
+  await app.press("id:composer-permission-btn");
+  expect(app.texts()).toContain("每次工具调用都要等人批准。默认如此。");
+  await app.keyboard.press("escape");
+  await app.press("id:running-long");
+  expect(app.accessibility("id:composer-attach-btn")?.name).toBe("ファイルを添付");
+  expect(app.texts()).toContain("承認を求める");
+});
+
 test("model picker follows the app language through provider, model and effort selection",async()=>{
   const app=await open("./Controls.fixture.tsx",{platform:"windows",width:540,height:840});
   await app.press("id:zh");
   await app.press("id:fresh-draft");
+  expect(app.texts()).toContain("我们来做点什么？");
+  expect(app.accessibility("id:draft-attach-btn")?.name).toBe("添加附件");
+  expect(app.accessibility("id:spawn-submit-btn")?.name).toBe("开始对话");
+  await app.press("id:draft-permission-btn");
+  expect(app.texts()).toContain("每次工具调用都要等人批准。默认如此。");
+  await app.keyboard.press("escape");
   expect(app.texts()).toContain("模型");
   expect(app.texts()).toContain("请选择供应商。");
   await app.press("id:draft-model-btn");

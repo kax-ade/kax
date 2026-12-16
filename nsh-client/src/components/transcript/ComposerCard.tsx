@@ -473,7 +473,7 @@ export function ComposerCard(props: { store: KaxStore }) {
               submitBehavior="submit"
               placeholder={
                 store.activeSession()
-                  ? "Type a message..."
+                  ? pickerCatalog(store).session.transcript.placeholder
                   : "Select or start a chat to send messages..."
               }
               value={store.composerDraft()}
@@ -495,10 +495,10 @@ export function ComposerCard(props: { store: KaxStore }) {
             <View class="flex-row items-center gap-1 flex-1">
               <Button
                 testID="composer-attach-btn" disabled={store.sending() || !!store.composerBlock()}
-                accessibilityLabel="Attach files"
+                accessibilityLabel={pickerCatalog(store).session.transcript.attachAria}
                 tooltip={
                   <Tooltip placement="top" offset={6} class={TOOLTIP_CLASS}>
-                    <Text class="text-popover-foreground text-xs">Attach files</Text>
+                    <Text class="text-popover-foreground text-xs">{pickerCatalog(store).session.transcript.attachAria}</Text>
                   </Tooltip>
                 }
                 class={COMPOSER_ICON_BTN}
@@ -525,7 +525,7 @@ export function ComposerCard(props: { store: KaxStore }) {
             {isRunning() && !store.composerDraft().trim() && attachments().length === 0 ? (
               <Button
                 testID="composer-stop-btn" disabled={!!store.composerBlock()}
-                accessibilityLabel="Stop agent"
+                accessibilityLabel={pickerCatalog(store).session.agent.stopAria.replace("{{hint}}",pickerCatalog(store).session.agent.stopHint)}
                 class="w-7 h-7 rounded-full bg-destructive/20 hover:bg-destructive/30 items-center justify-center"
                 onPress={() => store.interruptActiveSession()}
               >
@@ -534,7 +534,7 @@ export function ComposerCard(props: { store: KaxStore }) {
             ) : (
               <Button
                 testID="send-btn"
-                accessibilityLabel="Send message"
+                accessibilityLabel={pickerCatalog(store).session.transcript.sendAria}
                 class={COMPOSER_SEND}
                 disabled={!canSend()}
                 onPress={() => submitText()}
@@ -551,21 +551,21 @@ export function ComposerCard(props: { store: KaxStore }) {
         ) : null}
         {!mirrored() && store.activeSession()?.pendingModel && store.activeSession()?.pendingModel !== store.activeSession()?.model ?
           <View focusable tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">
-            {session.transcript.modelNextTurnWhy.replace("{{model}}",modelLabel)}
+            {pickerCatalog(store).session.transcript.modelNextTurnWhy.replace("{{model}}",modelLabel)}
           </Text></Tooltip>}>
-            <Text class="text-muted-foreground text-xs">{session.transcript.modelNextTurn}</Text>
+            <Text class="text-muted-foreground text-xs">{pickerCatalog(store).session.transcript.modelNextTurn}</Text>
           </View> : null}
-        {store.modelRebind() ? <Dialog open accessibilityLabel={session.modelRebind.title}
+        {store.modelRebind() ? <Dialog open accessibilityLabel={pickerCatalog(store).session.modelRebind.title}
           onOpenChange={e=>{if(!e.open) store.modelRebind.set(null);}} backdropClass="bg-black/50"
           class="m-auto w-[448px] max-w-[94%] bg-background rounded-xl border border-border p-6 gap-4">
-          <Text class="text-lg font-semibold text-foreground">{session.modelRebind.title}</Text>
-          <Text class="text-sm text-muted-foreground">{session.modelRebind.description
+          <Text class="text-lg font-semibold text-foreground">{pickerCatalog(store).session.modelRebind.title}</Text>
+          <Text class="text-sm text-muted-foreground">{pickerCatalog(store).session.modelRebind.description
             .replace("{{vendor}}",()=>providerLabel(vendorLabel())).replace("{{model}}",()=>store.modelRebind()?.label ?? "")}</Text>
           <View class="flex-row flex-wrap justify-end gap-2">
             <Button testID="model-rebind-cancel" class="rounded-md bg-muted px-3 h-8 justify-center hover:bg-accent"
-              onPress={()=>store.modelRebind.set(null)}><Text class="text-xs text-foreground">{session.modelRebind.cancel}</Text></Button>
+              onPress={()=>store.modelRebind.set(null)}><Text class="text-xs text-foreground">{pickerCatalog(store).session.modelRebind.cancel}</Text></Button>
             <Button testID="model-rebind-confirm" class="rounded-md bg-primary px-3 h-8 justify-center"
-              onPress={()=>store.confirmModelRebind()}><Text class="text-xs text-primary-foreground">{session.modelRebind.confirm}</Text></Button>
+              onPress={()=>store.confirmModelRebind()}><Text class="text-xs text-primary-foreground">{pickerCatalog(store).session.modelRebind.confirm}</Text></Button>
           </View>
         </Dialog> : null}
         {attachError() ? (

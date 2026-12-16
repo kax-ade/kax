@@ -1634,7 +1634,8 @@ group to browse a long list without scrolling the chat.
 NSH skips the extra **Used exec** row when it can match a successful Codex
 batch to the commands and output already on screen. If a command fails, a result
 is missing or the batch prints additional text, the wrapper stays available.
-Changing the app language updates command labels and history previews in place.
+Changing the app language updates the composer, approval menu, command labels
+and history previews in place.
 Commands and their output stay in the original language.
 
 Completed rounds stop animating tool calls even if their final result wasn't recorded. JavaScript
