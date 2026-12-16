@@ -1,14 +1,13 @@
 import { keyLabel } from "../keybindings";
 import { computed, effect, platform, Scroll, signal, Text, View } from "nsh";
 import { catalogUpdates } from "../catalog";
-import { project } from "../../../packages/client/src/i18n/catalogs/en/project";
+import { sidebarCatalog } from "../locale";
 import { NewWorkspaceDialog } from "./NewWorkspaceDialog";
 import { EngineNotice } from "./EngineNotice";
 import { AppUpdateNotice } from "./AppUpdateNotice";
 import { Button, Menu, MenuItem, MenuSeparator, Tooltip } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import type { KaxStore } from "../store";
-import { workspace } from "../../../packages/client/src/i18n/catalogs/en/workspace";
 import { Icon, KaxLogo, MenuCheck } from "../ui/icons";
 import {
   EYEBROW,
@@ -23,7 +22,6 @@ import { MachineAccessMark } from "./MachineAccess";
 import { MachineBadges, MachineStatusDot } from "./MachineRowMarks";
 import { ChatList } from "./ChatList";
 import { BulkDone } from "./BulkDone";
-import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
 import { spawn } from "../../../packages/client/src/i18n/catalogs/en/spawn";
 
 /**
@@ -32,6 +30,7 @@ import { spawn } from "../../../packages/client/src/i18n/catalogs/en/spawn";
  */
 export function Sidebar(props: { store: KaxStore }) {
   const { store } = props;
+  const copy=computed(()=>sidebarCatalog(store.settings().locale));
   const showCreate=signal(false);
   const connected=()=>store.relayState()==="connected" && !!store.relayUrl();
   effect(()=>{
@@ -54,17 +53,17 @@ export function Sidebar(props: { store: KaxStore }) {
     const version=host.machineId===(info?.machineId || "local")?info?.kaxVersion:undefined;
     return catalogUpdates(machines[host.machineId]!,catalog.entries,version).size;
   });
-  const settingsReason=()=>localBlocked()?workspace.nav.needsEngine:!chatHost()?workspace.nav.machineSettingsNoMachine:undefined;
+  const settingsReason=()=>localBlocked()?copy().workspace.nav.needsEngine:!chatHost()?copy().workspace.nav.machineSettingsNoMachine:undefined;
   const currentSettings=()=>{
     const target=store.machineSettingsTarget();
     const host=chatHost();
     return !!target && !!host && target.machineId===host.machineId && !!target.relay===(host.origin==="relay");
   };
-  const noHost=()=>store.relayState()==="connected"?project.machineSwitcher.noMachines:project.machineSwitcher.notConnected;
+  const noHost=()=>store.relayState()==="connected"?copy().project.machineSwitcher.noMachines:copy().project.machineSwitcher.notConnected;
   const isConnected=()=>chatHost()?.origin==="local" ? store.connectionState()==="connected" :
     store.relayState()==="connected" && store.sidebarHosts().some(m=>m.machineId===chatHost()?.machineId && m.online);
-  const chatLabel=()=>chatHost()?project.projectActions.newChatTitle.replace("{{machine}}",()=>chatHost()!.name):
-    workspace.nav.newChatNoMachine;
+  const chatLabel=()=>chatHost()?copy().project.projectActions.newChatTitle.replace("{{machine}}",()=>chatHost()!.name):
+    copy().workspace.nav.newChatNoMachine;
 
   const macTrafficInset = () =>
     platform.os === "macos" ? (currentWindow()?.titleBar()?.left ?? 72) : 0;
@@ -194,15 +193,15 @@ export function Sidebar(props: { store: KaxStore }) {
             testID="switcher-plugins-item"
             class={MENU_ITEM_CLASS}
             disabled={localBlocked()}
-            accessibilityDescription={localBlocked()?workspace.nav.needsEngine:undefined}
+            accessibilityDescription={localBlocked()?copy().workspace.nav.needsEngine:undefined}
             onSelect={()=>{if (!localBlocked()) store.openPluginStore(chatHost()?.machineId ?? "");}}
           >
             <Icon name="puzzle" size={14} tone="muted" />
-            <Text class="text-popover-foreground text-sm flex-1">Plugins</Text>
+            <Text class="text-popover-foreground text-sm flex-1">{copy().workspace.pluginStore.title}</Text>
             {updates() > 0 ? (
               <View testID="plugin-update-badge" class="px-1.5 py-0.5 rounded-full bg-accent"
-                accessibilityLabel={(updates()===1?workspace.pluginStore.catalogUpdatesAria_one:
-                  workspace.pluginStore.catalogUpdatesAria_other).replace("{{count}}",String(updates()))}>
+                accessibilityLabel={(updates()===1?copy().workspace.pluginStore.catalogUpdatesAria_one:
+                  copy().workspace.pluginStore.catalogUpdatesAria_other).replace("{{count}}",String(updates()))}>
                 <Text class="text-foreground text-[10px] font-medium">
                   {String(updates())}
                 </Text>
@@ -217,7 +216,7 @@ export function Sidebar(props: { store: KaxStore }) {
           >
             <Icon name="home" size={14} tone="muted" />
             <Text class="text-popover-foreground text-sm flex-1">
-              {store.shared.selected() ? workspace.page.startTitle : workspace.page.homeTitle}
+              {store.shared.selected() ? copy().workspace.page.startTitle : copy().workspace.page.homeTitle}
             </Text>
           </MenuItem>
 
@@ -227,13 +226,13 @@ export function Sidebar(props: { store: KaxStore }) {
             onSelect={()=>store.openWorkspacePage("workspaceSettings")}
           >
             <Icon name="settings" size={14} tone="muted"/>
-            <Text class="text-popover-foreground text-sm flex-1">{workspace.page.settingsTitle}</Text>
+            <Text class="text-popover-foreground text-sm flex-1">{copy().workspace.page.settingsTitle}</Text>
           </MenuItem>
           {connected() && store.shared.selected()?<MenuItem testID="switcher-invite" class={MENU_ITEM_CLASS}
-            accessibilityLabel={project.projectSwitcher.invitePeopleAria}
+            accessibilityLabel={copy().project.projectSwitcher.invitePeopleAria}
             onSelect={()=>store.openWorkspacePage("workspaceSettings",false,true)}>
             <Icon name="plus" size={14} tone="muted"/>
-            <Text class="text-sm text-popover-foreground">{project.projectSwitcher.invitePeople}</Text>
+            <Text class="text-sm text-popover-foreground">{copy().project.projectSwitcher.invitePeople}</Text>
           </MenuItem>:null}
           <MenuItem
             testID="switcher-refresh-item"
@@ -253,20 +252,20 @@ export function Sidebar(props: { store: KaxStore }) {
           </MenuItem>
           {connected()?<MenuSeparator class={MENU_SEP_CLASS}/>:null}
           {connected()?<MenuItem testID="switcher-new-workspace" class={MENU_ITEM_CLASS}
-            accessibilityLabel={project.projectSwitcher.newWorkspaceAria}
+            accessibilityLabel={copy().project.projectSwitcher.newWorkspaceAria}
             onSelect={()=>showCreate.set(true)}>
-            <Text class="text-sm text-popover-foreground">{project.projectSwitcher.newWorkspace}</Text>
+            <Text class="text-sm text-popover-foreground">{copy().project.projectSwitcher.newWorkspace}</Text>
           </MenuItem>:null}
         </Menu>
 
         <Button
           testID="sidebar-search-page-btn"
-          accessibilityLabel="Search"
+          accessibilityLabel={copy().workspace.nav.search}
           accessibilityState={{disabled:localBlocked()}}
-          accessibilityDescription={localBlocked()?workspace.nav.needsEngine:undefined}
+          accessibilityDescription={localBlocked()?copy().workspace.nav.needsEngine:undefined}
           tooltip={
             <Tooltip placement="bottom" offset={6} class={TOOLTIP_CLASS}>
-              <Text class="text-popover-foreground text-xs">{localBlocked()?workspace.nav.needsEngine:"Search ("+keyLabel(store.settings(),"openSearch")+")"}</Text>
+              <Text class="text-popover-foreground text-xs">{localBlocked()?copy().workspace.nav.needsEngine:copy().workspace.nav.search+" ("+keyLabel(store.settings(),"openSearch")+")"}</Text>
             </Tooltip>
           }
           class={
@@ -298,7 +297,7 @@ export function Sidebar(props: { store: KaxStore }) {
         <Button
           testID="new-chat-btn"
           class={navRowClass(store.draftMode() && store.activeWorkspacePage() === null)+(chatHost()?"":" opacity-50")}
-          accessibilityLabel={chatHost()?chatLabel():workspace.nav.newChat}
+          accessibilityLabel={chatHost()?chatLabel():copy().workspace.nav.newChat}
           accessibilityState={{disabled:!chatHost()}}
           accessibilityDescription={chatHost()?undefined:chatLabel()}
           tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{chatLabel()}</Text></Tooltip>}
@@ -308,7 +307,7 @@ export function Sidebar(props: { store: KaxStore }) {
           }}
         >
           <Icon name="squarePen" size={14} tone="muted" />
-          <Text class="text-foreground text-sm">New chat</Text>
+          <Text class="text-foreground text-sm">{copy().workspace.nav.newChat}</Text>
         </Button>
 
         <Button
@@ -325,15 +324,15 @@ export function Sidebar(props: { store: KaxStore }) {
           }}
         >
           <Icon name="settings" size={14} tone="muted" />
-          <Text class="text-foreground text-sm">Machine settings</Text>
+          <Text class="text-foreground text-sm">{copy().workspace.nav.machineSettings}</Text>
         </Button>
 
         <Button
           testID="nav-archived-btn"
           class={navRowClass(store.activeWorkspacePage() === "archived")+(localBlocked()?" opacity-50":"")}
           accessibilityState={{disabled:localBlocked()}}
-          accessibilityDescription={localBlocked()?workspace.nav.needsEngine:undefined}
-          tooltip={localBlocked()?<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{workspace.nav.needsEngine}</Text></Tooltip>:undefined}
+          accessibilityDescription={localBlocked()?copy().workspace.nav.needsEngine:undefined}
+          tooltip={localBlocked()?<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{copy().workspace.nav.needsEngine}</Text></Tooltip>:undefined}
           onPress={()=>{
             if (localBlocked()) return;
             if (store.activeWorkspacePage()==="archived") store.closeWorkspacePage();
@@ -341,7 +340,7 @@ export function Sidebar(props: { store: KaxStore }) {
           }}
         >
           <Icon name="archive" size={14} tone="muted" />
-          <Text class="text-foreground text-sm flex-1">Archived</Text>
+          <Text class="text-foreground text-sm flex-1">{copy().workspace.nav.archived}</Text>
           {store.archivedSessions().length > 0 ? (
             <Text class="text-muted-foreground text-xs">
               {`${store.archivedSessions().length}`}
@@ -368,7 +367,7 @@ export function Sidebar(props: { store: KaxStore }) {
 
       {/* Row 4: PROJECTS eyebrow heading with `...` menu and `+` button (`ChatList.tsx:176-220`) */}
       <View class="px-3 pt-2 pb-1 flex-row items-center gap-1">
-        <Text class={`${EYEBROW} flex-1 truncate`}>PROJECTS</Text>
+        <Text class={`${EYEBROW} flex-1 truncate`}>{copy().session.chatList.heading.toUpperCase()}</Text>
 
         <Menu
           placement="bottom"
@@ -378,7 +377,7 @@ export function Sidebar(props: { store: KaxStore }) {
           trigger={
             <Button
               testID="projects-menu-btn"
-              accessibilityLabel="Projects menu"
+              accessibilityLabel={copy().session.chatList.projectsMenu}
               class={ICON_BTN_24}
             >
               <Icon name="moreHorizontal" size={14} tone="muted" />
@@ -391,27 +390,27 @@ export function Sidebar(props: { store: KaxStore }) {
             onSelect={() => store.openWorkspacePage("projects")}
           >
             <Icon name="folder" size={14} tone="muted" />
-            <Text class="text-popover-foreground text-sm">Projects</Text>
+            <Text class="text-popover-foreground text-sm">{copy().session.chatList.openProjects}</Text>
           </MenuItem>
           <MenuItem testID="chat-list-bulk-done" class={MENU_ITEM_CLASS} onSelect={store.filing.open}>
             <Icon name="archive" size={14} tone="muted"/>
-            <Text class="text-popover-foreground text-sm">{session.bulkDone.menuItem}</Text>
+            <Text class="text-popover-foreground text-sm">{copy().session.bulkDone.menuItem}</Text>
           </MenuItem>
           <MenuItem testID="projects-local-only" class={MENU_ITEM_CLASS} role="menuitemcheckbox"
             checked={store.settings().hideProjectsWithoutLocalFolder}
             onSelect={()=>store.updateSettings({hideProjectsWithoutLocalFolder:!store.settings().hideProjectsWithoutLocalFolder})}>
             <MenuCheck selected={store.settings().hideProjectsWithoutLocalFolder}/>
-            <Text class="text-popover-foreground text-sm">{session.chatList.hideProjectsWithoutLocalFolder}</Text>
+            <Text class="text-popover-foreground text-sm">{copy().session.chatList.hideProjectsWithoutLocalFolder}</Text>
           </MenuItem>
           <MenuItem
             testID="projects-menu-search"
             class={MENU_ITEM_CLASS}
             disabled={localBlocked()}
-            accessibilityDescription={localBlocked()?workspace.nav.needsEngine:undefined}
+            accessibilityDescription={localBlocked()?copy().workspace.nav.needsEngine:undefined}
             onSelect={() => {if (!localBlocked()) store.openWorkspacePage("search");}}
           >
             <Icon name="search" size={14} tone="muted" />
-            <Text class="text-popover-foreground text-sm">Search chats</Text>
+            <Text class="text-popover-foreground text-sm">{copy().search}</Text>
           </MenuItem>
           <MenuSeparator class={MENU_SEP_CLASS} />
           <MenuItem
@@ -420,16 +419,16 @@ export function Sidebar(props: { store: KaxStore }) {
             onSelect={() => store.commandPaletteOpen.set(true)}
           >
             <Icon name="command" size={14} tone="muted" />
-            <Text class="text-popover-foreground text-sm">Command palette</Text>
+            <Text class="text-popover-foreground text-sm">{copy().palette}</Text>
           </MenuItem>
         </Menu>
 
         <Button
           testID="add-project-btn"
-          accessibilityLabel="Add project"
+          accessibilityLabel={copy().session.chatList.addProject}
           tooltip={
             <Tooltip placement="bottom" offset={6} class={TOOLTIP_CLASS}>
-              <Text class="text-popover-foreground text-xs">Add project</Text>
+              <Text class="text-popover-foreground text-xs">{copy().session.chatList.addProject}</Text>
             </Tooltip>
           }
           class={ICON_BTN_24}

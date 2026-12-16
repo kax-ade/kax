@@ -9,10 +9,24 @@ import { machine as machineZh } from "../../packages/client/src/i18n/catalogs/zh
 import { session as sessionEn } from "../../packages/client/src/i18n/catalogs/en/session";
 import { session as sessionJa } from "../../packages/client/src/i18n/catalogs/ja/session";
 import { session as sessionZh } from "../../packages/client/src/i18n/catalogs/zh-CN/session";
+import { project as projectEn } from "../../packages/client/src/i18n/catalogs/en/project";
+import { project as projectJa } from "../../packages/client/src/i18n/catalogs/ja/project";
+import { project as projectZh } from "../../packages/client/src/i18n/catalogs/zh-CN/project";
+import { workspace as workspaceEn } from "../../packages/client/src/i18n/catalogs/en/workspace";
+import { workspace as workspaceJa } from "../../packages/client/src/i18n/catalogs/ja/workspace";
+import { workspace as workspaceZh } from "../../packages/client/src/i18n/catalogs/zh-CN/workspace";
 
-const sessions={en:sessionEn,ja:sessionJa,"zh-CN":sessionZh};
+const sidebar={
+  en:{language:"en",project:projectEn,workspace:workspaceEn,session:sessionEn,folder:"New chat in folder",palette:"Command palette",search:"Search chats"},
+  ja:{language:"ja",project:projectJa,workspace:workspaceJa,session:sessionJa,folder:"フォルダーで新しいチャット",palette:"コマンドパレット",search:"チャットを検索"},
+  "zh-CN":{language:"zh-CN",project:projectZh,workspace:workspaceZh,session:sessionZh,folder:"在文件夹中新建对话",palette:"命令面板",search:"搜索对话"},
+};
+export function sidebarCatalog(locale:LocaleSetting) {
+  return sidebar[resolveLocale(locale,localeSettings().languages)];
+}
+
 export function sessionCatalog(locale:LocaleSetting) {
-  return sessions[resolveLocale(locale,localeSettings().languages)];
+  return sidebarCatalog(locale).session;
 }
 
 export function showFullInput(locale:LocaleSetting) {

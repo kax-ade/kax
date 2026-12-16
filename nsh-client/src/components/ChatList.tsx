@@ -6,13 +6,13 @@ import { activityTime, chatView, localBinding, pinKey, sessionList, type Project
 import { redactEndpoint } from "../../../packages/protocol/src/redactEndpoint";
 import { formatInstant, spawnSourceLine } from "../../../packages/client/src/components/sessionProvenanceText";
 import { badgeLabel } from "../../../packages/client/src/components/transcript/mentions";
-import { session as catalog } from "../../../packages/client/src/i18n/catalogs/en/session";
-import { project } from "../../../packages/client/src/i18n/catalogs/en/project";
+import { sidebarCatalog } from "../locale";
+import { truncateForTooltip } from "../../../packages/client/src/lib/tooltip";
+
 import type { SessionSummary } from "../types";
 import { Icon } from "../ui/icons";
 import { ProviderIcon, providerLabel } from "../ui/ProviderIcon";
 import {
-  formatRelativeTime,
   ICON_BTN_24,
   MENU_ITEM_CLASS,
   MENU_POPUP_CLASS,
@@ -23,22 +23,35 @@ import { basenameOf } from "../workspace";
 import { AddThisMachine } from "./AddThisMachine";
 import { PinnedPluginBand } from "./PluginFiles";
 
-function sourceText(key:string, params?:Record<string,unknown>) {
+// Same thresholds as session-list.relativeTime. Short dates use the
+// machine's regional preferences, elapsed labels use the UI language.
+function activityLabel(at:number,labels:ReturnType<typeof sidebarCatalog>["session"]["sessionList"]){
+  if(!(at>0))return "";
+  const minutes=Math.floor((Date.now()-at)/60000);
+  if(minutes<1)return labels.justNow;
+  if(minutes<60)return labels.minutesAgo.replace("{{count}}",String(minutes));
+  if(minutes<1440)return labels.hoursAgo.replace("{{count}}",String(Math.floor(minutes/60)));
+  if(minutes<10080)return labels.daysAgo.replace("{{count}}",String(Math.floor(minutes/1440)));
+  return new Date(at).toLocaleDateString(undefined,{month:"short",day:"numeric"});
+}
+
+function sourceText(catalog:ReturnType<typeof sidebarCatalog>['session'],key:string, params?:Record<string,unknown>) {
   const [,section,field] = key.split(".");
   const labels = section === "branch" ? catalog.branch : catalog.chatList;
   const text = (labels as Record<string,unknown>)[field];
   return typeof text === "string" ? text.replace(/{{(\w+)}}/g,(_,name)=>String(params?.[name] ?? "")) : "";
 }
 
-function Provenance(props:{chat:SessionSummary; last:number}) {
+function Provenance(props:{copy:ReturnType<typeof sidebarCatalog>;chat:SessionSummary; last:number}) {
   const chat = props.chat;
-  const source = spawnSourceLine(sourceText, chat);
+  const translate=(key:string,params?:Record<string,unknown>)=>sourceText(props.copy.session,key,params);
+  const source = spawnSourceLine(translate, chat);
   const now = Date.now();
   const time = (at:number) => {
     if (!Number.isFinite(at) || at <= 0) return undefined;
     const date = new Date(at);
     if (typeof Intl !== "undefined" && typeof Intl.RelativeTimeFormat === "function" && typeof Intl.DateTimeFormat === "function")
-      return formatInstant(date.toISOString(),"en",now);
+      return formatInstant(date.toISOString(),props.copy.language,now);
     const delta = (at-now)/60000;
     const [size,unit] = Math.abs(delta) >= 1440 ? [1440,"day"] as const : Math.abs(delta) >= 60 ?
       [60,"hour"] as const : [1,"minute"] as const;
@@ -56,8 +69,8 @@ function Provenance(props:{chat:SessionSummary; last:number}) {
       <Icon name={chat.automated ? "cpu" : "squareTerminal"} size={14}/>
       <Text class="text-xs text-muted-foreground flex-1">{source}</Text>
     </View> : null}
-    {started ? <Text class="text-xs text-muted-foreground">{sourceText("session.chatList.cardStarted",started)}</Text> : null}
-    {last ? <Text class="text-xs text-muted-foreground">{sourceText("session.chatList.cardLastActive",last)}</Text> : null}
+    {started ? <Text class="text-xs text-muted-foreground">{translate("session.chatList.cardStarted",started)}</Text> : null}
+    {last ? <Text class="text-xs text-muted-foreground">{translate("session.chatList.cardLastActive",last)}</Text> : null}
   </View>;
 }
 
@@ -178,6 +191,8 @@ export function SessionRow(props: {
   onReady?: (node:ViewRef)=>void;
 }) {
   const { store, session, archived = false, showFolder = false } = props;
+  const copy=computed(()=>sidebarCatalog(store.settings().locale));
+  const labels=()=>copy().session.chatList;
   const endpoint=session.endpoint && redactEndpoint(session.endpoint);
   const selected = () =>
     !store.draftMode() &&
@@ -189,8 +204,8 @@ export function SessionRow(props: {
   const status = session.state==="occupied" && session.status==="ended" ? "running" : session.status || session.state || "";
   const dot = status==="running" ? "bg-ok" : status==="error" ? "bg-destructive" : "bg-muted-foreground";
   const last = computed(() => activityTime(store,session));
-  const relTime = () => last() > 0 ? formatRelativeTime(new Date(last()).toISOString()) : "";
-  const rowLabel = () => sourceText("session.chatList."+(badge() ? "openSessionMentionsAria_"+plural()
+  const relTime = () => activityLabel(last(),copy().session.sessionList);
+  const rowLabel = () => sourceText(copy().session,"session.chatList."+(badge() ? "openSessionMentionsAria_"+plural()
     : session.done ? "openDoneSessionAria" : "openSessionAria"),
     {title:store.sessionTitle(session),count:mentions(),status,when:relTime()});
   const menuOpen = signal(false);
@@ -249,7 +264,8 @@ export function SessionRow(props: {
     else store.archiveSession(session);
   };
   const renameBlock=()=>store.filing.reason(session,true);
-  const archiveLabel=archived?catalog.chatList.unarchive:catalog.chatList.archive;
+  const archiveLabel=()=>archived?labels().unarchive:labels().archive;
+  const pinAria=()=> (pinned()?labels().unpinSessionAria:labels().pinSessionAria).replace("{{title}}",()=>store.sessionTitle(session));
   const actionClass = "absolute pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto w-6 h-6 rounded-md items-center justify-center hover:bg-accent opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100";
   const machine = () => store.machineDisplayName(session.machineId, session.origin);
   const cardBelow = () => windowSize().width < store.settings().sidebarWidth + 332;
@@ -273,7 +289,7 @@ export function SessionRow(props: {
         {pinned()?<Icon name="pin" size={12} tone="muted"/>:null}
         <Input testID={"rename-input-"+session.sessionId} ref={node=>{editor=node;}}
         class="flex-1 h-7 rounded-md px-2 text-xs bg-accent text-foreground border border-primary"
-        value={draft() ?? ""} accessibilityLabel={catalog.chatList.renameSessionAria.replace("{{title}}",()=>store.sessionTitle(session))}
+        value={draft() ?? ""} accessibilityLabel={labels().renameSessionAria.replace("{{title}}",()=>store.sessionTitle(session))}
         onChange={e=>draft.set(e.value)} onSubmit={()=>finish(true,true)} onBlur={()=>finish(true,false)}/>
       </View>
         : <>
@@ -303,7 +319,7 @@ export function SessionRow(props: {
         {badge() ? (
           <View testID={"session-mentions-"+session.sessionId} class="shrink-0 px-1.5 rounded-full bg-primary"
             tooltip={<Tooltip disabled={menuOpen()} class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">
-              {sourceText("session.chatList.mentionBadgeTitle_"+plural(),{count:mentions()})}
+              {sourceText(copy().session,"session.chatList.mentionBadgeTitle_"+plural(),{count:mentions()})}
             </Text></Tooltip>}>
             <Text class="text-primary-foreground text-[10px] leading-4 font-medium">{badge()}</Text>
           </View>
@@ -312,15 +328,15 @@ export function SessionRow(props: {
       </View>
 
       {!archived ? <Button {...actionHover} testID={`session-pin-${session.sessionId}`} class={`${actionClass} right-14`}
-        accessibilityLabel={pinned() ? "Unpin session" : "Pin session"}
-        tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{pinned() ? "Unpin session" : "Pin session"}</Text></Tooltip>}
+        accessibilityLabel={pinAria()}
+        tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{truncateForTooltip(pinAria())}</Text></Tooltip>}
         onPress={togglePin}>
         <Icon name={pinned() ? "pinOff" : "pin"} size={12} />
       </Button> : null}
       <Button {...actionHover} testID={`session-archive-${session.sessionId}`} class={`${actionClass} right-[30px]`}
-        accessibilityLabel={(archived?catalog.chatList.unarchiveSessionAria:catalog.chatList.archiveSessionAria).replace("{{title}}",()=>store.sessionTitle(session))}
+        accessibilityLabel={(archived?labels().unarchiveSessionAria:labels().archiveSessionAria).replace("{{title}}",()=>store.sessionTitle(session))}
         accessibilityState={{disabled:!!blocked()}} accessibilityDescription={blocked()??undefined}
-        tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{blocked() || archiveLabel}</Text></Tooltip>}
+        tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{blocked() || archiveLabel()}</Text></Tooltip>}
         onPress={archive}>
         <View class={blocked()?"opacity-50":""}><Icon name={archived ? "refresh" : "archive"} size={12} /></View>
       </Button>
@@ -334,7 +350,8 @@ export function SessionRow(props: {
           <Button
             testID={`session-menu-${session.sessionId}`}
             {...actionHover}
-            accessibilityLabel="Session actions"
+            accessibilityLabel={labels().sessionMenuAria.replace("{{title}}",()=>store.sessionTitle(session))}
+            tooltip={<Tooltip disabled={menuOpen()} class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{labels().sessionMenuTitle}</Text></Tooltip>}
             class={`w-6 h-6 rounded-md items-center justify-center group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:bg-accent ${menuOpen() ? "bg-accent" : "opacity-0"}`}
           >
             <Icon name="moreHorizontal" size={13} tone="muted" />
@@ -346,13 +363,13 @@ export function SessionRow(props: {
           closeOnSelect={!renameBlock()} onSelect={rename}
           tooltip={renameBlock()?<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{renameBlock()}</Text></Tooltip>:undefined}>
           <Icon name="squarePen" size={13}/>
-          <Text class="text-xs text-popover-foreground">{catalog.chatList.renameTitle}</Text>
+          <Text class="text-xs text-popover-foreground">{labels().renameTitle}</Text>
         </MenuItem>
         {renameBlock() && inputModality()==="keyboard"?<Text testID={"rename-reason-"+session.sessionId}
           class="text-[11px] text-muted-foreground px-2 pb-1">{renameBlock()}</Text>:null}
         {!archived ? <MenuItem testID={`session-menu-pin-${session.sessionId}`} class={MENU_ITEM_CLASS} onSelect={togglePin}>
           <Icon name={pinned() ? "pinOff" : "pin"} size={13} />
-          <Text class="text-xs text-popover-foreground">{pinned() ? "Unpin session" : "Pin session"}</Text>
+          <Text class="text-xs text-popover-foreground">{pinned()?labels().unpin:labels().pin}</Text>
         </MenuItem> : null}
         <MenuItem
           testID={
@@ -367,7 +384,7 @@ export function SessionRow(props: {
         >
           <Icon name={archived ? "refresh" : "archive"} size={13} tone="muted" />
           <Text class="text-popover-foreground text-xs">
-            {archiveLabel}
+            {archiveLabel()}
           </Text>
         </MenuItem>
         {blocked() && inputModality()==="keyboard"?<Text testID={"archive-reason-"+session.sessionId}
@@ -380,7 +397,7 @@ export function SessionRow(props: {
               onSelect={() => store.openNewChatDraft(session.cwd, session.machineId, undefined, session.origin)}
             >
               <Icon name="squarePen" size={13} tone="muted" />
-              <Text class="text-popover-foreground text-xs">New chat in folder</Text>
+              <Text class="text-popover-foreground text-xs">{copy().folder}</Text>
             </MenuItem>
           </>
         ) : null}
@@ -390,7 +407,7 @@ export function SessionRow(props: {
       <View testID={"session-card-"+session.sessionId} selectable class="p-3 gap-1.5"
         focusable ref={node=>{details=node;card.ref(node);}} onFocusIn={card.focus} onFocusOut={card.blur}
         onLayout={card.measure} onMouseEnter={card.reached}
-        accessibilityLabel={catalog.chatList.sessionCardAria.replace("{{title}}",()=>store.sessionTitle(session))}>
+        accessibilityLabel={labels().sessionCardAria.replace("{{title}}",()=>store.sessionTitle(session))}>
         <View class="flex-row items-start gap-2">
           <Text class="text-sm font-medium flex-1 max-h-[60px] overflow-hidden text-popover-foreground">{store.sessionTitle(session)}</Text>
           <Text class="text-muted-foreground text-[11px]">{relTime()}</Text>
@@ -411,7 +428,7 @@ export function SessionRow(props: {
           <Icon name="folder" size={14} />
           <Text class="text-xs font-mono text-muted-foreground flex-1">{session.cwd}</Text>
         </View>
-        {card.open() ? <Provenance chat={session} last={last()}/> : null}
+        {card.open() ? <Provenance copy={copy()} chat={session} last={last()}/> : null}
       </View>
     </HoverCard>
   );
@@ -435,6 +452,8 @@ function sameGroups(a:ProjectGroup[],b:ProjectGroup[]){
  */
 export function ChatList(props: { store: KaxStore }) {
   const { store } = props;
+  const copy=computed(()=>sidebarCatalog(store.settings().locale));
+  const labels=()=>copy().session.chatList;
 
   const batches = signal<Record<string, number>>({});
   let reveal:{key:string;chat:string}|undefined;
@@ -477,7 +496,7 @@ export function ChatList(props: { store: KaxStore }) {
         <View class="mb-1">
           <View class="flex-row items-center gap-1.5 px-2 py-1">
             <Icon name="pin" size={12} />
-            <Text class="text-muted-foreground text-[11px] font-medium">SESSIONS</Text>
+            <Text class="text-muted-foreground text-[11px] font-medium">{labels().pinnedSessionsHeading.toUpperCase()}</Text>
           </View>
           {pinned().map(session => <SessionRow store={store} session={session} />)}
         </View>
@@ -486,8 +505,8 @@ export function ChatList(props: { store: KaxStore }) {
         <View class="px-2 py-4 gap-1">
           <Text class="text-muted-foreground text-xs">
             {store.connectionState() === "connected" || store.relayState() === "connected"
-              ? "No projects yet. Press + above to add one."
-              : "Connect to the local engine to view projects and chats."}
+              ? labels().noProjects
+              : store.connectionState()==="connecting" ? labels().connecting : labels().disconnected}
           </Text>
         </View>
       ) : (
@@ -496,7 +515,8 @@ export function ChatList(props: { store: KaxStore }) {
           const remaining = () => group.remaining;
           const total = group.sessionCount;
           const foldedCount = group.sessions.length + group.remaining;
-          const more = () => remaining() === 1 ? "1 more chat" : `${remaining()} more chats`;
+          const more=(aria=false)=>sourceText(copy().session,"session.chatList."+(aria?"loadMoreAria":"loadMore")+
+            (remaining()===1?"_one":"_other"),{count:remaining(),name:group.label});
           const {entry} = group;
           // The card describes the sidebar host; the shortcut prefers the
           // computer the reader is using, even while browsing another host.
@@ -504,12 +524,12 @@ export function ChatList(props: { store: KaxStore }) {
           const target = bound && bound !== sidebarMachineId()
             ? entry.folders.find(f=>f.machineId===bound) : group.folders[0];
           const noLocalFolder = !target;
-          const shortcutLabel = noLocalFolder ? catalog.chatList.openProjectFolders : catalog.chatList.newChatIn;
+          const shortcutLabel = () => noLocalFolder ? labels().openProjectFolders : labels().newChatIn;
           const card=previewCard(()=>projectMenu()===group.key,projectCardId(group.key));
           let pinButton:ViewRef|undefined;
           const edit = () => {card.close();store.projectDialog.set({entry,section:"General"});};
           const local = !entry.root.sharedId && entry.root.origin!=="relay" && !!entry.root.machineId && entry.root.machineId === store.daemonInfo()?.machineId;
-          const actions=project.projectActions;
+          const actions=()=>copy().project.projectActions;
           const broken=entry.folders.filter(p=>p.projectId && p.health && p.health!=="ok" && p.origin);
           const machines=[...new Set(entry.folders.flatMap(p=>p.origin==="relay" && p.machineId &&
             store.remoteMachines().some(m=>m.machineId===p.machineId)?[p.machineId]:[]))];
@@ -517,8 +537,8 @@ export function ChatList(props: { store: KaxStore }) {
             const name=store.machineDisplayName(p.machineId || "local",p.origin);
             const verb=p.health==="unauthenticated"?"signIn":"reconnect";
             const form=broken.length===1?"one":"other";
-            const label=actions[`${verb}Label_${form}`].replace("{{machine}}",()=>name);
-            const aria=actions[`${verb}Aria_${form}`].replace(/{{(machine|project)}}/g,(_,key)=>key==="machine"?name:entry.root.name);
+            const label=()=>actions()[`${verb}Label_${form}`].replace("{{machine}}",()=>name);
+            const aria=()=>actions()[`${verb}Aria_${form}`].replace(/{{(machine|project)}}/g,(_,key)=>key==="machine"?name:entry.root.name);
             return {id:"project-recover-"+p.machineId+"-"+p.projectId,label,aria,retry:()=>store.reconnectProject(p)};
           });
           return (
@@ -551,11 +571,11 @@ export function ChatList(props: { store: KaxStore }) {
                     {group.label}
                   </Text>
                   {noLocalFolder ? <Text class="rounded bg-muted px-1 text-[10px] text-muted-foreground shrink-0">
-                    {catalog.chatList.noLocalFolder}
+                    {labels().noLocalFolder}
                   </Text> : null}
                   {projectPinned(group) ? <Icon name="pin" size={10} /> : null}
                   {broken.length ? <Text class="shrink-0 rounded bg-destructive/10 px-1 text-[10px] text-destructive">
-                    {broken[0].health==="unauthenticated"?catalog.chatList.healthSignIn:catalog.chatList.healthOffline}
+                    {broken[0].health==="unauthenticated"?labels().healthSignIn:labels().healthOffline}
                   </Text> : null}
                   {isCollapsed() && foldedCount > 0 ? (
                     <Text class="text-muted-foreground text-[11px]">
@@ -569,29 +589,29 @@ export function ChatList(props: { store: KaxStore }) {
                     card.close();
                     if (event.open || projectMenu()===group.key) projectMenu.set(event.open?group.key:null);
                   }}
-                  trigger={<Button testID={"project-menu-" + group.id} accessibilityLabel={"Project menu for " + group.label}
+                  trigger={<Button testID={"project-menu-" + group.id} accessibilityLabel={labels().projectMenuAria.replace("{{name}}",()=>group.label)}
                     class={ICON_BTN_24 + " opacity-0 group-hover:opacity-100 focus:opacity-100"}><Icon name="moreHorizontal" size={13} /></Button>}>
                   <MenuItem class={MENU_ITEM_CLASS} onSelect={() => togglePin(group)}>
                     <Icon name={projectPinned(group) ? "pinOff" : "pin"} size={14} />
-                    <Text class="text-sm text-popover-foreground">{projectPinned(group) ? "Unpin project" : "Pin project"}</Text>
+                    <Text class="text-sm text-popover-foreground">{projectPinned(group) ? labels().unpinProject : labels().pinProject}</Text>
                   </MenuItem>
                   {local ? <MenuItem class={MENU_ITEM_CLASS} onSelect={() => store.projectDialog.set({entry,section:"add"})}>
-                    <Icon name="folderOpen" size={14} /><Text class="text-sm text-popover-foreground">Add folder…</Text>
+                    <Icon name="folderOpen" size={14} /><Text class="text-sm text-popover-foreground">{labels().addFolderToProject}</Text>
                   </MenuItem> : null}
                   <MenuItem class={MENU_ITEM_CLASS} onSelect={edit}>
-                    <Icon name="settings" size={14} /><Text class="text-sm text-popover-foreground">Edit project</Text>
+                    <Icon name="settings" size={14} /><Text class="text-sm text-popover-foreground">{labels().editProject}</Text>
                   </MenuItem>
                   {machines.length || recovery.length ? <MenuSeparator class={MENU_SEP_CLASS}/> : null}
                   {recovery.map(r=><MenuItem class={MENU_ITEM_CLASS} onSelect={r.retry}>
-                    <Text class="text-sm text-destructive flex-1">{r.label}</Text>
+                    <Text class="text-sm text-destructive flex-1">{r.label()}</Text>
                   </MenuItem>)}
                   {machines.map(id=><MenuItem class={MENU_ITEM_CLASS} testID={"project-permissions-"+id}
                     onSelect={()=>store.openMachineSettings(id,"permissions","relay")}>
-                    <Text class="text-sm text-popover-foreground flex-1">{machines.length===1?actions.permissionsLabel_one:
-                      actions.permissionsLabel_other.replace("{{machine}}",store.machineDisplayName(id,"relay"))}</Text>
+                    <Text class="text-sm text-popover-foreground flex-1">{machines.length===1?actions().permissionsLabel_one:
+                      actions().permissionsLabel_other.replace("{{machine}}",()=>store.machineDisplayName(id,"relay"))}</Text>
                   </MenuItem>)}
                 </Menu>
-                <Button testID={`group-new-chat-${group.key}`} accessibilityLabel={shortcutLabel.replace("{{name}}",()=>group.label)}
+                <Button testID={`group-new-chat-${group.key}`} accessibilityLabel={shortcutLabel().replace("{{name}}",()=>group.label)}
                   class={`${ICON_BTN_24} opacity-0 group-hover:opacity-100 focus:opacity-100`}
                   onPress={()=>{
                     card.close();
@@ -603,28 +623,28 @@ export function ChatList(props: { store: KaxStore }) {
               </View>}>
                 <View selectable class="gap-1.5 py-2 px-3" onFocusIn={card.focus} onFocusOut={card.blur}
                   ref={card.ref} onLayout={card.measure} onMouseEnter={card.reached}
-                  accessibilityLabel={catalog.chatList.projectCardLabel.replace("{{name}}",()=>group.label)}>
+                  accessibilityLabel={labels().projectCardLabel.replace("{{name}}",()=>group.label)}>
                   <View class="flex-row items-center gap-2">
                     <Icon name={noLocalFolder?"folderMinus":"folder"} size={14} />
                     <Text class="text-sm font-medium text-popover-foreground flex-1">{group.label}</Text>
-                    <Button ref={node=>{pinButton=node;}} class={ICON_BTN_24} accessibilityLabel={projectPinned(group) ? "Unpin project" : "Pin project"} onPress={() => togglePin(group)}>
+                    <Button ref={node=>{pinButton=node;}} class={ICON_BTN_24} accessibilityLabel={projectPinned(group) ? labels().unpinProject : labels().pinProject} onPress={() => togglePin(group)}>
                       <Icon name={projectPinned(group) ? "pinOff" : "pin"} size={13} />
                     </Button>
                   </View>
-                  <Text class="text-xs text-muted-foreground">{(total===1?catalog.chatList.sessionCount_one:
-                    catalog.chatList.sessionCount_other.replace("{{count}}",String(total)))+
-                    (group.key===entry.key ? "" : " "+catalog.chatList.inProject.replace("{{name}}",()=>entry.root.name))}</Text>
+                  <Text class="text-xs text-muted-foreground">{(total===1?labels().sessionCount_one.replace("{{count}}","1"):
+                    labels().sessionCount_other.replace("{{count}}",String(total)))+
+                    (group.key===entry.key ? "" : " "+labels().inProject.replace("{{name}}",()=>entry.root.name))}</Text>
                   {group.folders.map(folder => (
                     <View class="border-t border-border pt-1.5 flex-row items-center gap-2">
                       <Icon name="folderOpen" size={14} />
                       <Text class="text-muted-foreground font-mono text-xs flex-1">{folder.path || folder.repoRoot}</Text>
                     </View>
                   ))}
-                  {recovery.map(r=><Button testID={r.id} accessibilityLabel={r.aria} onPress={r.retry} class="min-h-7 rounded bg-destructive/10 hover:bg-destructive/15 px-2 py-1">
-                    <Text class="text-xs text-destructive">{r.label}</Text>
+                  {recovery.map(r=><Button testID={r.id} accessibilityLabel={r.aria()} onPress={r.retry} class="min-h-7 rounded bg-destructive/10 hover:bg-destructive/15 px-2 py-1">
+                    <Text class="text-xs text-destructive">{r.label()}</Text>
                   </Button>)}
                   <Button testID={"project-card-edit-"+group.key} class="border-t border-divider pt-2 flex-row items-center gap-2" onPress={edit}>
-                    <Icon name="settings" size={14} /><Text class="text-xs font-medium text-popover-foreground">Edit project</Text>
+                    <Icon name="settings" size={14} /><Text class="text-xs font-medium text-popover-foreground">{labels().editProject}</Text>
                   </Button>
                 </View>
               </HoverCard>
@@ -640,7 +660,7 @@ export function ChatList(props: { store: KaxStore }) {
                   ))
                 : null}
               {!isCollapsed() && remaining() > 0 ? (
-                <Button testID={`more-chats-${group.id}`} accessibilityLabel={`Show ${more()} in ${group.label}`}
+                <Button testID={`more-chats-${group.id}`} accessibilityLabel={more(true)}
                   class="group h-7 flex-row items-center pl-[30px] pr-2 rounded-md hover:bg-accent"
                   onPress={() => {
                     if (!group.nextChat) return;
@@ -663,14 +683,14 @@ export function ChatList(props: { store: KaxStore }) {
       )}
       {list().naming?<View class="flex-row gap-1 px-2 py-1">
         <Text class="text-xs text-muted-foreground">✻</Text>
-        <Text class="text-xs text-muted-foreground">{catalog.chatList.naming}</Text>
+        <Text class="text-xs text-muted-foreground">{labels().naming}</Text>
       </View>:
         list().hiddenByWindow.length?<View class="px-2 py-1 gap-1 items-start">
           {list().hiddenByWindow.map(id=>
             <Text class="text-xs text-muted-foreground">{(list().hiddenByWindow.length>1?store.machineDisplayName(id)+" · ":"")+
-              (chatView(store,id).window==="7d"?catalog.chatList.windowEmpty7d:catalog.chatList.windowEmpty1m)}</Text>)}
+              (chatView(store,id).window==="7d"?labels().windowEmpty7d:labels().windowEmpty1m)}</Text>)}
           <Button testID="show-all-chats" class="px-1 rounded hover:bg-accent" onPress={showAll}>
-            <Text class="text-xs text-foreground underline">{catalog.chatList.windowShowAll}</Text>
+            <Text class="text-xs text-foreground underline">{labels().windowShowAll}</Text>
           </Button>
         </View>:null}
     </View>

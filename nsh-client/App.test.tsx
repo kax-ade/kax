@@ -6122,6 +6122,47 @@ test("project promotion keeps existing names and never transfers them on a refil
   expect(store.settings().projectNames['["local","other"]']).toBe("Other");
 });
 
+test("sidebar activity follows the language and uses a short date for older chats",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:970,height:820});
+  expect(app.texts()).toContain("just now");
+  await app.press("id:zh");
+  expect(app.texts()).toContain("刚刚");
+  const time=new Date(2026,8,18,12).getTime();
+  const old=await open("./Filing.fixture.tsx",{platform:"windows",width:970,height:820,clock:{time}});
+  const date=new Date(time-12*86400000);
+  expect(old.texts()).toContain(date.toLocaleDateString(undefined,{month:"short",day:"numeric"}));
+});
+
+test("sidebar language switches project actions, chat details and paging without resetting the list", async () => {
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:800,height:950});
+  const key=JSON.stringify(["m","p"]);
+  await app.press("id:register");
+  expect(app.texts()).toContain("11 more chats");
+  await app.press("id:zh-project");
+  expect(app.texts()).toContain("还有 11 个对话");
+  expect(app.accessibility("id:project-menu-p")?.name).toBe("MyProject 的操作");
+  await app.hover("id:project-header-"+key);
+  expect(app.texts()).toContain("21 个会话");
+  await app.press("id:project-menu-p");
+  expect(app.texts()).toContain("编辑项目");
+  expect(app.texts()).toContain("置顶项目");
+  await app.keyboard.press("escape");
+  await app.hover("id:session-row-0");
+  expect(app.accessibility("id:session-card-0")?.name).toBe("Chat 1 的详情");
+  await app.press("id:session-menu-0");
+  expect(app.texts()).toContain("重命名");
+  expect(app.texts()).toContain("归档");
+  await app.keyboard.press("escape");
+  await app.press("id:more-chats-p");
+  expect(app.accessibility("id:more-chats-p")?.name).toBe("在 MyProject 中再显示 1 个对话");
+  const expanded=await open("./Projects.fixture.tsx",{platform:"windows",width:800,height:950});
+  await expanded.press("id:register");
+  await expanded.press("id:more-chats-p");
+  await expanded.press("id:zh-project");
+  expect(expanded.texts()).toContain("Chat 20");
+  expect(expanded.texts()).toContain("还有 1 个对话");
+});
+
 test("project registration gates the sidebar and more chats reveals a batch at a time", async () => {
   const app = await open("./Projects.fixture.tsx", { platform: "windows", width: 800, height: 950 });
   expect(app.texts().includes("Chat 1")).toBe(false);
@@ -6158,7 +6199,7 @@ test("sidebar hover swaps status for provider and time for actions", async () =>
   expect(opacity("pin")).toBe(1);
   await app.press("id:session-pin-fixture");
   await app.press("id:session-menu-fixture");
-  expect(app.texts()).toContain("Unpin session");
+  expect(app.texts()).toContain("Unpin");
   await app.press("id:session-menu-pin-fixture");
   await app.hover("id:draft-attach-btn");
   expect(row()).toEqual([1, 0, 1, 0]);
@@ -7587,7 +7628,7 @@ test("sidebar cards open on keyboard focus and return Escape to the focused row"
   await app.keyboard.press("tab");
   await app.keyboard.press("enter");
   await app.press("id:session-menu-fixture");
-  expect(app.texts()).toContain("Unpin session");
+  expect(app.texts()).toContain("Unpin");
 });
 
 test("sidebar cards leave room for the provider and unavailable Archive explanations",async()=>{

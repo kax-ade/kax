@@ -2650,6 +2650,8 @@ diagonally across other rows to reach the card. Pause on a chat button to
 see its own tooltip instead. Clicking the title hides the card for one
 second. Leave and return to see it immediately. Click a project name to
 fold or expand its chats. NSH remembers which projects you folded.
+Changing the app language updates sidebar menus, preview labels and
+the number of remaining chats. Project names and chat titles stay as entered.
 
 In NSH, open the **…** menu beside **Projects** and choose **Mark old chats done…**.
 Choose **7 days** or **30 days** and review the list before confirming. Running,
