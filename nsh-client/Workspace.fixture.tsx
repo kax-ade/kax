@@ -194,7 +194,7 @@ mount(() => {
       ]});
       store.shared.permissions.set({Desktop:"none",other:"read"});
     }}><Text>Machine marks</Text></Button>
-    <Button testID="outage" onPress={()=>emit(JSON.stringify({type:"nsh.relay.state",state:"disconnected"}))}><Text>Outage</Text></Button>
+    <Button testID="outage" onPress={()=>emit(JSON.stringify({type:"nsh.relay.state",state:"disconnected",reason:"Transport closed"}))}><Text>Outage</Text></Button>
     <Button testID="revoke" onPress={()=>store.shared.workspaces.set([{...workspace,role:"viewer"}])}><Text>Viewer</Text></Button>
     <Button testID="private" onPress={()=>store.shared.workspaces.set([{...workspace,trustMode:"private"}])}><Text>Encrypted</Text></Button>
     <Button testID="switch" onPress={()=>{

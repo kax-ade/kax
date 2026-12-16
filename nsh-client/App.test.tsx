@@ -3474,13 +3474,23 @@ test("machine rows distinguish refusal, relay-bound identity and cached reachabi
   expect(app.layout("id:this-machine-other")).not.toBeNull();
   await app.hover("id:machine-status-Desktop");
   await app.waitUntil(()=>app.texts().includes("no access to this machine"));
+  await app.setLocaleSettings({languages:["zh-CN"]});
+  expect(app.texts()).toContain("无权访问");
+  expect(app.texts()).toContain("本机");
+  expect(app.accessibility("id:machine-status-Desktop")?.label).toBe("无权访问此机器");
   await app.press("id:outage");
+  expect(app.texts().filter(s=>s==="缓存").length).toBe(3);
+  expect(app.texts().filter(s=>s.includes("Transport closed"))).toEqual(["Transport closed"]);
+  expect(app.texts()).toContain("显示的是 刚刚 的机器与会话");
+  expect(app.accessibility("id:machine-cached-other")?.label).toBe("来自中继最后一次响应时（刚刚）");
+  expect(app.accessibility("id:machine-status-other")?.label).toBe("在线状态未知");
+  await app.setLocaleSettings({languages:["en-US"]});
   expect(app.texts().includes("Checking what you may do on this machine…")).toBe(false);
   expect(app.texts().filter(s=>s==="cached").length).toBe(3);
   await app.hover("id:machine-status-other");
   await app.waitUntil(()=>app.texts().includes("liveness unknown"));
   await app.hover("id:machine-cached-other");
-  await app.waitUntil(()=>app.texts().includes("From the last time the relay answered, now"));
+  await app.waitUntil(()=>app.texts().includes("From the last time the relay answered, just now"));
   expect(app.enabled("id:machine-permissions-other")).toBe(false);
 });
 
@@ -7302,7 +7312,7 @@ test("relay outage shows the host, cached roster age, reachability and retry",as
   await app.press("id:relay-retry");
   await app.waitUntil(()=>!app.layout("id:relay-offline"));
   await app.press("id:outage");
-  expect(app.texts()).toContain("Showing machines and sessions as of now");
+  expect(app.texts()).toContain("Showing machines and sessions as of just now");
 });
 
 test("relay privacy saves before reconnect, reattaches after inventory and preserves the workspace and draft",async()=>{

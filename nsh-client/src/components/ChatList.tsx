@@ -6,7 +6,7 @@ import { activityTime, chatView, localBinding, pinKey, sessionList, type Project
 import { redactEndpoint } from "../../../packages/protocol/src/redactEndpoint";
 import { formatInstant, spawnSourceLine } from "../../../packages/client/src/components/sessionProvenanceText";
 import { badgeLabel } from "../../../packages/client/src/components/transcript/mentions";
-import { sidebarCatalog } from "../locale";
+import { activityLabel, sidebarCatalog } from "../locale";
 import { truncateForTooltip } from "../../../packages/client/src/lib/tooltip";
 
 import type { SessionSummary } from "../types";
@@ -22,18 +22,6 @@ import {
 import { basenameOf } from "../workspace";
 import { AddThisMachine } from "./AddThisMachine";
 import { PinnedPluginBand } from "./PluginFiles";
-
-// Same thresholds as session-list.relativeTime. Short dates use the
-// machine's regional preferences, elapsed labels use the UI language.
-function activityLabel(at:number,labels:ReturnType<typeof sidebarCatalog>["session"]["sessionList"]){
-  if(!(at>0))return "";
-  const minutes=Math.floor((Date.now()-at)/60000);
-  if(minutes<1)return labels.justNow;
-  if(minutes<60)return labels.minutesAgo.replace("{{count}}",String(minutes));
-  if(minutes<1440)return labels.hoursAgo.replace("{{count}}",String(Math.floor(minutes/60)));
-  if(minutes<10080)return labels.daysAgo.replace("{{count}}",String(Math.floor(minutes/1440)));
-  return new Date(at).toLocaleDateString(undefined,{month:"short",day:"numeric"});
-}
 
 function sourceText(catalog:ReturnType<typeof sidebarCatalog>['session'],key:string, params?:Record<string,unknown>) {
   const [,section,field] = key.split(".");

@@ -3,6 +3,9 @@ import { LOCALE_LABELS, resolveLocale, type LocaleSetting } from "../../packages
 import { settings as en } from "../../packages/client/src/i18n/catalogs/en/settings";
 import { settings as ja } from "../../packages/client/src/i18n/catalogs/ja/settings";
 import { settings as zh } from "../../packages/client/src/i18n/catalogs/zh-CN/settings";
+import { connection as connectionEn } from "../../packages/client/src/i18n/catalogs/en/connection";
+import { connection as connectionJa } from "../../packages/client/src/i18n/catalogs/ja/connection";
+import { connection as connectionZh } from "../../packages/client/src/i18n/catalogs/zh-CN/connection";
 import { machine as machineEn } from "../../packages/client/src/i18n/catalogs/en/machine";
 import { machine as machineJa } from "../../packages/client/src/i18n/catalogs/ja/machine";
 import { machine as machineZh } from "../../packages/client/src/i18n/catalogs/zh-CN/machine";
@@ -79,12 +82,24 @@ export function spawnCatalog(locale:LocaleSetting) {
 }
 
 const sidebar={
-  en:{language:"en",project:projectEn,workspace:workspaceEn,session:sessionEn,palette:"Command palette",search:"Search chats"},
-  ja:{language:"ja",project:projectJa,workspace:workspaceJa,session:sessionJa,palette:"コマンドパレット",search:"チャットを検索"},
-  "zh-CN":{language:"zh-CN",project:projectZh,workspace:workspaceZh,session:sessionZh,palette:"命令面板",search:"搜索对话"},
+  en:{language:"en",connection:connectionEn,project:projectEn,workspace:workspaceEn,session:sessionEn,palette:"Command palette",search:"Search chats"},
+  ja:{language:"ja",connection:connectionJa,project:projectJa,workspace:workspaceJa,session:sessionJa,palette:"コマンドパレット",search:"チャットを検索"},
+  "zh-CN":{language:"zh-CN",connection:connectionZh,project:projectZh,workspace:workspaceZh,session:sessionZh,palette:"命令面板",search:"搜索对话"},
 };
 export function sidebarCatalog(locale:LocaleSetting) {
   return sidebar[resolveLocale(locale,localeSettings().languages)];
+}
+
+// Same thresholds as session-list.relativeTime. Short dates use the
+// machine's regional preferences, elapsed labels use the UI language.
+export function activityLabel(at:number,labels:ReturnType<typeof sidebarCatalog>["session"]["sessionList"]){
+  if(!(at>0))return "";
+  const minutes=Math.floor((Date.now()-at)/60000);
+  if(minutes<1)return labels.justNow;
+  if(minutes<60)return labels.minutesAgo.replace("{{count}}",String(minutes));
+  if(minutes<1440)return labels.hoursAgo.replace("{{count}}",String(Math.floor(minutes/60)));
+  if(minutes<10080)return labels.daysAgo.replace("{{count}}",String(Math.floor(minutes/1440)));
+  return new Date(at).toLocaleDateString(undefined,{month:"short",day:"numeric"});
 }
 
 export function sessionCatalog(locale:LocaleSetting) {

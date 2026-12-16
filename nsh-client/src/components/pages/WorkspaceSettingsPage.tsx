@@ -1,6 +1,6 @@
 import { computed, effect, Scroll, signal, Text, View } from "nsh";
 import { Button, Switch } from "nsh/base";
-import { workspace } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
+import { sidebarCatalog } from "../../locale";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import { project } from "../../../../packages/client/src/i18n/catalogs/en/project";
 import { settings } from "../../../../packages/client/src/i18n/catalogs/en/settings";
@@ -14,7 +14,6 @@ import { WorkspaceArchives } from "./WorkspaceArchives";
 import { WorkspaceMachines } from "./WorkspaceMachines";
 import { canManageWorkspace } from "../../workspaceTrust";
 
-const labels = workspace.section;
 const choices = project.machineSwitcher;
 
 function ViewSettings(props:{store:KaxStore}) {
@@ -143,6 +142,8 @@ function Connection(props:{store:KaxStore}) {
 
 export function WorkspaceSettingsPage(props:{store:KaxStore}) {
   const store = props.store;
+  const copy=()=>sidebarCatalog(store.settings().locale);
+  const labels=()=>copy().workspace.section;
   const compact = signal(false);
   const active = () => {
     const target = store.workspaceTarget();
@@ -163,17 +164,17 @@ export function WorkspaceSettingsPage(props:{store:KaxStore}) {
     return <Button testID={"workspace-nav-"+id}
       class={"h-7 px-2 justify-center rounded-md "+(section()===id?"bg-background":"hover:bg-background/60")}
       onPress={()=>chosen.set(id)}>
-      <Text class="text-xs font-medium text-foreground">{labels[id]}</Text>
+      <Text class="text-xs font-medium text-foreground">{labels()[id]}</Text>
     </Button>;
   }
   return <View class="flex-1 flex-row" onLayout={e=>compact.set(e.bounds.size.width<640)}>
     <Scroll class={(compact()?"w-28":"w-44")+" bg-accent"} contentClass="p-2 gap-1">
       <Text class="truncate px-2 pb-2 text-sm font-semibold text-foreground">{active()?.name ?? store.workspaceTarget().name}</Text>
-      <Text class="text-xs text-muted-foreground px-2">{labels.local}</Text>
+      <Text class="text-xs text-muted-foreground px-2">{labels().local}</Text>
       {item("view")}
       {item("connection")}
       {active() ? <View class="border-t border-divider pt-2 mt-2 gap-1">
-        <Text class="text-xs text-muted-foreground px-2">{labels.remote}</Text>
+        <Text class="text-xs text-muted-foreground px-2">{labels().remote}</Text>
         {item("general")}
         {item("invite")}
         {item("machines")}
@@ -182,10 +183,11 @@ export function WorkspaceSettingsPage(props:{store:KaxStore}) {
       </View> : null}
     </Scroll>
     <View class="flex-1 min-w-0">
-      <Text class="text-sm font-medium text-foreground px-4 py-2">{labels[section()]}</Text>
+      <Text class="text-sm font-medium text-foreground px-4 py-2">{labels()[section()]}</Text>
       {section()==="machines" ? <Scroll class="flex-1" contentClass="p-4">
         {store.relayState()==="connected" || (store.outage.cached() && store.remoteMachines().length) ? <WorkspaceMachines store={store}/> :
-          <Text class="text-xs text-muted-foreground">Reconnect to view machines.</Text>}
+          <Text class="text-xs text-muted-foreground">{copy().language==="ja"?"再接続してマシンを表示してください。":
+            copy().language==="zh-CN"?"重新连接以查看机器。":"Reconnect to view machines."}</Text>}
       </Scroll> :
       archivesTarget() ? <Scroll class="flex-1" contentClass="p-4">
         {store.relayState()==="connected" ? <WorkspaceArchives store={store}/> :

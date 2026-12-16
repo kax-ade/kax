@@ -1,7 +1,7 @@
 import { SessionHistoryResult } from "../../packages/protocol/src/history";
 import { VcsRemoteResult, VcsDiffResult, VcsSummaryResult, type VcsSummaryResultMsg } from "../../packages/protocol/src/vcs";
 import { batch, computed, effect, localeSettings, openUrl, signal, untracked } from "nsh";
-import { notificationCatalog, sessionCatalog, setupActions, spawnCatalog } from "./locale";
+import { activityLabel, notificationCatalog, sessionCatalog, setupActions, spawnCatalog } from "./locale";
 import { createAlerts } from "./notifications";
 import { messageCoinState } from "./messageCoins";
 import { olderRounds, roundIndex, withEarlierRounds } from "./roundIndex";
@@ -273,6 +273,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     catch (e) {relayError.set(String(e));}
   }
   const lastRoster=signal<number|null>(null);
+  const disconnectDetail=signal("");
   let relayRevision=0;
   let navigationRevision=0;
   const dialing=signal(false);
@@ -1591,8 +1592,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
             shared.clear(true);
             relayLost.set(true);
             relayState.set("disconnected");
-            const reason = typeof msg.reason === "string" && msg.reason ? `: ${msg.reason}` : "";
-            relayError.set(`Relay disconnected${reason}`);
+            const reason = typeof msg.reason === "string" ? msg.reason : "";
+            disconnectDetail.set(reason);
+            relayError.set(reason ? `Relay disconnected: ${reason}` : "Relay disconnected");
           });
         }
         break;
@@ -2127,8 +2129,19 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       a.accountId===relayAccountId() && serverAddress(a.relayUrl)===serverAddress(relayUrl()) &&
       !a.signedOut && a.hasSecretKey));
   });
+  const rosterAge=signal("");
+  effect(()=>{
+    const at=lastRoster();
+    if (!relayLost() || !at) {rosterAge.set("");return;}
+    const labels=sessionCatalog(settingsStore.settings().locale).sessionList;
+    const refresh=()=>rosterAge.set(activityLabel(at,labels));
+    refresh();
+    const timer=setInterval(refresh,30000);
+    return ()=>clearInterval(timer);
+  });
   const outage={
-    lastRoster,
+    lastRoster,rosterAge,
+    detail:()=>relayState()==="disconnected"?disconnectDetail():relayError(),
     cached:relayLost,
     visible:()=>relayLost() && viewingRelay() && !requiresRelayAuth(),
     retry:async()=>{

@@ -1,22 +1,21 @@
 import { signal, Text, View } from "nsh";
 import { Button, Tooltip } from "nsh/base";
-import { machine } from "../../../packages/client/src/i18n/catalogs/en/machine";
+import { machineCatalog } from "../locale";
 import type { KaxStore } from "../store";
 import { Icon } from "../ui/icons";
 import { ICON_BTN_24, TOOLTIP_CLASS } from "../ui/tokens";
 
 const icons = {write:"keyboard",read:"eye",none:"ban"} as const;
-const t=machine.settings;
 
 type Props = {store:KaxStore; machineId:string};
 
 export function MachineAccessMark(props:Props & {interactive?:boolean}) {
   const store=props.store;
   const shared=()=>store.shared.sharing().get(props.machineId);
-  const t=machine.sharing;
+  const t=()=>machineCatalog(store.settings().locale).sharing;
   const busy=signal(false);
   const failed=signal<Map<string,boolean>|null>(null);
-  const label=()=>shared()?t.stateShared:t.statePrivate;
+  const label=()=>shared()?t().stateShared:t().statePrivate;
   const disabled=()=>busy() || store.shared.checkingAccess() || store.relayState()!=="connected" ||
     !store.relayAccountId() || !store.relayUrl() || store.sharingLocked();
   async function flip() {
@@ -31,15 +30,15 @@ export function MachineAccessMark(props:Props & {interactive?:boolean}) {
       <MachineAccessNotice store={store} machineId={props.machineId}/> :
       <MachinePermissionIcon store={store} machineId={props.machineId}/> :
       props.interactive ? <Button testID={"machine-share-"+props.machineId} class={ICON_BTN_24}
-        disabled={disabled()} selected={!!shared()} accessibilityLabel={shared()?t.stopAria:t.startAria}
-        tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{store.sharingLocked()?label():shared()?t.stopTitle:t.startTitle}</Text></Tooltip>}
+        disabled={disabled()} selected={!!shared()} accessibilityLabel={shared()?t().stopAria:t().startAria}
+        tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{store.sharingLocked()?label():shared()?t().stopTitle:t().startTitle}</Text></Tooltip>}
         onPress={()=>void flip()}>
         <Icon name={shared()?"users":"lock"} size={12} tone="muted"/>
       </Button> : <View accessible accessibilityLabel={label()}
         tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{label()}</Text></Tooltip>}>
         <Icon name={shared()?"users":"lock"} size={12} tone="muted"/>
       </View>}
-    {failed()===store.shared.sharing()?<Text role="alert" class="text-xs text-destructive">{t.changeFailed}</Text>:null}
+    {failed()===store.shared.sharing()?<Text role="alert" class="text-xs text-destructive">{t().changeFailed}</Text>:null}
   </>;
 }
 
@@ -47,7 +46,7 @@ export function MachinePermissionIcon(props:Props) {
   const mark = () => {
     const access=props.store.shared.machineAccess(props.machineId);
     if (access==="write" || access==="read" || access==="none") {
-      return {label:machine.access[access],icon:icons[access]};
+      return {label:machineCatalog(props.store.settings().locale).access[access],icon:icons[access]};
     }
   };
   return <>{mark() ? <View accessible accessibilityLabel={mark()!.label}
@@ -58,13 +57,15 @@ export function MachinePermissionIcon(props:Props) {
 
 export function MachineAccessNotice(props:Props & {settings?:boolean}) {
   const shared=props.store.shared;
+  const machine=()=>machineCatalog(props.store.settings().locale);
+  const t=()=>machine().settings;
   const access=()=>shared.machineAccess(props.machineId);
   const reason=()=>{
     switch (access()) {
-      case "read": return props.settings ? t.readOnly : machine.access.read;
-      case "none": return props.settings ? t.noAccess : machine.access.none;
-      case "checking": return t.accessChecking;
-      case "unknown": return t.accessUnknown;
+      case "read": return props.settings ? t().readOnly : machine().access.read;
+      case "none": return props.settings ? t().noAccess : machine().access.none;
+      case "checking": return t().accessChecking;
+      case "unknown": return t().accessUnknown;
       default: return "";
     }
   };
@@ -77,7 +78,7 @@ export function MachineAccessNotice(props:Props & {settings?:boolean}) {
     {access()==="unknown" ? <Button testID={"retry-access-"+props.machineId}
       class="h-7 px-2 justify-center rounded-md border border-input hover:bg-accent disabled:opacity-40"
       disabled={shared.checkingAccess()} onPress={retry}>
-      <Text class="text-xs text-foreground">{t.accessRetry}</Text>
+      <Text class="text-xs text-foreground">{t().accessRetry}</Text>
     </Button> : null}
   </View> : null}</>;
 }

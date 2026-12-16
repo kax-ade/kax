@@ -111,7 +111,7 @@ export function Sidebar(props: { store: KaxStore }) {
           trigger={
             <Button
               testID="machine-switcher-btn"
-              accessibilityLabel="Select machine"
+              accessibilityLabel={copy().project.machineSwitcher.trigger}
               class="flex-1 px-2 py-1.5 rounded-md bg-background hover:bg-accent flex-row items-center gap-2"
             >
               <View
@@ -127,7 +127,7 @@ export function Sidebar(props: { store: KaxStore }) {
               {!store.shared.selected() && isThisMachineSelected() ? (
                 <View class="px-1.5 py-0.5 rounded bg-accent">
                   <Text class="text-muted-foreground text-[10px] font-medium">
-                    This machine
+                    {copy().session.chatList.thisMachineBadge}
                   </Text>
                 </View>
               ) : null}
@@ -152,10 +152,10 @@ export function Sidebar(props: { store: KaxStore }) {
                 {store.machineDisplayName(localMachineId(), "local")}
               </Text>
               <View class="flex-row items-center gap-1.5">
-                <Text class="text-muted-foreground text-xs">This machine</Text>
+                <Text class="text-muted-foreground text-xs">{copy().session.chatList.thisMachineBadge}</Text>
                 <Text class="text-muted-foreground text-xs">·</Text>
                 <Text class="text-muted-foreground text-xs">
-                  {store.connectionState() === "connected" ? "Online" : "Offline"}
+                  {store.connectionState() === "connected" ? copy().project.machineSwitcher.online : copy().project.machineSwitcher.offline}
                 </Text>
               </View>
             </View>
@@ -179,7 +179,7 @@ export function Sidebar(props: { store: KaxStore }) {
                   <View class="flex-row items-center gap-1.5">
                     <MachineStatusDot store={store} machineId={m.machineId} online={m.online} compact/>
                     {!store.outage.cached() && m.online!==undefined && !store.dialFailures()[m.machineId] && store.shared.machineAccess(m.machineId)!=="none" ?
-                      <Text class="text-muted-foreground text-xs">{m.online ? "Online" : "Offline"}</Text> : null}
+                      <Text class="text-muted-foreground text-xs">{m.online ? copy().project.machineSwitcher.online : copy().project.machineSwitcher.offline}</Text> : null}
                     <MachineBadges store={store} machineId={m.machineId} compact/>
                   </View>
                 </View>
