@@ -81,6 +81,15 @@ mount(()=>{
     }))}><Text>Answer</Text></Button>
     <Button testID="remote-only" onPress={()=>workspace(false)}><Text>Remote only</Text></Button>
     <Button testID="select-beta" onPress={()=>store.machineFilter.set("Beta")}><Text>Browse Beta</Text></Button>
+    <Button testID="library" onPress={()=>{
+      const id="kax.gear-zero-assets";
+      store.daemonInfo.set({machineId:"local"});
+      store.settings.update(s=>({...s,installedPlugins:[id]}));
+      store.machinePlugins.set({local:[{enabled:true,manifest:{id,name:"Gear Zero Assets",version:"1",contributions:[
+        {kind:"editor",id:id+".editor",title:"Asset Library"},{kind:"service",id:id+".service"},
+      ]}}]});
+    }}><Text>Library</Text></Button>
+    {store.activeReferenceTab()?.kind==="assets"?<Text>{store.activeReferenceTab()?.id}</Text>:null}
     <Button testID="browse-beta" onPress={()=>{
       const relayUrl="https://example.com";
       store.relayUrl.set(relayUrl);

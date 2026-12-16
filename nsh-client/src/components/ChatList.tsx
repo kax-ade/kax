@@ -529,6 +529,8 @@ export function ChatList(props: { store: KaxStore }) {
           let pinButton:ViewRef|undefined;
           const edit = () => {card.close();store.projectDialog.set({entry,section:"General"});};
           const local = !entry.root.sharedId && entry.root.origin!=="relay" && !!entry.root.machineId && entry.root.machineId === store.daemonInfo()?.machineId;
+          const assets=()=>local?store.assetTargets(entry.key).filter(tab=>group.folders.some(folder=>
+            folder.machineId===tab.machineId && (folder.path || folder.repoRoot)===tab.root)):[];
           const actions=()=>copy().project.projectActions;
           const broken=entry.folders.filter(p=>p.projectId && p.health && p.health!=="ok" && p.origin);
           const machines=[...new Set(entry.folders.flatMap(p=>p.origin==="relay" && p.machineId &&
@@ -546,14 +548,15 @@ export function ChatList(props: { store: KaxStore }) {
               <HoverCard openDelay={0} closeDelay={200} open={card.open()} onOpenChange={card.change}
                 placement={projectBelow()?"bottom":"right"} align="start" offset={8}
                 popupClass="w-72 rounded-md border border-border bg-popover shadow-md"
-                trigger={<View class="group px-2 py-1 flex-row items-center gap-1" onFocusIn={card.focus} onFocusOut={card.blur}
+                trigger={<View class="group px-2 py-1 flex-row items-center gap-1"
                   onMouseEnter={card.enter} onMouseMove={card.move} onMouseLeave={card.leave}
                   onKeyDown={e=>{if (e.key==="ArrowRight" && card.open()) pinButton?.focus();}}>
+                <View class="flex-1 min-w-0" onFocusIn={card.focus} onFocusOut={card.blur}>
                 <Button
                   testID={`project-header-${group.key}`}
                   accessibilityState={{expanded:!isCollapsed()}}
                   onPressDown={()=>{if(inputModality()!=="keyboard")card.press();}}
-                  class="h-6 flex-1 min-w-0 flex-row items-center gap-1.5 rounded-md hover:bg-row-hover"
+                  class="h-6 min-w-0 flex-row items-center gap-1.5 rounded-md hover:bg-row-hover"
                   onPress={() => {
                     card.close();
                     const collapsedProjects={...store.settings().collapsedProjects};
@@ -584,6 +587,7 @@ export function ChatList(props: { store: KaxStore }) {
                   ) : null}
                   <Icon name={isCollapsed() ? "chevronRight" : "chevronDown"} size={12} />
                 </Button>
+                </View>
                 <Menu placement="bottom" align="end" popupClass={MENU_POPUP_CLASS + " w-56"}
                   onOpenChange={event=>{
                     card.close();
@@ -595,6 +599,14 @@ export function ChatList(props: { store: KaxStore }) {
                     <Icon name={projectPinned(group) ? "pinOff" : "pin"} size={14} />
                     <Text class="text-sm text-popover-foreground">{projectPinned(group) ? labels().unpinProject : labels().pinProject}</Text>
                   </MenuItem>
+                  {assets().map(tab=><MenuItem class={MENU_ITEM_CLASS} testID={"project-assets-"+tab.root}
+                    accessibilityLabel={group.folders.length>1?tab.title+" · "+tab.root:tab.title}
+                    onSelect={()=>store.openAssets(tab)}>
+                    <View class="flex-1">
+                      <Text class="text-sm text-popover-foreground">{tab.title}</Text>
+                      {group.folders.length>1?<Text class="text-xs font-mono text-muted-foreground">{tab.root}</Text>:null}
+                    </View>
+                  </MenuItem>)}
                   {local ? <MenuItem class={MENU_ITEM_CLASS} onSelect={() => store.projectDialog.set({entry,section:"add"})}>
                     <Icon name="folderOpen" size={14} /><Text class="text-sm text-popover-foreground">{labels().addFolderToProject}</Text>
                   </MenuItem> : null}

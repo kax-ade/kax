@@ -3,6 +3,7 @@ import { fileChecks, machineHomes } from "./src/fileChecks";
 import { mediaPath, planVideos } from "./src/videoMentions";
 import { allocateVideos } from "../packages/client/src/components/markdown/videoMentions";
 import { createKaxStore, listedSessions } from "./src/store";
+import { assetLibrary, assetsId, type AssetTab } from "./src/assetLibrary";
 import { localFiling } from "./src/localFiling";
 import { rewindState } from "./src/rewind";
 import { sessionList } from "./src/sessionView";
@@ -1495,6 +1496,68 @@ test("Studio chat selection needs a separate one-time approval and supports deni
     await app.press(allow?"id:studio-allow":"id:studio-deny");
     await app.waitUntil(()=>app.texts().includes(allow?"example":"Cancelled"));
   }
+});
+
+test("Asset Library opens the menu's local folder and invalidates removed and disabled targets",()=>{
+  const {store}=connectedStore();
+  const id="kax.gear-zero-assets";
+  store.daemonInfo.set({machineId:"desk"});
+  const folders=[
+    {projectId:"main",machineId:"desk",name:"Pond",path:"/pond"},
+    {projectId:"art",machineId:"desk",name:"Art",parentProjectId:"main",path:"/art"},
+    {projectId:"other",machineId:"desk",name:"Other",path:"/other"},
+  ];
+  store.localProjects.set(folders);
+  store.openNewChatDraft("/other","desk");
+  store.machinePlugins.set({desk:[{enabled:true,manifest:{id,name:"Gear Zero Assets",version:"1",contributions:[
+    {kind:"editor",id:id+".editor",title:"Asset Library"},{kind:"service",id:id+".service"},
+  ]}}]});
+  const key=JSON.stringify(["desk","main"]);
+  expect(store.assetTargets(key)).toEqual([]);
+  store.settings.update(s=>({...s,installedPlugins:[id]}));
+  const entries=store.assetTargets(key);
+  expect(entries.map(e=>e.root)).toEqual(["/pond","/art"]);
+  store.openAssets(entries[1]);
+  expect(store.activeReferenceTab()?.id).toBe(entries[1].id);
+  store.localProjects.set([folders[0],folders[2]]);
+  expect(store.assetsCurrent(entries[1])).toBe(false);
+  store.openAssets(entries[0]);
+  store.openAssets(entries[1]);
+  expect(store.activeReferenceTab()?.id).toBe(entries[0].id);
+  store.settings.update(s=>({...s,disabledAppPlugins:[id]}));
+  expect(store.assetsCurrent(entries[0])).toBe(false);
+  store.settings.update(s=>({...s,disabledAppPlugins:[]}));
+  store.shared.selected.set("team");
+  expect(store.assetTargets(key)).toEqual([]);
+});
+
+test("Asset Library routes and cancels requests by local checkout and editor instance",async()=>{
+  const tab:AssetTab={kind:"assets",id:"a",root:"/art",machineId:"desk",projectKey:"pond",version:"1",origin:"local",title:"Library"};
+  const host=assetLibrary(()=>true,()=>"id");
+  const pending=host.call(tab,"editor","status",{viewGeneration:1});
+  const msg={type:"plugin.result",requestId:"id",pluginId:assetsId,contributionId:assetsId+".editor",instanceId:"editor",
+    context:{machineId:"desk",workspacePath:"/art"},result:"wrong"};
+  host.receive("relay",msg);
+  host.receive("local",{...msg,instanceId:"old"});
+  host.receive("local",{...msg,context:{...msg.context,workspacePath:"/other"}});
+  host.receive("local",{...msg,result:"right"});
+  expect(await pending).toBe("right");
+  const closing=host.call(tab,"editor","status",{viewGeneration:1});
+  host.cancel("editor");
+  await expect(closing).rejects.toThrow("unavailable");
+});
+
+test("Asset Library project menu lists each folder only when installed",async()=>{
+  const app=await open("./Filing.fixture.tsx",{platform:"windows",width:970,height:820});
+  await app.press("id:project-menu-test");
+  expect(app.layout("id:project-assets-/repo")).toBeNull();
+  await app.keyboard.press("escape");
+  await app.press("id:library");
+  await app.press("id:project-menu-test");
+  expect(app.accessibility("id:project-assets-/repo")?.name).toBe("Asset Library · /repo");
+  await app.press("id:project-assets-/other");
+  expect(app.texts().some(t=>t.startsWith("assets:") && t.includes("/other"))).toBe(true);
+  expect(app.layout("id:project-card-edit-"+JSON.stringify(["local","test"]))).toBeNull();
 });
 
 test("Gear Zero Sync follows a background download and reopens the exact operation",async()=>{

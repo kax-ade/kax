@@ -572,7 +572,7 @@ export function ReferenceColumn(props: { store: KaxStore }) {
           const active = store.activeReferenceTab();
           if (!active) return null;
           if (active.kind==="studio") return <StudioPane store={store} tab={active}/>;
-          if (active.kind==="sync") return <SyncPane store={store} tab={active}/>;
+          if (active.kind==="sync" || active.kind==="assets") return <SyncPane store={store} tab={active}/>;
           if (active.kind==="files") return <SessionFiles store={store} tab={active}/>;
           if (active.kind==="image") return active.owner===store.imageOwner()?<ImagePane tab={active} store={store}/>:
             <Text class="text-sm text-muted-foreground">{session.images.unavailable}</Text>;

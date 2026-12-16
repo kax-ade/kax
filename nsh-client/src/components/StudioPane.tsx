@@ -3,14 +3,15 @@ import type { KaxStore } from "../store";
 import type { ReferenceTab } from "../workspace";
 import { StudioTask } from "./StudioTask";
 import {syncId,type SyncTab} from "../sync";
+import {assetsId,type AssetTab} from "../assetLibrary";
 
 type StudioTab=Extract<ReferenceTab,{kind:"studio"}>;
 const pluginId="kax.ui-studio";
 
 // Never interpolate a package document into the host markup. Only the
 // sandboxed child sees it, and only its first document receives a port.
-export function studioPage(source:string,tab:StudioTab|SyncTab,instanceId:string) {
-  const id=tab.kind==="sync"?syncId:pluginId;
+export function studioPage(source:string,tab:StudioTab|SyncTab|AssetTab,instanceId:string) {
+  const id=tab.kind==="sync"?syncId:tab.kind==="assets"?assetsId:pluginId;
   const identity={pluginId:id,contributionId:id+".editor",instanceId,machineId:tab.machineId,workspacePath:tab.root};
   const literal=(value:unknown)=>JSON.stringify(value).replaceAll("<","\\u003c");
   return `<!doctype html><meta charset="utf-8">
@@ -33,7 +34,7 @@ frame.onload=()=>{
   port.onmessage=event=>{
     const m=event.data;
     if(m?.type!=="kax-plugin-bridge.call" || Object.keys(identity).some(k=>identity[k]!==m[k]) || m.sessionId!=null) return;
-    let payload=identity.pluginId==="kax.gear-zero-sync"?m.params:m.method==="host.sendAgent"?m.params?.text:m.params?.payload;
+    let payload=identity.pluginId!=="kax.ui-studio"?m.params:m.method==="host.sendAgent"?m.params?.text:m.params?.payload;
     if(m.method==="host.sendAgent" && (typeof payload!=="string" || new TextEncoder().encode(payload).length>65536)) payload=null;
     window.nsh.postMessage(JSON.stringify({instanceId:identity.instanceId,nonce:m.nonce,ts:m.ts,method:m.method,payload}));
   };
@@ -43,7 +44,14 @@ addEventListener("message",event=>{
   if((event.source && event.source!==window) || typeof event.data!=="string")return;
   let reply;
   try {reply=JSON.parse(event.data)} catch {return}
-  if(reply?.instanceId===identity.instanceId)port?.postMessage(reply);
+  if(reply?.instanceId!==identity.instanceId)return;
+  if(identity.pluginId==="kax.gear-zero-assets" && typeof reply.result?.assetBytes==="string"){
+    const raw=atob(reply.result.assetBytes);
+    const bytes=new Uint8Array(raw.length);
+    for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+    reply.result={bytes:bytes.buffer,mime:reply.result.mime};
+    port?.postMessage(reply,[bytes.buffer]);
+  }else port?.postMessage(reply);
 });
 frame.srcdoc=${literal(source)};
 </script>`;

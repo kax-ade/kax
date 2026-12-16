@@ -3,6 +3,7 @@ import { setupActions } from "./locale";
 import { messageCoinState } from "./messageCoins";
 import { olderRounds, roundIndex, withEarlierRounds } from "./roundIndex";
 import {syncHost,syncId,type SyncTab} from "./sync";
+import {assetLibrary,assetsId,type AssetTab} from "./assetLibrary";
 import { resolveModelId, vendorCatalog, visibleModelOptions } from "./models";
 import { modelOptionFor, modelOptionsFor } from "../../packages/client/src/components/modelOptions";
 import { replyLanguageForMessage } from "../../packages/client/src/store/replyLanguage";
@@ -3717,11 +3718,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const studio=version(id);
     return studio?JSON.stringify([localHostGeneration(),chat.machineId,chat.sessionId,chat.cwd,studio,version("kax.game-design")]):"";
   });
-  function editorTargets(host:string,id:string):StudioTab[] {
+  function editorTargets(host:string,id:string,key=storeProject().key):StudioTab[] {
     const settings=settingsStore.settings();
     if (host==="local" && !daemonInfo()?.machineId) return [];
     const origin=host===daemonInfo()?.machineId?"local":"relay";
-    const {key}=storeProject();
     const group=fileGroups().find(g=>g.key===key);
     if (!group || !host || machineOffline(origin,host) || (shared.selected() && origin==="local") ||
         !settings.installedPlugins?.includes(id) || settings.disabledAppPlugins?.includes(id)) return [];
@@ -3740,6 +3740,27 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     });
   }
   const studioTargets=(host:string)=>editorTargets(host,"kax.ui-studio");
+  function assetTargets(key:string):AssetTab[]{
+    const host=daemonInfo()?.machineId;
+    if(!host || requiresRelayAuth() || shared.selected() || machineWriteBlock("local",host))return [];
+    const id=assetsId;
+    const editor=machinePlugins()[host]?.find(p=>p.manifest.id===id)?.manifest.contributions?.find(c=>c.id===id+".editor");
+    if(!editor)return [];
+    return editorTargets(host,id,key).filter(t=>t.machineId===host).map(t=>({...t,kind:"assets",
+      origin:"local",id:"assets:"+t.id,title:editor.title || "Asset Library"}));
+  }
+  const assetsCurrent=(tab:AssetTab)=>assetTargets(tab.projectKey).some(t=>t.id===tab.id &&
+    t.root===tab.root && t.machineId===tab.machineId && t.version===tab.version);
+  const assets=assetLibrary(assetsCurrent,(tab,instance,method,raw)=>
+    localClient.assetsAction(tab.machineId,tab.root,instance,method,raw));
+  pluginListeners.add(assets.receive);
+  function openAssets(tab:AssetTab){
+    if(!assetsCurrent(tab))return;
+    batch(()=>{
+      activeWorkspacePage.set(null);
+      referenceState.update(st=>openReferenceTab(st,tab));
+    });
+  }
   const syncTargets=computed<SyncTab[]>(()=>{
     const host=daemonInfo()?.machineId;
     if(!host || requiresRelayAuth() || shared.selected() || machineWriteBlock("local",host))return [];
@@ -5010,7 +5031,11 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     workspaceFiles,openWorkspaceFiles,filesAvailable,filesEditor,storeFileTargets,openProjectFiles,openPluginStore,pluginStoreMachine,
     pinnedFiles,filesPinned,setFilesPinned,projectFilesEditor,
     studioTargets,studioCurrent,openStudio,studioChats,studioName,sendStudioTask,
-    syncTargets,sync,openSync,
+    syncTargets,sync,openSync,assetTargets,assetsCurrent,openAssets,assets,
+    assetsDocument:(tab:AssetTab)=>assetsCurrent(tab)?localClient.assetsDocument(tab.machineId):Promise.resolve(null),
+    assetsPreview:(tab:AssetTab,instance:string,ticket:unknown)=>assetsCurrent(tab)?
+      localClient.assetsPreview(tab.machineId,tab.root,instance,JSON.stringify(ticket)):Promise.resolve(null),
+    cancelAssetPreviews:(instance:string)=>localClient.cancelAssetPreviews(instance),
     syncDocument:(tab:SyncTab)=>sync.current(tab)?localClient.syncDocument(tab.machineId):Promise.resolve(null),
     studioInstanceId:()=>localClient.recoveryId(),
     studioDocument:(tab:StudioTab)=>studioCurrent(tab)

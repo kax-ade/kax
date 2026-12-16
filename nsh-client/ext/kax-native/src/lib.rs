@@ -1168,6 +1168,30 @@ impl KaxClient {
         plugins::studio::document(client.as_ref(), false, machine_id).await
     }
 
+    /// Only the installed project library frame, on the local daemon.
+    pub async fn assets_document(this: Instance<Self>, machine: String) -> Option<String> {
+        let client = this.with(|c| c.active_transport()).ok()?;
+        plugins::assets::document(client.as_ref(), machine).await
+    }
+
+    /// Fetch a bounded preview for an asset read issued by the local editor.
+    pub async fn assets_preview(this: Instance<Self>, machine:String, root:String, instance:String, ticket:String) -> Option<String>{
+        let client = this.with(|c| c.active_transport()).ok()?;
+        plugins::assets::preview(client.as_ref(),machine,root,instance,ticket).await
+    }
+
+    /// Release pending library streams when their editor closes or changes accounts.
+    pub fn cancel_asset_previews(&self, instance:String) {
+        plugins::assets::cancel_previews(&instance);
+    }
+
+    /// Forward one scoped request for the local library editor.
+    pub fn assets_action(&self, machine: String, root: String, instance: String, method: String, raw: String) -> Result<String, String> {
+        let (id, cmd) = plugins::assets::command(machine, root, instance, method, raw)?;
+        self.active_transport()?.send(&cmd);
+        Ok(id)
+    }
+
     /// Load the installed Sync editor from the local daemon.
     pub async fn sync_document(this: Instance<Self>, machine: String) -> Option<String> {
         let client = this.with(|c| c.active_transport()).ok()?;

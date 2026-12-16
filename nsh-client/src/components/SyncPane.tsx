@@ -1,19 +1,75 @@
-import {cleanup,effect,signal,Text,View,WebView,type WebViewRef} from "nsh";
+import {cleanup,Clipboard,colorScheme,effect,signal,Text,View,WebView,type WebViewRef} from "nsh";
 import {Button} from "nsh/base";
 import type {KaxStore} from "../store";
 import type {SyncTab} from "../sync";
+import type {AssetTab} from "../assetLibrary";
 import {studioPage} from "./StudioPane";
 import type {SyncNotice} from "../../../packages/client/src/plugins/gearZeroSyncTasks";
 
-export function SyncPane(props:{store:KaxStore;tab:SyncTab}){
+export function SyncPane(props:{store:KaxStore;tab:SyncTab|AssetTab}){
   const store=props.store,tab=props.tab,instanceId=store.studioInstanceId();
   const html=signal(""),problem=signal("");
   const seen=new Set<string>();
   let view:WebViewRef|undefined,closed=false;
-  const current=()=>!closed && store.sync.current(tab);
+  const current=()=>!closed && (tab.kind==="sync"?store.sync.current(tab):store.assetsCurrent(tab));
+  let receipt:{path:string;generation:number}|undefined;
+  let viewGeneration:number|undefined;
+  let revision=0;
+  function dispose(){
+    if(closed)return;
+    closed=true;
+    if(tab.kind==="assets"){
+      store.assets.cancel(instanceId);
+      store.cancelAssetPreviews(instanceId);
+      if(viewGeneration!==undefined && store.assetsCurrent(tab))
+        void store.assets.call(tab,instanceId,"view.reset",{viewGeneration}).catch(()=>{});
+    }
+  }
   function revoke(){
-    closed=true;html.set("");
-    problem.set("Gear Zero Sync is unavailable. Reopen this folder from the Plugin Store.");
+    dispose();html.set("");
+    problem.set(tab.kind==="sync"?"Gear Zero Sync is unavailable. Reopen this folder from the Plugin Store.":
+      "Asset Library is unavailable. Reopen it from the project menu.");
+  }
+  async function library(target:AssetTab,method:string,params:Record<string,unknown>){
+    if(method==="host.appearance")return {dark:colorScheme()==="dark",hasProject:true,hasSession:false};
+    if(!Number.isSafeInteger(params.viewGeneration) || Number(params.viewGeneration)<0)throw Error();
+    if(method!=="view.open" && viewGeneration!==params.viewGeneration)throw Error();
+    if(method==="view.open" || method==="view.reset" || method.startsWith("auth.")){
+      ++revision;
+      receipt=undefined;
+      store.cancelAssetPreviews(instanceId);
+      if(method==="view.open" || method==="view.reset")viewGeneration=undefined;
+    }
+    const issued=revision;
+    if(method==="host.copyPath" || method==="host.reveal"){
+      if(!receipt || receipt.generation!==params.viewGeneration)throw Error();
+      if(method==="host.reveal")return store.assets.call(target,instanceId,"assets.reveal",
+        {viewGeneration:receipt.generation,path:receipt.path,environment:params.environment});
+      if(await Clipboard.writeText(receipt.path)==="failed")throw Error();
+      return {ok:true,value:{done:true}};
+    }
+    if(method==="assets.reveal")throw Error();
+    const result=await store.assets.call(target,instanceId,method,params) as
+      {ok:boolean;value?:{viewGeneration?:number;path?:string;mime?:string}};
+    if(!current() || issued!==revision)throw Error();
+    if(!result?.ok)return result;
+    if(method==="view.open"){
+      const generation=result.value?.viewGeneration;
+      if(!Number.isSafeInteger(generation) || generation===undefined || generation<0)throw Error();
+      viewGeneration=generation;
+    }
+    if(method==="assets.read"){
+      if(!result.value?.mime || params.viewGeneration!==viewGeneration)throw Error();
+      const bytes=await store.assetsPreview(target,instanceId,result.value);
+      if(bytes===null || !current() || issued!==revision || params.viewGeneration!==viewGeneration)throw Error();
+      return {assetBytes:bytes,mime:result.value.mime};
+    }
+    if(method==="assets.import" && viewGeneration!==undefined && params.viewGeneration===viewGeneration){
+      const path=result.value?.path;
+      if(typeof path==="string" && !/[\\:]/.test(path) && path.split("/").every(p=>p && p!=="." && p!==".."))
+        receipt={path,generation:viewGeneration};
+    }
+    return result;
   }
   async function receive(data:string){
     if(!current() || data.length>1_110_000)return;
@@ -29,21 +85,21 @@ export function SyncPane(props:{store:KaxStore;tab:SyncTab}){
     let result;
     try {
       if(!payload || typeof payload!=="object" || Array.isArray(payload))throw Error();
-      result=await store.sync.call(tab,instanceId,method,payload,current);
+      result=tab.kind==="sync"?await store.sync.call(tab,instanceId,method,payload,current):await library(tab,method,payload);
     }catch{
-      result={ok:false,error:{message:"This action is unavailable in Gear Zero Sync."}};
+      result={ok:false,error:{message:"This action is unavailable in "+tab.title+"."}};
     }
     if(current())view?.postMessage(JSON.stringify({instanceId,nonce,type:"kax-plugin-bridge.result",result}));
   }
-  cleanup(()=>{closed=true;});
-  effect(()=>{if(!store.sync.current(tab))revoke();});
-  void WebView.available().then(ok=>ok && current()?store.syncDocument(tab):null).then(source=>{
+  cleanup(dispose);
+  effect(()=>{if(!current())revoke();});
+  void WebView.available().then(ok=>ok && current()?(tab.kind==="sync"?store.syncDocument(tab):store.assetsDocument(tab)):null).then(source=>{
     if(source && current())html.set(studioPage(source,tab,instanceId));
     else revoke();
   },revoke);
   return <View class="flex-1">
     {html()?<WebView class="flex-1" incognito allowNavigation={[]} html={html()} ref={node=>{view=node;}}
-      onMessage={e=>void receive(e.data)} onError={revoke}/>:<Text class="p-3 text-sm text-muted-foreground">{problem()||"Loading Gear Zero Sync…"}</Text>}
+      onMessage={e=>void receive(e.data)} onError={revoke}/>:<Text class="p-3 text-sm text-muted-foreground">{problem()||"Loading "+tab.title+"…"}</Text>}
   </View>;
 }
 
