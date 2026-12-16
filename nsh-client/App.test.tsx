@@ -8864,6 +8864,20 @@ test("image pane opens the selected lightbox image, toggles zoom and closes",asy
   expect(app.layout("id:workspace-reference-column")).toBeNull();
 });
 
+test("image reference tabs distinguish equal filenames and disable attachment outside the chat pane",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1280,height:950});
+  await app.press("id:two-pictures");
+  expect(app.texts()).toContain("before");
+  expect(app.texts()).toContain("after");
+  await app.press("id:ref-tab-image-1");
+  expect(app.texts()).toContain("/repo/before/preview.png");
+  await app.rightClick("id:image-pane-picture");
+  expect(app.menu()?.find(item=>item.label==="Add to chat")?.disabled).toBe(true);
+  await app.chooseMenuItem("Open in new tab");
+  expect(app.layout("id:ref-tab-image-3")).toBeNull();
+  expect(app.texts()).toContain("/repo/before/preview.png");
+});
+
 test("image menu attaches only the displayed image to the unsent chat and offers local reveal only for files",async()=>{
   const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1040,height:1100});
   await app.press("id:images");

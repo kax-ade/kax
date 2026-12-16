@@ -131,6 +131,11 @@ mount(() => {
         {name:"loss.png",mediaType:"image/png",missing:"too-large"},
         {name:"bad.txt",mediaType:"text/plain",missing:"unknown",base64:"YQ=="},
       ]})}><Text>Files</Text></Button>
+      <Button testID="two-pictures" onPress={()=>{
+        store.connectionState.set("connected");
+        for (const folder of ["before","after"])
+          store.openImage(store.imageOwner(),"preview.png","data:image/png;base64,"+pixel,"/repo/"+folder+"/preview.png");
+      }}><Text>Pictures</Text></Button>
       <Button testID="images" onPress={()=>{
         store.connectionState.set("connected");
         push("tool_result",{toolCallId:"1",output:"ready"});

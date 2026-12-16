@@ -4,12 +4,15 @@ import {
   DiffView,
   Menu,
   MenuItem,
+  Tooltip,
   Editor,
   Terminal,
   TextView,
   type EditorRef,
   type TerminalRef,
 } from "nsh/base";
+import { fileTabDescription, fileTabTitle, VERBOSITY } from "../../../packages/client/src/workbench/tabDescription";
+import { sessionCatalog } from "../locale";
 import { monoFamily } from "../fonts";
 import type { KaxStore } from "../store";
 import { SubagentHeader, SubagentComposer } from "./SubagentHeader";
@@ -497,6 +500,18 @@ export function ReferenceColumn(props: { store: KaxStore }) {
           {store.referenceState().tabs.map((tab) => {
             const active = () => store.activeReferenceTab()?.id === tab.id;
             const dirty = () => isTabDirty(tab);
+            const imagePath=()=>tab.kind==="image" && tab.owner===store.imageOwner() && tab.path?
+              fileTabTitle(tab.title,tab.path,VERBOSITY.LONG):"";
+            const folder=()=>{
+              const path=imagePath();
+              if (!path) return "";
+              const peers=store.referenceState().tabs.filter(other=>other!==tab && other.title===tab.title &&
+                other.kind==="image" && other.owner===store.imageOwner());
+              if (!peers.length) return "";
+              const sameFolder=peers.some(other=>other.kind==="image" && other.path &&
+                fileTabDescription(other.path)===fileTabDescription(path));
+              return fileTabDescription(path,sameFolder?VERBOSITY.MEDIUM:VERBOSITY.SHORT);
+            };
             return (
               <View
                 class={
@@ -508,6 +523,7 @@ export function ReferenceColumn(props: { store: KaxStore }) {
                 <Button
                   testID={`ref-tab-${tab.id}`}
                   class="flex-row items-center gap-1.5"
+                  tooltip={imagePath()?<Tooltip><Text class="text-xs text-popover-foreground max-w-[420px]">{imagePath()}</Text></Tooltip>:undefined}
                   onPress={() => store.selectReferenceTab(tab.id)}
                 >
                   <Icon
@@ -532,9 +548,10 @@ export function ReferenceColumn(props: { store: KaxStore }) {
                         : "text-muted-foreground text-xs max-w-[160px] truncate"
                     }
                   >
-                    {tab.kind==="image" && tab.owner!==store.imageOwner() ? session.images.unavailable :
+                    {tab.kind==="image" && tab.owner!==store.imageOwner() ? sessionCatalog(store.settings().locale).images.unavailable :
                       dirty() ? `${tab.title} *` : tab.title}
                   </Text>
+                  {folder()?<Text class="text-xs text-muted-foreground max-w-40 truncate">{folder()}</Text>:null}
                 </Button>
                 <Button
                   testID={`ref-close-${tab.id}`}
@@ -576,7 +593,7 @@ export function ReferenceColumn(props: { store: KaxStore }) {
           if (active.kind==="sync" || active.kind==="assets") return <SyncPane store={store} tab={active}/>;
           if (active.kind==="files") return <SessionFiles store={store} tab={active}/>;
           if (active.kind==="image") return active.owner===store.imageOwner()?<ImagePane tab={active} store={store}/>:
-            <Text class="text-sm text-muted-foreground">{session.images.unavailable}</Text>;
+            <Text class="text-sm text-muted-foreground">{sessionCatalog(store.settings().locale).images.unavailable}</Text>;
           if (active.kind === "placeholder") {
             return <PlaceholderTabView store={store} />;
           }

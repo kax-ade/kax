@@ -114,25 +114,71 @@ function ZoomPicture(props:{store:KaxStore;url:string;name:string;id:string;actu
   </View>;
 }
 
+function imageMenu(store:KaxStore,event:ContextMenuEvent,actions:{
+  url:string;current:()=>boolean;open:()=>void;save:()=>void;saving:boolean;
+  report:(message:string)=>void;reveal?:()=>FileReveal|undefined;attach?:(()=>void);
+}) {
+  const t=commonCatalog(store.settings().locale).contextMenu;
+  const current=actions.current;
+  if (!current()) return;
+  const failed=(label:string)=>actions.report(t.failed.replace("{{action}}",label));
+  const reveal=actions.reveal?.();
+  void Menu.popup([
+    {label:t.openTab,onSelect:()=>{if(current()) actions.open();}},
+    reveal && {label:t.openExplorer,disabled:reveal.busy,onSelect:()=>{if(current()) actions.reveal?.()?.run();}},
+    {type:"separator"},
+    {label:t.copy,onSelect:()=>{if(current()) void Clipboard.writeImage(actions.url).catch(()=>failed(t.copy));}},
+    {label:t.addToChat,disabled:!actions.attach,onSelect:()=>{if(current()) actions.attach?.();}},
+    {type:"separator"},
+    {label:t.download,disabled:actions.saving,onSelect:()=>{if(current()) actions.save();}},
+  ],event.pagePosition).catch(()=>failed(t.label));
+}
+
 export function ImagePane(props:{tab:ImageReferenceTab;store:KaxStore}) {
   const labels=()=>imageLabels(props.store);
   const actual=signal(false);
   const broken=signal(false);
   const toggle=()=>actual.update(v=>!v);
   const label=()=>props.tab.path ?? props.tab.title;
+  const saving=signal(false);
+  const failure=signal("");
+  let live=true;
+  cleanup(()=>{live=false;});
+  function context(event:ContextMenuEvent) {
+    const {tab,store}=props;
+    failure.set("");
+    const current=()=>live && !broken() && store.activeReferenceTab()===tab && store.imageOwner()===tab.owner;
+    const report=(message:string)=>{if(current()) failure.set(message);};
+    // A reference pane has no enclosing chat field. Never infer a draft from the focused chat.
+    imageMenu(store,event,{url:tab.url,current,report,saving:saving(),
+      open:()=>store.selectReferenceTab(tab.id),
+      save:async()=>{
+        if(saving()) return;
+        const prefix=/^data:(image\/[a-z0-9.+-]+);base64,/i.exec(tab.url);
+        if(!prefix) return report(labels().failed);
+        failure.set("");
+        saving.set(true);
+        try {await LocalDaemon.saveChatImage(prefix[1],tab.url.slice(prefix[0].length));}
+        catch(error) {report(error instanceof Error?error.message:String(error));}
+        finally {if(live) saving.set(false);}
+      },
+    });
+  }
   return <View class="flex-1 bg-background">
-    <View class="flex-row items-center border-b border-divider px-3 gap-2">
+    <View class="h-8 flex-row items-center border-b border-divider px-3 gap-2">
       <View class="flex-1" tooltip={<Tooltip><Text class="text-xs text-popover-foreground">{label()}</Text></Tooltip>}>
-        <Text class="text-xs text-muted-foreground truncate">{label()}</Text>
+        <Text class="font-mono text-xs text-muted-foreground truncate">{label()}</Text>
       </View>
       {!broken() && props.store.evidenceTarget()?<ImageEvidence store={props.store} tab={props.tab}/>:null}
-      <Button testID="image-pane-zoom" class={action} disabled={broken()} onPress={toggle}>
+      <Button testID="image-pane-zoom" accessibilityState={{selected:actual()}} class={action+" flex-row gap-1"} disabled={broken()} onPress={toggle}>
+        {actual()?<Icon name="minimize" size={14}/>:<Icon name="maximize" size={14}/>}
         <Text class="text-xs text-foreground">{actual()?labels().fitToWindow:labels().actualSize}</Text>
       </Button>
     </View>
+    {failure()?<Text role="alert" class="text-xs text-destructive">{failure()}</Text>:null}
     <View class="flex-1 p-4">
       {broken()?<Text class="text-xs text-destructive">{labels().failed}</Text>:
-        <ZoomPicture store={props.store} id="image-pane-picture" url={props.tab.url} name={props.tab.title} actual={actual()}
+        <ZoomPicture store={props.store} id="image-pane-picture" context={context} url={props.tab.url} name={props.tab.title} actual={actual()}
           toggle={toggle} failed={()=>broken.set(true)}/>}
     </View>
   </View>;
@@ -232,7 +278,6 @@ export function ImageStrip(props:{store:KaxStore;id:string;images:readonly RowIt
     const source=t.source();
     const owner=t.owner;
     if (!source || !url || !owner || owner!==store.imageOwner()) return;
-    const labels=commonCatalog(store.settings().locale).contextMenu;
     const target=store.composerFiles.key();
     const viewer=selected();
     const context=store.activeSession()?.origin;
@@ -250,17 +295,8 @@ export function ImageStrip(props:{store:KaxStore;id:string;images:readonly RowIt
         type:source.mime,payload:source.payload,bytes:source.bytes};
       store.composerFiles.update(files=>[...files,file],target);
     }
-    void Menu.popup([
-      {label:labels.openTab,onSelect:()=>{if (current()) open(t);}},
-      t.reveal() && {label:labels.openExplorer,disabled:t.reveal()?.busy,onSelect:()=>{if (current()) t.reveal()?.run();}},
-      {type:"separator"},
-      {label:labels.copy,onSelect:()=>{
-        if (current()) void Clipboard.writeImage(url).catch(()=>report(t,labels.failed.replace("{{action}}",labels.copy)));
-      }},
-      {label:labels.addToChat,disabled:!attachable(),onSelect:attach},
-      {type:"separator"},
-      {label:labels.download,disabled:saving(),onSelect:()=>{if (current()) void save(t);}},
-    ],event.pagePosition).catch(()=>report(t,labels.failed.replace("{{action}}",labels.label)));
+    imageMenu(store,event,{url,current,open:()=>open(t),save:()=>void save(t),saving:saving(),
+      report:message=>report(t,message),reveal:t.reveal,attach:attachable()?attach:undefined});
   }
   function show(i:number) {
     saveError.set("");
