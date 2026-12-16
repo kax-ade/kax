@@ -8490,6 +8490,23 @@ test("tool images form one gallery after the turn and survive folded tools",asyn
   expect(app.texts()).toContain("3 images");
 });
 
+test("native file actions announce a copied path and follow language changes during feedback and confirmation",async()=>{
+  const app=await open("./FileActions.fixture.tsx",{platform:"windows",width:840,height:550,clock:{}});
+  await app.hover("id:image-gallery-0");
+  const copy="id:file-copy-gallery-0";
+  await app.press(copy);
+  await app.waitUntil(()=>app.clipboard()==="/work/sample.png");
+  // A headless write reports requested, even when the test clipboard receives the path.
+  expect(app.accessibility(copy)?.name).toBe("Copy requested");
+  await app.keyboard.press("f7");
+  expect(app.accessibility(copy)?.name).toBe("\u30b3\u30d4\u30fc\u3092\u8981\u6c42\u3057\u307e\u3057\u305f");
+  await app.wait(1550);
+  expect(app.accessibility(copy)?.name).toBe("\u30d1\u30b9\u3092\u30b3\u30d4\u30fc");
+  await app.press("id:file-open-gallery-0");
+  await app.wait(70);
+  expect(app.texts()).toContain("sample.png \u3092\u5b9f\u884c\u3057\u307e\u3059\u304b\uff1f");
+});
+
 test("native file actions keep the open confirmation bound to the exact file and originating chat",async()=>{
   const app=await open("./FileActions.fixture.tsx",{platform:"windows",width:840,height:550,clock:{}});
   await app.wait(80);

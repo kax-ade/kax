@@ -6,6 +6,7 @@ import { misc as ja } from "../../../../packages/client/src/i18n/catalogs/ja/mis
 import { misc as zh } from "../../../../packages/client/src/i18n/catalogs/zh-CN/misc";
 import type { KaxStore } from "../../store";
 import { Icon } from "../../ui/icons";
+import { copyRequested } from "../../locale";
 import { textMenu } from "../../ui/Input";
 import { TOOLTIP_CLASS } from "../../ui/tokens";
 
@@ -48,7 +49,7 @@ export function fenceRenderer(store:KaxStore,scope:string) {
 function FenceCopy(props:{store:KaxStore;block:TextViewCodeBlock;index:number;state:ReturnType<typeof fenceClipboard>["state"];copy:()=>void}) {
   const locale=()=>resolveLocale(props.store.settings().locale,localeSettings().languages);
   const t=()=>labels[locale()].codeBlock;
-  const requested=()=>({en:"Copy requested",ja:"コピーを要求しました","zh-CN":"已请求复制"})[locale()];
+  const requested=()=>copyRequested(props.store.settings().locale);
   const state=()=>props.state();
   const failed=()=>state()==="failed";
   return <View class="rounded-md overflow-hidden border border-divider">

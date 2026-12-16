@@ -159,3 +159,7 @@ export function languageLabel(choice:LocaleSetting,locale:LocaleSetting) {
   const host=resolveLocale("system",localeSettings().languages);
   return settingsLabels(locale).appearance.modeSystem+" ("+LOCALE_LABELS[host]+")";
 }
+
+export function copyRequested(locale:LocaleSetting) {
+  return ({en:"Copy requested",ja:"コピーを要求しました","zh-CN":"已请求复制"})[resolveLocale(locale,localeSettings().languages)];
+}

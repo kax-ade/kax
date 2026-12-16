@@ -1,4 +1,4 @@
-import { mount, signal, Text, View } from "nsh";
+import { keymap, mount, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { KaxClient, RelayFleetClient } from "kax-native";
 import { createKaxStore } from "./src/store";
@@ -24,6 +24,7 @@ mount(()=>{
     },
   } as unknown as KaxClient,{onEvent:(f:typeof remote)=>{remote=f;},readFile:async()=>JSON.stringify({content:pixel})} as unknown as RelayFleetClient);
   const pixel="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+  keymap.bind("f7",()=>store.settings.update(s=>({...s,locale:"ja"})),{when:"always",forFocus:true});
   store.connectionState.set("connected");
   store.settings.set({...store.settings(),remoteFeaturesExperiment:true});
   store.relayState.set("connected");
