@@ -10,6 +10,7 @@ mount(()=>{
   let changed=false;
   let tested=false;
   let repaired=false;
+  let failRead=false;
   const info=signal("");
   function reply(body:object) {
     const requestId="read-"+(++seq);
@@ -50,6 +51,12 @@ mount(()=>{
       if (action==="undo" && body.undo.written!==undo.written) throw Error("wrong backup");
       const refused=action==="fix" && calls().filter(x=>x==="fix").length===1;
       if (!check && !refused) changed=action==="fix";
+      if (failRead && check) {
+        failRead=false;
+        setTimeout(()=>emit(JSON.stringify({type:"session.event",sessionId:"vcs",seq:1,requestId,
+          event:{kind:"error",data:{message:"Server inspection failed"}}})),10);
+        return requestId;
+      }
       if (changed && check) {
         setTimeout(()=>emit(JSON.stringify({type:"session.event",sessionId:"vcs",seq:1,requestId,
           event:{kind:"error",data:{message:"Unable to refresh"}}})),10);
@@ -74,6 +81,7 @@ mount(()=>{
     <Text>{calls().join(",")}</Text>
     <Text>{info()}</Text>
     <Text>{store.machineSettingsTarget()?.section??""}</Text>
+    <Button testID="inspect-fail" onPress={()=>{failRead=true;store.daemonInfo.update(d=>({...d!,capabilities:["codex","claude"]}));}}><Text>Fail check</Text></Button>
     <Button testID="repair" onPress={()=>{repaired=true;}}><Text>Repair</Text></Button>
     <Button testID="register" onPress={()=>store.localProjects.set([{machineId:"home",projectId:"p",name:"Repo",path:"/repo"}])}>
       <Text>Register</Text>

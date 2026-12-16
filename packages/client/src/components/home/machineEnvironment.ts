@@ -1,3 +1,5 @@
+import { reportableEnvironmentError } from "./environmentChecks.js";
+export { reportableEnvironmentError };
 import { useEffect, useState } from "react";
 import type { EnvironmentIssueMsg } from "@kax/protocol";
 import { useController } from "../../react/context.js";
@@ -8,15 +10,6 @@ export interface MachineEnvironmentRead {
   error?: string;
   /** A check is in flight: its findings may still arrive. */
   pending: boolean;
-}
-
-/**
- * Whether a failed check is worth saying. A daemon that predates `machine.environment.check` answers
- * nothing and the request times out, or there was no connection to send it on: neither is a fault
- * of this machine's setup, and the rest of the panel already says when the machine is unreachable.
- */
-export function reportableEnvironmentError(message: string): boolean {
-  return !/ timeout$/.test(message) && !/was not sent/.test(message);
 }
 
 /**

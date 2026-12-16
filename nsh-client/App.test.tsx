@@ -8618,6 +8618,23 @@ test("reply command requires a settled single shell line and reattaches instead 
   expect(app.layout("id:reply-run")).toBeNull();
 });
 
+test("home environment separates command feedback from failed machine checks and offers retry",async()=>{
+  const app=await open("./Environment.fixture.tsx",{platform:"windows",width:1000,height:1250});
+  await app.wait(100);
+  await app.press("id:inspect-fail");
+  await app.press("id:home-check-again-btn");
+  await app.waitUntil(()=>app.texts().includes("Server inspection failed"));
+  await app.press("id:env-copy-claude");
+  await app.wait(50);
+  expect(app.clipboardItem()?.text).toBe("claude auth login");
+  expect(app.texts()).toContain("Copied");
+  expect(app.texts()).toContain("Server inspection failed");
+  await app.press("id:env-redetect-environment:read");
+  await app.wait(100);
+  expect(app.texts()).not.toContain("Server inspection failed");
+  expect(app.texts()).toContain("example-model");
+});
+
 test("home environment retests only the failing agent and refreshes the configured runtime",async()=>{
   const app=await open("./Environment.fixture.tsx",{platform:"windows",width:1000,height:1250});
   await app.wait(100);

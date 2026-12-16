@@ -2,7 +2,7 @@ import { cleanup, Clipboard, computed, effect, keymap, openUrl, Scroll, signal, 
 import { Button, Dialog } from "nsh/base";
 import { MachineEnvironmentFixResult, MachineEnvironmentResult, type ConfigEditMsg,
   type EnvironmentIssueMsg, type MachineEnvironmentFixResultMsg } from "../../../../packages/protocol/src/environment";
-import { ENVIRONMENT_CHECKS, runEnvironmentChecks, type EnvironmentFinding } from "../../../../packages/client/src/components/home/environmentChecks";
+import { ENVIRONMENT_CHECKS, environmentReadFailure, reportableEnvironmentError, runEnvironmentChecks, type EnvironmentFinding } from "../../../../packages/client/src/components/home/environmentChecks";
 import { modelIdentityOf } from "../../../../packages/client/src/components/modelIdentity";
 import { withHiddenModels } from "../../../../packages/client/src/components/modelSources";
 import { sidebarCatalog } from "../../locale";
@@ -30,6 +30,7 @@ export function HomeEnvironment(props:{store:KaxStore;diagnostics:ReturnType<typ
   const machine=()=>store.connectionState()==="connected"?store.daemonInfo()?.machineId:undefined;
   const scope=()=>JSON.stringify([machine(),store.settings().daemonAddress]);
   const issues=signal<EnvironmentIssueMsg[]>([]);
+  const readError=signal<string|undefined>(undefined);
   const edit=signal<ConfigEditMsg|null>(null);
   const change=signal<MachineEnvironmentFixResultMsg|null>(null);
   const hidden=signal<{vendor:Hide["vendor"];added:string[]}|null>(null);
@@ -37,12 +38,16 @@ export function HomeEnvironment(props:{store:KaxStore;diagnostics:ReturnType<typ
   const problem=signal("");
   const diagnostics=props.diagnostics;
   const checking=()=>busy() || diagnostics.reading();
-  const findings=computed(()=>runEnvironmentChecks({
+  const checks=computed(()=>runEnvironmentChecks({
     ...diagnostics.values(),environment:issues(),
     idleWorktrees:{count:store.worktrees.idle().length,size:idleSize(store.worktrees.idle())||undefined},
     hiddenModels:store.settings().hiddenModels[machine()??""],
     modelIdentity:(v,id)=>modelIdentityOf(v,{id}).identity,
   },ENVIRONMENT_CHECKS));
+  const findings=computed(()=>{
+    const error=readError();
+    return error?[environmentReadFailure(error),...checks()]:checks();
+  });
   const count=()=>findings().filter(f=>f.severity!=="info").length;
   type Job={request:string;scope:string;action:"check"|"fix"|"undo";timer:ReturnType<typeof setTimeout>};
   let job:Job|undefined;
@@ -52,6 +57,11 @@ export function HomeEnvironment(props:{store:KaxStore;diagnostics:ReturnType<typ
     busy.set(false);
   }
   cleanup(()=>{finish();diagnostics.reset();});
+  function failure(action:Job["action"],message:string){
+    if(action==="check"){
+      readError.set(reportableEnvironmentError(message)?message:undefined);
+    }else problem.set(message);
+  }
   function send(action:Job["action"]) {
     const id=machine();
     if (!id || job) return;
@@ -69,7 +79,7 @@ export function HomeEnvironment(props:{store:KaxStore;diagnostics:ReturnType<typ
       },120000);
       job={request,action,timer,scope:scope()};
       busy.set(true);
-    } catch(e) {problem.set(String(e));}
+    } catch(e) {failure(action,(e instanceof Error?e.message:String(e))||t().message.environmentReadFailed);}
   }
   cleanup(store.watchSetup((_,msg)=>{
     const current=job;
@@ -78,7 +88,7 @@ export function HomeEnvironment(props:{store:KaxStore;diagnostics:ReturnType<typ
       const event=msg.event as {kind?:string;data?:{message?:string}};
       if (event?.kind!=="error") return;
       finish();
-      problem.set(event.data?.message || t().message.environmentReadFailed);
+      failure(current.action,event.data?.message || t().message.environmentReadFailed);
       return;
     }
     if (msg.machineId!==machine()) return;
@@ -86,6 +96,7 @@ export function HomeEnvironment(props:{store:KaxStore;diagnostics:ReturnType<typ
       const result=MachineEnvironmentResult.safeParse(msg);
       if (!result.success) return;
       finish();
+      readError.set(undefined);
       issues.set(result.data.issues);
     } else {
       const result=MachineEnvironmentFixResult.safeParse(msg);
@@ -111,6 +122,7 @@ export function HomeEnvironment(props:{store:KaxStore;diagnostics:ReturnType<typ
       edit.set(null);
       change.set(null);
       hidden.set(null);
+      readError.set(undefined);
       issues.set([]);
       diagnostics.reset();
       diagnostics.read();
@@ -142,19 +154,25 @@ export function HomeEnvironment(props:{store:KaxStore;diagnostics:ReturnType<typ
     diagnostics.read(vendor);
     send("check");
   }
-  async function copy(command:string) {
-    const key=scope();
-    problem.set("");
-    try {if(await Clipboard.writeText(command)==="written") return;} catch { /* Show command below. */ }
-    if (key===scope()) problem.set(fill(t().copyUnavailable,{command}));
-  }
-  async function install(url:string) {
-    const key=scope();
-    problem.set("");
-    try {if((await openUrl(url)).opened) return;} catch { /* Show address below. */ }
-    if (key===scope()) problem.set(url);
-  }
   function row(f:EnvironmentFinding) {
+    const note=signal<string|undefined>(undefined);
+    let latest=0;
+    async function copy(command:string){
+      const id=++latest;
+      note.set(undefined);
+      let copied=false;
+      try {copied=await Clipboard.writeText(command)!=="failed";}catch { /* Show the command. */ }
+      if(id===latest)note.set(copied?"copied":"failed");
+    }
+    async function install(url:string){
+      const id=++latest;
+      note.set(undefined);
+      try {
+        if(!(await openUrl(url)).opened && latest===id)note.set(url);
+      }catch(e){
+        if(latest===id)note.set((e instanceof Error?e.message:String(e))||url);
+      }
+    }
     const fix=f.fix;
     const count=Number(f.params?.count);
     const message=()=>f.message==="modelsNotServed"?(count===1?t().message.modelsNotServed_one:t().message.modelsNotServed_other):
@@ -181,11 +199,16 @@ export function HomeEnvironment(props:{store:KaxStore;diagnostics:ReturnType<typ
           <Text class={small}>{t().fix.openNode}</Text>
         </Button>:fix?.kind==="retest"?<Button class={action} testID={"env-retest-"+fix.vendor} disabled={checking()} onPress={()=>recheck(fix.vendor)}>
           <Text class={small}>{t().fix.retest}</Text>
-        </Button>:fix?.kind==="copyCommand"?<Button class={action} onPress={()=>void copy(fix.command)}>
-          <Text class={small}>{fill(t().fix.copyCommand,{command:fix.command})}</Text>
-        </Button>:fix?.kind==="openInstall"?<Button class={action} onPress={()=>void install(fix.url)}>
-          <Text class={small}>{t().fix.openInstall}</Text>
-        </Button>:fix?.kind==="redetect"?<Button class={action} disabled={checking()} onPress={()=>recheck()}>
+        </Button>:fix?.kind==="copyCommand"?<View class="flex-row flex-wrap gap-2 items-center">
+          <Button testID={"env-copy-"+fix.vendor} class={action} onPress={()=>void copy(fix.command)}>
+            <Text class={small}>{fill(t().fix.copyCommand,{command:fix.command})}</Text>
+          </Button>
+          {note()==="copied"?<Text class="text-xs text-muted-foreground" accessibilityLiveRegion="polite">{sidebarCatalog(store.settings().locale).workspace.home.copied}</Text>:
+            note()==="failed"?<Text class="text-xs text-destructive" role="alert">{fill(t().copyUnavailable,{command:fix.command})}</Text>:null}
+        </View>:fix?.kind==="openInstall"?<View class="flex-row flex-wrap gap-2 items-center">
+          <Button class={action} onPress={()=>void install(fix.url)}><Text class={small}>{t().fix.openInstall}</Text></Button>
+          {note()?<Text class="text-xs text-destructive" role="alert">{note()}</Text>:null}
+        </View>:fix?.kind==="redetect"?<Button class={action} testID={"env-redetect-"+f.id} disabled={checking()} onPress={()=>recheck()}>
           <Text class={small}>{t().fix.redetect}</Text>
         </Button>:null}
       </View>
