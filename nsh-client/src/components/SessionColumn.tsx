@@ -13,7 +13,7 @@ import { ProviderConfirmation, ProviderDraft } from "./transcript/ProviderFork";
 import type { TranscriptEntry } from "../types";
 import { Button, Menu, MenuItem, MenuSeparator, Popover, Tooltip } from "nsh/base";
 import { Input } from "../ui/Input";
-import { FONT_MONO } from "../fonts";
+import { monoFamily } from "../fonts";
 import type { KaxStore } from "../store";
 import type { TranscriptDisplayItem } from "../transcript";
 import { TurnEditsCard } from "./transcript/TurnEditsCard";
@@ -355,7 +355,7 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
               <View selectable class="px-3 py-2 rounded-md bg-muted/30 gap-1">
                 <View class="flex-row items-center justify-between">
                   <Text
-                    style={{ fontFamily: FONT_MONO }}
+                    style={{ fontFamily: monoFamily() }}
                     class="text-muted-foreground text-xs font-medium"
                   >
                     {`Output · ${entry.toolName || entry.title || "result"}`}
@@ -365,7 +365,7 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
                   ) : null}
                 </View>
                 <Text
-                  style={{ fontFamily: FONT_MONO }}
+                  style={{ fontFamily: monoFamily() }}
                   class="text-foreground/90 text-xs line-clamp-10"
                 >
                   {entry.text}

@@ -71,6 +71,7 @@ export interface AppSettings {
   notificationMode: import("../../packages/client/src/notifications/mode").NotificationMode;
   notifyBackgroundTasks: boolean;
   logLevel: import("../../packages/client/src/components/transcript/levels").LogLevel;
+  fonts: import("../../packages/client/src/theme/fonts").FontSelection;
   stallMinutes:number;
   editorFontSize: number;
   editorSoftWrap: boolean;

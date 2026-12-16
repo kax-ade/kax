@@ -6,7 +6,7 @@ import {
 } from "../../../../packages/client/src/components/transcript/tool-kind";
 import { sessionCatalog, showFullInput } from "../../locale";
 import { truncateForTooltip } from "../../../../packages/client/src/lib/tooltip";
-import { FONT_MONO } from "../../fonts";
+import { monoFamily } from "../../fonts";
 import { toolSteps } from "../../toolSteps";
 import type { KaxStore } from "../../store";
 import type { ToolResultDetail } from "../../transcript";
@@ -62,7 +62,7 @@ function CappedText(props: { store:KaxStore; entry: TranscriptEntry; text: strin
   const long = () => isLongOutput(props.text);
   return (
     <View class="gap-1">
-      <Text style={{ fontFamily: FONT_MONO }} class="text-muted-foreground text-xs leading-4">
+      <Text style={{ fontFamily: monoFamily() }} class="text-muted-foreground text-xs leading-4">
         {long() && !full() ? props.text.slice(0, OUTPUT_CAP_CHARS).split("\n").slice(0, OUTPUT_CAP_LINES).join("\n") + "…" : props.text}
       </Text>
       {long() ? (
@@ -225,7 +225,7 @@ function QuietToolCallRow(props: {
         <View selectable class="group mt-1 mb-1.5 px-3 py-2 rounded-md bg-muted/40 border border-border gap-2">
           <Text class="text-muted-foreground text-[11px] font-medium">{shell && !desc.script && !desc.activities ? labels().shell : raw.toolName}</Text>
           <Text class="text-muted-foreground text-[11px] font-medium">{shell ? labels().agentInput : labels().input}</Text>
-          {desc.command ? <Text style={{fontFamily: FONT_MONO}} class="text-foreground text-xs leading-4">{`$ ${desc.command}`}</Text> : null}
+          {desc.command ? <Text style={{fontFamily: monoFamily()}} class="text-foreground text-xs leading-4">{`$ ${desc.command}`}</Text> : null}
           {input ? <CappedText store={store} entry={entry} text={input} /> : null}
           {result ? (
             <View class="pt-2 border-t border-border/60 gap-2">

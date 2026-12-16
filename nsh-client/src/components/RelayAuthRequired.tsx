@@ -2,6 +2,7 @@ import { Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { connection } from "../../../packages/client/src/i18n/catalogs/en/connection";
 import type { KaxStore } from "../store";
+import { displayFamily } from "../fonts";
 import { JoinServer } from "./JoinServer";
 
 export function RelayAuthRequired(props:{store:KaxStore;fetchImpl?:typeof fetch}) {
@@ -15,7 +16,7 @@ export function RelayAuthRequired(props:{store:KaxStore;fetchImpl?:typeof fetch}
   return <View class="flex-1 justify-center items-center">
     <Scroll class="w-full max-w-md shrink" accessibilityLabel={t.sectionAria}>
     <View class="py-10 px-6 gap-3 items-center">
-      <Text class="text-xl font-semibold text-foreground">{t.title}</Text>
+      <Text style={{fontFamily:displayFamily()}} class="text-xl font-semibold text-foreground">{t.title}</Text>
       <Text class="text-sm text-center text-muted-foreground">{explanation()}</Text>
       <Button testID="relay-sign-in" class="mt-2 px-4 h-9 justify-center rounded-md bg-primary hover:bg-primary/90"
         onPress={()=>props.store.beginReauthentication()}>

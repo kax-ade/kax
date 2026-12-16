@@ -221,7 +221,12 @@ impl LocalDaemon {
 
     /// Third-party licences bundled with this client.
     pub async fn third_party_notices() -> String {
-        include_str!("../../../../THIRD_PARTY_NOTICES").to_owned()
+        concat!(
+            include_str!("../../../../THIRD_PARTY_NOTICES"),
+            "\n\n",
+            include_str!("../../../src/assets/fonts/OFL.txt")
+        )
+        .to_owned()
     }
 
     /// Build-time official relay, independent of the selected account.

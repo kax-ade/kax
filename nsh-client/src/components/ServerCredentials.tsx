@@ -5,6 +5,7 @@ import { localizedMessage, type SigninCatalog } from "../locale";
 import { legalUrlsFor } from "../../../packages/client/src/platform/legalUrls";
 import { isInsecureRelayUrl } from "../../../packages/client/src/relay/version";
 import type { KaxStore } from "../store";
+import { displayFamily } from "../fonts";
 
 const label="text-xs font-medium text-foreground";
 const field="h-9 px-3 text-sm text-foreground rounded-md border border-input";
@@ -156,7 +157,7 @@ export function ServerCredentials(props:Origin & {
   }
   return <View class="gap-2">
     {notice()?<>
-      <Text class="text-sm font-semibold text-foreground">{notice()==="verify"?c().checkEmailTitle:c().createdTitle}</Text>
+      <Text style={{fontFamily:displayFamily()}} class="text-sm font-semibold text-foreground">{notice()==="verify"?c().checkEmailTitle:c().createdTitle}</Text>
       <Text class={muted}>{(notice()==="verify"?c().checkEmailBody.replace(/<\/?addr>/g,""):c().createdBody)
         .replace("{{detail}}",()=>problem()).replace("{{email}}",()=>email().trim())}</Text>
       <Button testID="join-return" class={button} onPress={()=>changeMode(false)}>

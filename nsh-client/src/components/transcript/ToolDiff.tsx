@@ -4,7 +4,7 @@ import { buildRows } from "../../../../packages/client/src/diff/diffRows";
 import type { DiffLine } from "../../../../packages/client/src/diff/lineDiff";
 import { aggregateEdits, displayPath, type FileDiff, type ToolFileEdit } from "../../../../packages/client/src/diff/fileEdits";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
-import { FONT_MONO } from "../../fonts";
+import { monoFamily } from "../../fonts";
 import { TOOLTIP_CLASS } from "../../ui/tokens";
 
 const t = session.review;
@@ -25,11 +25,11 @@ function Line(props:{line:DiffLine; positioned:boolean}) {
   const sign = line.kind==="add"?"+":line.kind==="del"?"-":" ";
   return <View class={"flex-row gap-1 px-1 "+tint}>
     {props.positioned ? <View class="flex-row gap-1">
-      <Text style={{fontFamily:FONT_MONO}} class="text-muted-foreground text-xs text-right w-9">{String(line.oldNo ?? "")}</Text>
-      <Text style={{fontFamily:FONT_MONO}} class="text-muted-foreground text-xs text-right w-9">{String(line.newNo ?? "")}</Text>
+      <Text style={{fontFamily:monoFamily()}} class="text-muted-foreground text-xs text-right w-9">{String(line.oldNo ?? "")}</Text>
+      <Text style={{fontFamily:monoFamily()}} class="text-muted-foreground text-xs text-right w-9">{String(line.newNo ?? "")}</Text>
     </View> : null}
-    <Text style={{fontFamily:FONT_MONO}} class="text-muted-foreground text-xs">{sign}</Text>
-    <Text class="flex-1 text-foreground text-xs leading-4" style={{fontFamily:FONT_MONO}}>{line.text || " "}</Text>
+    <Text style={{fontFamily:monoFamily()}} class="text-muted-foreground text-xs">{sign}</Text>
+    <Text class="flex-1 text-foreground text-xs leading-4" style={{fontFamily:monoFamily()}}>{line.text || " "}</Text>
   </View>;
 }
 
@@ -61,7 +61,7 @@ function FileBlock(props:{edit:FileDiff; cwd?:string; review?:boolean}) {
     <View class="flex-row items-center px-2 py-1 gap-1 border-b border-divider">
       <View class="flex-1" tooltip={<Tooltip class={TOOLTIP_CLASS}>
         <View selectable><Text class="text-xs text-popover-foreground">{edit.path}</Text></View></Tooltip>}>
-        <Text class="text-xs text-foreground truncate" style={{fontFamily: FONT_MONO}}>{displayPath(edit.path, props.cwd)}</Text>
+        <Text class="text-xs text-foreground truncate" style={{fontFamily: monoFamily()}}>{displayPath(edit.path, props.cwd)}</Text>
       </View>
       {suffix ? <Text class="text-xs text-muted-foreground shrink truncate">{suffix}</Text> : null}
       <DiffCounts added={edit.added} removed={edit.removed}/>

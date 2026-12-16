@@ -40,6 +40,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   const t=()=>copy().spawn.effort;
   const label=(level:string)=>effortLabel(level,key=>t().levels[key.slice("spawn.effort.levels.".length) as keyof typeof spawn.effort.levels]);
   const draft = !!props.draft;
+  const draftLocked=()=>store.spawning() || store.assistance.planLocked();
   const prefix = draft?"draft-model":"composer-model";
   const local = signal(false);
   const browsing = signal(false);
@@ -58,13 +59,13 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
   const canFork = ()=>!draft && fork.available();
   const unchosen=()=>draft && !store.draftHasProvider();
   const listVendor=()=>other()??(unchosen()?undefined:vendor());
-  const listDisabled = ()=>draft?store.spawning() || !listVendor() || !!store.draftVendorProblem(listVendor() as VendorName):
+  const listDisabled = ()=>draft?draftLocked() || !listVendor() || !!store.draftVendorProblem(listVendor() as VendorName):
     other() ? !fork.canChoose(other()!) : modelDisabled();
   const mirrored = () => !draft && store.activeSession()?.state==="occupied";
-  const modelDisabled = ()=>draft?store.spawning():store.modelPickerDisabled();
+  const modelDisabled = ()=>draft?draftLocked():store.modelPickerDisabled();
   const why=()=>draft?undefined:store.modelPickerReason();
   const hint=()=>why() ?? (options()?.offered===false?t().notOffered:undefined);
-  const locked = ()=>draft?store.spawning() || !!store.draftBlock():!!store.composerBlock();
+  const locked = ()=>draft?draftLocked() || !!store.draftBlock():!!store.composerBlock();
   const vendor = ()=>draft?store.spawnVendor():store.activeSession()?.vendor || "claude";
   const origin=()=>draft?store.spawnOrigin():store.activeSession()?.origin??"local";
   const machineId = ()=>draft?store.modelSettingsKey(store.spawnOrigin(),store.spawnMachineId()):
@@ -268,7 +269,7 @@ export function ModelEffortPicker(props:{store:KaxStore;draft?:boolean;label:str
           {vendors.map(v=><View>
             <ProviderChoice vendor={v} selected={listVendor()===v}
               reason={draft?store.draftVendorProblem(v,"menu"):null}
-              disabled={draft?store.spawning() || !!store.draftVendorProblem(v):v!==vendor() && !fork.canChoose(v)}
+              disabled={draft?draftLocked() || !!store.draftVendorProblem(v):v!==vendor() && !fork.canChoose(v)}
               onSelect={()=>other.set(!unchosen() && v===vendor()?null:v)}/>
             {!draft && v===vendor()?fork.profiles().map(p=>
               <ProviderChoice vendor={v} profile={p} disabled={!canFork()} reason={null}

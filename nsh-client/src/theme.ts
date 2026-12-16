@@ -1,5 +1,6 @@
 import { setTheme, type Theme } from "nsh";
-import { FONT_MONO, FONT_SANS } from "./fonts";
+import { displayFamily, family, monoFamily } from "./fonts";
+import type { FontSelection } from "../../packages/client/src/theme/fonts";
 
 export type KaxThemeId =
   | "alaya-lab"
@@ -11,6 +12,7 @@ export interface KaxThemePreset {
   id: KaxThemeId;
   name: string;
   description: string;
+  fonts?:Partial<FontSelection>;
   theme: Theme;
 }
 
@@ -21,6 +23,7 @@ export interface KaxThemePreset {
 export const KAX_THEMES: Record<KaxThemeId, KaxThemePreset> = {
   "alaya-lab": {
     id: "alaya-lab",
+    fonts:{display:"Geologica",body:"Geologica"},
     name: "Alaya Lab",
     description: "Default Kax palette — deep teal-charcoal & Alaya cyan",
     theme: {
@@ -333,15 +336,20 @@ export function isKaxThemeId(value: unknown): value is KaxThemeId {
   );
 }
 
-export function applyKaxTheme(themeId: KaxThemeId) {
+export function applyKaxTheme(themeId: KaxThemeId,fonts:FontSelection) {
   const preset = KAX_THEMES[themeId] ?? KAX_THEMES["alaya-lab"];
+  const mono=family(fonts,"mono");
+  const display=family(fonts,"display");
+  monoFamily.set(mono);
+  displayFamily.set(display);
   const withFonts: Theme = {
     cssVars: {
       ...preset.theme.cssVars,
       theme: {
         ...(preset.theme.cssVars.theme ?? {}),
-        "font-sans": FONT_SANS,
-        "font-mono": FONT_MONO,
+        "font-sans": family(fonts,"body"),
+        "font-mono": mono,
+        "font-display": display,
       },
     },
   };

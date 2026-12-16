@@ -8,7 +8,7 @@ import { Input } from "../../ui/Input";
 import { pickAttachmentsForSend } from "../../attachments";
 import { AttachmentChips } from "./AttachmentChips";
 import { ApprovalPicker } from "./ApprovalPicker";
-import { FONT_MONO } from "../../fonts";
+import { displayFamily, monoFamily } from "../../fonts";
 import type { KaxStore } from "../../store";
 import type { VendorName } from "../../types";
 import { Icon, MenuCheck } from "../../ui/icons";
@@ -36,6 +36,7 @@ import { AssistanceActions, AssistanceCard } from "./PromptAssistance";
 export function DraftPanel(props: { store: KaxStore }) {
   const { store } = props;
   const project = store.draftProject;
+  const locked=()=>store.spawning() || store.assistance.planLocked();
   const attachments = store.draftFiles;
   const attachError = store.draftAttachError;
 
@@ -68,7 +69,7 @@ export function DraftPanel(props: { store: KaxStore }) {
   let input:InputRef|undefined;
   let list:ScrollRef|undefined;
   const slash=computed(()=>{
-    if(dismissed() || store.spawning()) return;
+    if(dismissed() || locked()) return;
     const text=store.draftText();
     const cursor=caret();
     const pos=cursor?.text===text?cursor.pos:text.length;
@@ -111,7 +112,7 @@ export function DraftPanel(props: { store: KaxStore }) {
     return !!intent && intent.kind!=="loop" && intent.kind!=="loopStatus";
   }
   const canSend = () =>
-    !store.spawning() && !store.draftBlock() && !store.draftProviderProblem() &&
+    !locked() && !store.draftBlock() && !store.draftProviderProblem() &&
     !!store.draftFolder() && (!!store.draftText().trim() || attachments().length > 0) &&
     (!!store.resolvedDraftModel() || canRunWithoutModel());
 
@@ -152,7 +153,7 @@ export function DraftPanel(props: { store: KaxStore }) {
       }}/> : null}
       <View class="w-full max-w-[672px] items-center gap-5">
         {/* Centered display prompt heading (`spawn-draft-recent-folders.png`) */}
-        <Text class="text-foreground text-2xl font-semibold tracking-tight text-center">
+        <Text style={{fontFamily:displayFamily()}} class="text-foreground text-2xl font-semibold tracking-tight text-center">
           {labels().greeting}
         </Text>
 
@@ -191,7 +192,7 @@ export function DraftPanel(props: { store: KaxStore }) {
             <View class="flex-row items-center max-w-[192px]">
               <Menu placement="top" align="start" offset={8} popupClass={MENU_POPUP_CLASS + " w-[360px]"}
                 open={menu() === "project"} onOpenChange={e => toggle("project",e.open)}
-                trigger={<Button testID="draft-project-btn" disabled={store.spawning()} class={COMPOSER_PILL + " shrink min-w-0"}
+                trigger={<Button testID="draft-project-btn" disabled={locked()} class={COMPOSER_PILL + " shrink min-w-0"}
                   tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{project() ? labels().changeProjectTooltip : labels().chooseProjectTooltip}</Text></Tooltip>}>
                   <Icon name="folder" size={13} tone="muted" />
                   <Text class="text-foreground text-xs truncate shrink">{project()?.root.name || labels().chooseProject}</Text>
@@ -209,7 +210,7 @@ export function DraftPanel(props: { store: KaxStore }) {
                   <Icon name="plus" size={14}/><Text class="text-xs text-popover-foreground">Add project</Text>
                 </MenuItem> : null}
               </Menu>
-              {project() ? <Button testID="draft-clear-project" class={clearStyle} disabled={store.spawning()}
+              {project() ? <Button testID="draft-clear-project" class={clearStyle} disabled={locked()}
                 accessibilityLabel={labels().clearProject} onPress={() => store.chooseDraftLocation(null)}>
                 <Icon name="x" size={13} tone="muted" />
               </Button> : null}
@@ -217,7 +218,7 @@ export function DraftPanel(props: { store: KaxStore }) {
             {project() ? <View class="flex-row items-center max-w-[340px]">
               <Menu placement="top" align="start" offset={8} popupClass={MENU_POPUP_CLASS + " w-[360px]"}
                 open={menu() === "folder"} onOpenChange={e => toggle("folder",e.open)}
-                trigger={<Button testID="draft-folder-btn" disabled={store.spawning()} class={COMPOSER_PILL + " min-w-0 shrink"}
+                trigger={<Button testID="draft-folder-btn" disabled={locked()} class={COMPOSER_PILL + " min-w-0 shrink"}
                   tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{store.draftFolder() ? store.spawnCwd() : labels().chooseFolderTooltip}</Text></Tooltip>}>
                   <Icon name="folderOpen" size={13} tone="muted" />
                   <Text class="text-foreground text-xs truncate shrink">{store.draftFolder() ? store.spawnCwd() : labels().chooseFolder}</Text>
@@ -228,7 +229,7 @@ export function DraftPanel(props: { store: KaxStore }) {
                   return <MenuItem testID={"draft-folder-"+index} class={MENU_ITEM_CLASS} disabled={!store.draftOnline()}
                     onSelect={() => store.chooseDraftLocation(project(), path)}>
                     <MenuCheck selected={store.draftFolder() === folder}/>
-                    <Text style={{fontFamily:FONT_MONO}} class="text-xs text-popover-foreground flex-1">{path}</Text>
+                    <Text style={{fontFamily:monoFamily()}} class="text-xs text-popover-foreground flex-1">{path}</Text>
                   </MenuItem>;
                 })}
                 {!project()?.folders.length ? <Text class="px-2 py-1 text-xs text-muted-foreground">No folders on this machine.</Text> : null}
@@ -237,17 +238,17 @@ export function DraftPanel(props: { store: KaxStore }) {
                   <Icon name="plus" size={14}/><Text class="text-xs text-popover-foreground">{labels().addFolder}</Text>
                 </MenuItem> : null}
               </Menu>
-              {store.draftFolder() ? <Button testID="draft-clear-folder" class={clearStyle} disabled={store.spawning()}
+              {store.draftFolder() ? <Button testID="draft-clear-folder" class={clearStyle} disabled={locked()}
                 accessibilityLabel={labels().clearFolder} onPress={() => store.chooseDraftLocation(project())}>
                 <Icon name="x" size={13} tone="muted" />
               </Button> : null}
             </View> : null}
           </View>
-          <AttachmentChips files={attachments} disabled={store.spawning}/>
+          <AttachmentChips files={attachments} disabled={locked}/>
 
           <View class="px-3 pt-3 pb-1">
             <Input
-              testID="draft-prompt-input" disabled={store.spawning()}
+              testID="draft-prompt-input" disabled={locked()} readonly={store.assistance.planLocked()}
               ref={node=>{input=node;}} onFocus={()=>focused.set(true)} onBlur={()=>focused.set(false)}
               onSelectionChange={e=>caret.set({text:store.draftText(),pos:e.start})}
               class="w-full bg-transparent text-foreground text-sm"
@@ -265,7 +266,7 @@ export function DraftPanel(props: { store: KaxStore }) {
           <View class="px-2 pb-2 flex-row flex-wrap items-center justify-between gap-1">
             <View class="flex-row flex-wrap items-center gap-1 flex-1">
               <Button
-                testID="draft-attach-btn" disabled={store.spawning()}
+                testID="draft-attach-btn" disabled={locked()}
                 accessibilityLabel={labels().attachAria}
                 tooltip={
                   <Tooltip placement="top" offset={6} class={TOOLTIP_CLASS}>
@@ -329,7 +330,7 @@ export function DraftPanel(props: { store: KaxStore }) {
             {alternatives().map(chip => (
               <Button
                 class="px-2.5 py-1 rounded-full max-w-[256px] bg-card border border-border hover:bg-accent"
-                disabled={store.spawning()}
+                disabled={locked()}
                 accessibilityLabel={labels().recentChipAria.replace("{{path}}", () => chip.path)}
                 tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{chip.path}</Text></Tooltip>}
                 onPress={() => {
@@ -337,7 +338,7 @@ export function DraftPanel(props: { store: KaxStore }) {
                   if (entry) store.chooseDraftLocation(entry, chip.path);
                 }}
               >
-                <Text style={{fontFamily:FONT_MONO}} class="text-foreground text-xs truncate">{chip.label}</Text>
+                <Text style={{fontFamily:monoFamily()}} class="text-foreground text-xs truncate">{chip.label}</Text>
               </Button>
             ))}
           </View>

@@ -19,7 +19,7 @@ export function ApprovalPicker(props:{store:KaxStore;draft?:boolean}) {
   const current = () => props.draft ? store.draftPermissionMode() : mode() ?? "ask";
   const known = () => PERMISSION_MODES.find(mode=>mode===current());
   const label = () => known() ? t()[known()!] : t().unknown.replace("{{mode}}",()=>current());
-  const blocked = () => props.draft ? store.spawning() : !!mirror() || !!store.composerBlock();
+  const blocked = () => props.draft ? store.spawning() || store.assistance.planLocked() : !!mirror() || !!store.composerBlock();
   const tip = () => props.draft ? pickerCatalog(store).spawn.draft.changePermissionsTooltip :
     store.composerBlock() || (current()==="bypass" ? t().bypassWhy : current()==="auto" ? t().autoWhy :
     known() ? "" : t().unknownDetail);

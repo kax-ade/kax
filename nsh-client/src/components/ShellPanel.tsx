@@ -4,7 +4,7 @@ import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
 import type { KaxStore } from "../store";
 import type { TaskTab } from "../taskOutput";
 import { formatRelativeTime } from "../ui/tokens";
-import { FONT_MONO } from "../fonts";
+import { monoFamily } from "../fonts";
 import { providerLabel } from "../ui/ProviderIcon";
 import { Icon } from "../ui/icons";
 
@@ -83,12 +83,12 @@ export function ShellPanel(props:{store:KaxStore;tab:TaskTab}) {
         <Text class="flex-1 text-sm font-medium text-foreground truncate">{row()?.label ?? tab.taskId}</Text>
         <Text class={row()?.status==="failed"?"text-xs text-destructive":"text-xs text-muted-foreground"}>{status()}</Text>
       </View>
-      <Text class="text-muted-foreground text-xs line-clamp-3" style={{fontFamily:FONT_MONO}}>{row()?.command ?? t.unknown}</Text>
+      <Text class="text-muted-foreground text-xs line-clamp-3" style={{fontFamily:monoFamily()}}>{row()?.command ?? t.unknown}</Text>
     </View>
     <Scroll ref={node=>{scroll=node;}} class="flex-1" contentClass="px-3 py-2"
       onScroll={e=>{follow=e.contentSize.height-e.offset.y-e.size.height<8;}}>
       <View onLayout={()=>{if(follow) scroll?.scrollToEnd({animated:false});}}>
-        <Text testID="shell-log" accessibilityLiveRegion="polite" class="text-xs text-foreground" style={{fontFamily:FONT_MONO}}>
+        <Text testID="shell-log" accessibilityLiveRegion="polite" class="text-xs text-foreground" style={{fontFamily:monoFamily()}}>
           {log() || (error()?"":t.empty)}
         </Text>
       </View>

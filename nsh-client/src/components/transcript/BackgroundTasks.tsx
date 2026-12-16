@@ -5,7 +5,7 @@ import { stalledMinutes } from "../../../../packages/client/src/components/trans
 import { elapsedParts } from "../../../../packages/client/src/components/transcript/elapsed";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import type { KaxStore } from "../../store";
-import { FONT_MONO } from "../../fonts";
+import { monoFamily } from "../../fonts";
 import { Icon } from "../../ui/icons";
 import { TOOLTIP_CLASS } from "../../ui/tokens";
 
@@ -52,7 +52,7 @@ export function BackgroundTasks(props:{store:KaxStore;tasks:BackgroundTask[]}) {
     <Button testID="background-tasks" accessibilityLabel={heading()} onPress={()=>expanded.update(old=>!old)}
       class="flex-row gap-1.5 items-center rounded hover:bg-accent">
       <Text class={"text-muted-foreground text-xs"+(active()?pulse:"")}>⧗</Text>
-      <Text class="text-muted-foreground text-xs shrink truncate" style={{fontFamily:FONT_MONO}}>{heading()}</Text>
+      <Text class="text-muted-foreground text-xs shrink truncate" style={{fontFamily:monoFamily()}}>{heading()}</Text>
       <Icon name={expanded()?"chevronDown":"chevronRight"} size={12}/>
     </Button>
     {expanded()?<View testID="task-rows">{props.tasks.map(task=>
@@ -64,7 +64,7 @@ export function BackgroundTasks(props:{store:KaxStore;tasks:BackgroundTask[]}) {
           <Text class="text-xs text-foreground truncate">{task.label+(task.error?" — "+task.error:"")+
             (status(task)==="stuck" && Number.isFinite(quiet(task))?" — "+t.quietFor.replace("{{minutes}}",String(stalledMinutes(quiet(task)))):"")}</Text>
         </View>
-        <Text class="text-xs text-muted-foreground" style={{fontFamily:FONT_MONO}}>{duration(task,now())}</Text>
+        <Text class="text-xs text-muted-foreground" style={{fontFamily:monoFamily()}}>{duration(task,now())}</Text>
       </View>)}</View>:null}
   </View>;
 }

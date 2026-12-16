@@ -5,6 +5,7 @@ import { connection as en } from "../../../packages/client/src/i18n/catalogs/en/
 import { connection as ja } from "../../../packages/client/src/i18n/catalogs/ja/connection";
 import { connection as zh } from "../../../packages/client/src/i18n/catalogs/zh-CN/connection";
 import type { KaxStore } from "../store";
+import { displayFamily } from "../fonts";
 import { Icon } from "../ui/icons";
 import { DragSpacer, WindowControls } from "./chrome/WindowControls";
 
@@ -41,7 +42,7 @@ export function EnginePanel(props:{store:KaxStore}) {
       <View class="w-full max-w-[528px] rounded-md bg-card p-6 shadow-lg">
         <View class="flex-row items-center gap-2">
           {starting()?<Icon name="loader" size={20} tone="muted"/>:null}
-          <Text class="flex-1 text-xl font-semibold text-foreground">{starting()?t().engineStarting.title:
+          <Text style={{fontFamily:displayFamily()}} class="flex-1 text-xl font-semibold text-foreground">{starting()?t().engineStarting.title:
             missing()?unavailable().titleNoDaemon:unavailable().titleFailed}</Text>
         </View>
         <Text accessibilityLiveRegion="polite" class="mt-2 text-sm text-muted-foreground">{starting()?t().engineStarting.body:

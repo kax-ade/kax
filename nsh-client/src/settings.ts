@@ -1,5 +1,7 @@
 import { Notifications, setColorScheme, signal, Storage, type NotificationPermission } from "nsh";
 import { applyKaxTheme, isKaxThemeId } from "./theme";
+import { readFonts } from "./fonts";
+import { DEFAULT_FONTS } from "../../packages/client/src/theme/fonts";
 import type { AppSettings, DiffLayoutPreference, ThemePreference } from "./types";
 import { loadMachineSessionViews } from "../../packages/client/src/store/machineSessionView";
 import { loadPluginPins } from "../../packages/client/src/store/pins";
@@ -35,6 +37,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   notificationMode: DEFAULT_NOTIFICATION_MODE,
   notifyBackgroundTasks: true,
   logLevel:DEFAULT_LOG_LEVEL,
+  fonts:DEFAULT_FONTS,
   stallMinutes:DEFAULT_STALL_MINUTES,
   editorFontSize: 13,
   editorSoftWrap: false,
@@ -108,6 +111,7 @@ export function normalizeSettings(raw: (Partial<AppSettings> & { notificationsEn
       raw.notificationsEnabled === false ? "off" : DEFAULT_NOTIFICATION_MODE,
     notifyBackgroundTasks: raw.notifyBackgroundTasks !== false,
     logLevel:isLogLevel(raw.logLevel)?raw.logLevel:DEFAULT_LOG_LEVEL,
+    fonts:readFonts(raw.fonts),
     editorFontSize:
       typeof raw.editorFontSize === "number" && Number.isFinite(raw.editorFontSize)
         ? clamp(raw.editorFontSize, 11, 18)
@@ -220,7 +224,7 @@ export function createSettingsStore(nameChanged?:(name:string)=>void,
         apply(normalized);
         if(early) void persist(settings());
         applyThemeSafe(normalized.theme);
-        applyKaxTheme(normalized.themePreset);
+        applyKaxTheme(normalized.themePreset,normalized.fonts);
       } catch(error) {
         problems.report("Some saved preferences could not be applied",error);
       }
@@ -264,8 +268,9 @@ export function createSettingsStore(nameChanged?:(name:string)=>void,
     if (next.theme !== prev.theme) {
       applyThemeSafe(next.theme);
     }
-    if (next.themePreset !== prev.themePreset) {
-      applyKaxTheme(next.themePreset);
+    if (next.themePreset !== prev.themePreset || next.fonts.display !== prev.fonts.display ||
+        next.fonts.body !== prev.fonts.body || next.fonts.mono !== prev.fonts.mono) {
+      applyKaxTheme(next.themePreset,next.fonts);
     }
     void persist(next);
     return next;
@@ -276,7 +281,7 @@ export function createSettingsStore(nameChanged?:(name:string)=>void,
     if(!loaded()) early=next;
     apply(next);
     applyThemeSafe(next.theme);
-    applyKaxTheme(next.themePreset);
+    applyKaxTheme(next.themePreset,next.fonts);
     void persist(next);
     return next;
   }

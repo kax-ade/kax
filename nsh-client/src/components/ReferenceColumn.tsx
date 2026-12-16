@@ -10,7 +10,7 @@ import {
   type EditorRef,
   type TerminalRef,
 } from "nsh/base";
-import { FONT_MONO } from "../fonts";
+import { monoFamily } from "../fonts";
 import type { KaxStore } from "../store";
 import { SubagentHeader, SubagentComposer } from "./SubagentHeader";
 import { emptyTranscriptState } from "../transcript";
@@ -51,7 +51,7 @@ function CommandPreview(props: {details: Extract<ReviewReferenceTab["scope"], {k
   const output = (label:string, text:string) => <View class="gap-1.5 pt-3 border-t border-divider">
     <Text class="text-[11px] text-muted-foreground font-medium">{label}</Text>
     {text ? <Scroll horizontal focusable accessibilityLabel={label} class="w-full">
-      <Text class="text-xs text-foreground" style={{fontFamily: FONT_MONO}}>{outputLines(text).join("\n")}</Text>
+      <Text class="text-xs text-foreground" style={{fontFamily: monoFamily()}}>{outputLines(text).join("\n")}</Text>
     </Scroll> : <Text class="text-xs text-muted-foreground italic">{d.sharedOutput && !d.combinedOutput ? t.sharedOutput : t.noOutput}</Text>}
   </View>;
   return <View class="flex-1 bg-background">
@@ -60,7 +60,7 @@ function CommandPreview(props: {details: Extract<ReviewReferenceTab["scope"], {k
       <View selectable class="gap-3">
         <View class="gap-1.5">
           <Text class="text-[11px] text-muted-foreground font-medium">{t.agentInput}</Text>
-          <Text class="text-xs text-foreground" style={{fontFamily: FONT_MONO}}>{"$ " + d.command}</Text>
+          <Text class="text-xs text-foreground" style={{fontFamily: monoFamily()}}>{"$ " + d.command}</Text>
         </View>
         {output(t.cliOutput,d.output)}
         {d.combinedOutput || d.batchFailed ? <View class="gap-1">
@@ -220,7 +220,7 @@ function FileTabView(props: { store: KaxStore; tab: () => FileReferenceTab }) {
           activeLine
           indentGuides
           softWrap={store.settings().editorSoftWrap}
-          fontFamily={FONT_MONO}
+          fontFamily={monoFamily()}
           fontSize={store.settings().editorFontSize}
           lineHeight={store.settings().editorFontSize + 7}
           onChange={(e) => store.updateFileTabContent(tab().id, e.value)}

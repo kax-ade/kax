@@ -8,7 +8,9 @@ import { Button, Dialog, Menu, MenuItem, Switch } from "nsh/base";
 import { shellInfo } from "nsh/updater";
 import { AppUpdateNotice } from "./AppUpdateNotice";
 import type { KaxStore } from "../store";
-import { KAX_THEME_LIST } from "../theme";
+import { KAX_THEME_LIST, KAX_THEMES } from "../theme";
+import { displayFamily } from "../fonts";
+import { AVAILABLE_FONTS } from "../../../packages/client/src/theme/fonts";
 import type { DiffLayoutPreference, SettingsSection, ThemePreference } from "../types";
 import { Icon, MenuCheck } from "../ui/icons";
 import { settingsFrame, SettingsSectionPicker } from "./SettingsSectionPicker";
@@ -85,6 +87,37 @@ export function AppearanceOptions(props:{store:KaxStore}) {
       </Menu>
     </View>
   </>;
+}
+
+function FontOptions(props:{store:KaxStore}) {
+  const store=props.store;
+  const t=()=>settingsLabels(store.settings().locale).appearance;
+  const keys={display:"fontDisplay",body:"fontBody",mono:"fontMono"} as const;
+  const themeFonts=()=>KAX_THEMES[store.settings().themePreset].fonts;
+  return <View class="gap-2">
+    <View class="flex-row flex-wrap items-center justify-between gap-2">
+      <Text class="text-xs font-medium text-muted-foreground">{t().fonts}</Text>
+      {themeFonts()?<Button testID="settings-theme-fonts" class="px-2 h-6 justify-center rounded hover:bg-accent"
+        onPress={()=>store.updateSettings({fonts:{...store.settings().fonts,...themeFonts()}})}>
+        <Text class="text-xs text-foreground">{t().useThemeFonts}</Text>
+      </Button>:null}
+    </View>
+    {(["display","body","mono"] as const).map(role=><View class="flex-row items-center justify-between gap-2">
+      <Text class="text-xs text-muted-foreground">{t()[keys[role]].replace(/^./,c=>c.toLocaleUpperCase())}</Text>
+      <Menu placement="bottom" align="end" popupClass={"w-56 "+MENU_POPUP_CLASS}
+        trigger={<Button testID={"settings-font-"+role} class="w-48 shrink h-8 flex-row items-center justify-between px-2 border border-input rounded hover:bg-accent"
+          accessibilityLabel={t().fontAria.replace("{{role}}",t()[keys[role]])}>
+          <Text class="text-xs text-foreground shrink truncate">{store.settings().fonts[role]}</Text>
+          <Icon name="chevronDown" size={14}/>
+        </Button>}>
+        {AVAILABLE_FONTS[role].map(name=><MenuItem testID={"font-choice-"+name} class={MENU_ITEM_CLASS}
+          onSelect={()=>store.updateSettings({fonts:{...store.settings().fonts,[role]:name}})}>
+          <MenuCheck selected={store.settings().fonts[role]===name}/>
+          <Text class="text-xs text-foreground">{name}</Text>
+        </MenuItem>)}
+      </Menu>
+    </View>)}
+  </View>;
 }
 
 function TranscriptDetail(props:{store:KaxStore}) {
@@ -241,6 +274,7 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
             <View class="gap-4">
               <AppearanceOptions store={store}/>
               <ReplyLanguage store={store}/>
+              <FontOptions store={store}/>
               <TranscriptDetail store={store}/>
               <View class="gap-2">
                 <Text class={SECTION_LABEL}>EDITOR & DIFF</Text>
@@ -446,7 +480,7 @@ export function SettingsModal(props: { store: KaxStore; openExternal?:(url:strin
               <View class="p-3.5 rounded-md bg-card border border-border gap-2.5">
                 <View class="flex-row items-center justify-between gap-2">
                   <View class="flex-1 gap-0.5">
-                    <Text class="text-foreground text-sm font-semibold">
+                    <Text style={{fontFamily:displayFamily()}} class="text-foreground text-lg font-semibold tracking-tight">
                       {runtimeShell.version ? `Kax v${runtimeShell.version}` : "Kax"}
                     </Text>
                     <Text class="text-muted-foreground text-xs">

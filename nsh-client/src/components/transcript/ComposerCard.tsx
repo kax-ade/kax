@@ -17,7 +17,7 @@ import { pickAttachmentsForSend } from "../../attachments";
 import { AttachmentChips } from "./AttachmentChips";
 import { spawn } from "../../../../packages/client/src/i18n/catalogs/en/spawn";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
-import { FONT_MONO } from "../../fonts";
+import { monoFamily } from "../../fonts";
 import type { KaxStore } from "../../store";
 import { ApprovalPicker } from "./ApprovalPicker";
 import { Icon } from "../../ui/icons";
@@ -99,11 +99,12 @@ export function ComposerCard(props: { store: KaxStore }) {
     list?.scrollTo({y:Math.max(0,index-Math.floor(visible/2))*32});
   }
   const dismiss=()=>menuDismissed.set(true);
+  const hideSuggestions=()=>menuDismissed() || store.assistance.planLocked();
   let list:ScrollRef|undefined;
   const slash=computed(()=>{
     const text=store.composerDraft();
     const pos=caret()??text.length;
-    const run=menuDismissed()?undefined:findSlashQuery(text,pos);
+    const run=hideSuggestions()?undefined:findSlashQuery(text,pos);
     if (!run) return null;
     const advertised=store.queue.commands();
     const commands=advertised.length?advertised:SLASH_COMMANDS.map(item=>({
@@ -151,7 +152,7 @@ export function ComposerCard(props: { store: KaxStore }) {
   };
 
   const mentionMatches = computed(() => {
-    if (menuDismissed()) return [];
+    if (hideSuggestions()) return [];
     const val = store.composerDraft();
     const match = val.match(/@([^\s@]*)$/);
     if (!match) return [];
@@ -161,7 +162,7 @@ export function ComposerCard(props: { store: KaxStore }) {
       .filter((e) => !e.isDir && e.name.toLowerCase().includes(q))
       .slice(0, 8);
   });
-  const people = computed(()=>menuDismissed()?[]:store.personMatches(caret()??undefined));
+  const people = computed(()=>hideSuggestions()?[]:store.personMatches(caret()??undefined));
   const selectedPerson = signal(0);
   effect(()=>{
     if (selectedPerson()>=people().length && selectedPerson()!==0) selectedPerson.set(0);
@@ -184,6 +185,7 @@ export function ComposerCard(props: { store: KaxStore }) {
   }
 
   function submitText(raw?: string) {
+    if (store.assistance.planLocked()) return;
     if (raw!==undefined && slashMatches().length) return chooseSlash(slashIndex());
     if (raw !== undefined && people().length) return pickPerson(selectedPerson());
     const base = (raw ?? store.composerDraft()).trim();
@@ -339,7 +341,7 @@ export function ComposerCard(props: { store: KaxStore }) {
     return ()=>{up();down();tab();};
   });
   const canSend = () =>
-    !store.composerBlock() && !store.coins.busy() &&
+    !store.composerBlock() && !store.coins.busy() && !store.assistance.planLocked() &&
     (store.composerDraft().trim().length > 0 || attachments().length > 0) &&
     !store.sending();
 
@@ -405,7 +407,7 @@ export function ComposerCard(props: { store: KaxStore }) {
                 accessibilityState={{selected:slashIndex()===index}}
                 accessibilityHint={item.refused?item.description:undefined}
                 onMouseEnter={()=>selectedSlash.set(index)} onPress={()=>chooseSlash(index)}>
-                <Text style={{fontFamily:FONT_MONO}} class="text-popover-foreground text-xs font-semibold truncate max-w-[45%]">{item.name}</Text>
+                <Text style={{fontFamily:monoFamily()}} class="text-popover-foreground text-xs font-semibold truncate max-w-[45%]">{item.name}</Text>
                 {item.hint?<Text class="text-muted-foreground text-xs shrink truncate">{item.hint}</Text>:null}
                 <Text class={item.refused?"text-warn text-xs flex-1 truncate":"text-muted-foreground text-xs flex-1 truncate"}>
                   {item.description}
@@ -435,7 +437,7 @@ export function ComposerCard(props: { store: KaxStore }) {
               >
                 <Icon name="fileCode" size={12} tone="muted" />
                 <Text
-                  style={{ fontFamily: FONT_MONO }}
+                  style={{ fontFamily: monoFamily() }}
                   class="text-popover-foreground text-xs truncate flex-1"
                 >
                   {entry.name}
@@ -460,12 +462,12 @@ export function ComposerCard(props: { store: KaxStore }) {
             </View>
           </> : <>
           {store.coins.key()?<MessageCoins store={store}/>:null}
-          <AttachmentChips files={attachments} disabled={store.sending}/>
+          <AttachmentChips files={attachments} disabled={()=>store.sending() || store.assistance.planLocked()}/>
           <AssistanceCard store={store} send={text=>void store.sendMessage(text)}/>
           {store.activeSession()?.suspension ? <SuspensionNotice store={store}/> : <View class="px-3 pt-3 pb-1">
             <Input
               ref={node=>{input=node;}}
-              testID="composer-input" disabled={store.sending() || !!store.composerBlock()}
+              testID="composer-input" readonly={store.assistance.planLocked()} disabled={store.sending() || !!store.composerBlock()}
               onFocus={()=>inputFocused.set(true)} onBlur={()=>inputFocused.set(false)}
               class="w-full bg-transparent text-foreground text-sm"
               style={{ minHeight: 46, maxHeight: 160 }}
@@ -494,7 +496,7 @@ export function ComposerCard(props: { store: KaxStore }) {
             onLayout={e=>narrow.set(e.bounds.size.width < 490)}>
             <View class="flex-row items-center gap-1 flex-1">
               <Button
-                testID="composer-attach-btn" disabled={store.sending() || !!store.composerBlock()}
+                testID="composer-attach-btn" disabled={store.sending() || !!store.composerBlock() || store.assistance.planLocked()}
                 accessibilityLabel={pickerCatalog(store).session.transcript.attachAria}
                 tooltip={
                   <Tooltip placement="top" offset={6} class={TOOLTIP_CLASS}>

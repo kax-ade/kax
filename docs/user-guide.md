@@ -396,6 +396,9 @@ Choose it in **Settings > Appearance > Theme** for charcoal-teal surfaces and cy
 accents in dark mode, or white panels on a soft blue-gray window with bright cyan buttons in light
 mode. The theme follows the Alaya Studio design system: hairline-outlined panels, light
 Geologica text, 8px corners and comfortable controls.
+
+In both desktop clients, **Settings > Appearance > Fonts** lets you choose **Display** for
+headings, **Body** for everyday text and **Mono** for code independently. In Alaya Lab,
 **Use theme fonts** applies its bundled Geologica heading and body fonts without changing your
 monospace choice. Selecting a theme alone preserves your font preferences; all fonts work offline.
 
@@ -2764,6 +2767,9 @@ to rewrite a draft. Review it or restore the original before sending.
 
 For a one-message plan review, select the lightbulb before sending. On a machine
 configured for Claude plan review, Send generates a plan from the written request.
+While the plan is being prepared or reviewed, the prompt and attachments stay fixed.
+In a new chat, cancel the review before changing the project, folder, approval mode,
+provider, model or effort.
 Choose **Make changes** to request a revision or **Approve and start** to send the
 task and approved plan to the working agent.
 

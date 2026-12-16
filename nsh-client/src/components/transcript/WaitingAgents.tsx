@@ -4,7 +4,7 @@ import type { BackgroundAgents } from "../../../../packages/client/src/component
 import { elapsedParts } from "../../../../packages/client/src/components/transcript/elapsed";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import { summary } from "../../../../packages/client/src/i18n/catalogs/en/summary";
-import { FONT_MONO } from "../../fonts";
+import { monoFamily } from "../../fonts";
 import type { KaxStore } from "../../store";
 import { TOOLTIP_CLASS } from "../../ui/tokens";
 import { Icon } from "../../ui/icons";
@@ -27,7 +27,7 @@ export function WaitingAgents(props:{store:KaxStore;agents:BackgroundAgents}) {
     <Button testID="waiting-agents" accessibilityLabel={heading}
       class="flex-row items-center gap-1.5 rounded hover:bg-accent" onPress={()=>expanded.update(v=>!v)}>
       <Text class={"text-xs text-muted-foreground"+pulse}>✻</Text>
-      <Text class="text-xs text-muted-foreground shrink truncate" style={{fontFamily:FONT_MONO}}>{heading}</Text>
+      <Text class="text-xs text-muted-foreground shrink truncate" style={{fontFamily:monoFamily()}}>{heading}</Text>
       <Icon name={expanded()?"chevronDown":"chevronRight"} size={12}/>
     </Button>
     {expanded() ? props.agents.all.map(agent=>{

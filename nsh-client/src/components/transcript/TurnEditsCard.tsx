@@ -5,7 +5,7 @@ import { splitDisplayPath, totals, type TurnEdits } from "../../../../packages/c
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import type { KaxStore } from "../../store";
 import type { TranscriptEntry } from "../../types";
-import { FONT_MONO } from "../../fonts";
+import { monoFamily } from "../../fonts";
 import { Icon } from "../../ui/icons";
 import { TOOLTIP_CLASS } from "../../ui/tokens";
 import { DiffCounts, FilePreview } from "./ToolDiff";
@@ -49,7 +49,7 @@ export function TurnEditsCard(props: {store: KaxStore; turn: TurnEdits; anchor: 
       return <HoverCard placement="top" openDelay={180} closeDelay={130} popupClass={TOOLTIP_CLASS}
         trigger={<Button testID={"turn-file-"+turn.key+"-"+file.path} accessibilityLabel={file.path}
         onPress={() => open(file.path)} class="flex-row items-center gap-2 px-3 py-1 hover:bg-accent">
-        <Text class="flex-1 text-xs truncate text-muted-foreground" style={{fontFamily:FONT_MONO}}>{dir}<Text class={color}>{name}</Text></Text>
+        <Text class="flex-1 text-xs truncate text-muted-foreground" style={{fontFamily:monoFamily()}}>{dir}<Text class={color}>{name}</Text></Text>
         {entry.temp ? <Text class="text-xs text-muted-foreground">{t.card.temp}</Text> : null}
         {file.change === "added" || file.change === "deleted" ? <Text class={"text-xs "+color}>{t[file.change]}</Text> : null}
         {file.binary ? <Text class="text-xs text-muted-foreground">{t.card.binary}</Text> :

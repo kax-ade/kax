@@ -3,6 +3,7 @@ import { Button } from "nsh/base";
 import { localizedMessage, signinCatalog } from "../locale";
 import { formatRecoveryKit } from "../../../packages/client/src/platform/format-recovery-kit";
 import type { KaxStore } from "../store";
+import { displayFamily } from "../fonts";
 import type { RelayAccountSummary } from "../types";
 import { Icon } from "../ui/icons";
 
@@ -55,7 +56,7 @@ export function RecoveryCode(props:{
     props.onSaved();
   }
   return <View class="p-3 gap-3 border border-border rounded-md">
-    <Text class="text-sm text-foreground font-semibold">{r().saveTitle}</Text>
+    <Text style={{fontFamily:displayFamily()}} class="text-sm text-foreground font-semibold">{r().saveTitle}</Text>
     <Text class={muted}>{r().saveBody}</Text>
     <View selectable class="p-3 border border-border rounded-md">
       <Text class="text-lg font-mono text-foreground">{props.code}</Text>

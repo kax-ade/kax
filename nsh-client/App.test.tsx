@@ -535,6 +535,7 @@ test("Phase 5 settings normalization, theme cycling, and notification migration"
     defaultDiffLayout: "unified",
     notificationMode:"off",
     logLevel:"info",
+    fonts:{display:"Geologica",body:"Geologica",mono:"JetBrains Mono"},
     notifyBackgroundTasks:true,
     autoRegisterFolders: false,
     autoRegisterChosen: false,
@@ -6493,8 +6494,8 @@ test("1:1 Visual Parity Headless UI: Sidebar collapse, Workspace Pages, DraftPan
   });
 
   // 1. Sidebar collapse & restore
-  await app.waitUntil(()=>!!app.layout("id:setup-later"));
-  await app.press("id:setup-later");
+  await app.waitFor("id:setup-later");
+  await app.keyboard.press("escape");
   await app.waitUntil(()=>!app.layout("id:quick-setup"));
   expect(app.layout("id:workspace-session-column")?.x).toBe(386);
   await app.press("id:sidebar-collapse-btn");
@@ -7585,12 +7586,17 @@ test("prompt assistance lets a user rewrite a draft, undo, and review before sta
   await app.press("id:plan-review");
   await app.press("id:spawn-submit-btn");
   await app.waitFor("id:plan-approve");
+  const controls=["draft-model-btn","draft-permission-btn","draft-project-btn","draft-attach-btn","spawn-submit-btn"];
+  for(const id of controls) expect(app.enabled("id:"+id)).toBe(false);
   expect(app.texts()).toContain("Sent: ");
   await app.press("id:plan-cancel");
+  for(const id of controls) expect(app.enabled("id:"+id)).toBe(true);
   await app.press("id:chat");
   await app.press("id:plan-review");
   await app.press("id:send-btn");
   await app.waitFor("id:plan-revise");
+  expect(app.enabled("id:send-btn")).toBe(false);
+  expect(app.enabled("id:composer-attach-btn")).toBe(false);
   await app.press("id:plan-revise");
   await app.type("id:plan-feedback","Run tests");
   await app.press("id:plan-revise-submit");
@@ -8835,6 +8841,46 @@ test("rewind save failure prevents suspension and a reloaded pending input requi
 });
 
 import { createInbox } from "./src/inbox";
+import { createSettingsStore } from "./src/settings";
+import { displayFamily, family, monoFamily, readFonts } from "./src/fonts";
+import { AVAILABLE_FONTS, DEFAULT_FONTS } from "../packages/client/src/theme/fonts";
+
+test("appearance fonts apply early edits and resets without restarting",async()=>{
+  for(const role of ["body","display","mono"] as const){
+    for(const name of AVAILABLE_FONTS[role]){
+      const fonts=readFonts({[role]:name});
+      expect(fonts[role]).toBe(name);
+      expect(family(fonts,role).length).toBeGreaterThan(0);
+    }
+  }
+  const store=createSettingsStore(undefined,async()=>{});
+  const loading=store.load(async()=>JSON.stringify({fonts:DEFAULT_FONTS}));
+  const fonts={display:"Fraunces",body:"Figtree",mono:"Space Mono"};
+  store.update({fonts});
+  await loading;
+  expect(displayFamily()).toBe(family(fonts,"display"));
+  expect(monoFamily()).toBe(family(fonts,"mono"));
+  store.update({fonts:undefined});
+  expect(displayFamily()).toBe(family(DEFAULT_FONTS,"display"));
+  expect(monoFamily()).toBe(family(DEFAULT_FONTS,"mono"));
+});
+
+test("appearance fonts recover each role independently and the theme keeps the code font",async()=>{
+  expect(normalizeSettings({fonts:{display:"Fraunces",body:"Instrument Serif",mono:"Space Mono"}}).fonts)
+    .toEqual({display:"Fraunces",body:"Geologica",mono:"Space Mono"});
+  const app=await open("./Fonts.fixture.tsx",{platform:"windows",width:1060,height:850});
+  await app.press("id:edit");
+  for(const [role,font] of [["display","Fraunces"],["body","Figtree"],["mono","Space Mono"]]){
+    await app.press("id:settings-font-"+role);
+    await app.press("id:font-choice-"+font);
+  }
+  await app.press("id:settings-close-btn");
+  await app.press("id:edit");
+  for(const font of ["Fraunces","Figtree","Space Mono"])expect(app.texts()).toContain(font);
+  await app.press("id:settings-theme-fonts");
+  expect(app.texts().filter(t=>t==="Geologica").length).toBe(2);
+  expect(app.texts()).toContain("Space Mono");
+});
 
 test("transcript detail keeps a steer inside the folded turn even at errors only",()=>{
   let state=emptyTranscriptState();

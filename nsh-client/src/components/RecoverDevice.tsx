@@ -4,6 +4,7 @@ import { Input } from "../ui/Input";
 import { localizedMessage, type SigninCatalog } from "../locale";
 import { countRecoveryKeyLabels, parseRecoveryKeyFile } from "../../../packages/client/src/relay/recovery-key-file";
 import type { KaxStore } from "../store";
+import { displayFamily } from "../fonts";
 
 const panel="gap-3 rounded-md border border-border p-4";
 const label="text-sm text-foreground font-semibold";
@@ -102,7 +103,7 @@ export function RecoverDevice(props:{
       <Text class="text-xs text-primary-foreground">{props.copy.retry}</Text>
     </Button>:<>
     <View class={panel}>
-      <Text class={label}>{props.copy.awaitApproval.title}</Text>
+      <Text style={{fontFamily:displayFamily()}} class={label}>{props.copy.awaitApproval.title}</Text>
       <Text class={detail}>{props.copy.awaitApproval.body}</Text>
       <Text class={detail}>{props.copy.awaitApproval.codeLabel}</Text>
       <Text class="font-mono text-lg text-foreground">{props.verification}</Text>
@@ -110,7 +111,7 @@ export function RecoverDevice(props:{
       {network()?<Text class="text-xs text-warn" role="alert">{network()}</Text>:null}
     </View>
     <View class={panel}>
-      <Text class={label}>{props.copy.recoveryStep.recoverTitle}</Text>
+      <Text style={{fontFamily:displayFamily()}} class={label}>{props.copy.recoveryStep.recoverTitle}</Text>
       <Text class={detail}>{props.copy.recoveryStep.recoverBody}</Text>
       {mode()?<>
         <Text class={label}>{mode()==="key"?props.copy.recoveryStep.keyLabel:props.copy.recoveryStep.codeLabel}</Text>

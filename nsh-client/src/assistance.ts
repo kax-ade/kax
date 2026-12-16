@@ -223,7 +223,9 @@ export function promptAssistance(env:{
       notice.set("");
     }
   });
-  return {watch,read,snapshot,current,receive,waiting:(t:Host)=>waiting().get(env.key(t)),
+  // Arming, a failed attempt and a plain rewrite all leave the prompt editable.
+  const planLocked=()=>!!job()?.attempt || !!review();
+  return {watch,read,snapshot,current,receive,planLocked,waiting:(t:Host)=>waiting().get(env.key(t)),
     error:(t:Host)=>errors().get(env.key(t)),armed,toggle,review,notice,retry,job,offered,unavailable,
     enhance:()=>start(),cancel,intercept,undo,original,approve,revise:(feedback:string)=>{
       const previous=review();

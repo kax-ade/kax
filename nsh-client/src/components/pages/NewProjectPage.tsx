@@ -1,6 +1,7 @@
 import { cleanup, computed, effect, localeSettings, Scroll, signal, Text, View } from "nsh";
 import { Button, Dialog, Menu, MenuItem, Switch, Tooltip } from "nsh/base";
 import { Input } from "../../ui/Input";
+import { displayFamily } from "../../fonts";
 import { moveConfirmation, MoveFolderConfirm } from "./MoveFolderConfirm";
 import { MachineAccessMark, MachineAccessNotice } from "../MachineAccess";
 import { RemoteFolderPicker, type RemoteTarget } from "./RemoteFolderPicker";
@@ -338,7 +339,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
   }
   return <Scroll class="flex-1 bg-background" contentClass="grow justify-center items-center px-6 py-10 gap-5">
     <View class="w-full max-w-2xl items-center gap-1">
-      <Text class="text-2xl font-semibold tracking-tight text-foreground">{panel().newTitle}</Text>
+      <Text style={{fontFamily:displayFamily()}} class="text-2xl font-semibold tracking-tight text-foreground">{panel().newTitle}</Text>
       <Text class="text-sm text-center text-muted-foreground">{shared() ? panel().newLeadOrg.replace("{{workspace}}",()=>workspace()?.name ?? copy().here) : copy().local}</Text>
     </View>
     <View class={COMPOSER_CARD + " w-full max-w-2xl gap-4 p-4"} role="group" accessibilityLabel={panel().newFormAria}>
