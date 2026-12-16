@@ -8271,6 +8271,20 @@ test("sidebar keeps each project's fold when the sidebar remounts",async()=>{
   }
 });
 
+test("sidebar cards keep project paths and pin hints reachable from the heading",async()=>{
+  const app=await open("./View.fixture.tsx",{platform:"windows",width:1100,height:920});
+  const key=JSON.stringify(["m","one"]);
+  await app.hover("id:project-header-"+key);
+  await app.hover("id:project-pin-"+key);
+  await app.waitFor("text:Pin project");
+  await app.hover("id:project-path-"+key+"-1");
+  await app.waitUntil(()=>app.texts().filter(t=>t==="/code/Server").length===2);
+  await app.press("id:project-pin-"+key);
+  await app.hover("id:project-header-"+key);
+  await app.hover("id:project-pin-"+key);
+  await app.waitFor("text:Unpin project");
+});
+
 test("sidebar cards open on keyboard focus and return Escape to the focused row",async()=>{
   const app=await open("./Controls.fixture.tsx",{platform:"windows",width:970,height:820});
   // Skip the fixture's catalog controls and focus the session row.

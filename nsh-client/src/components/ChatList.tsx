@@ -522,6 +522,7 @@ export function ChatList(props: { store: KaxStore }) {
           const shortcutLabel = () => noLocalFolder ? labels().openProjectFolders : labels().newChatIn;
           const card=previewCard(()=>projectMenu()===group.key,projectCardId(group.key));
           let pinButton:ViewRef|undefined;
+          const pinLabel=()=>projectPinned(group)?labels().unpinProject:labels().pinProject;
           const edit = () => {card.close();store.projectDialog.set({entry,section:"General"});};
           const local = !entry.root.sharedId && entry.root.origin!=="relay" && !!entry.root.machineId && entry.root.machineId === store.daemonInfo()?.machineId;
           const assets=()=>local?store.assetTargets(entry.key).filter(tab=>group.folders.some(folder=>
@@ -634,19 +635,27 @@ export function ChatList(props: { store: KaxStore }) {
                   <View class="flex-row items-center gap-2">
                     <Icon name={noLocalFolder?"folderMinus":"folder"} size={14} />
                     <Text class="text-sm font-medium text-popover-foreground flex-1">{group.label}</Text>
-                    <Button ref={node=>{pinButton=node;}} class={ICON_BTN_24} accessibilityLabel={projectPinned(group) ? labels().unpinProject : labels().pinProject} onPress={() => togglePin(group)}>
+                    <Button ref={node=>{pinButton=node;}} testID={"project-pin-"+group.key} class={ICON_BTN_24}
+                      accessibilityLabel={pinLabel()} onPress={() => togglePin(group)}
+                      tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{pinLabel()}</Text></Tooltip>}>
                       <Icon name={projectPinned(group) ? "pinOff" : "pin"} size={13} />
                     </Button>
                   </View>
                   <Text class="text-xs text-muted-foreground">{(total===1?labels().sessionCount_one.replace("{{count}}","1"):
                     labels().sessionCount_other.replace("{{count}}",String(total)))+
                     (group.key===entry.key ? "" : " "+labels().inProject.replace("{{name}}",()=>entry.root.name))}</Text>
-                  {group.folders.map(folder => (
-                    <View class="border-t border-border pt-1.5 flex-row items-center gap-2">
-                      <Icon name="folderOpen" size={14} />
-                      <Text class="text-muted-foreground font-mono text-xs flex-1">{folder.path || folder.repoRoot}</Text>
-                    </View>
-                  ))}
+                  {group.folders.length ? <View class="border-t border-border pt-1.5">
+                    {group.folders.map((folder,i) => (
+                      <View class="flex-row items-center gap-2 py-0.5">
+                        <Icon name="folder" size={14} />
+                        <Text testID={"project-path-"+group.key+"-"+i} class="text-muted-foreground font-mono text-xs flex-1"
+                          style={{numberOfLines:1,textOverflow:"ellipsis-start"}}
+                          tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs font-mono text-popover-foreground max-w-96">{folder.path || folder.repoRoot}</Text></Tooltip>}>
+                          {folder.path || folder.repoRoot}
+                        </Text>
+                      </View>
+                    ))}
+                  </View> : null}
                   {recovery.map(r=><Button testID={r.id} accessibilityLabel={r.aria()} onPress={r.retry} class="min-h-7 rounded bg-destructive/10 hover:bg-destructive/15 px-2 py-1">
                     <Text class="text-xs text-destructive">{r.label()}</Text>
                   </Button>)}

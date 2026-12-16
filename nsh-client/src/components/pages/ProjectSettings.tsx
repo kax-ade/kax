@@ -127,8 +127,8 @@ export function ProjectSettings(props: {store: KaxStore}) {
   const hereFolders=()=>here() ? grouped().get(here()!)??[] : [];
   const elsewhere=computed(()=>[...grouped()].filter(([id])=>id!==here()));
   const hostName=(id:string)=>store.machineDisplayName(id,localProject()?"local":"relay");
-  const folderLabel=(f:ProjectInfo)=><Text class="font-mono text-xs text-foreground flex-1 truncate"
-    tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground max-w-96">{f.path}</Text></Tooltip>}>{f.path}</Text>;
+  const folderLabel=(f:ProjectInfo)=><Text class="font-mono text-xs text-foreground flex-1" style={{numberOfLines:1,textOverflow:"ellipsis-start"}}
+    tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs font-mono text-popover-foreground max-w-96">{f.path}</Text></Tooltip>}>{f.path}</Text>;
   function sharedRow(f:ProjectInfo,editable:boolean) {
     return <View class="flex-row items-center gap-2 h-7 bg-accent px-2 rounded-md">
       <Icon name="folder" size={14}/>
