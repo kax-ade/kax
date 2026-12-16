@@ -181,6 +181,47 @@ function previewCard(blocked:()=>boolean,id:CardId=Symbol()) {
     focus:()=>{focused=true;show();},blur:()=>{focused=false;close();}};
 }
 
+// The trigger blurs before its popup receives focus. Keep both mounted
+// through that handoff in either direction, closing only on a true exit.
+function previewNavigation(card:ReturnType<typeof previewCard>,target:()=>ViewRef|undefined,opener:()=>ViewRef|undefined) {
+  let inside=false;
+  let restoring:ReturnType<typeof setTimeout>|undefined;
+  const trigger=signal(false);
+  let leaving:ReturnType<typeof setTimeout>|undefined;
+  function resetRestore() { clearTimeout(restoring); restoring=undefined; }
+  cleanup(()=>{clearTimeout(leaving);resetRestore();});
+  function focus() {
+    clearTimeout(leaving);
+    if (restoring===undefined) card.focus();
+  }
+  function blur() {
+    clearTimeout(leaving);
+    leaving=setTimeout(card.blur,0);
+  }
+  effect(()=>{
+    if (!card.open()) {inside=false;return;}
+    if (!trigger()) return;
+    return keymap.bind("right",()=>target()?.focus(),{when:"notEditing",forFocus:true});
+  });
+  function change(event:Parameters<typeof card.change>[0]) {
+    const restore=!event.open && event.reason==="cancel" && inside;
+    card.change(event);
+    const node=restore?opener():undefined;
+    if (node) {
+      // Focus events arrive asynchronously. Bound the suppression if the
+      // original row disappears before the host can focus it.
+      resetRestore();
+      restoring=setTimeout(resetRestore,200);
+      node.focus();
+    }
+  }
+  return {
+    change,focus,blur,unregister:()=>{resetRestore();trigger.set(false);},
+    enter:()=>{trigger.set(true);focus();},leave:()=>{resetRestore();trigger.set(false);blur();},
+    enterPopup:()=>{inside=true;focus();},leavePopup:()=>{inside=false;blur();},
+  };
+}
+
 /**
  * Session status and unanswered mentions are independent, as in Tauri.
  * Pin and Archive occupy the time slot on hover and remain accessible in the menu.
@@ -253,6 +294,7 @@ export function SessionRow(props: {
   }
   const actionHover={onMouseEnter:actionEnter,onMouseLeave:actionLeave};
   let details:ViewRef|undefined;
+  const navigation=previewNavigation(card,()=>details,()=>opener);
   const key = pinKey(session);
   const pinned = () => store.settings().pinnedSessions.includes(key);
   const togglePin = () => {
@@ -275,10 +317,10 @@ export function SessionRow(props: {
   const cardBelow = () => windowSize().width < store.settings().sidebarWidth + 332;
 
   return (
-    <HoverCard openDelay={0} closeDelay={200} open={card.open()} onOpenChange={card.change}
+    <HoverCard openDelay={0} closeDelay={200} open={card.open()} onOpenChange={navigation.change}
       placement={cardBelow()?"bottom":"right"} align="start" offset={8}
       popupClass="w-64 rounded-md border border-border bg-popover shadow-md"
-      trigger={<View onFocusIn={card.focus} onFocusOut={card.blur}
+      trigger={<View onFocusIn={navigation.focus} onFocusOut={navigation.blur}
       onMouseMove={card.move} onMouseLeave={card.leave}
       class={
         selected()
@@ -301,7 +343,7 @@ export function SessionRow(props: {
         testID={`session-row-${session.sessionId}`}
         onMouseEnter={titleEnter} onMouseLeave={card.offTitle}
         onPressDown={e=>{if(e.clickCount)card.press();}}
-        onKeyDown={e=>{if (e.key==="ArrowRight" && card.open()) details?.focus();}}
+        onFocus={navigation.enter} onBlur={navigation.unregister}
         accessibilityLabel={rowLabel()}
         class="flex-1 flex-row items-center gap-2 py-1.5 pl-2 pr-1"
         onPress={e=>{card.close(); if (e.clickCount===2) rename(); else store.selectSession(session.sessionId);}}
@@ -397,7 +439,7 @@ export function SessionRow(props: {
       </>}
     </View>}>
       <View testID={"session-card-"+session.sessionId} selectable class="p-3 gap-1.5"
-        focusable ref={node=>{details=node;card.ref(node);}} onFocusIn={card.focus} onFocusOut={card.blur}
+        focusable ref={node=>{details=node;card.ref(node);}} onFocusIn={navigation.enterPopup} onFocusOut={navigation.leavePopup}
         onLayout={card.measure} onMouseEnter={card.reached}
         onMouseLeave={()=>card.change({open:false,reason:"hover"})}
         accessibilityLabel={labels().sessionCardAria.replace("{{title}}",()=>store.sessionTitle(session))}>
@@ -522,6 +564,8 @@ export function ChatList(props: { store: KaxStore }) {
           const shortcutLabel = () => noLocalFolder ? labels().openProjectFolders : labels().newChatIn;
           const card=previewCard(()=>projectMenu()===group.key,projectCardId(group.key));
           let pinButton:ViewRef|undefined;
+          let heading:ViewRef|undefined;
+          const navigation=previewNavigation(card,()=>pinButton,()=>heading);
           const pinLabel=()=>projectPinned(group)?labels().unpinProject:labels().pinProject;
           const edit = () => {card.close();store.projectDialog.set({entry,section:"General"});};
           const local = !entry.root.sharedId && entry.root.origin!=="relay" && !!entry.root.machineId && entry.root.machineId === store.daemonInfo()?.machineId;
@@ -541,15 +585,14 @@ export function ChatList(props: { store: KaxStore }) {
           });
           return (
             <View>
-              <HoverCard openDelay={0} closeDelay={200} open={card.open()} onOpenChange={card.change}
+              <HoverCard openDelay={0} closeDelay={200} open={card.open()} onOpenChange={navigation.change}
                 placement={projectBelow()?"bottom":"right"} align="start" offset={8}
                 popupClass="w-72 rounded-md border border-border bg-popover shadow-md"
                 trigger={<View class="group px-2 py-1 flex-row items-center gap-1"
-                  onMouseEnter={card.enter} onMouseMove={card.move} onMouseLeave={card.leave}
-                  onKeyDown={e=>{if (e.key==="ArrowRight" && card.open()) pinButton?.focus();}}>
-                <View class="flex-1 min-w-0" onFocusIn={card.focus} onFocusOut={card.blur}>
+                  onMouseEnter={card.enter} onMouseMove={card.move} onMouseLeave={card.leave}>
+                <View class="flex-1 min-w-0" onFocusIn={navigation.enter} onFocusOut={navigation.leave}>
                 <Button
-                  testID={`project-header-${group.key}`}
+                  testID={`project-header-${group.key}`} ref={node=>{heading=node;}}
                   accessibilityState={{expanded:!isCollapsed()}}
                   onPressDown={()=>{if(inputModality()!=="keyboard")card.press();}}
                   class="h-6 min-w-0 flex-row items-center gap-1.5 rounded-md hover:bg-row-hover"
@@ -629,7 +672,7 @@ export function ChatList(props: { store: KaxStore }) {
                   <Icon name={noLocalFolder ? "settings" : "squarePen"} size={14} />
                 </Button>
               </View>}>
-                <View selectable class="gap-1.5 py-2 px-3" onFocusIn={card.focus} onFocusOut={card.blur}
+                <View selectable class="gap-1.5 py-2 px-3" onFocusIn={navigation.enterPopup} onFocusOut={navigation.leavePopup}
                   ref={card.ref} onLayout={card.measure} onMouseEnter={card.reached}
                   accessibilityLabel={labels().projectCardLabel.replace("{{name}}",()=>group.label)}>
                   <View class="flex-row items-center gap-2">

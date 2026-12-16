@@ -8285,6 +8285,31 @@ test("sidebar cards keep project paths and pin hints reachable from the heading"
   await app.waitFor("text:Unpin project");
 });
 
+for (const key of ["right","tab","escape"]) test("sidebar cards route project heading focus with "+key,async()=>{
+  const app=await open("./View.fixture.tsx",{platform:"windows",width:1100,height:920});
+  const id=JSON.stringify(["m","one"]);
+  const pin="id:project-pin-"+id;
+  const heading="id:project-header-"+id;
+  for (let i=0;i<12 && !app.layout(pin);i++) await app.keyboard.press("tab");
+  expect(app.layout(pin)).toBeTruthy();
+  await app.keyboard.press(key==="escape"?"right":key);
+  if (key==="escape") {
+    await app.keyboard.press("escape");
+    await app.waitUntil(()=>!app.layout(pin));
+    await app.keyboard.press("tab");
+  }
+  if (key!=="right") {
+    await app.waitUntil(()=>!app.layout(pin));
+    await app.keyboard.press("enter");
+    await app.waitFor("text:Pin project");
+  } else {
+    await app.keyboard.press("enter");
+    await app.hover(heading);
+    await app.waitUntil(()=>app.accessibility(pin)?.name==="Unpin project");
+  }
+  expect(app.accessibility(heading)?.expanded).toBe(true);
+});
+
 test("sidebar cards open on keyboard focus and return Escape to the focused row",async()=>{
   const app=await open("./Controls.fixture.tsx",{platform:"windows",width:970,height:820});
   // Skip the fixture's catalog controls and focus the session row.
@@ -8294,6 +8319,10 @@ test("sidebar cards open on keyboard focus and return Escape to the focused row"
   await app.wait(260);
   expect(app.layout("id:session-card-fixture")).toBeTruthy();
   await app.keyboard.press("right");
+  await app.hover("id:zh");
+  await app.wait(300);
+  await app.keyboard.press("enter");
+  await app.wait(60);
   expect(app.layout("id:session-card-fixture")).toBeTruthy();
   await app.keyboard.press("escape");
   expect(app.layout("id:session-card-fixture")).toBeNull();
