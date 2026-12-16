@@ -987,6 +987,25 @@ test("stored helper with command options shows only the two native rows and thei
   expect(app.texts()).toContain("* topic");
 });
 
+test("open tool details and history dots follow the selected language without losing output",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1100,height:950});
+  await app.press("id:helper-batch");
+  await app.waitFor("id:tool-run-toggle-tc-4");
+  await app.press("id:tool-run-toggle-tc-4");
+  await app.press("id:tool-toggle-tc-4");
+  for(const [button,summary,input,exit,jump,question] of [
+    ["bound-default","已运行 2 条命令","代理输入","退出码 0","跳转到：Inspect branches","提问"],
+    ["running-long","2 コマンドを実行しました","エージェントへの入力","終了コード 0","移動先: Inspect branches","質問"],
+  ]){
+    await app.press("id:"+button);
+    expect(app.accessibility("id:tool-run-toggle-tc-4")?.name).toBe(summary);
+    for(const text of [input,exit,"v2.1"])expect(app.texts()).toContain(text);
+    expect(app.accessibility("id:round-dot-1")?.name).toBe(jump);
+    await app.hover("id:round-dot-1");
+    await app.waitUntil(()=>app.texts().includes(question));
+  }
+});
+
 test("parallel stored helper keeps each native result when the second command finishes first",()=>{
   let state=emptyTranscriptState();
   function push(kind:string,data:Record<string,unknown>) {

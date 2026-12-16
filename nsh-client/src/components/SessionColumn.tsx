@@ -832,6 +832,7 @@ export function SessionColumn(props: { store: KaxStore }) {
           {/* Center Transcript Row: RoundNav + Virtualized List + optional pinned SummaryCard */}
           <View class="flex-1 flex-row">
             <RoundNav
+              locale={store.settings().locale}
               rounds={() => store.activeTranscriptDisplay().rounds}
               visibleRounds={visibleRounds}
               running={() => store.activeTranscriptDisplay().roundOpen}

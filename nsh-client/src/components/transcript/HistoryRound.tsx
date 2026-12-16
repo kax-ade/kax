@@ -2,7 +2,7 @@ import { Text, View } from "nsh";
 import { Button, TextView } from "nsh/base";
 import { fenceRenderer } from "./FenceCopy";
 import { textMenu } from "../../ui/Input";
-import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
+import { sessionCatalog } from "../../locale";
 import type { KaxStore } from "../../store";
 import type { Preview } from "../../roundIndex";
 import { ProviderIcon } from "../../ui/ProviderIcon";
@@ -20,6 +20,7 @@ function HistoryAnswer(props:{store:KaxStore;scope:string;text:string}) {
 // File offsets and tool ids in earlier turns do not identify live actions.
 // Keep disclosure local and text selectable without live approval or run controls.
 export function HistoryRound(props:{store:KaxStore;preview:Preview;part:"prompt"|"header"|"answer";onPinnedToggle?:()=>void}) {
+  const session=()=>sessionCatalog(props.store.settings().locale);
   const history=props.store.roundHistory;
   const preview=props.preview;
   const row=preview.row;
@@ -28,7 +29,7 @@ export function HistoryRound(props:{store:KaxStore;preview:Preview;part:"prompt"
   const prompt=()=>open()?details()?.items?.find(item=>item.kind==="entry" && item.entry.kind==="user"):undefined;
   const question=()=>{
     const entry=prompt();
-    return (entry?.kind==="entry"?entry.entry.text:preview.prompt)||session.round.summaryUntitled;
+    return (entry?.kind==="entry"?entry.entry.text:preview.prompt)||session().round.summaryUntitled;
   };
   function toggle(){
     props.onPinnedToggle?.();
@@ -45,23 +46,23 @@ export function HistoryRound(props:{store:KaxStore;preview:Preview;part:"prompt"
     <Button testID={(props.onPinnedToggle?"pinned-":"")+"history-toggle-"+row.id} class="flex-row items-center gap-2"
       accessibilityState={{expanded:open()}} onPress={toggle}>
       <ProviderIcon vendor={props.store.activeSession()?.vendor??""}/>
-      <Text class="text-xs text-muted-foreground">{open()?session.round.hideWork:session.round.showWork}</Text>
+      <Text class="text-xs text-muted-foreground">{open()?session().round.hideWork:session().round.showWork}</Text>
       <Text class="text-xs text-muted-foreground">{open()?"▾":"▸"}</Text>
     </Button>
   </View>;
   return <View class="gap-2 pb-2">
-    {open() && details()?.loading?<Text class="text-xs text-muted-foreground">{session.round.loadingDetails}</Text>:null}
+    {open() && details()?.loading?<Text class="text-xs text-muted-foreground">{session().round.loadingDetails}</Text>:null}
     {open() && details()?.error?<View class="gap-1">
       <Text class="text-xs text-destructive">{details()?.error}</Text>
       <Button testID={"history-retry-"+row.id} onPress={()=>void history.expand(preview)}>
-        <Text class="text-xs text-primary-ink">{session.round.retryDetails}</Text>
+        <Text class="text-xs text-primary-ink">{session().round.retryDetails}</Text>
       </Button>
     </View>:null}
     {open() && details()?.items?.length?<View selectable class="gap-2">
       {details()?.items?.map(item=>{
         if(item.kind==="tool_run")return <View class="gap-1">{item.calls.map(call=>{
           const result=item.results[call.toolCallId||call.id];
-          const desc=describeToolCall(call,result);
+          const desc=describeToolCall(call,result,session().tool);
           return <View class="gap-1 rounded-md p-2 bg-muted/30">
             <Text class="text-xs text-muted-foreground">{desc.verb+" "+(desc.command||desc.filePath||call.toolName||"")}</Text>
             {result?.text?<Text class={"text-xs font-mono "+(result.isError?"text-destructive":"text-muted-foreground")}>{result.text}</Text>:null}
@@ -72,6 +73,6 @@ export function HistoryRound(props:{store:KaxStore;preview:Preview;part:"prompt"
           scope={JSON.stringify([preview.dot.id,item.id])} text={item.entry.text}/>;
         return <Text class="text-xs text-muted-foreground">{item.entry.text}</Text>;
       })}
-    </View>:<HistoryAnswer store={props.store} scope={preview.dot.id} text={preview.answer || session.round.summaryNoAnswer}/>}
+    </View>:<HistoryAnswer store={props.store} scope={preview.dot.id} text={preview.answer || session().round.summaryNoAnswer}/>}
   </View>;
 }

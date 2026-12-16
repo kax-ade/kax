@@ -6,6 +6,18 @@ import { settings as zh } from "../../packages/client/src/i18n/catalogs/zh-CN/se
 import { machine as machineEn } from "../../packages/client/src/i18n/catalogs/en/machine";
 import { machine as machineJa } from "../../packages/client/src/i18n/catalogs/ja/machine";
 import { machine as machineZh } from "../../packages/client/src/i18n/catalogs/zh-CN/machine";
+import { session as sessionEn } from "../../packages/client/src/i18n/catalogs/en/session";
+import { session as sessionJa } from "../../packages/client/src/i18n/catalogs/ja/session";
+import { session as sessionZh } from "../../packages/client/src/i18n/catalogs/zh-CN/session";
+
+const sessions={en:sessionEn,ja:sessionJa,"zh-CN":sessionZh};
+export function sessionCatalog(locale:LocaleSetting) {
+  return sessions[resolveLocale(locale,localeSettings().languages)];
+}
+
+export function showFullInput(locale:LocaleSetting) {
+  return {en:"Show full input",ja:"入力全体を表示","zh-CN":"显示完整输入"}[resolveLocale(locale,localeSettings().languages)];
+}
 
 const catalogs={en,ja,"zh-CN":zh};
 const machines={en:machineEn,ja:machineJa,"zh-CN":machineZh};

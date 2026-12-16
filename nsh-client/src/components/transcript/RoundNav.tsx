@@ -1,5 +1,5 @@
 import { computed, createMotion, effect, inputModality, reduceMotion, signal, Text, View } from "nsh";
-import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
+import { sessionCatalog } from "../../locale";
 import { Button, Tooltip } from "nsh/base";
 import { formatTurnTimestamp } from "../../ui/tokens";
 import { elapsedMs, elapsedParts } from "../../../../packages/client/src/components/transcript/elapsed";
@@ -9,7 +9,7 @@ export function railWheelDelta(y:number,mode:"points"|"lines",control:boolean) {
   return control?0:y*(mode==="lines"?16:1);
 }
 
-function roundWhen(round:TranscriptRound,running:boolean) {
+function roundWhen(round:TranscriptRound,running:boolean,session:ReturnType<typeof sessionCatalog>) {
   const when=formatTurnTimestamp(round.ts);
   const span=running || round.ts===round.endedAt?undefined:elapsedMs(round.ts,round.endedAt);
   if(!when || span===undefined)return when;
@@ -27,6 +27,7 @@ function roundWhen(round:TranscriptRound,running:boolean) {
  * One clickable dot per user round; active dot is enlarged, error rounds tint `destructive`.
  */
 export function RoundNav(props: {
+  locale?:Parameters<typeof sessionCatalog>[0];
   rounds: () => TranscriptRound[];
   visibleRounds: () => ReadonlySet<number>;
   running: () => boolean;
@@ -35,6 +36,7 @@ export function RoundNav(props: {
   onWheel: (delta:number) => void;
 }) {
   const { rounds, visibleRounds, running, onSelectRound } = props;
+  const session=()=>sessionCatalog(props.locale??'en');
   const height=signal(0);
   const focus=signal<string|null>(null);
   const top=computed(()=>{
@@ -68,7 +70,7 @@ export function RoundNav(props: {
 
   return (
     <View testID="round-nav-rail" class="w-7 shrink-0 overflow-hidden"
-      accessibilityLabel={session.round.navAria}
+      accessibilityLabel={session().round.navAria}
       onLayout={e=>height.set(e.bounds.size.height)}
       onWheel={e=>{
         const delta=railWheelDelta(e.delta.y,e.deltaMode,e.modifiers.control);
@@ -95,18 +97,18 @@ export function RoundNav(props: {
                   onFocusOut={()=>{if(focus()===round.id)focus.set(null);}}>
                 <Button
                   testID={`round-dot-${round.index}`}
-                  accessibilityLabel={round.prompt?session.round.jumpTo.replace("{{prompt}}",()=>round.prompt!):session.round.jumpToUntitled}
+                  accessibilityLabel={round.prompt?session().round.jumpTo.replace("{{prompt}}",()=>round.prompt!):session().round.jumpToUntitled}
                   tooltip={<Tooltip placement="right" class="w-80 px-3 py-2 gap-1.5 rounded-md bg-popover border border-border shadow-md">
-                    {round.ts ? <Text class="text-xs text-muted-foreground">{roundWhen(round,isLast && running())}</Text> : null}
+                    {round.ts ? <Text class="text-xs text-muted-foreground">{roundWhen(round,isLast && running(),session())}</Text> : null}
                     <View>
-                      <Text class="text-[11px] text-muted-foreground font-medium">{session.round.summaryQuestion}</Text>
-                      <Text class="text-popover-foreground text-xs leading-4 max-h-12 overflow-hidden">{round.prompt || session.round.summaryUntitled}</Text>
+                      <Text class="text-[11px] text-muted-foreground font-medium">{session().round.summaryQuestion}</Text>
+                      <Text class="text-popover-foreground text-xs leading-4 max-h-12 overflow-hidden">{round.prompt || session().round.summaryUntitled}</Text>
                     </View>
                     <View>
-                      <Text class="text-[11px] text-muted-foreground font-medium">{session.round.summaryAnswer}</Text>
+                      <Text class="text-[11px] text-muted-foreground font-medium">{session().round.summaryAnswer}</Text>
                       {round.answer ? (
                         <Text class="text-popover-foreground text-xs leading-4 max-h-20 overflow-hidden">{round.answer}</Text>
-                      ) : <Text class="text-muted-foreground text-xs italic">{isLast && running() ? session.round.summaryRunning : session.round.summaryNoAnswer}</Text>}
+                      ) : <Text class="text-muted-foreground text-xs italic">{isLast && running() ? session().round.summaryRunning : session().round.summaryNoAnswer}</Text>}
                     </View>
                   </Tooltip>}
                   class="group w-full h-4 rounded-sm items-center justify-center"
