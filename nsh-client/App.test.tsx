@@ -2993,6 +2993,7 @@ test("sidebar date filters explain hidden registered chats and Show all restores
 test("sidebar hover strips provider credentials, query and fragment",async()=>{
   const app=await open("./Controls.fixture.tsx",{platform:"windows",width:1100,height:900});
   await app.hover("id:session-row-fixture");
+  expect(app.texts()).toContain("vendor/large-reasoning-model-with-a-long-name");
   expect(app.texts()).toContain("https://proxy.test/v1");
   expect(app.texts().some(text=>text.includes("secret") || text.includes("user:p") || text.includes("#part"))).toBe(false);
 });
@@ -8308,6 +8309,24 @@ test("sidebar cards leave room for the provider and unavailable Archive explanat
   expect(app.layout("id:rename-input-fixture")).toBeNull();
   expect(app.layout("id:rename-session-fixture")).toBeTruthy();
   expect(app.accessibility("id:rename-session-fixture")?.description).toBe("Chat not available in this workspace.");
+});
+
+test("sidebar cards dismiss immediately on leaving a preview or travelling away from the row",async()=>{
+  const app=await open("./Filing.fixture.tsx",{platform:"windows",width:970,height:820,clock:{}});
+  const card="id:session-card-test-0";
+  await app.hover("id:session-row-test-0");
+  await app.wait(50);
+  await app.hover(card);
+  await app.hover("id:session-row-test-0");
+  expect(app.layout(card)).not.toBeNull();
+  await app.hover(card);
+  await app.hover("id:blank-chat");
+  expect(app.layout(card)).toBeNull();
+  await app.hover("id:session-row-test-0");
+  await app.wait(50);
+  expect(app.layout(card)).not.toBeNull();
+  await app.hover("id:blank-chat");
+  expect(app.layout(card)).toBeNull();
 });
 
 test("sidebar cards yield to row actions without blocking travel to the preview",async()=>{

@@ -68,7 +68,7 @@ type Point={x:number;y:number};
 type MousePosition={pagePosition:Point};
 type CardId=symbol|string;
 const activeCard = signal<CardId|null>(null);
-let aim:{open:()=>boolean;from:Point;edge:number;top:number;bottom:number}|undefined;
+let aim:{open:()=>boolean;from:Point;left:number;right:number;top:number;bottom:number}|undefined;
 let waiting:{open:()=>void;timer:ReturnType<typeof setTimeout>}|undefined;
 function cancelWait() {
   clearTimeout(waiting?.timer);
@@ -76,10 +76,18 @@ function cancelWait() {
 }
 function crossing(point:Point) {
   if(!aim?.open())return false;
-  const {from,edge,top,bottom}=aim;
-  const progress=(point.x-from.x)/(edge-from.x);
-  return progress>0 && progress<=1 && point.y>=from.y+(top-from.y)*progress &&
-    point.y<=from.y+(bottom-from.y)*progress;
+  const {from,left,right,top,bottom}=aim;
+  // A corner exposes two edges; either is a valid route to the popup.
+  function toward(origin:number,position:number,min:number,max:number,
+    crossOrigin:number,crossPosition:number,start:number,end:number){
+    const edge=origin<min?min:origin>max?max:undefined;
+    if(edge===undefined)return false;
+    const progress=(position-origin)/(edge-origin);
+    return progress>0 && progress<=1 && crossPosition>=crossOrigin+(start-crossOrigin)*progress &&
+      crossPosition<=crossOrigin+(end-crossOrigin)*progress;
+  }
+  return toward(from.x,point.x,left,right,from.y,point.y,top,bottom) ||
+    toward(from.y,point.y,top,bottom,from.x,point.x,left,right);
 }
 function previewCard(blocked:()=>boolean,id:CardId=Symbol()) {
   let focused=false;
@@ -121,14 +129,20 @@ function previewCard(blocked:()=>boolean,id:CardId=Symbol()) {
     clearTimeout(pause);
     pause=undefined;
   }
-  function leave(){
+  function leave(event:MousePosition){
     offTitle();
     if(open() && last && bounds){
       const {pagePosition:{x,y},bounds:{size}}=bounds;
-      // Narrow windows can place the popup underneath the row.
-      if(x>=last.x || x+size.width<=last.x){
-        aim={open,from:last,edge:x>=last.x?x:x+size.width,top:y,bottom:y+size.height};
-      }
+      // Follow the edge facing the title, including when the popup is below it.
+      const right=x+size.width;
+      const bottom=y+size.height;
+      aim={open,from:last,left:x,right,top:y,bottom};
+      const point=event.pagePosition;
+      const inside=point.x>=x && point.x<=right && point.y>=y && point.y<=bottom;
+      // Project headings keep their full grace period. If the host supplies
+      // no movement on leave, let HoverCard handle the gap as usual.
+      if(typeof id==="symbol" && !focused && !inside && !crossing(point) &&
+          (point.x!==last.x || point.y!==last.y))close();
     }
     last=undefined;
   }
@@ -385,14 +399,17 @@ export function SessionRow(props: {
       <View testID={"session-card-"+session.sessionId} selectable class="p-3 gap-1.5"
         focusable ref={node=>{details=node;card.ref(node);}} onFocusIn={card.focus} onFocusOut={card.blur}
         onLayout={card.measure} onMouseEnter={card.reached}
+        onMouseLeave={()=>card.change({open:false,reason:"hover"})}
         accessibilityLabel={labels().sessionCardAria.replace("{{title}}",()=>store.sessionTitle(session))}>
         <View class="flex-row items-start gap-2">
           <Text class="text-sm font-medium flex-1 max-h-[60px] overflow-hidden text-popover-foreground">{store.sessionTitle(session)}</Text>
           <Text class="text-muted-foreground text-[11px]">{relTime()}</Text>
         </View>
-        <View class="flex-row items-center gap-2">
+        <View class="flex-row items-start gap-2" accessibilityLabel={labels().sessionCardProvider}>
           <ProviderIcon vendor={session.vendor} working={store.sessionWorking(session)} />
-          <Text class="text-xs text-muted-foreground flex-1">{[providerLabel(session.vendor), session.model].filter(Boolean).join(" · ")}</Text>
+          <Text class="text-xs text-muted-foreground">{providerLabel(session.vendor)}</Text>
+          {session.model?<><Text class="text-xs text-muted-foreground">·</Text>
+            <Text class="text-xs font-mono text-muted-foreground flex-1">{session.model}</Text></>:null}
         </View>
         {endpoint?<View class="flex-row items-start gap-2">
           <Icon name="globe" size={14}/>
