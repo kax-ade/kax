@@ -17,7 +17,12 @@ mount(()=>{
         throw Error("transport already disconnected");
       }
       events.update(prev=>[...prev,"search "+machineId]);
-      if (cmd.terms[0]==="pending") return;
+      if (cmd.terms[0]==="pending" || (machineId==="b" && cmd.has?.includes("code"))) return;
+      if (cmd.terms[0]==="failed") {
+        emit(JSON.stringify({type:"session.search.result",machineId,sourceMachineId:machineId,requestId,
+          hits:[],error:"unavailable",truncated:true,scannedBytes:0,scannedSessions:0}));
+        return;
+      }
       if (cmd.terms[0]==="absent") {
         emit(JSON.stringify({type:"session.search.result",machineId,sourceMachineId:machineId,requestId,
           hits:[],truncated:false,scannedBytes:100,scannedSessions:1}));
@@ -26,7 +31,7 @@ mount(()=>{
       if (cmd.sessionIds.join(",")!==machineId+"-chat" || cmd.authors[0]!=="user" ||
           cmd.terms.join("|")!=="blue sky" || !cmd.excludeAutomated) throw Error("unexpected query");
       const reply=(sourceMachineId:string,excerpt:string)=>emit(JSON.stringify({
-        type:"session.search.result",machineId,sourceMachineId,requestId,truncated:machineId==="a",
+        type:"session.search.result",machineId,sourceMachineId,requestId,truncated:machineId==="a",scannedBytes:100,scannedSessions:machineId==="a"?2:3,
         hits:[machineId+"-chat","unlisted"].map(sessionId=>({sessionId,machineId,score:1,author:"user",
           sessionName:"Shared title",ranges:[{start:0,len:8}],has:["code"],
           excerpt:sessionId==="unlisted"?"unlisted text":excerpt,ts:"2026-12-01T10:00:00Z",vendor:"codex"})),

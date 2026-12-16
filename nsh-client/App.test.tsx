@@ -5715,6 +5715,17 @@ test("history search repeats the shortcut to reopen filters after dismissing the
   expect(app.value("id:global-search-input")).toBe("old");
 });
 
+test("history search explains unresolved filters on hover before sending a request",async()=>{
+  const app=await open("./Search.fixture.tsx",{platform:"windows",width:1100,height:820});
+  await app.type("id:global-search-input",'vendor:codex machine:missing from:me ');
+  await app.keyboard.press("escape");
+  await app.hover("id:search-chip-0");
+  await app.waitUntil(()=>app.texts().includes("No machine matches missing."));
+  await app.press("id:search-remove-0");
+  expect(app.value("id:global-search-input")).toBe("vendor:codex from:me ");
+  expect(app.texts().some(t=>t.startsWith("search a"))).toBe(false);
+});
+
 test("history search removes one filter without touching a quoted phrase or its duplicate",async()=>{
   const app=await open("./Search.fixture.tsx",{platform:"windows",width:1100,height:820});
   await app.type("id:global-search-input",'"from:me" from:me has:code from:me');
@@ -5755,14 +5766,16 @@ test("history search binds hits to host and registered chat, rejects unknown sco
   await app.press("id:search-submit");
   await app.waitUntil(()=>app.texts().includes("unopened b"));
   expect(app.texts()).toContain("unopened a");
-  expect(app.texts()).toContain("c is offline.");
-  expect(app.texts()).toContain("a: only part of the history was searched.");
+  expect(app.texts()).toContain("2 of 2 machines answered.");
+  expect(app.texts()).toContain("a stopped early, so there may be more history to search.");
+  expect(app.texts()).toContain("5 conversations read.");
   expect(app.texts().includes("wrong source")).toBe(false);
   expect(app.texts().includes("unlisted text")).toBe(false);
   await app.press("id:search-sort-newest");
   await app.type("id:global-search-input"," machine:missing");
   await app.press("id:search-submit");
-  expect(app.texts()).toContain("Unknown or incomplete filter: machine:missing");
+  expect(app.texts().join(" ")).toContain("No machine matches missing.");
+  expect(app.layout("id:search-coverage")).toBeNull();
   expect(app.texts().includes("unopened b")).toBe(false);
   expect(app.texts()).toContain("search a,search b");
 });
@@ -5805,11 +5818,65 @@ test("history search shows syntax, repeats a recent query after zero matches, th
   await app.type("id:global-search-input","machine:a absent");
   await app.press("id:search-submit");
   await app.waitUntil(()=>app.texts().includes("Nothing matched machine:a absent."));
+  expect(app.texts()).toContain("1 of 1 machines answered.");
+  expect(app.texts()).toContain("1 conversations read.");
   await app.press("id:recent-query-0");
   await app.waitUntil(()=>app.texts().includes("search a,search a"));
   await app.press("id:recent-clear");
   expect(app.layout("id:recent-query-0")).toBeNull();
   expect(app.texts()).toContain("Nothing matched machine:a absent.");
+});
+
+test("history search reports disjoint filters and offline conversations without a wider request",async()=>{
+  const app=await open("./Search.fixture.tsx",{platform:"windows",width:1100,height:820});
+  await app.type("id:global-search-input","machine:a in:b-chat");
+  await app.press("id:search-submit");
+  expect(app.texts()).toContain("Nothing matched machine:a in:b-chat.");
+  await app.press("id:search-clear");
+  await app.type("id:global-search-input","in:c-chat");
+  await app.press("id:search-submit");
+  expect(app.texts()).toContain("No answer from c.");
+  expect(app.texts().some(t=>t.startsWith("search "))).toBe(false);
+});
+
+test("history search failed replies cannot double-count discarded partial results",async()=>{
+  const app=await open("./Search.fixture.tsx",{platform:"windows",width:1100,height:820});
+  await app.type("id:global-search-input","machine:a failed");
+  await app.press("id:search-submit");
+  await app.waitUntil(()=>app.texts().includes("No answer from a."));
+  expect(app.texts().some(t=>t.includes("stopped early"))).toBe(false);
+  expect(app.texts()).toContain("a: unavailable");
+});
+
+test("history search keeps finished results on Stop and clears coverage with the query",async()=>{
+  const app=await open("./Search.fixture.tsx",{platform:"windows",width:1100,height:820});
+  await app.type("id:global-search-input",'"blue sky" from:me has:code');
+  await app.press("id:search-submit");
+  await app.waitUntil(()=>app.texts().includes("unopened a"));
+  expect(app.texts()).toContain("1 of 2 machines answered.");
+  await app.press("id:search-submit");
+  expect(app.texts()).toContain("search a,search b,cancel b");
+  expect(app.texts()).toContain("No answer from b.");
+  expect(app.texts()).toContain("unopened a");
+  await app.press("id:search-clear");
+  expect(app.layout("id:search-coverage")).toBeNull();
+  expect(app.texts().includes("unopened a")).toBe(false);
+  await app.type("id:global-search-input","machine:c absent");
+  await app.press("id:search-submit");
+  expect(app.texts()).toContain("No answer from c.");
+  expect(app.texts()).toContain("0 of 1 machines answered.");
+  expect(app.texts()).toContain("search a,search b,cancel b");
+});
+
+test("history search quick filters leave quoted text and spacing intact",async()=>{
+  const app=await open("./Search.fixture.tsx",{platform:"windows",width:1100,height:820});
+  const phrase='"find  vendor:codex in this"';
+  await app.type("id:global-search-input",phrase);
+  await app.keyboard.press("escape");
+  await app.press("id:search-facet-vendor:codex");
+  expect(app.value("id:global-search-input")).toBe(phrase+" vendor:codex");
+  await app.press("id:search-facet-vendor:codex");
+  expect(app.value("id:global-search-input")).toBe(phrase);
 });
 
 test("history search Stop cancels the active requests without showing zero matches",async()=>{
@@ -5819,6 +5886,8 @@ test("history search Stop cancels the active requests without showing zero match
   await app.press("id:search-submit");
   expect(app.texts()).toContain("search a,search b,cancel a,cancel b");
   expect(app.texts()).toContain("Search stopped.");
+  expect(app.texts()).toContain("0 of 2 machines answered.");
+  expect(app.texts()).toContain("No answer from a, b.");
   expect(app.texts().includes("No matching conversations")).toBe(false);
 });
 
