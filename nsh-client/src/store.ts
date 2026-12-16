@@ -3832,7 +3832,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const assetsCurrent=(tab:AssetTab)=>assetTargets(tab.projectKey).some(t=>t.id===tab.id &&
     t.root===tab.root && t.machineId===tab.machineId && t.version===tab.version);
   const assets=assetLibrary(assetsCurrent,(tab,instance,method,raw)=>
-    localClient.assetsAction(tab.machineId,tab.root,instance,method,raw));
+    localClient.assetsAction(tab.machineId,tab.root,instance,method,raw),
+    (tab,instance,method,raw)=>localClient.assetsReview(tab.machineId,tab.root,instance,method,raw));
   pluginListeners.add(assets.receive);
   function openAssets(tab:AssetTab){
     if(!assetsCurrent(tab))return;

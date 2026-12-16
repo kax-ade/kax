@@ -28,34 +28,66 @@ pub fn command(
     method: String,
     raw: String,
 ) -> Result<(String, ClientCommand), String> {
-    // The package cannot invoke the purchase/allowance confirmation APIs or
-    // request arbitrary service methods by changing a message in its frame.
-    if machine.is_empty()
-        || root.trim().is_empty()
-        || instance.is_empty()
-        || raw.len() > 24000
-        || !matches!(
-            method.as_str(),
-            "view.open"
-                | "view.reset"
-                | "status"
-                | "auth.start"
-                | "auth.poll"
-                | "auth.logout"
-                | "wallet.read"
-                | "wallet.ledger"
-                | "assets.list"
-                | "assets.search"
-                | "assets.detail"
-                | "assets.read"
-                | "assets.import"
-                | "assets.reveal"
-                | "generation.allowance"
-                | "generation.capabilities"
-                | "generation.operations"
-                | "generation.builds"
-        )
-    {
+    // The package cannot invoke review methods by changing a frame message.
+    if !matches!(
+        method.as_str(),
+        "view.open"
+            | "view.reset"
+            | "status"
+            | "auth.start"
+            | "auth.poll"
+            | "auth.logout"
+            | "wallet.read"
+            | "wallet.ledger"
+            | "assets.list"
+            | "assets.search"
+            | "assets.detail"
+            | "assets.read"
+            | "assets.import"
+            | "assets.reveal"
+            | "generation.allowance"
+            | "generation.capabilities"
+            | "generation.operations"
+            | "generation.builds"
+            | "generation.revoke"
+    ) {
+        return Err("Unavailable library operation".into());
+    }
+    scoped_command(machine, root, instance, method, raw)
+}
+
+// This channel is called only by the host review flow; never dispatch a frame
+// method through it, even if it happens to name a real service operation.
+pub fn review(
+    machine: String,
+    root: String,
+    instance: String,
+    method: String,
+    raw: String,
+) -> Result<(String, ClientCommand), String> {
+    if !matches!(
+        method.as_str(),
+        "purchase.quote" | "purchase.confirm" | "allowance.quote" | "allowance.confirm"
+    ) {
+        return Err("Invalid library review".into());
+    }
+    scoped_command(
+        machine,
+        root,
+        instance,
+        format!("kax-plugin-bridge.gearZero.{method}"),
+        raw,
+    )
+}
+
+fn scoped_command(
+    machine: String,
+    root: String,
+    instance: String,
+    method: String,
+    raw: String,
+) -> Result<(String, ClientCommand), String> {
+    if machine.is_empty() || root.trim().is_empty() || instance.is_empty() || raw.len() > 24000 {
         return Err("Unavailable library operation".into());
     }
     let params: Value = serde_json::from_str(&raw).map_err(|_| "Invalid library request")?;
@@ -240,9 +272,9 @@ async fn download(
 mod tests {
     use super::*;
     use kax_transport::{
+        ClientError, SessionTransport,
         host::{BinaryFrameMessage, EventHandler, Subscription},
         session_transport::{BinaryHandler, BoxFuture},
-        ClientError, SessionTransport,
     };
     use serde_json::json;
 
@@ -335,6 +367,9 @@ fn asset_library_binds_project_and_refuses_unreviewed_spending() {
     assert!(msg.context.session_id.is_none());
     assert_eq!(msg.instance_id.as_deref(), Some("first"));
     for name in [
+        "purchase.quote",
+        "allowance.confirm",
+        "kax-plugin-bridge.gearZero.allowance.confirm",
         "assets.purchase",
         "generation.grant",
         "kax-plugin-bridge.gearZero.purchase.confirm",
@@ -343,5 +378,19 @@ fn asset_library_binds_project_and_refuses_unreviewed_spending() {
     ] {
         assert!(call(name, valid).is_err());
     }
+    let host = |method: &str| {
+        review(
+            "desk".into(),
+            "/repo".into(),
+            "first".into(),
+            method.into(),
+            valid.into(),
+        )
+    };
+    assert!(host("assets.search").is_err());
+    let (_, ClientCommand::PluginCall(msg)) = host("purchase.quote").unwrap() else {
+        panic!()
+    };
+    assert_eq!(msg.method, "kax-plugin-bridge.gearZero.purchase.quote");
     assert!(call("assets.import", "{}").is_err());
 }

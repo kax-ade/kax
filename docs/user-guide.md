@@ -4054,9 +4054,12 @@ origin; switching to Production does not reuse a legacy token.
 In NSH, open a local project's **…** menu and choose **Asset Library** for
 the folder you want to use. This requires the Gear Zero Assets plugin on
 the local machine. Removing that folder or disabling the plugin closes
-access to the library. NSH supports browsing and importing assets you
-already have access to. Purchases and generation approvals are unavailable
-in this project editor.
+access to the library. Before buying an asset, review the account, environment,
+price and balance in the desktop dialog. Buying does not import the asset.
+To set a finite allowance, select a native build under **Generation budget**
+and review its total, spending, holds and remaining coins. These dialogs
+always ask, even with general plugin confirmations turned off. This project
+editor cannot set a chat allowance or submit generation jobs.
 
 From a local macOS connection, open **Asset Library** on the machine to browse, or on a project
 to import. Gear Zero decides whether the account may browse/search the shared library. An account

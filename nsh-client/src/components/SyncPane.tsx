@@ -1,3 +1,4 @@
+import {AssetReview} from "./AssetReview";
 import {cleanup,Clipboard,colorScheme,effect,signal,Text,View,WebView,type WebViewRef} from "nsh";
 import {Button} from "nsh/base";
 import type {KaxStore} from "../store";
@@ -36,6 +37,7 @@ export function SyncPane(props:{store:KaxStore;tab:SyncTab|AssetTab}){
     if(!Number.isSafeInteger(params.viewGeneration) || Number(params.viewGeneration)<0)throw Error();
     if(method!=="view.open" && viewGeneration!==params.viewGeneration)throw Error();
     if(method==="view.open" || method==="view.reset" || method.startsWith("auth.")){
+      store.assets.cancelReview(instanceId);
       ++revision;
       receipt=undefined;
       store.cancelAssetPreviews(instanceId);
@@ -50,7 +52,9 @@ export function SyncPane(props:{store:KaxStore;tab:SyncTab|AssetTab}){
       return {ok:true,value:{done:true}};
     }
     if(method==="assets.reveal")throw Error();
-    const result=await store.assets.call(target,instanceId,method,params) as
+    const result=await (method==="assets.purchase" || method==="generation.grant"
+      ?store.assets.review(target,instanceId,method,params)
+      :store.assets.call(target,instanceId,method,params)) as
       {ok:boolean;value?:{viewGeneration?:number;path?:string;mime?:string}};
     if(!current() || issued!==revision)throw Error();
     if(!result?.ok)return result;
@@ -102,6 +106,7 @@ export function SyncPane(props:{store:KaxStore;tab:SyncTab|AssetTab}){
   return <View class="flex-1">
     {html()?<WebView class="flex-1" incognito allowNavigation={[]} html={html()} ref={node=>{view=node;}}
       onMessage={e=>void receive(e.data)} onError={revoke}/>:<Text class="p-3 text-sm text-muted-foreground">{problem()||"Loading "+tab.title+"…"}</Text>}
+    {tab.kind==="assets" && store.assets.prompt()?.instance===instanceId?<AssetReview store={store} prompt={store.assets.prompt()!}/>:null}
   </View>;
 }
 

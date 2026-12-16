@@ -23,6 +23,7 @@ Kax uses one default Session + Reference layout with no separate Workstation/Wor
   - `NativePlugins`: inspects local `~/.kax/plugins` daemon manifests and `.nshpkg` native UI extension bundles.
 - **`src/` & `App.tsx`** — Native `nsh` TSX UI. The transcript converter, tool descriptions, command parsing and English tool labels are shared with `packages/client`; its Acorn dependency parses Codex wrapper scripts without executing them.
   - Script and agent sessions are hidden by default. Choose **Workspace settings → Show sessions started by scripts and agents** to include them. Sessions you take over in Kax stay visible.
+  - Asset Library asks before every purchase and finite native build allowance. Check the account, environment, and coin amount in the dialog. Import is separate.
   - UI Studio, Sync and Asset Library receive the app language on open and when it changes, without reloading the panel. The pinned Files heading and folder chooser also follow the app language.
   - Projects uses the app language for counts, settings, roles and folder moves. Shared project cards count locations and chats across machines; edit a project to inspect its folders by machine.
   - Shared project settings disable changes while the relay is offline and reload permissions on reconnect. Retry the connection or a failed permission check in the dialog. Pending deletion, transfer and move confirmations close when the connection drops.
