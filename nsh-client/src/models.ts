@@ -14,10 +14,10 @@ export function vendorCatalog(models:MachineModel[],vendor:VendorName) {
 }
 
 export function visibleModelOptions(models:MachineModel[], vendor:VendorName, settings:AppSettings,
-  machineId:string, selected:string|undefined, fork:boolean, served?:readonly string[]) {
+  machineId:string, selected:string|undefined, providerOnly:boolean, served?:readonly string[]) {
   const options=modelOptionsFor(vendorCatalog(models,vendor),vendor);
   const keep=modelOptionFor(options,selected)?.id;
-  const choices=fork?options.filter(row=>optionFamily(row,vendor)===vendor ||
+  const choices=providerOnly?options.filter(row=>row.id===keep || optionFamily(row,vendor)===vendor ||
     (row.source==="custom" && modelFamily(row.id)===undefined)):options;
   const shown=shownModelOptions(choices,settings.hiddenModelSources[vendor],keep,served,vendor);
   return withoutHiddenModels(shown,settings.hiddenModels[machineId]?.[vendor],keep,vendor);

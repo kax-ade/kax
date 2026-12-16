@@ -1815,6 +1815,9 @@ test("model picker localizes an explicit default binding missing from the catalo
   await app.press("id:composer-model-btn");
   await app.press("id:effort-models");
   expect(app.accessibility("id:composer-model-default")?.selected).toBe(true);
+  expect(app.layout("id:composer-model-base")).not.toBeNull();
+  expect(app.layout("id:composer-model-gateway/gpt-5")).not.toBeNull();
+  expect(app.layout("id:composer-model-gateway/claude")).toBeNull();
   expect(app.texts()).toContain("默认");
   expect(app.texts()).not.toContain("default");
 });
@@ -2102,11 +2105,17 @@ test("draft model typeahead and context keys choose only advertised 1M variants"
   await app.press("id:effort-models");
   expect(app.layout("id:draft-model-claude-sonnet[1m]")).toBeNull();
   expect(app.texts()).toContain("Opus");
-  await app.keyboard.press("s");
+  await app.keyboard.press("o");
+  await app.hover("id:draft-model-claude-sonnet-1m");
+  await app.waitUntil(()=>app.texts().includes("Sonnet with 1M context"),{timeout:1200});
+  expect(app.accessibility("id:draft-model-claude-sonnet")?.description).toContain("press Right arrow to use it");
   await app.keyboard.press("right");
   expect(app.texts()).toContain("Sonnet · 1M");
   await app.press("id:draft-model-btn");
   await app.press("id:effort-models");
+  expect(app.accessibility("id:draft-model-claude-sonnet")?.description).toContain("press Left arrow to turn it off");
+  await app.hover("id:draft-model-claude-sonnet-id");
+  await app.waitUntil(()=>app.texts().includes("sonnet[1m] → claude-sonnet-4-5[1m]"),{timeout:1200});
   await app.keyboard.press("left");
   expect(app.texts()).toContain("Sonnet");
   await app.press("id:draft-model-btn");

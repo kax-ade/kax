@@ -2382,11 +2382,16 @@ To stop offering a model your endpoint lists, press **Hide** on its row in the m
 list. That hides it from that agent's menus for that machine, on this computer only. It stays
 hidden when you refresh the list, and the **Hidden** list under the models has a **Restore** button
 for each one. A model a chat is already using stays in that chat's menu.
+In an existing chat, the model menu shows the provider's own models and
+custom IDs with no recognized family. A new draft can also list other
+model families served by the same gateway.
 
 When a model offers both standard and 1M context, choose its name for standard
 context or its **1M** chip for the longer window. With the row focused, press
 **Left** for standard or **Right** for 1M. Moving the pointer over the row
 returns keyboard focus to it. A model available only in 1M has a fixed **1M** label.
+Hover over the switch to see which model it changes. The selected switch
+is filled, and the model ID tooltip shows the exact ID sent to the machine.
 
 ### Reasoning effort
 

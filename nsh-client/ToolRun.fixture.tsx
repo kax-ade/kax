@@ -282,7 +282,11 @@ mount(() => {
         store.connectionState.set("connected");
         store.settings.update(s=>({...s,locale:"zh-CN"}));
         emit(roster.replace('"state":"alive"','"state":"alive","tracked":true,"model":"default"'));
-        emit(JSON.stringify({type:"machine.models.result",models:[{id:"base",label:"Base",vendor:"codex"}]}));
+        emit(JSON.stringify({type:"machine.models.result",models:[
+          {id:"base",label:"Base",vendor:"codex",origin:"cli"},
+          {id:"gateway/claude",label:"Proxied Claude",vendor:"codex",origin:"endpoint"},
+          {id:"gateway/gpt-5",label:"Proxied GPT",vendor:"codex",origin:"endpoint"},
+        ]}));
       }}><Text>Bound</Text></Button>
       <Button testID="missing-long" onPress={()=>{
         store.connectionState.set("connected");

@@ -1,7 +1,7 @@
 import { Animated, batch, cleanup, colorScheme, computed, createMotion, effect, inputModality, keymap, localeSettings, LayoutAnimation, reduceMotion, Scroll, signal, Text, token, untracked, View, windowSize, type ViewRef } from "nsh";
 import { Button, Popover, Tooltip } from "nsh/base";
 import { effortLabel } from "../../../../packages/client/src/components/effort";
-import { contextRows, nameModel, splitModifier } from "../../../../packages/client/src/components/modelIdentity";
+import { contextRows, LONG_CONTEXT_SUFFIX, nameModel, splitModifier } from "../../../../packages/client/src/components/modelIdentity";
 import type { EndpointModels } from "../../../../packages/client/src/components/machine/modelEntries";
 import { groupModelOptions } from "../../../../packages/client/src/components/modelFamily";
 import { modelOptionFor, modelOptionsFor } from "../../../../packages/client/src/components/modelOptions";
@@ -469,7 +469,7 @@ function menuRows(models:MachineModel[],props:ModelRowsProps):Row[] {
     const vendor=vendors.find(item=>item===v);
     if (!vendor) return contextRows(rows);
     const visible=visibleModelOptions(rows,vendor,props.store.settings(),props.machineId,
-      vendor===props.vendor?props.modelId:undefined,props.fork,
+      vendor===props.vendor?props.modelId:undefined,!props.draft || props.fork,
       props.store.endpointFor(props.origin,props.machineId,vendor).served);
     // A running model can outlive its advertisement. Fold it separately:
     // adding a missing 1M id to the raw catalog would invent a toggle.
@@ -486,15 +486,17 @@ function menuRows(models:MachineModel[],props:ModelRowsProps):Row[] {
 }
 
 function modelAside(row:Row,long:boolean,endpoint:EndpointModels,text:ReturnType<typeof pickerCatalog>["session"]["transcript"]) {
-  const sent=long && row.longContextId?row.longContextId:row.id;
+  const sent=long?(row.longContextId??row.id):row.id;
+  const resolved=long && row.resolvedModel && !row.resolvedModel.endsWith(LONG_CONTEXT_SUFFIX)
+    ?row.resolvedModel+LONG_CONTEXT_SUFFIX:row.resolvedModel;
   const alias=splitModifier(sent).base;
   if (sent==="default") return;
   const vendor=vendors.find(v=>v===row.vendor);
-  const naming=vendor?nameModel(vendor,sent,endpoint.served,row.resolvedModel):undefined;
+  const naming=vendor?nameModel(vendor,sent,endpoint.served,resolved):undefined;
   const note=naming?.confirmed ? (naming.confirmed===sent?text.modelIdListed:text.modelIdListedAs)
     :naming?.unlisted?text.modelIdUnlisted:undefined;
   if (!note && alias===row.label) return;
-  const runs=naming?.confirmed??row.resolvedModel?.replace(/-\d{8}(?=\[|$)/,"");
+  const runs=naming?.confirmed??resolved?.replace(/-\d{8}(?=\[|$)/,"");
   const full=runs && runs!==sent && runs!==alias?sent+" → "+runs:sent;
   return {alias,full:note?full+" · "+note.replace("{{endpoint}}",()=>endpoint.endpoint??text.modelIdEndpoint)
     .replace("{{sent}}",()=>sent):full};
@@ -506,10 +508,14 @@ type ModelRowsProps={rows:MachineModel[];prefix:string;draft:boolean;open:boolea
 function ModelRows(props:ModelRowsProps) {
   const rows = computed(()=>menuRows(props.rows,props));
   const transcript=()=>pickerCatalog(props.store).session.transcript;
-  const aside=(row:Row)=>modelAside(row,selected(row) && props.modelId===row.longContextId,
+  const long=(row:Row)=>!!row.longContextOnly || (selected(row) && props.modelId===row.longContextId);
+  const aside=(row:Row)=>modelAside(row,long(row),
     props.store.endpointFor(props.origin,props.machineId,row.vendor as VendorName),transcript());
   const id = (row:Row)=>props.prefix+"-"+(props.draft?row.vendor+"-":"")+row.id;
   const selected = (row:Row)=>props.vendor===row.vendor && (props.modelId===row.id || props.modelId===row.longContextId);
+  const contextHint=(row:Row)=>row.longContextOnly?transcript().longContextOnly:
+    row.longContextId?(long(row)?transcript().longContextOnHint:transcript().longContextOffHint):undefined;
+  const chipLabel=(row:Row)=>transcript().longContextFor.replace("{{model}}",()=>row.label||row.id);
   const active = signal("");
   const refs = new Map<string,ViewRef>();
   function highlight(row:Row) {
@@ -569,11 +575,12 @@ function ModelRows(props:ModelRowsProps) {
   return <Scroll style={{maxHeight:Math.min(360,Math.max(0,props.available-96))}} role="listbox" accessibilityLabel={transcript().modelPlaceholder}>
     {rows().map(row=><View class={row.divider?"mt-1 pt-1 border-t border-border":""}>
       {row.heading?<Text class="text-muted-foreground text-xs px-2 py-1">{row.heading}</Text>:null}
-      <View class="flex-row items-center">
+      <View class={"flex-row items-center"+(row.longContextOnly || row.longContextId?" gap-2 pr-2":"")}
+        onMouseMove={()=>{if(!props.disabled && (!props.focused || active()!==id(row))) highlight(row);}}>
       <Button testID={id(row)} ref={node=>{if(node)refs.set(id(row),node);else refs.delete(id(row));}}
         role="option" accessibilityLabel={row.label||row.id} focusable={!props.disabled && active()===id(row)}
+        accessibilityDescription={[aside(row)?.full,contextHint(row),row.description].filter(Boolean).join(" · ")||undefined}
         class={MENU_ITEM_CLASS+" flex-1 min-w-0"+(active()===id(row)?" bg-accent":"")}
-        onMouseMove={()=>{if(!props.disabled && (!props.focused || active()!==id(row))) highlight(row);}}
         disabled={props.disabled} selected={selected(row)} onPress={()=>props.select(row,row.id)}>
         <View class="flex-1 min-w-0">
           <View class="flex-row items-center gap-2">
@@ -589,15 +596,19 @@ function ModelRows(props:ModelRowsProps) {
         </View>
         {selected(row)?<MenuCheck selected/>:null}
       </Button>
-      {row.longContextOnly?<View class="px-2" tooltip={<Tooltip class={TOOLTIP_CLASS}>
+      {row.longContextOnly?<View accessibilityElementsHidden class="px-1 rounded-sm border border-primary-ink/50" tooltip={<Tooltip class={TOOLTIP_CLASS}>
         <Text class="text-popover-foreground text-xs">{transcript().longContextOnly}</Text>
-      </Tooltip>}><Text class="text-primary-ink text-xs">1M</Text></View>:
-        row.longContextId?<Button testID={id(row)+"-1m"} focusable={false} class="px-2 py-1 rounded hover:bg-accent"
-          disabled={props.disabled} selected={selected(row) && props.modelId===row.longContextId}
-          accessibilityLabel={transcript().longContextFor.replace("{{model}}",()=>row.label)}
-          onPress={()=>props.select(row,selected(row) && props.modelId===row.longContextId?row.id:row.longContextId!)}>
-          <Text class={selected(row) && props.modelId===row.longContextId?"text-primary-ink text-xs":"text-muted-foreground text-xs"}>1M</Text>
-        </Button>:null}
+      </Tooltip>}><Text class="text-primary-ink text-[11px] leading-4">1M</Text></View>:
+        row.longContextId?<View accessibilityElementsHidden tooltip={<Tooltip class={TOOLTIP_CLASS}>
+          <Text class="text-popover-foreground text-xs">{chipLabel(row)}</Text>
+        </Tooltip>}>
+          <Button testID={id(row)+"-1m"} focusable={false}
+            class={"group px-1 rounded-sm border "+(long(row)?"border-primary bg-primary":"border-border")}
+            disabled={props.disabled} selected={long(row)} accessibilityLabel={chipLabel(row)}
+            onPress={()=>props.select(row,long(row)?row.id:row.longContextId!)}>
+            <Text class={"text-[11px] leading-4 "+(long(row)?"text-primary-foreground":"text-muted-foreground group-hover:text-foreground")}>1M</Text>
+          </Button>
+        </View>:null}
       </View>
     </View>)}
   </Scroll>;
