@@ -2369,8 +2369,10 @@ list. That hides it from that agent's menus for that machine, on this computer o
 hidden when you refresh the list, and the **Hidden** list under the models has a **Restore** button
 for each one. A model a chat is already using stays in that chat's menu.
 
-There is no separate 1M-context switch. When the CLI offers a 1M version of a model, such as
-**Sonnet (1M context)**, it is a row of its own in the menu.
+When a model offers both standard and 1M context, choose its name for standard
+context or its **1M** chip for the longer window. With the row focused, press
+**Left** for standard or **Right** for 1M. Moving the pointer over the row
+returns keyboard focus to it. A model available only in 1M has a fixed **1M** label.
 
 ### Reasoning effort
 

@@ -1944,6 +1944,17 @@ test("draft model list uses one Tab stop including models with a 1M chip",async(
   expect(app.texts()).toContain("Opened provider settings");
 });
 
+test("draft model list restores keyboard control when hovering the same row after Tab",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:540,height:760});
+  await app.press("id:draft-model-btn");
+  await app.press("id:effort-models");
+  await app.keyboard.press("s");
+  await app.keyboard.press("tab");
+  await app.hover("id:draft-model-claude-sonnet");
+  await app.keyboard.press("right");
+  expect(app.texts()).toContain("Sonnet · 1M");
+});
+
 test("draft model list Shift Tab returns to the highlighted model",async()=>{
   const app=await open("./Controls.fixture.tsx",{platform:"windows",width:540,height:760});
   await app.press("id:draft-model-btn");

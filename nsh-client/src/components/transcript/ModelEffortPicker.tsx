@@ -565,7 +565,7 @@ function ModelRows(props:ModelRowsProps) {
       <Button testID={id(row)} ref={node=>{if(node)refs.set(id(row),node);else refs.delete(id(row));}}
         role="option" accessibilityLabel={row.label||row.id} focusable={!props.disabled && active()===id(row)}
         class={MENU_ITEM_CLASS+" flex-1 min-w-0"+(active()===id(row)?" bg-accent":"")}
-        onMouseMove={()=>{if(!props.disabled && active()!==id(row)) highlight(row);}}
+        onMouseMove={()=>{if(!props.disabled && (!props.focused || active()!==id(row))) highlight(row);}}
         disabled={props.disabled} selected={selected(row)} onPress={()=>props.select(row,row.id)}>
         <View class="flex-1 min-w-0">
           <View class="flex-row items-center gap-2">
