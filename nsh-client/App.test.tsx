@@ -1558,6 +1558,20 @@ test("image paste with no draft folder keeps only the clipboard text",async()=>{
   expect(app.texts().includes("icon.png")).toBe(false);
 });
 
+test("composer typeahead groups vendor commands without adding an extra keyboard stop",async()=>{
+  const app=await open("./Typeahead.fixture.tsx",{platform:"windows",width:640,height:540});
+  await app.paste("id:composer-input",{text:"/"});
+  expect(app.texts().filter(t=>t==="Codex commands").length).toBe(1);
+  expect(app.layout("text:Check workspace 0")!.y).toBeGreaterThan(app.layout("text:/task0")!.y);
+  await app.keyboard.press("up");
+  await app.wait(70);
+  const last=app.layout("id:slash-cmd-task11")!;
+  const menu=app.layout("id:slash-command-menu")!;
+  expect(last.y+last.height<=menu.y+menu.height).toBe(true);
+  await app.keyboard.press("enter");
+  expect(app.value("id:composer-input")).toBe("/task11 ");
+});
+
 test("composer typeahead escapes clipping below a high composer and follows window resizing",async()=>{
   const app=await open("./Typeahead.fixture.tsx",{platform:"windows",width:640,height:540});
   await app.paste("id:composer-input",{text:"/"});

@@ -1,5 +1,6 @@
+import { SlashMenu, slashNavigation } from "./SlashMenu";
 import { batch, computed, effect, keymap, Overlay, Scroll, signal, Text, View, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
-import { findSlashQuery, matchSlashRows, replaceSlashRow, type SlashRow } from "../../../../packages/client/src/components/transcript/slashQuery";
+import { findSlashQuery, matchSlashRows, replaceSlashRow } from "../../../../packages/client/src/components/transcript/slashQuery";
 import { Button, Dialog, Tooltip } from "nsh/base";
 import { Input } from "../../ui/Input";
 import { buildInitPrompt, initTargetFile, parseSlashInput } from "../../../../packages/client/src/components/transcript/slashCommands";
@@ -123,24 +124,13 @@ export function ComposerCard(props: { store: KaxStore }) {
     if (!current || !row) return;
     const edit=replaceSlashRow(current.text,current.run,current.pos,row);
     selectedSlash.set(0);
+    nav.reset();
     store.composerDraft.set(edit.text);
     caret.set(edit.caret);
     input?.focus();
     input?.setSelection(edit.caret);
   };
-  const describe=(row:SlashRow)=>{
-    if (row.kind==="argument") return {name:row.value,hint:"",description:row.label??"",refused:false};
-    const c=row.command;
-    const t=session.commands;
-    const builtin=SLASH_COMMANDS.find(item=>item.command==="/"+c.name);
-    const refusal=c.refusal==="vendorLacksCapability"?t.refusal.vendorLacksCapability.replace("{{vendor}}",()=>providerLabel(vendorLabel())):
-      c.refusal?t.unavailable:c.source==="kax"?paneRefusal(c.name):"";
-    const description=c.source==="vendor"?c.description:
-      Object.hasOwn(t.label,c.name)?t.label[c.name as keyof typeof t.label]:builtin?.description;
-    const hint=c.source==="vendor"?c.argumentHint:Object.hasOwn(t.hint,c.name)?t.hint[c.name as keyof typeof t.hint]:"";
-    return {name:"/"+c.name,hint:hint??"",description:refusal || description || "",refused:!!refusal};
-  };
-
+  const nav=slashNavigation();
   const mentionMatches = computed(() => {
     if (hideSuggestions()) return [];
     const val = store.composerDraft();
@@ -312,7 +302,7 @@ export function ComposerCard(props: { store: KaxStore }) {
       const n=slashMatches().length;
       const next=(slashIndex()+delta+n)%n;
       selectedSlash.set(next);
-      reveal(next);
+      nav.reveal(next);
     };
     const up=keymap.bind("up",()=>step(-1),{when:"always",forFocus:true});
     const down=keymap.bind("down",()=>step(1),{when:"always",forFocus:true});
@@ -386,27 +376,11 @@ export function ComposerCard(props: { store: KaxStore }) {
             onPosition={e=>available.set(Math.max(0,e.available.height))} onPressOutside={dismiss} onCancel={dismiss}
             style={{width:Math.min(slashMatches().length?320:256,Math.max(1,windowSize().width-16))}}>
           {slashMatches().length > 0 ? (
-          <Scroll ref={node=>{list=node;}} testID="slash-command-menu"
-            role="listbox" accessibilityLabel={session.commands.pickerAria}
-            class="rounded-lg bg-popover border border-border shadow-lg"
-            style={{height:popupHeight()}} contentClass="p-1">
-            {slashMatches().map((row,index)=>{
-              const item=describe(row);
-              return <Button role="option" focusable={false} testID={"slash-cmd-"+item.name.replace(/^\//,"")}
-                class={"px-2.5 h-8 rounded-sm flex-row items-center gap-2 "+(slashIndex()===index?"bg-accent":"hover:bg-accent")}
-                accessibilityState={{selected:slashIndex()===index}}
-                accessibilityHint={item.refused?item.description:undefined}
-                onMouseEnter={()=>selectedSlash.set(index)} onPress={()=>chooseSlash(index)}>
-                <Text style={{fontFamily:monoFamily()}} class="text-popover-foreground text-xs font-semibold truncate max-w-[45%]">{item.name}</Text>
-                {item.hint?<Text class="text-muted-foreground text-xs shrink truncate">{item.hint}</Text>:null}
-                <Text class={item.refused?"text-warn text-xs flex-1 truncate":"text-muted-foreground text-xs flex-1 truncate"}>
-                  {item.description}
-                </Text>
-              </Button>;
-            })}
-          </Scroll>
+          <SlashMenu rows={slashMatches()} labels={pickerCatalog(store).session.commands} vendor={providerLabel(vendorLabel())}
+            navigation={nav} available={available()} selected={slashIndex()} highlight={i=>selectedSlash.set(i)}
+            choose={chooseSlash} refusal={paneRefusal} fallback={name=>SLASH_COMMANDS.find(item=>item.command==="/"+name)?.description}/>
         ) : (
-          <Scroll ref={node=>{list=node;}} role="listbox" accessibilityLabel={session.mentions.pickerAria}
+          <Scroll ref={node=>{list=node;}} role="listbox" accessibilityLabel={pickerCatalog(store).session.mentions.pickerAria}
             testID="inline-mention-menu"
             style={{height:popupHeight()}}
             class="rounded-lg bg-popover border border-border shadow-lg" contentClass="p-1"
@@ -415,10 +389,9 @@ export function ComposerCard(props: { store: KaxStore }) {
               <Button role="option" focusable={false} accessibilityState={{selected:selectedPerson()===index}}
                 testID={"mention-person-"+person.userId} onMouseEnter={()=>selectedPerson.set(index)} onPress={()=>pickPerson(index)}
                 class={"px-2.5 h-8 rounded-sm hover:bg-accent flex-row items-center gap-2 "+(selectedPerson()===index?"bg-accent":"")}>
-                <Icon name="user" size={12}/>
-                <Text class="text-popover-foreground text-xs truncate flex-1">{person.name}</Text>
-                <Text class="text-muted-foreground text-[11px]">{person.self?session.mentions.pickerYou:
-                  person.online?session.mentions.pickerOnline:session.mentions.pickerOffline}</Text>
+                <Text class="text-popover-foreground text-sm truncate flex-1">{person.name}</Text>
+                <Text class={"shrink-0 text-[11px] "+(person.self||person.online?"text-ok":"text-muted-foreground")}>{person.self?pickerCatalog(store).session.mentions.pickerYou:
+                  person.online?pickerCatalog(store).session.mentions.pickerOnline:pickerCatalog(store).session.mentions.pickerOffline}</Text>
               </Button>)}
             {mentionMatches().map((entry) => (
               <Button
@@ -437,7 +410,7 @@ export function ComposerCard(props: { store: KaxStore }) {
           </Scroll>
         )}
         </Overlay> : null}
-        {store.draftMentions().length ? <Text class="text-muted-foreground text-xs py-1">{session.mentions.composerNotice}</Text>:null}
+        {store.draftMentions().length ? <Text class="text-muted-foreground text-xs py-1">{pickerCatalog(store).session.mentions.composerNotice}</Text>:null}
 
         {/* Unified COMPOSER_CARD (`composer-chrome.ts`) */}
         <View class={COMPOSER_CARD+(dragging() && canDrop()?" ring-2 ring-inset ring-primary-ink":"")} style={store.palette.pop()}
@@ -480,6 +453,7 @@ export function ComposerCard(props: { store: KaxStore }) {
               onSelectionChange={e=>caret.set(e.start)}
               onChange={(e) => {
                 selectedSlash.set(0);
+                nav.reset();
                 list?.scrollTo({y:0});
                 menuDismissed.set(false);
                 selectedPerson.set(0);

@@ -1,4 +1,5 @@
-import { computed, effect, keymap, Overlay, Scroll, signal, Text, View, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
+import { SlashMenu, slashNavigation } from "./SlashMenu";
+import { computed, effect, keymap, Overlay, signal, Text, View, windowSize, type InputRef, type ViewRef } from "nsh";
 import { findSlashQuery, matchSlashRows, replaceSlashRow } from "../../../../packages/client/src/components/transcript/slashQuery";
 import { modelOptionFor } from "../../../../packages/client/src/components/modelOptions";
 import { parseSlashInput } from "../../../../packages/client/src/components/transcript/slashCommands";
@@ -80,7 +81,7 @@ export function DraftPanel(props: { store: KaxStore }) {
   const caret=signal<{text:string;pos:number}|null>(null);
   const available=signal(288);
   let input:InputRef|undefined;
-  let list:ScrollRef|undefined;
+  const nav=slashNavigation();
   const slash=computed(()=>{
     if(dismissed() || locked()) return;
     const text=store.draftText();
@@ -100,7 +101,7 @@ export function DraftPanel(props: { store: KaxStore }) {
     if(!current || !row) return;
     const edit=replaceSlashRow(current.text,current.run,current.pos,row);
     selected.set(0);
-    list?.scrollTo({y:0});
+    nav.reset();
     store.draftText.set(edit.text);
     caret.set({text:edit.text,pos:edit.caret});
     input?.focus();
@@ -111,7 +112,7 @@ export function DraftPanel(props: { store: KaxStore }) {
     const move=(step:number)=>{
       const count=rows().length;
       selected.set((highlighted()+step+count)%count);
-      list?.scrollTo({y:Math.max(0,highlighted()-Math.floor(available()/64))*32});
+      nav.reveal(highlighted());
     };
     const options={when:"always" as const,forFocus:true};
     const up=keymap.bind("up",()=>move(-1),options);
@@ -191,28 +192,10 @@ export function DraftPanel(props: { store: KaxStore }) {
             onPosition={e=>available.set(Math.max(0,e.available.height))}
             onPressOutside={()=>dismissed.set(true)} onCancel={()=>dismissed.set(true)}
             style={{width:Math.min(320,Math.max(1,windowSize().width-16))}}>
-            <Scroll testID="slash-command-menu" role="listbox" accessibilityLabel={pickerCatalog(store).session.commands.pickerAria}
-              ref={node=>{list=node;}} style={{height:Math.min(288,available(),rows().length*32+10)}}
-              class="rounded-lg bg-popover border border-border shadow-lg" contentClass="p-1">
-              {rows().map((row,index)=>{
-                const name=row.kind==="argument"?row.value:row.command.name;
-                const t=pickerCatalog(store).session.commands;
-                const refused=row.kind==="command" && (!!row.command.refusal || row.command.source==="kax" &&
-                  !["model","loop"].includes(name) && !(name==="share" && store.canShareDraft()));
-                const description=row.kind==="argument"?row.label:row.command.refusal==="vendorLacksCapability"?
-                  t.refusal.vendorLacksCapability.replace("{{vendor}}",()=>providerLabel(store.spawnVendor())):
-                  row.command.refusal?t.unavailable:refused?t.refusedOnSend.replace("{{name}}",()=>name):
-                  row.command.source==="vendor"?row.command.description:Object.hasOwn(t.label,name)?t.label[name as keyof typeof t.label]:"";
-                return <Button testID={"slash-cmd-"+name} role="option" focusable={false}
-                  accessibilityState={{selected:highlighted()===index,disabled:refused}}
-                  accessibilityHint={refused?description:undefined}
-                  class={"px-2.5 h-8 rounded-sm flex-row items-center gap-2 "+(highlighted()===index?"bg-accent":"hover:bg-accent")}
-                  onPress={()=>choose(index)} onMouseEnter={()=>selected.set(index)}>
-                  <Text class="text-popover-foreground font-mono text-xs truncate max-w-[45%]">{(row.kind==="command"?"/":"")+name}</Text>
-                  <Text class={"text-xs flex-1 truncate "+(refused?"text-warn":"text-muted-foreground")}>{description??""}</Text>
-                </Button>;
-              })}
-            </Scroll>
+            <SlashMenu rows={rows()} labels={pickerCatalog(store).session.commands} vendor={providerLabel(store.spawnVendor())}
+              navigation={nav} available={available()} selected={highlighted()} highlight={i=>selected.set(i)} choose={choose}
+              refusal={name=>["model","loop"].includes(name) || name==="share" && store.canShareDraft()?"":
+                pickerCatalog(store).session.commands.refusedOnSend.replace("{{name}}",()=>name)}/>
           </Overlay>:null}
           <AssistanceCard store={store} send={text=>void store.spawnNewSession(text)}/>
           <View class="flex-row flex-wrap items-center gap-1.5 px-2 pt-2">
@@ -296,7 +279,7 @@ export function DraftPanel(props: { store: KaxStore }) {
               submitBehavior="submit"
               placeholder={labels().placeholder}
               value={store.draftText()}
-              onChange={e=>{dismissed.set(false);selected.set(0);list?.scrollTo({y:0});store.draftText.set(e.value);}}
+              onChange={e=>{dismissed.set(false);selected.set(0);nav.reset();store.draftText.set(e.value);}}
               onSubmit={(e) => submitDraft(e.text)}
             />
           </View>
