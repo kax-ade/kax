@@ -919,6 +919,31 @@ test("streaming tool runs grow, settle, and retain manual expansion", async () =
   expect(app.texts()).toContain("Exit code 0");
 });
 
+test("command result paths follow reconnection and do not scan beyond the scroll window",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1100,height:980});
+  await app.press("id:many-paths");
+  await app.press("id:tool-toggle-tc-1");
+  await app.wait(80);
+  await app.press("id:connect");
+  await app.wait(150);
+  expect(app.layout("id:reply-file-src/part0.ts")).not.toBeNull();
+  expect(app.layout("id:reply-file-src/part79.ts")).toBeNull();
+  await app.scroll("id:tool-cli-tc-1",3000);
+  await app.waitFor("id:reply-file-src/part79.ts");
+});
+
+test("command result paths confirm on the session machine before opening and leave other output literal",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1100,height:980});
+  await app.press("id:connect");
+  await app.press("id:paths");
+  await app.press("id:tool-toggle-tc-1");
+  await app.waitFor("id:reply-file-src/notes.txt:1");
+  expect(app.layout("id:reply-file-src/absent.ts")).toBeNull();
+  expect(app.texts().some(t=>t.includes("*literal* [link](https://example.org)"))).toBe(true);
+  await app.press("id:reply-file-src/notes.txt:1");
+  await app.waitUntil(()=>app.texts().includes("Attachment preview"));
+});
+
 test("streaming tool runs preserve full output and stop on an interrupted turn", async () => {
   const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 1100, height: 980 });
   const top=app.layout("id:tool-toggle-tc-1")!.y;

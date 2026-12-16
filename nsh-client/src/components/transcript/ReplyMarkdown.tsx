@@ -2,7 +2,7 @@ import { cleanup, computed, signal, Text, View, windowSize, type ViewRef } from 
 import { Button, TextView } from "nsh/base";
 import { fenceRenderer } from "./FenceCopy";
 import { textMenu } from "../../ui/Input";
-import { FILE_LINK, ReplyFile } from "./ReplyFile";
+import { FILE_LINK, ReplyFile, fileScope } from "./ReplyFile";
 import { hasFilePath } from "../../../../packages/client/src/components/transcript/filePaths";
 import { allocateVideos, type MentionedVideo } from "../../../../packages/client/src/components/markdown/videoMentions";
 import { sessionCatalog } from "../../locale";
@@ -74,18 +74,7 @@ export function ReplyMarkdown(props:{store:KaxStore;text:string;entry?:Transcrip
   }
   const machine = chat.machineId;
   const context = store.pluginContext(origin);
-  function scope() {
-    const projects=store.fileProjects(origin!,machine);
-    const roots=projects.flatMap(p=>p.path?[{kind:"project" as const,path:p.path}]:[]);
-    const worktrees=projects.flatMap(p=>{
-      const id=p.projectId??"";
-      const paths=origin==="local"?(store.worktrees.rows()[id]??[]).map(w=>w.path):store.headerTree.paths(machine,id);
-      return paths.map(path=>({kind:"worktree" as const,path}));
-    });
-    const style=origin==="local"?store.daemonInfo()?.pathStyle:store.remoteMachines().find(m=>m.machineId===machine)?.pathStyle;
-    const pathStyle:"windows"|"posix"|undefined=style==="windows" || style==="posix"?style:undefined;
-    return {cwd:chat!.cwd,roots:[...roots,...worktrees],pathStyle};
-  }
+  const scope=fileScope(store,chat);
   const roots=scope().roots.map(r=>r.path);
   const {document,videos,embedded} = planVideos(TextView.parse(props.text,options),chat.cwd,roots);
   const found = signal(new Map<MentionedVideo,string>());

@@ -5,7 +5,8 @@ import {
   runGroups, shellParameters, summarizeRun, toolOutcome, type ToolKind, type ToolDescription,
 } from "../../../../packages/client/src/components/transcript/tool-kind";
 import { outputLines } from "../../../../packages/client/src/components/transcript/tool-line";
-import { trustedFileRef } from "../../../../packages/client/src/components/transcript/filePaths";
+import { ReplyFile, fileScope } from "./ReplyFile";
+import { segmentPaths, trustedFileRef } from "../../../../packages/client/src/components/transcript/filePaths";
 import { sessionCatalog, showFullInput } from "../../locale";
 import { truncateForTooltip } from "../../../../packages/client/src/lib/tooltip";
 import { monoFamily } from "../../fonts";
@@ -57,10 +58,56 @@ export function toolRunLabel(summary: ReturnType<typeof summarizeRun>, running: 
   return phrases.join(labels.summarySeparator) + (more ? labels.summaryMore.replace("{{count}}", String(more)) : "");
 }
 
-function CliOutput(props:{entry:TranscriptEntry; text:string; label:string}) {
-  return <Scroll testID={"tool-cli-"+props.entry.id} focusable accessibilityLabel={props.label} class="w-full max-h-40">
+// Output is literal text, never Markdown. Only verified paths become
+// interactive; preserve the cheap single text node for ordinary output.
+function OutputText(props:{store:KaxStore;text:string;top?:()=>number;full?:()=>boolean}) {
+  const {store}=props;
+  const font="text-muted-foreground text-xs leading-4";
+  const plain=(text:string)=><Text style={{fontFamily:monoFamily()}} class={props.top?font:font+" max-w-full min-w-0 shrink"}>{text}</Text>;
+  const lines=props.text.split("\n");
+  const parts=lines.map(segmentPaths);
+  if (!parts.some(row=>row.some(p=>p.kind==="path"))) return plain(props.text);
+
+  const key=store.chatKey();
+  const binding=computed(()=>{
+    const chat=store.activeSession();
+    return chat?.origin && store.chatKey()===key && !store.draftMode() && !store.searchOffline(chat.origin,chat.machineId)
+      ?JSON.stringify([chat.cwd,store.pluginContext(chat.origin)]):"";
+  });
+  function render(bound:string) {
+    const chat=store.activeSession();
+    const origin=chat?.origin;
+    if (!bound || !chat || !origin) return plain(props.text);
+    const context=store.pluginContext(origin);
+    const current=()=>binding()===bound;
+    const scope=fileScope(store,chat);
+    const rows=[];
+    let start=0;
+    for (const [i,row] of parts.entries()) {
+      if (!row.some(p=>p.kind==="path")) continue;
+      if (start<i) rows.push(<View style={{minHeight:16*(i-start)}}>{plain(lines.slice(start,i).join("\n"))}</View>);
+      start=i+1;
+      // CLI rows are 16px tall. Mount link probes only for the window plus
+      // two spare lines; the rest stay selectable at their original height.
+      const visible=computed(()=>props.top ? i>=props.top()-2 && i<props.top()+12 : i<16 || props.full?.());
+      rows.push(<View class="min-h-4">{visible()?
+        <View class={props.top?"flex-row":"flex-row flex-wrap min-w-0"}>
+          {row.map(p=>p.kind==="text"?plain(p.text):
+            <ReplyFile store={store} tool code label={p.text} path={p.ref.path} line={p.ref.line}
+              origin={origin} machine={chat.machineId} context={context} current={current} scope={scope}/>)}
+        </View>:plain(lines[i]!)}</View>);
+    }
+    if (start<lines.length) rows.push(plain(lines.slice(start).join("\n")));
+    return <View>{rows}</View>;
+  }
+  return <>{render(binding())}</>;
+}
+
+function CliOutput(props:{store:KaxStore;entry:TranscriptEntry; text:string; label:string}) {
+  const top=signal(0);
+  return <Scroll onScroll={e=>top.set(Math.floor(e.offset.y/16))} testID={"tool-cli-"+props.entry.id} focusable accessibilityLabel={props.label} class="w-full max-h-40">
     <Scroll horizontal class="w-full">
-      <Text style={{fontFamily:monoFamily()}} class="text-muted-foreground text-xs leading-4">{outputLines(props.text).join("\n")}</Text>
+      <OutputText top={top} store={props.store} text={outputLines(props.text).join("\n")}/>
     </Scroll>
   </Scroll>;
 }
@@ -76,7 +123,7 @@ function CappedText(props: { store:KaxStore; entry: TranscriptEntry; text: strin
     <View class="gap-1">
       <View class="overflow-hidden" style={full()?{}:{maxHeight:256}}>
         <View class="shrink-0" onLayout={e=>overflow.set(e.bounds.size.height>256)}>
-          <Text style={{fontFamily:monoFamily()}} class="text-muted-foreground text-xs leading-4">{text()}</Text>
+          {props.output?<OutputText full={full} store={props.store} text={text()}/>:<Text style={{fontFamily:monoFamily()}} class="text-muted-foreground text-xs leading-4">{text()}</Text>}
         </View>
       </View>
       {long() ? (
@@ -188,7 +235,7 @@ function QuietToolCallRow(props: {
         })}
         {result?.batch === "combined" && result.text ? <View selectable>
           <Text class="text-xs text-muted-foreground">{labels().combinedOutput}</Text>
-          <CliOutput entry={entry} text={result.text} label={labels().output}/>
+          <CliOutput store={store} entry={entry} text={result.text} label={labels().output}/>
         </View> : null}
       </View>;
     }
@@ -277,7 +324,7 @@ function QuietToolCallRow(props: {
               <Text class="text-muted-foreground text-[11px] font-medium">{shell && !desc.script ? labels().cliOutput : labels().output}</Text>
               {result.batch === "combined" ? <Text class="text-muted-foreground text-xs italic">{labels().combinedOutput}</Text> : null}
               {(cli || result.batch==="combined") && output() && result.batch!=="shared" ?
-                <CliOutput entry={entry} text={output()} label={result.batch==="combined"?labels().output:labels().cliOutput}/> :
+                <CliOutput store={store} entry={entry} text={output()} label={result.batch==="combined"?labels().output:labels().cliOutput}/> :
                 <CappedText store={store} entry={entry} text={result.batch === "shared" ? labels().sharedOutput :
                 outcome.output ? output() : labels().noOutput} output />}
               {images()}
