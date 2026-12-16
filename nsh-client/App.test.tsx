@@ -192,15 +192,18 @@ test("transcript reducer coalesces streaming markdown, extracts tool file target
   expect(state.approvals.length).toBe(1);
 });
 
+// Layout checks start with Quick Setup already deferred. The first-run
+// flow can reflow its steps as the live daemon reports available tools.
+const setupDeferred={"kax.settings.v1":JSON.stringify({quickSetup:{version:1,state:"deferred"}})};
 test("Headless UI starts full-width, splits on Reference, collapses on close, and keeps clean Tauri sidebar hierarchy", async () => {
   const app = await open("./App.tsx", {
     platform: "windows",
     width: 1520,
     height: 900,
+    storage:setupDeferred,
   });
 
-  await app.waitUntil(()=>!!app.layout("id:setup-later"));
-  await app.press("id:setup-later");
+  await app.waitFor("id:rail-settings-btn");
 
   // Clean 3-row Tauri WorkspaceNav + PROJECTS eyebrow (no legacy 4-tab bar or utility footer)
   expect(app.texts()).toContain("New chat");
@@ -546,6 +549,7 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
     railAutoHide: true,
     pinnedSessions: [],
     pinnedProjects: [],
+    collapsedProjects: {},
     pinnedPlugins:{'["east","plugin:editor"]':true},
     pluginWidgets:{},
     hideProjectsWithoutLocalFolder: false,
@@ -6224,9 +6228,8 @@ test("keybinding editor rejects bare keys and rebinds a live rail action until r
 });
 
 test("app and machine settings use compact navigation in a 576px or narrower frame", async () => {
-  const app = await open("./App.tsx",{platform:"windows",width:640,height:780});
-  await app.waitUntil(()=>!!app.layout("id:setup-later"));
-  await app.press("id:setup-later");
+  const app = await open("./App.tsx",{platform:"windows",width:640,height:780,storage:setupDeferred});
+  await app.waitFor("id:rail-settings-btn");
   await app.press("id:rail-settings-btn");
   expect(app.layout("id:settings-rail")).toBeNull();
   await app.press("id:settings-section-picker");
@@ -6242,9 +6245,8 @@ test("app and machine settings use compact navigation in a 576px or narrower fra
 
 test("desktop panels fit and center in the available window", async () => {
   for (const [width, height] of [[1440, 880], [800, 500]]) {
-    const app = await open("./App.tsx", { platform: "windows", width, height });
-    await app.waitUntil(()=>!!app.layout("id:setup-later"));
-    await app.press("id:setup-later");
+    const app = await open("./App.tsx", { platform: "windows", width, height,storage:setupDeferred });
+    await app.waitFor("id:rail-settings-btn");
     for (const [trigger, dialog, close] of [
       ["rail-settings-btn", "settings-rail", "settings-close-btn"],
       ["nav-machine-settings-btn", "machine-settings-header", "machine-settings-close-btn"],
@@ -7556,6 +7558,20 @@ test("sidebar cards count all chats but a folded heading counts only sessions it
   expect(app.texts()).toContain("12 sessions");
 });
 
+test("sidebar keeps each project's fold when the sidebar remounts",async()=>{
+  const app=await open("./View.fixture.tsx",{platform:"windows",width:1100,height:920});
+  const heading="id:project-header-"+JSON.stringify(["m","one"]);
+  const other="id:project-header-"+JSON.stringify(["b","three"]);
+  for(const expanded of [false,true]){
+    await app.press(heading);
+    await app.setViewport(640,920);
+    expect(app.layout(heading)).toBeNull();
+    await app.setViewport(1100,920);
+    expect(app.accessibility(heading)?.expanded).toBe(expanded);
+    expect(app.accessibility(other)?.expanded).toBe(true);
+  }
+});
+
 test("sidebar cards open on keyboard focus and return Escape to the focused row",async()=>{
   const app=await open("./Controls.fixture.tsx",{platform:"windows",width:970,height:820});
   // Skip the fixture's catalog controls and focus the session row.
@@ -7616,6 +7632,48 @@ test("sidebar cards yield to row actions without blocking travel to the preview"
   await app.hover("id:session-archive-test-0");
   await app.wait(260);
   expect(app.layout(card)).toBeNull();
+});
+
+test("sidebar cards stay reachable diagonally across another title but yield when the pointer rests",async()=>{
+  const app=await open("./Filing.fixture.tsx",{platform:"windows",width:970,height:820,clock:{}});
+  await app.press("id:ask-local");
+  const from="id:session-row-test-1", across="id:session-mentions-test-0";
+  const card="id:session-card-test-1", next="id:session-card-test-0";
+  await app.hover(from);
+  await app.wait(50);
+  expect(app.layout(across)!.y).toBeGreaterThan(app.layout(from)!.y);
+  await app.hover(across);
+  expect(app.layout(card)).toBeTruthy();
+  expect(app.layout(next)).toBeNull();
+  await app.hover(card);
+  await app.wait(350);
+  expect(app.layout(card)).toBeTruthy();
+  await app.hover(from);
+  await app.hover(across);
+  await app.wait(350);
+  expect(app.layout(card)).toBeNull();
+  expect(app.layout(next)).toBeTruthy();
+});
+
+test("sidebar cards pause after a title click and reopen immediately on a new visit",async()=>{
+  const app=await open("./Filing.fixture.tsx",{platform:"windows",width:970,height:820,clock:{}});
+  const key=JSON.stringify(["local","test"]);
+  for(const [title,card] of [
+    ["id:session-row-test-1","id:session-card-test-1"],
+    ["id:project-header-"+key,"id:project-card-edit-"+key],
+  ]){
+    await app.hover(title);
+    expect(app.layout(card)).toBeTruthy();
+    await app.press(title);
+    await app.wait(900);
+    expect(app.layout(card)).toBeNull();
+    await app.wait(150);
+    expect(app.layout(card)).toBeTruthy();
+    await app.press(title);
+    await app.hover("id:blank-chat");
+    await app.hover(title);
+    expect(app.layout(card)).toBeTruthy();
+  }
 });
 
 test("sidebar cards stay open for pointer travel and close when another row takes over",async()=>{

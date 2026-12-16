@@ -49,6 +49,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   railAutoHide: false,
   pinnedSessions: [],
   pinnedProjects: [],
+  collapsedProjects: {},
   pinnedPlugins: {},
   pluginWidgets: {},
   hideProjectsWithoutLocalFolder: false,
@@ -138,6 +139,8 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
     pluginWidgets: readPluginWidgetPrefs(raw.pluginWidgets),
     pinnedProjects: Array.isArray(raw.pinnedProjects)
       ? raw.pinnedProjects.filter(key => typeof key === "string") : [],
+    collapsedProjects: raw.collapsedProjects && typeof raw.collapsedProjects==="object" && !Array.isArray(raw.collapsedProjects)
+      ? Object.fromEntries(Object.entries(raw.collapsedProjects).filter(([,value])=>value===true)) : {},
     projectNames: Object.fromEntries(Object.entries(raw.projectNames ?? {})
       .filter(([, value]) => typeof value === "string" && value.trim())),
     showAutomatedSessions: raw.showAutomatedSessions === true,

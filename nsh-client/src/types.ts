@@ -87,6 +87,7 @@ export interface AppSettings {
   railAutoHide: boolean;
   pinnedSessions: string[];
   pinnedProjects: string[];
+  collapsedProjects: Record<string,true>;
   pinnedPlugins: Record<string,true>;
   pluginWidgets: Record<string,import("../../packages/client/src/workbench/pluginWidgets").PluginWidgetPrefs>;
   hideProjectsWithoutLocalFolder: boolean;

@@ -2645,8 +2645,11 @@ In narrow windows, use the menu at the top of project, machine or app settings t
 Workspace viewers can inspect projects but cannot add one. **Import projects** on
 the local Home page lists folders on this machine; shared workspaces do not show that list.
 
-Hover a chat title to preview its details. You can cross the row buttons
-to reach the card. Pause on a button to see its own tooltip instead.
+Hover a chat title or project name to preview its details. You can move
+diagonally across other rows to reach the card. Pause on a chat button to
+see its own tooltip instead. Clicking the title hides the card for one
+second. Leave and return to see it immediately. Click a project name to
+fold or expand its chats. NSH remembers which projects you folded.
 
 In NSH, open the **…** menu beside **Projects** and choose **Mark old chats done…**.
 Choose **7 days** or **30 days** and review the list before confirming. Running,

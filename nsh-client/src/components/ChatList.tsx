@@ -61,19 +61,109 @@ function Provenance(props:{chat:SessionSummary; last:number}) {
   </View>;
 }
 
-// Hover cards accept pointer input (unlike tooltips). Share one active
-// preview so the previous row's grace period never covers the next one.
-const activeCard = signal<symbol|string|null>(null);
-function previewCard(blocked:()=>boolean,id:string|symbol=Symbol()) {
+// Like Tauri's hoverCard.ts, defer a competing title only inside the
+// triangle from the pointer's last position on the row to the popup edge.
+type Point={x:number;y:number};
+type MousePosition={pagePosition:Point};
+type CardId=symbol|string;
+const activeCard = signal<CardId|null>(null);
+let aim:{open:()=>boolean;from:Point;edge:number;top:number;bottom:number}|undefined;
+let waiting:{open:()=>void;timer:ReturnType<typeof setTimeout>}|undefined;
+function cancelWait() {
+  clearTimeout(waiting?.timer);
+  waiting=undefined;
+}
+function crossing(point:Point) {
+  if(!aim?.open())return false;
+  const {from,edge,top,bottom}=aim;
+  const progress=(point.x-from.x)/(edge-from.x);
+  return progress>0 && progress<=1 && point.y>=from.y+(top-from.y)*progress &&
+    point.y<=from.y+(bottom-from.y)*progress;
+}
+function previewCard(blocked:()=>boolean,id:CardId=Symbol()) {
   let focused=false;
+  let last:Point|undefined;
+  let popup:ViewRef|undefined;
+  let bounds:Awaited<ReturnType<ViewRef["measure"]>>;
+  let pause:ReturnType<typeof setTimeout>|undefined;
   const open=()=>activeCard()===id && !blocked();
-  const close=()=>{ focused=false; if (activeCard()===id) activeCard.set(null); };
-  const show=()=>{ if (!blocked()) activeCard.set(id); };
-  function change(event:{open:boolean;reason:string}) {
-    if (event.open) show();
-    else if (!focused || event.reason!=="hover") close();
+  function close(){
+    focused=false;
+    if(waiting?.open===show)cancelWait();
+    if(activeCard()!==id)return;
+    aim=undefined;
+    activeCard.set(null);
   }
-  return {open,close,change,focus:()=>{focused=true;show();},blur:()=>{focused=false;close();}};
+  function show(){
+    if(waiting?.open===show)cancelWait();
+    if(blocked() || pause!==undefined)return;
+    cancelWait();
+    aim=undefined;
+    activeCard.set(id);
+  }
+  function enter({pagePosition}:MousePosition) {
+    last=pagePosition;
+    if(!open() && crossing(last)){
+      if(waiting?.open===show)return;
+      cancelWait();
+      waiting={open:show,timer:setTimeout(show,300)};
+      return;
+    }
+    show();
+  }
+  function move({pagePosition}:MousePosition){
+    last=pagePosition;
+    if(waiting?.open===show && !crossing(last))show();
+  }
+  function offTitle(){
+    if(waiting?.open===show)cancelWait();
+    clearTimeout(pause);
+    pause=undefined;
+  }
+  function leave(){
+    offTitle();
+    if(open() && last && bounds){
+      const {pagePosition:{x,y},bounds:{size}}=bounds;
+      // Narrow windows can place the popup underneath the row.
+      if(x>=last.x || x+size.width<=last.x){
+        aim={open,from:last,edge:x>=last.x?x:x+size.width,top:y,bottom:y+size.height};
+      }
+    }
+    last=undefined;
+  }
+  function press(){
+    close();
+    clearTimeout(pause);
+    pause=setTimeout(()=>{
+      pause=undefined;
+      if(last && activeCard()===null)show();
+    },1000);
+  }
+  function measure(){
+    const node=popup;
+    if(node)void node.measure().then(rect=>{if(popup===node)bounds=rect;});
+  }
+  function reached(){
+    if(open()){aim=undefined;cancelWait();}
+  }
+  cleanup(()=>{
+    clearTimeout(pause);
+    if(waiting?.open===show)cancelWait();
+    if(aim?.open===open)aim=undefined;
+    if(typeof id==="symbol" && activeCard()===id)activeCard.set(null);
+  });
+  function change(event:{open:boolean;reason:string}) {
+    if(event.open){
+      if(event.reason!=="hover")show();
+    }else if(!focused || event.reason!=="hover"){
+      const next=open() && event.reason==="hover"?waiting?.open:undefined;
+      close();
+      next?.();
+    }
+  }
+  return {open,close,change,enter,move,leave,offTitle,press,measure,reached,
+    ref:(node:ViewRef|undefined)=>{popup=node;bounds=null;},
+    focus:()=>{focused=true;show();},blur:()=>{focused=false;close();}};
 }
 
 /**
@@ -140,9 +230,9 @@ export function SessionRow(props: {
       card.change({open:false,reason:"hover"});
     },200);
   }
-  function titleEnter() {
+  function titleEnter(event:MousePosition) {
     actionLeave();
-    card.change({open:true,reason:"hover"});
+    card.enter(event);
   }
   const actionHover={onMouseEnter:actionEnter,onMouseLeave:actionLeave};
   let details:ViewRef|undefined;
@@ -165,13 +255,11 @@ export function SessionRow(props: {
   const cardBelow = () => windowSize().width < store.settings().sidebarWidth + 332;
 
   return (
-    <HoverCard openDelay={0} closeDelay={200} open={card.open()} onOpenChange={event=>{
-      // The trigger spans the row for positioning. Only titleEnter opens on hover.
-      if (!event.open || event.reason!=="hover") card.change(event);
-    }}
+    <HoverCard openDelay={0} closeDelay={200} open={card.open()} onOpenChange={card.change}
       placement={cardBelow()?"bottom":"right"} align="start" offset={8}
-      popupClass="w-64 rounded-md border border-border bg-popover shadow-md p-3 gap-1.5"
+      popupClass="w-64 rounded-md border border-border bg-popover shadow-md"
       trigger={<View onFocusIn={card.focus} onFocusOut={card.blur}
+      onMouseMove={card.move} onMouseLeave={card.leave}
       class={
         selected()
           ? "group relative rounded-md bg-row-selected flex-row items-center pr-1"
@@ -191,7 +279,8 @@ export function SessionRow(props: {
         : <>
       <View role="button" focusable ref={node=>{opener=node; if(node) props.onReady?.(node);}}
         testID={`session-row-${session.sessionId}`}
-        onMouseEnter={titleEnter}
+        onMouseEnter={titleEnter} onMouseLeave={card.offTitle}
+        onPressDown={e=>{if(e.clickCount)card.press();}}
         onKeyDown={e=>{if (e.key==="ArrowRight" && card.open()) details?.focus();}}
         accessibilityLabel={rowLabel()}
         class="flex-1 flex-row items-center gap-2 py-1.5 pl-2 pr-1"
@@ -298,8 +387,9 @@ export function SessionRow(props: {
       </Menu>
       </>}
     </View>}>
-      <View testID={"session-card-"+session.sessionId} selectable class="gap-1.5"
-        focusable ref={node=>{details=node;}} onFocusIn={card.focus} onFocusOut={card.blur}
+      <View testID={"session-card-"+session.sessionId} selectable class="p-3 gap-1.5"
+        focusable ref={node=>{details=node;card.ref(node);}} onFocusIn={card.focus} onFocusOut={card.blur}
+        onLayout={card.measure} onMouseEnter={card.reached}
         accessibilityLabel={catalog.chatList.sessionCardAria.replace("{{title}}",()=>store.sessionTitle(session))}>
         <View class="flex-row items-start gap-2">
           <Text class="text-sm font-medium flex-1 max-h-[60px] overflow-hidden text-popover-foreground">{store.sessionTitle(session)}</Text>
@@ -327,6 +417,17 @@ export function SessionRow(props: {
   );
 }
 
+function sameItems<T>(a:T[],b:T[]){
+  return a.length===b.length && a.every((v,i)=>v===b[i]);
+}
+function sameGroups(a:ProjectGroup[],b:ProjectGroup[]){
+  return a.length===b.length && a.every((g,i)=>{
+    const h=b[i];
+    return g.key===h.key && g.entry.root===h.entry.root && sameItems(g.entry.folders,h.entry.folders)
+      && sameItems(g.folders,h.folders) && sameItems(g.sessions,h.sessions) && g.sessionCount===h.sessionCount
+      && g.pages===h.pages && g.remaining===h.remaining && g.nextChat===h.nextChat;
+  });
+}
 /**
  * Project/folder-grouped session tree matching `ChatList.tsx` + `SessionGroup.tsx`:
  * - Groups by canonical `projectId` or normalized `cwd` (never merges colliding basenames)
@@ -334,18 +435,20 @@ export function SessionRow(props: {
  */
 export function ChatList(props: { store: KaxStore }) {
   const { store } = props;
-  const collapsed = signal<Record<string, boolean>>({});
 
   const batches = signal<Record<string, number>>({});
   let reveal:{key:string;chat:string}|undefined;
   const list = computed(() => sessionList(store, batches()));
-  const pinned = () => list().pinned;
-  const groups = () => list().groups;
+  // Selection recomputes the date/page limits. Keep the actual title nodes
+  // (and their pointer, focus and click pause) when the rows didn't change.
+  const pinned = computed(() => list().pinned,{equals:sameItems});
+  const groups = computed(() => list().groups,{equals:sameGroups});
   // Reconnecting a checkout or pinning a project rebuilds the groups. Keep
   // the same preview while its heading is still in this sidebar.
   const projectMenu=signal<string|null>(null);
+  const sidebarMachineId=computed(()=>store.sidebarMachine()?.machineId);
   const projectCardId=(key:string)=>JSON.stringify([store.relayUrl(),store.relayAccountId(),store.shared.selected(),
-    store.sidebarMachine()?.machineId,key]);
+    sidebarMachineId(),key]);
   effect(()=>{
     const id=activeCard();
     if (typeof id==="string" && !groups().some(g=>projectCardId(g.key)===id)) activeCard.set(null);
@@ -389,7 +492,7 @@ export function ChatList(props: { store: KaxStore }) {
         </View>
       ) : (
         groups().map((group) => {
-          const isCollapsed = () => collapsed()[group.key] === true;
+          const isCollapsed = computed(() => store.settings().collapsedProjects[group.key] === true);
           const remaining = () => group.remaining;
           const total = group.sessionCount;
           const foldedCount = group.sessions.length + group.remaining;
@@ -398,7 +501,7 @@ export function ChatList(props: { store: KaxStore }) {
           // The card describes the sidebar host; the shortcut prefers the
           // computer the reader is using, even while browsing another host.
           const bound = entry.root.sharedId ? localBinding(store) : undefined;
-          const target = bound && bound !== store.sidebarMachine()?.machineId
+          const target = bound && bound !== sidebarMachineId()
             ? entry.folders.find(f=>f.machineId===bound) : group.folders[0];
           const noLocalFolder = !target;
           const shortcutLabel = noLocalFolder ? catalog.chatList.openProjectFolders : catalog.chatList.newChatIn;
@@ -424,14 +527,19 @@ export function ChatList(props: { store: KaxStore }) {
                 placement={projectBelow()?"bottom":"right"} align="start" offset={8}
                 popupClass="w-72 rounded-md border border-border bg-popover shadow-md"
                 trigger={<View class="group px-2 py-1 flex-row items-center gap-1" onFocusIn={card.focus} onFocusOut={card.blur}
+                  onMouseEnter={card.enter} onMouseMove={card.move} onMouseLeave={card.leave}
                   onKeyDown={e=>{if (e.key==="ArrowRight" && card.open()) pinButton?.focus();}}>
                 <Button
                   testID={`project-header-${group.key}`}
                   accessibilityState={{expanded:!isCollapsed()}}
+                  onPressDown={()=>{if(inputModality()!=="keyboard")card.press();}}
                   class="h-6 flex-1 min-w-0 flex-row items-center gap-1.5 rounded-md hover:bg-row-hover"
                   onPress={() => {
                     card.close();
-                    collapsed.update((prev) => ({ ...prev, [group.key]: !prev[group.key] }));
+                    const collapsedProjects={...store.settings().collapsedProjects};
+                    if(isCollapsed())delete collapsedProjects[group.key];
+                    else collapsedProjects[group.key]=true;
+                    store.updateSettings({collapsedProjects});
                   }}
                 >
                   <Icon
@@ -494,6 +602,7 @@ export function ChatList(props: { store: KaxStore }) {
                 </Button>
               </View>}>
                 <View selectable class="gap-1.5 py-2 px-3" onFocusIn={card.focus} onFocusOut={card.blur}
+                  ref={card.ref} onLayout={card.measure} onMouseEnter={card.reached}
                   accessibilityLabel={catalog.chatList.projectCardLabel.replace("{{name}}",()=>group.label)}>
                   <View class="flex-row items-center gap-2">
                     <Icon name={noLocalFolder?"folderMinus":"folder"} size={14} />
