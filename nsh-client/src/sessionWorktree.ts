@@ -112,9 +112,10 @@ export function sessionWorktree(deps:{
     ];
   });
   const ref = computed(()=>tree() && target() ? target()!.vcs.refKind+" "+tree()!.ref : "");
-  function paths(machine:string,project:string) {
+  function relayRows(machine:string,project:string) {
     const t=target();
-    return t?.origin==="relay" && t.machineId===machine && t.projectId===project?siblings().map(w=>w.path):[];
+    return t?.origin==="relay" && t.machineId===machine && t.projectId===project?siblings():[];
   }
-  return {receive,ref,actions,busy,error,reason,paths};
+  const paths=(machine:string,project:string)=>relayRows(machine,project).map(w=>w.path);
+  return {receive,ref,actions,busy,error,reason,paths,relayRows};
 }

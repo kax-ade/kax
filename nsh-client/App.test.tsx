@@ -844,6 +844,24 @@ test("turn edits and an open Review follow language changes without losing the s
   expect(app.texts()).toContain("セッション全体");
 });
 
+test("turn edits keep sibling files in the session repository and fold only outside paths",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1100,height:1100});
+  await app.press("id:nested-edits");
+  expect(app.layout("id:turn-file-nested-/repo/package.json")).not.toBeNull();
+  expect(app.layout("id:turn-file-nested-/tmp/example.ts")).toBeNull();
+  await app.press("id:turn-outside-nested");
+  expect(app.layout("id:turn-file-nested-/tmp/example.ts")).not.toBeNull();
+});
+
+test("turn edits expose the actual linked branch and its directory on hover",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1100,height:1100});
+  await app.press("id:checkout-edits");
+  await app.hover("id:checkout-title-trees-/linked");
+  expect(app.texts()).toContain("FixTests");
+  await app.hover("text:FixTests");
+  await app.waitFor("text:/linked");
+});
+
 test("wide diffs keep code on one line and scroll without moving the file header", async () => {
   const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:850,height:1050});
   await app.press("id:wide");
@@ -7945,6 +7963,8 @@ test("worktree header rejects a sibling machine, a stale selection, read-only ch
   inventory("a");
   expect(tree.paths("a",projectId)).toEqual(["/repo"]);
   expect(tree.paths("b",projectId)).toEqual([]);
+  expect(tree.relayRows("a",projectId)[0]?.ref).toBe("main");
+  expect(tree.relayRows("a","different")).toEqual([]);
   expect(tree.actions().map(a=>a.label)).toEqual(["Open Review"]);
   const review=tree.actions()[0];
   store.shared.permissions.set({a:"read"});

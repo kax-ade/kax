@@ -1,6 +1,6 @@
 import { signal, Text, View } from "nsh";
-import { Button, HoverCard } from "nsh/base";
-import { scopeTurnFiles, type ScopedFile } from "../../../../packages/client/src/diff/editScope";
+import { Button, HoverCard, Tooltip } from "nsh/base";
+import { scopeTurnFiles, type Checkout, type ScopedFile } from "../../../../packages/client/src/diff/editScope";
 import { splitDisplayPath, totals, type TurnEdits } from "../../../../packages/client/src/diff/fileEdits";
 import { sessionCatalog } from "../../locale";
 import type { KaxStore } from "../../store";
@@ -28,13 +28,15 @@ export function TurnEditsCard(props: {store: KaxStore; turn: TurnEdits; anchor: 
   return <View>{(() => {
     const t = sessionCatalog(store.settings().locale).review;
     const chat = store.activeSession();
-    const local = chat?.origin === "local";
-    const projects = (local ? store.localProjects() : store.projects()).flatMap(p =>
-      p.machineId && p.machineId === chat?.machineId && p.path && p.projectId && p.vcs
+    const projects = (chat?.origin ? store.fileProjects(chat.origin,chat.machineId) : []).flatMap(p =>
+      p.machineId && p.path && p.projectId && p.vcs
         ? [{name:p.name, machineId:p.machineId, projectId:p.projectId, path:p.path, vcs:p.vcs, health:"ok" as const}] : []);
+    const git=chat && store.machinePlugins()[chat.machineId]?.find(p=>p.manifest.id==="kax.git-panel");
+    const showGit=git?.enabled && !git.blocked?.length;
     const scope = scopeTurnFiles(turn.files, {
-      cwd: chat?.cwd, projectId: chat?.projectId, projects,
-      worktrees: new Map(local ? Object.entries(store.worktrees.rows()) : []),
+      cwd: chat?.cwd, repoRoot: chat?.repoRoot, projectId: chat?.projectId, projects,
+      worktrees: new Map(projects.map(p=>[p.projectId,chat?.origin==="local"
+        ? store.worktrees.rows()[p.projectId] ?? [] : store.headerTree.relayRows(p.machineId,p.projectId)])),
     });
     const grouped = scope.checkouts.length > 1;
     const files = grouped ? scope.checkouts.flatMap(c => order(scope.workspace.filter(e => e.checkout === c))) :
@@ -42,8 +44,22 @@ export function TurnEditsCard(props: {store: KaxStore; turn: TurnEdits; anchor: 
     const outside = scope.workspace.length ? order(scope.outside) : [];
     const counts = totals(files.map(e => e.file));
     const open = (path?: string) => store.openReview({kind:"turn",key:turn.key},path);
+    const badge = (checkout:Checkout) => {
+      const tree=showGit ? checkout.git : undefined;
+      const branch=tree && tree.ref!=="HEAD" ? tree.ref.replace(/^refs\/heads\//u,"") : undefined;
+      const kind=!tree ? "folder" : tree.isPrimary && branch ? "branch" : "worktree";
+      const label=t.card.location[kind].replace("{{name}}",()=>kind==="branch"?branch!:checkout.name);
+      return <View focusable accessibilityLabel={label}
+        class="flex-row items-center gap-1 shrink min-w-0 opacity-0 group-hover:opacity-100 focus:opacity-100"
+        tooltip={tree && !tree.isPrimary ? <Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{checkout.root}</Text></Tooltip> : undefined}>
+        <Icon name={kind==="folder"?"folder":kind==="branch"?"gitBranch":"fork"} size={14}
+          tone={kind==="folder"?"warn":kind==="branch"?"primaryInk":"ok"}/>
+        {tree?<Text class="text-xs text-foreground shrink truncate">{branch || checkout.name}</Text>:null}
+      </View>;
+    };
     const row = (entry: ScopedFile) => {
       const {file} = entry;
+      const preview=!file.binary && file.edits.some(e=>e.hunks.some(h=>h.lines.length));
       const {dir,name} = splitDisplayPath(entry.display);
       const color = file.change === "added" ? "text-ok" : file.change === "deleted" ? "text-destructive" : "text-warn";
       return <HoverCard placement="top" openDelay={180} closeDelay={130} popupClass={TOOLTIP_CLASS}
@@ -54,13 +70,21 @@ export function TurnEditsCard(props: {store: KaxStore; turn: TurnEdits; anchor: 
         {file.change === "added" || file.change === "deleted" ? <Text class={"text-xs "+color}>{t[file.change]}</Text> : null}
         {file.binary ? <Text class="text-xs text-muted-foreground">{t.card.binary}</Text> :
           <DiffCounts added={file.added} removed={file.removed}/>}
-      </Button>}><FilePreview file={file} labels={()=>t}/></HoverCard>;
+      </Button>}>
+        {showGit && entry.checkout?.git && preview ?
+          <View class="group flex-row px-2 py-1 border-b border-divider">{badge(entry.checkout)}</View> : null}
+        {preview ? <FilePreview file={file} labels={()=>t}/> :
+          <Text class="text-xs text-popover-foreground">{file.path}</Text>}
+      </HoverCard>;
     };
     return <View class="rounded-md border border-border bg-card overflow-hidden">
-      <View class="flex-row items-center gap-3 px-3 py-2 border-b border-divider">
+      <View class="group flex-row items-center gap-3 px-3 py-2 border-b border-divider">
         <Icon name="fileEdit" size={16}/>
         <View class="flex-1">
-          <Text class="text-sm text-foreground font-medium">{plural(files.length,t.card.title_one,t.card.title_other)}</Text>
+          <View class="flex-row items-center gap-1.5">
+            <Text class="text-sm text-foreground font-medium">{plural(files.length,t.card.title_one,t.card.title_other)}</Text>
+            {scope.checkouts.length===1 ? badge(scope.checkouts[0]) : null}
+          </View>
           <DiffCounts added={counts.added} removed={counts.removed}/>
         </View>
         <Button testID={"turn-review-"+turn.key} onPress={() => open()} class="rounded border border-border px-2 py-1 hover:bg-accent">
@@ -68,8 +92,8 @@ export function TurnEditsCard(props: {store: KaxStore; turn: TurnEdits; anchor: 
         </Button>
       </View>
       {files.slice(0,choice.more() ? files.length : 3).map((entry,i) => <View>
-        {grouped && entry.checkout !== files[i-1]?.checkout ?
-          <Text class="text-xs px-3 text-muted-foreground">{entry.checkout?.name}</Text> : null}
+        {grouped && entry.checkout && entry.checkout !== files[i-1]?.checkout ?
+          <View testID={"checkout-title-"+turn.key+"-"+entry.checkout.root} class="group flex-row px-3 pt-1">{badge(entry.checkout)}</View> : null}
         {row(entry)}
       </View>)}
       {files.length > 3 ? <Button testID={"turn-more-"+turn.key} onPress={() => choice.more.update(v=>!v)}

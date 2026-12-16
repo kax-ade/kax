@@ -39,8 +39,7 @@ function Line(props:{line:DiffLine; positioned:boolean; preview?:boolean}) {
 export function FilePreview(props:{file:FileDiff; labels:ReviewLabels}) {
   const file = props.file;
   return <View selectable class="max-w-[420px] gap-1">
-    <Text class="text-xs text-popover-foreground">{file.path}</Text>
-    {file.binary ? null : buildRows(file.edits,2).rows.slice(0,12).map(row =>
+    {buildRows(file.edits,2).rows.slice(0,12).map(row =>
       row.type === "line" ? <Line line={row.line} preview positioned={row.line.oldNo !== undefined || row.line.newNo !== undefined}/> :
         row.type === "break" ? <View class="border-t border-divider"/> :
         <Text class="text-xs text-muted-foreground">{unmodified(props.labels,row.type === "gap" ? row.count : row.lines.length)}</Text>)}

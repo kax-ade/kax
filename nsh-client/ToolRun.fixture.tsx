@@ -103,7 +103,7 @@ mount(() => {
   store.selectedSessionId.set("fixture");
   const pixel="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
   void store.loadSettings();
-  const roster = JSON.stringify({type:"session.list.result",sessions:[
+  let roster = JSON.stringify({type:"session.list.result",sessions:[
     {sessionId:"fixture",machineId:"local",vendor:"codex",cwd:"/repo",state:"alive",lastSeq:0}]});
   emit(roster);
   let seq = 0;
@@ -392,6 +392,29 @@ mount(() => {
           "echo 'literal [url](file) <tag>'\nexport COUNT=42\nprintf '%s' '"+ "abcdef".repeat(24)+"'"}});
         push("tool_result",{id:"shell-code",output:"sample",exitCode:0});
       }}><Text>Code</Text></Button>
+      <Button testID="checkout-edits" onPress={()=>{
+        emit(JSON.stringify({type:"project.list.result",projects:[{projectId:"repo",machineId:"local",name:"Repo",path:"/repo",
+          vcs:{kind:"git",capabilities:{isolation:"worktree"}}}]}));
+        emit(JSON.stringify({type:"worktree.list.result",projectId:"repo",worktrees:[
+          {worktreeId:"main",projectId:"repo",path:"/repo",isPrimary:true,ref:"refs/heads/main"},
+          {worktreeId:"side",projectId:"repo",path:"/linked",isPrimary:false,ref:"refs/heads/FixTests"},
+        ]}));
+        store.machinePlugins.set({local:[{enabled:true,blocked:[],manifest:{id:"kax.git-panel",name:"Git",version:"1"}}]});
+        push("user_message",{text:"Linked checkout"});
+        push("tool_call",{id:"trees",name:"fileChange",input:{changes:
+          ["/repo/main.ts","/linked/tests.ts"].map(path=>({path,kind:{type:"add"},diff:"file contents"}))}});
+        push("tool_result",{id:"trees",output:"completed"});
+        push("state_update",{state:"idle"});
+      }}><Text>Checkouts</Text></Button>
+      <Button testID="nested-edits" onPress={()=>{
+        roster=JSON.stringify({type:"session.list.result",sessions:[
+          {sessionId:"fixture",machineId:"local",vendor:"codex",cwd:"/repo/src",repoRoot:"/repo",state:"alive",lastSeq:0}]});
+        push("user_message",{text:"Repository changes"});
+        push("tool_call",{id:"nested",name:"fileChange",input:{changes:
+          ["/repo/src/app.ts","/repo/package.json","/tmp/example.ts"].map(path=>({path,kind:{type:"add"},diff:"added line"}))}});
+        push("tool_result",{id:"nested",output:"completed"});
+        push("state_update",{state:"idle"});
+      }}><Text>Nested edits</Text></Button>
       <Button testID="wide" onPress={()=>{
         push("user_message",{text:"Long lines"});
         push("tool_call",{id:"wide",name:"fileChange",input:{changes:[

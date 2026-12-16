@@ -1742,7 +1742,8 @@ original link. The machine looks up details using its GitHub CLI credentials and
 sharing settings.
 
 The card counts and lists the files in the chat's **workspace**: its folder, plus every worktree of
-its project. Each path is shown from the top of its own checkout. When a turn edits several
+its project. A chat started in a subfolder also includes the rest of that repository.
+Each path is shown from the top of its own checkout. When a turn edits several
 checkouts, their files are grouped by location. Hover the card or preview header to reveal its
 location badge. With the Git plugin enabled, the badge distinguishes branches and linked
 worktrees and shows the actual branch when known. Only linked worktree badges have a tooltip,
