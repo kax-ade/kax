@@ -1,5 +1,8 @@
 import { localeSettings, signal } from "nsh";
 import { LOCALE_LABELS, resolveLocale, type LocaleSetting } from "../../packages/client/src/i18n/locale";
+import { common as commonEn } from "../../packages/client/src/i18n/catalogs/en/common";
+import { common as commonJa } from "../../packages/client/src/i18n/catalogs/ja/common";
+import { common as commonZh } from "../../packages/client/src/i18n/catalogs/zh-CN/common";
 import { settings as en } from "../../packages/client/src/i18n/catalogs/en/settings";
 import { settings as ja } from "../../packages/client/src/i18n/catalogs/ja/settings";
 import { settings as zh } from "../../packages/client/src/i18n/catalogs/zh-CN/settings";
@@ -79,6 +82,11 @@ export function localizedMessage() {
 const spawns={en:spawnEn,ja:spawnJa,"zh-CN":spawnZh};
 export function spawnCatalog(locale:LocaleSetting) {
   return spawns[resolveLocale(locale,localeSettings().languages)];
+}
+
+const common={en:commonEn,ja:commonJa,"zh-CN":commonZh};
+export function commonCatalog(locale:LocaleSetting) {
+  return common[resolveLocale(locale,localeSettings().languages)];
 }
 
 const sidebar={

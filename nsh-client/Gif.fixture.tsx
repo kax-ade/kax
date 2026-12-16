@@ -1,4 +1,4 @@
-import { mount, View } from "nsh";
+import { keymap, mount, View } from "nsh";
 import { encodeGif } from "../packages/client/src/test-support/gifEncoder";
 import { bytesToBase64 } from "./src/attachments";
 import { createKaxStore } from "./src/store";
@@ -10,8 +10,10 @@ mount(()=>{
     key, name:key+".gif", kind:"inline" as const, mime:"image/gif",
     base64:bytesToBase64(encodeGif(6,4,frames.slice(0,count))),
   });
+  const store=createKaxStore();
+  keymap.bind("f7",()=>store.updateSettings({locale:"ja"}),{when:"always",forFocus:true});
   return <View class="p-3 bg-background flex-1">
-    <ImageStrip store={createKaxStore()} images={[image("animated",3),image("still",1)]}
+    <ImageStrip store={store} images={[image("animated",3),image("still",1)]}
       id="recordings" label="GIFs"/>
   </View>;
 });

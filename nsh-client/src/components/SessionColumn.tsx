@@ -6,6 +6,7 @@ import { AgentQuestionCard } from "./transcript/AgentQuestionCard";
 import { Clipboard, computed, effect, List, localeSettings, reduceMotion, Scroll, signal, Text, View, type ListRef, type ViewRef } from "nsh";
 import { terminalAvailability } from "../../../packages/client/src/components/terminalAvailability";
 import { spawn } from "../../../packages/client/src/i18n/catalogs/en/spawn";
+import { sessionCatalog } from "../locale";
 import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
 import { BranchDialog } from "./transcript/BranchDialog";
 import { RewindDialog } from "./transcript/RewindDialog";
@@ -271,10 +272,10 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
             if (!images.length) return null;
             return <View class="mt-2 px-1 gap-1.5">
             <Text class="text-xs font-medium text-muted-foreground">
-              {(images.length===1 ? session.images.stripHeading_one : session.images.stripHeading_other)
+              {(images.length===1 ? sessionCatalog(store.settings().locale).images.stripHeading_one : sessionCatalog(store.settings().locale).images.stripHeading_other)
                 .replace("{{count}}",String(images.length))}
             </Text>
-            <ImageStrip store={store} id={cur.id} images={images} label={session.images.stripLabel}/>
+            <ImageStrip store={store} id={cur.id} images={images} label={sessionCatalog(store.settings().locale).images.stripLabel}/>
           </View>;
           }
           if (cur.kind === "response") return <ResponseHeader store={store} row={cur} />;
@@ -324,13 +325,13 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
               }
               return false;
             });
-            images.push(...attachmentImages(carried,entry.id,session.images.attachments));
+            images.push(...attachmentImages(carried,entry.id,sessionCatalog(store.settings().locale).images.attachments));
             return (
               <View class="group w-full items-end gap-0.5 py-1">
                 <Speaker store={store} entry={entry} turn={turn()}/>
                 {sent.text?<PromptBubble store={store} entry={entry} text={sent.text} mine={turn().mine}/>:null}
                 {images.length || files.length?<View class="max-w-[85%]" style={{width:Math.max(files.length?480:0,images.length*160-8)}}>
-                  <ImageStrip store={store} id={"user-"+entry.id} images={images} files={files} label={session.images.attachments}/>
+                  <ImageStrip store={store} id={"user-"+entry.id} images={images} files={files} label={sessionCatalog(store.settings().locale).images.attachments}/>
                 </View>:null}
                 {held ? <Text class="text-xs italic text-muted-foreground">{session.mentions.heldNotice}</Text> : null}
                 {cur.sent?<SentInput store={store} turn={entry} id={entry.id} sent={cur.sent}/>:null}

@@ -1,6 +1,7 @@
 import { colorScheme, Image, reduceMotion, token, View } from "nsh";
 
 export type IconTone =
+  | "white"
   | "foreground"
   | "muted"
   | "primaryInk"
@@ -25,6 +26,11 @@ export type IconName =
   | "gitCommit"
   | "fork"
   | "play"
+  | "pause"
+  | "repeat"
+  | "maximize"
+  | "minimize"
+  | "download"
   | "warning"
   | "terminal"
   | "squareTerminal"
@@ -90,6 +96,11 @@ export type IconName =
 
 /** Lucide-equivalent 24×24 stroke paths rendered natively via tinted SVG data URIs. */
 const ICON_PATHS: Record<IconName, string> = {
+  pause: '<rect x="5" y="4" width="4" height="16" rx="1"/><rect x="15" y="4" width="4" height="16" rx="1"/>',
+  repeat: '<path d="m16 2 3 3-3 3M19 5H7a4 4 0 0 0-4 4v3m5 10-3-3 3-3M5 19h12a4 4 0 0 0 4-4v-3"/>',
+  minimize: '<path d="M14 4v6h6m-6 0 7-7M4 14h6v6m0-6-7 7"/>',
+  download: '<path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>',
+  maximize: '<path d="M15 3h6v6M21 3l-7 7M9 21H3v-6m0 6 7-7"/>',
   play: '<path d="M5 4a1 1 0 0 1 1.5-.9l14 8a1 1 0 0 1 0 1.8l-14 8A1 1 0 0 1 5 20z"/>',
   warning: '<path d="M10.3 3.9a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3zM12 9v4M12 17h.01"/>',
   fork: '<circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M6 9v1a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V9M12 12v3"/>',
@@ -208,6 +219,8 @@ function svgIconUri(name: IconName): string {
 
 function toneColor(tone: IconTone): string {
   switch (tone) {
+    case "white":
+      return "#ffffff";
     case "foreground":
       return token("foreground");
     case "muted":

@@ -8540,19 +8540,49 @@ test("GIF playback pauses on a frame, seeks and changes loop mode without affect
   await app.waitUntil(()=>!!app.layout("id:gif-toggle-recordings-0"));
   expect(app.layout("id:gif-toggle-recordings-0")).not.toBeNull();
   expect(app.layout("id:gif-toggle-recordings-1")).toBeNull();
-  if (app.texts().includes("Pause")) await app.press("id:gif-toggle-recordings-0");
-  expect(app.texts()).toContain("Play");
+  expect(app.layout("id:image-recordings-0")!.height).toBe(app.layout("id:image-recordings-1")!.height);
+  await app.hover("id:image-recordings-0");
+  const toggle=()=>app.accessibility("id:gif-toggle-recordings-0")?.name;
+  const position=()=>app.accessibility("id:gif-seek-recordings-0")?.children[0]?.name;
+  if (toggle()==="Pause") await app.press("id:gif-toggle-recordings-0");
+  expect(toggle()).toBe("Play");
+  expect(app.layout("id:gif-controls-recordings-0")!.height).toBeLessThan(36);
   await app.press("id:gif-loop-recordings-0");
+  expect(app.accessibility("id:gif-loop-recordings-0")?.checked).toBe("false");
+  await app.keyboard.press("Tab");
   await app.keyboard.press("Tab");
   await app.keyboard.press("Tab");
   await app.keyboard.press("ArrowRight");
-  expect(app.texts()).toContain("2/3");
+  expect(position()).toContain("Frame 2 of 3");
   await app.press("id:gif-toggle-recordings-0");
-  await app.waitUntil(()=>app.texts().includes("3/3") && app.texts().includes("Play"));
-  expect(app.texts()).toContain("Play");
-  expect(app.texts()).toContain("3/3");
-  await app.press("id:image-recordings-0");
+  await app.waitUntil(()=>toggle()==="Play");
+  expect(position()).toContain("Frame 3 of 3");
+  await app.press("id:gif-open-recordings-0");
   expect(app.texts()).toContain("animated.gif");
+});
+
+test("image viewer focuses Close, restores its opener, resets zoom on wrap and follows the UI language",async()=>{
+  const app=await open("./Gif.fixture.tsx",{platform:"windows",width:840,height:540});
+  await app.keyboard.press("shift+tab");
+  await app.keyboard.press("enter");
+  expect(app.texts()).toContain("still.gif");
+  await app.keyboard.press("enter");
+  expect(app.texts()).not.toContain("still.gif");
+  await app.keyboard.press("enter");
+  expect(app.texts()).toContain("still.gif");
+  await app.press("id:lightbox-zoom");
+  expect(app.accessibility("id:lightbox-zoom")?.name).toBe("Fit to window");
+  await app.press("id:lightbox-next");
+  expect(app.texts()).toContain("animated.gif");
+  expect(app.accessibility("id:lightbox-zoom")?.name).toBe("Actual size");
+  await app.keyboard.press("f7");
+  expect(app.texts()).toContain("1/2");
+  expect(app.accessibility("id:lightbox-close")?.name).toBe("\u9589\u3058\u308b");
+  await app.keyboard.press("escape");
+  expect(app.accessibility("id:image-recordings-1")?.name).toContain("\u62e1\u5927");
+  await app.press("id:image-recordings-1");
+  await app.press("id:lightbox-stage",{position:{x:12,y:18}});
+  expect(app.layout("id:lightbox-close")).toBeNull();
 });
 
 test("mentioned videos omit embeds and try project roots after the cwd",()=>{
