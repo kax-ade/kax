@@ -9,7 +9,7 @@ import { Icon } from "../../ui/icons";
 import { formatRelativeTime, ICON_BTN_24, MENU_ITEM_CLASS, MENU_POPUP_CLASS, SECTION_LABEL, SETTINGS_DIALOG_SIZE, TOOLTIP_CLASS } from "../../ui/tokens";
 import { moveConfirmation, MoveFolderConfirm } from "./MoveFolderConfirm";
 import { OwnerSection, ProjectAccessStatus, ProjectPermissions } from "./ProjectPermissions";
-import { creationLabels, field, FolderAdder, ProjectMachine, smallButton } from "./NewProjectPage";
+import { creationLabels, field, FolderAdder, FolderBrowse, ProjectMachine, smallButton } from "./NewProjectPage";
 import { settingsFrame, SettingsSectionPicker } from "../SettingsSectionPicker";
 import { localBinding } from "../../sessionView";
 import { machineCatalog } from "../../locale";
@@ -386,8 +386,10 @@ export function ProjectSettings(props: {store: KaxStore}) {
           detected().detectedNoMatch.replace("{{query}}",()=>query().trim()):detected().detectedNone}</Text> : null}
       </Scroll>
       {notice()?<Text accessibilityLiveRegion="polite" class="text-xs text-muted-foreground">{notice()}</Text>:null}
-      <View class="flex-row items-center justify-between">
-        <Text class="text-xs text-muted-foreground">{countFolders(candidates().length)}</Text>
+      <View class="flex-row items-center gap-2">
+        <Text class="text-xs text-muted-foreground flex-1">{countFolders(candidates().length)}</Text>
+        <FolderBrowse store={store} destination={path.key()} value="" add={add} label={project().addFolder.browse}
+          busy={!local() || busy() || !!confirm() || !!move.pending()} />
         <Button testID="detected-done" disabled={busy() || !!confirm()} class={smallButton} onPress={()=>route.section==="add"?close():switchTo("Folders")}>
           <Text class="text-sm text-foreground">{detected().done}</Text>
         </Button>

@@ -100,6 +100,8 @@ export function RemoteFolderPicker(props: {target: RemoteTarget; initial:string;
       </View>}
     </Dialog>;
   }
+  // The path field can hold focus inside another dialog. Escape belongs to this picker.
+  cleanup(keymap.bind("escape",cancel,{when:"always",forFocus:true}));
   async function load(value?:string) {
     if (closed || !active()) return;
     const ticket = ++version;

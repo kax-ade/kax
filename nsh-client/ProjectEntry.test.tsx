@@ -219,3 +219,30 @@ test("Enter in the shared project name creates the project, preserving its capit
   await app.keyboard.press("enter");
   await app.waitUntil(()=>app.texts().includes("create:Blue sky"));
 });
+
+test("detected folders can browse another directory without losing the filter or closing after add",async()=>{
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:1100,height:980});
+  await app.press("id:remote-address");
+  await app.press("id:manage");
+  await app.press("id:projects-create");
+  await app.press("id:folder-0");
+  await app.press("id:projects-submit");
+  await app.waitFor("id:edit-Alpha");
+  await app.press("id:edit-Alpha");
+  await app.press("id:project-nav-Folders");
+  await app.press("id:choose-detected");
+  await app.type("id:detected-filter","Beta");
+  await app.press("id:project-browse");
+  await app.waitFor("id:open-dir-code");
+  await app.keyboard.press("escape");
+  await app.waitUntil(()=>!app.layout("id:picker-path"));
+  expect(app.value("id:detected-filter")).toBe("Beta");
+  await app.press("id:project-browse");
+  await app.waitFor("id:open-dir-code");
+  await app.press("id:open-dir-code");
+  await app.press("id:select-folder");
+  await app.waitFor("text:Added /m/code to Alpha.");
+  expect(app.value("id:detected-filter")).toBe("Beta");
+  await app.press("id:detected-done");
+  expect(app.texts()).toContain("/m/code");
+});

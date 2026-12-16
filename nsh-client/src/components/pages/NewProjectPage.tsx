@@ -63,6 +63,25 @@ export function FolderAdder(props: {
   readOnly?:boolean;
 }) {
   const copy=()=>creationLabels(props.store);
+  return <View class="gap-1">
+    <View class="flex-row gap-2 items-center">
+      <Input testID="project-path" class={field + " flex-1 font-mono"} placeholder="/absolute/path" value={props.value}
+        accessibilityLabel={copy().project.panel.pathAria} disabled={props.readOnly ?? props.busy}
+        onChange={e => props.change(e.value)} onSubmit={() => { if (!props.busy && props.value.trim()) props.add(props.value.trim()); }} />
+      <FolderBrowse store={props.store} destination={props.destination} remote={props.remote}
+        value={props.value} add={props.add} busy={props.busy} label={copy().project.panel.browseCta}/>
+      <Button testID="stage-folder" class={smallButton} disabled={props.busy || !props.value.trim()} onPress={() => props.add(props.value.trim())}>
+        <Text class="text-xs text-foreground font-semibold">{props.stage ? copy().project.panel.stageCta : copy().project.panel.addFolderCta}</Text>
+      </Button>
+    </View>
+  </View>;
+}
+
+export function FolderBrowse(props: {
+  store: KaxStore; destination: string; remote?: RemoteTarget | null;
+  value: string; add: (path: string) => void; busy: boolean; label: string;
+}) {
+  const copy=()=>creationLabels(props.store);
   const failed = signal(false);
   const picker = signal<{target:RemoteTarget;owner:string}|null>(null);
   const browsing=signal(false);
@@ -110,18 +129,10 @@ export function FolderAdder(props: {
     } catch { if (valid()) failed.set(true); }
     finally { browsing.set(false); }
   }
-  return <View class="gap-1">
-    <View class="flex-row gap-2 items-center">
-      <Input testID="project-path" class={field + " flex-1 font-mono"} placeholder="/absolute/path" value={props.value}
-        accessibilityLabel={copy().project.panel.pathAria} disabled={props.readOnly ?? props.busy}
-        onChange={e => props.change(e.value)} onSubmit={() => { if (!props.busy && props.value.trim()) props.add(props.value.trim()); }} />
-      <Button testID="project-browse" class={smallButton} disabled={props.busy || browsing()} onPress={() => void browse()}>
-        <Text class="text-xs text-foreground font-semibold">{copy().project.panel.browseCta}</Text>
-      </Button>
-      <Button testID="stage-folder" class={smallButton} disabled={props.busy || !props.value.trim()} onPress={() => props.add(props.value.trim())}>
-        <Text class="text-xs text-foreground font-semibold">{props.stage ? copy().project.panel.stageCta : copy().project.panel.addFolderCta}</Text>
-      </Button>
-    </View>
+  return <>
+    <Button testID="project-browse" class={smallButton} disabled={props.busy || browsing()} onPress={() => void browse()}>
+      <Text class="text-xs text-foreground font-semibold">{props.label}</Text>
+    </Button>
     {picker() && !props.busy && picker()?.owner===scope() ?
       <RemoteFolderPicker target={picker()!.target} initial={props.value.trim()} cancel={() => picker.set(null)}
         select={p => {
@@ -139,7 +150,7 @@ export function FolderAdder(props: {
       </View>
       <Text class="text-sm text-muted-foreground">{copy().project.pathPicker.nativeFailedDescription}</Text>
     </Dialog>:null}
-  </View>;
+  </>;
 }
 
 export function ProjectMachine(props: {
