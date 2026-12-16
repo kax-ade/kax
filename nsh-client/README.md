@@ -28,6 +28,7 @@ Kax uses one default Session + Reference layout with no separate Workstation/Wor
   - Hover a session for its provider, model, machine and folder. Pin and Archive appear in the time slot. Archived chats can be pinned or unpinned there or from the menu; they stay archived until restored or messaged. Hover a project for its folders, a round dot for the question and final answer, or a tool's file target for its full path.
   - Consecutive Markdown pictures and videos wrap side by side. Arrow keys in the viewer step through the pictures in order, including repeated files. Videos keep their own player and remote URLs stay links.
   - Right-click an image in the conversation or viewer to open a tab, copy, attach the displayed version to the unsent chat, or download it. Local files also offer Open in Explorer.
+  - When commenting on a project image, review the selected image, dimensions, timestamp, revision, and SHA-256 before staging. Preparing the draft is a separate decision.
   - Image tabs with the same filename show their folders. Hover a tab to see its full path. In the reference pane, right-click the image to copy or download it.
   - The file toolbar reports whether copying the path succeeded, was requested without confirmation, or failed. Files on relay machines support copying paths while local app actions stay disabled.
   - Hover or focus an animated chat image for playback, seek, loop, and enlarge controls. Paused controls stay visible. In the full-window viewer, use Left/Right to move between pictures, click the image to toggle actual size, or press Escape to return to the chat.
@@ -72,6 +73,7 @@ cd nsh-client
 nsh check                  # Rust cargo check + TypeScript 7 typecheck
 nsh test                   # Rust unit tests + workspace invariants, headless UI & live daemon/PTY tests
 nsh build                  # QuickJS bytecode bundle (.nsh/out)
+Get-Content -Encoding UTF8 Evidence.windows.steps | nsh test Evidence.fixture.tsx --target windows  # Review, stage, and prepare an unsent draft
 Get-Content Panel.windows.steps | nsh test Panel.fixture.tsx --target windows  # Native WebView lifetime and actions (PowerShell)
 nsh run                    # Launch native Windows (Win32/Direct2D) desktop app with hot reload
 nsh package --target windows  # Package standalone Windows executable & archive

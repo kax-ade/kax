@@ -8955,6 +8955,10 @@ test("image evidence review shows provenance and cancels before staging",async()
   await app.type("id:evidence-request","Check the tile.");
   await app.press("id:evidence-next");
   await app.waitFor("text:Stage for review");
+  const caption=app.texts().find(t=>t.startsWith("Evidence 1") && t.includes("SHA-256"));
+  expect(caption).toContain("Image art/tile.png");
+  expect(caption).toContain("Revision ");
+  expect(caption).toContain("32 \u00d7 18");
   expect(app.texts().some(t=>t.includes("Check the tile.") && t.includes("art/tile.png") && t.includes("sha256"))).toBe(true);
   await app.keyboard.press("escape");
   expect(app.texts()).toContain("Empty composer");
