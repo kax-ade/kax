@@ -5,7 +5,7 @@ import { parseSlashInput } from "../../../../packages/client/src/components/tran
 import { providerLabel } from "../../ui/ProviderIcon";
 import { Button, Menu, MenuItem, Tooltip } from "nsh/base";
 import { Input } from "../../ui/Input";
-import { pickAttachmentsForSend } from "../../attachments";
+import { MAX_ATTACHMENT_BYTES, pasteIntoComposer, pickAttachmentsForSend, readAttachments } from "../../attachments";
 import { AttachmentChips } from "./AttachmentChips";
 import { ApprovalPicker } from "./ApprovalPicker";
 import { displayFamily, monoFamily } from "../../fonts";
@@ -146,12 +146,12 @@ export function DraftPanel(props: { store: KaxStore }) {
   const recoveryNote=()=>store.recovery.error()?"Draft recovery unavailable. Copy your text before closing.":
     store.recovery.overflow()?labels().overflowNote.replaceAll("{{limit}}",String(MAX_DRAFT_TEXT)):undefined;
 
-  async function pickAttachments() {
+  async function pickAttachments(pasted?:(File|undefined)[]) {
     if (locked() || attachBlock()) return;
     attachError.set(null);
     const target = attachments.key();
     try {
-      const { files: staged, error } = await pickAttachmentsForSend();
+      const { files: staged, error } = await (pasted?readAttachments(pasted):pickAttachmentsForSend());
       if (staged.length > 0) {
         attachments.update((prev) => [...prev, ...staged], target);
       }
@@ -285,6 +285,8 @@ export function DraftPanel(props: { store: KaxStore }) {
             <Input
               accessibilityLabel={labels().messageAria}
               accessibilityDescription={[status()?.text,recoveryNote()].filter(Boolean).join(" ")||undefined}
+              pasteBehavior="report" pasteMaxSize={MAX_ATTACHMENT_BYTES}
+              onPaste={e=>{if(!locked()) pasteIntoComposer(e,input,attachBlock()?undefined:pickAttachments);}}
               testID="draft-prompt-input" disabled={locked()} readonly={store.assistance.planLocked()}
               ref={node=>{input=node;}} onFocus={()=>focused.set(true)} onBlur={()=>focused.set(false)}
               onSelectionChange={e=>caret.set({text:store.draftText(),pos:e.start})}

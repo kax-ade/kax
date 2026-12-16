@@ -13,7 +13,7 @@ import { ContextControls } from "./ContextControls";
 import { QueueStrip } from "./QueueStrip";
 import { McpStrip } from "../McpPanel";
 import { SuspensionNotice } from "./SuspensionNotice";
-import { pickAttachmentsForSend } from "../../attachments";
+import { MAX_ATTACHMENT_BYTES, pasteIntoComposer, pickAttachmentsForSend, readAttachments } from "../../attachments";
 import { AttachmentChips } from "./AttachmentChips";
 import { spawn } from "../../../../packages/client/src/i18n/catalogs/en/spawn";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
@@ -71,11 +71,12 @@ export function ComposerCard(props: { store: KaxStore }) {
   const attachments = store.composerFiles;
   const attachError = store.composerAttachError;
 
-  async function pickAttachments() {
+  const composerLocked=()=>store.sending() || !!store.composerBlock() || store.assistance.planLocked();
+  async function pickAttachments(pasted?:(File|undefined)[]) {
     attachError.set(null);
     const target = attachments.key();
     try {
-      const { files: staged, error } = await pickAttachmentsForSend();
+      const { files: staged, error } = await (pasted?readAttachments(pasted):pickAttachmentsForSend());
       if (staged.length > 0) {
         attachments.update((prev) => [...prev, ...staged], target);
       }
@@ -467,6 +468,8 @@ export function ComposerCard(props: { store: KaxStore }) {
           {store.activeSession()?.suspension ? <SuspensionNotice store={store}/> : <View class="px-3 pt-3 pb-1">
             <Input
               ref={node=>{input=node;}}
+              pasteBehavior="report" pasteMaxSize={MAX_ATTACHMENT_BYTES}
+              onPaste={e=>{if(!composerLocked()) pasteIntoComposer(e,input,pickAttachments);}}
               testID="composer-input" readonly={store.assistance.planLocked()} disabled={store.sending() || !!store.composerBlock()}
               onFocus={()=>inputFocused.set(true)} onBlur={()=>inputFocused.set(false)}
               class="w-full bg-transparent text-foreground text-sm"
@@ -496,7 +499,7 @@ export function ComposerCard(props: { store: KaxStore }) {
             onLayout={e=>narrow.set(e.bounds.size.width < 490)}>
             <View class="flex-row items-center gap-1 flex-1">
               <Button
-                testID="composer-attach-btn" disabled={store.sending() || !!store.composerBlock() || store.assistance.planLocked()}
+                testID="composer-attach-btn" disabled={composerLocked()}
                 accessibilityLabel={pickerCatalog(store).session.transcript.attachAria}
                 tooltip={
                   <Tooltip placement="top" offset={6} class={TOOLTIP_CLASS}>

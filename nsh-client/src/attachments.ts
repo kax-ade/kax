@@ -1,4 +1,4 @@
-import { Picker } from "nsh";
+import { Picker, type InputRef, type PasteEvent } from "nsh";
 import { isVideoReference, videoReferencePrompt } from "../../packages/client/src/components/transcript/videoReference";
 import { usesWindowsPaths } from "../../packages/protocol/src/paths";
 
@@ -47,18 +47,36 @@ export async function pickAttachmentsForSend(): Promise<{ files: PendingAttachme
     return { files: [], error: null };
   }
 
+  return readAttachments(picked.map(item=>item.file));
+}
+
+// Report mode lets image pastes suppress their HTML/text fallback. Reinsert
+// plain text through the native input to keep selection and undo behavior.
+export function pasteIntoComposer(event:PasteEvent, input:InputRef|undefined, attach:((files:(File|undefined)[])=>void)|undefined) {
+  if(attach) {
+    const images=event.files.filter(f=>f.type.startsWith("image/"));
+    const oversized=event.tooLarge.filter(f=>f.type.startsWith("image/"));
+    if(images.length || oversized.length) {
+      attach([...images,...oversized.map(()=>undefined)]);
+      return;
+    }
+  }
+  if(event.text) input?.insertText(event.text);
+}
+
+export async function readAttachments(picked: readonly (File|null|undefined)[]) {
   const files: PendingAttachment[] = [];
   const errors: string[] = [];
 
-  for (const item of picked) {
-    if (!item.file || item.file.size > MAX_ATTACHMENT_BYTES) {
+  for (const file of picked) {
+    if (!file || file.size > MAX_ATTACHMENT_BYTES) {
       errors.push("Attachments are limited to 32 MB.");
       continue;
     }
-    const name = item.file.name || "attachment";
+    const name = file.name || "attachment";
     let buf: Uint8Array;
     try {
-      buf = new Uint8Array(await item.file.arrayBuffer());
+      buf = new Uint8Array(await file.arrayBuffer());
     } catch {
       errors.push("Could not read " + name + ".");
       continue;
@@ -70,7 +88,7 @@ export async function pickAttachmentsForSend(): Promise<{ files: PendingAttachme
     files.push({
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       name,
-      type: item.file.type,
+      type: file.type,
       payload: bytesToBase64(buf),
       bytes: buf.byteLength,
     });

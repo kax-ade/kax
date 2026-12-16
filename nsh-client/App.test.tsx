@@ -1499,6 +1499,27 @@ test("a replay starting inside a response keeps its header without inventing a p
   expect(app.layout("id:pinned-round-header-u-3")!.y - app.layout("id:transcript-list")!.y).toBe(20);
 });
 
+for (const [fixture,input] of [["Controls","draft-prompt-input"],["Typeahead","composer-input"]]) {
+  test("image paste stages a screenshot without inserting its clipboard fallback: "+input,async()=>{
+    const app=await open("./"+fixture+".fixture.tsx",{platform:"windows",width:920,height:900});
+    const field="id:"+input;
+    await app.paste(field,{text:"Look: "});
+    await app.paste(field,{files:["icon.png"],text:"do not insert"});
+    await app.waitFor("text:icon.png");
+    expect(app.value(field)).toBe("Look: ");
+    await app.paste(field,{text:"details"});
+    expect(app.value(field)).toBe("Look: details");
+  });
+}
+
+test("image paste with no draft folder keeps only the clipboard text",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:920,height:880});
+  await app.press("id:draft-clear-folder");
+  await app.paste("id:draft-prompt-input",{files:["icon.png"],text:"plain fallback"});
+  expect(app.value("id:draft-prompt-input")).toBe("plain fallback");
+  expect(app.texts().includes("icon.png")).toBe(false);
+});
+
 test("composer typeahead escapes clipping below a high composer and follows window resizing",async()=>{
   const app=await open("./Typeahead.fixture.tsx",{platform:"windows",width:640,height:540});
   await app.paste("id:composer-input",{text:"/"});

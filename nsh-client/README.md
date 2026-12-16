@@ -46,6 +46,7 @@ Kax uses one default Session + Reference layout with no separate Workstation/Wor
   - The Chat or Terminal badge opens a scrollable explanation of the session mode and any machine limitations. Press Escape to close the panel and return to the badge.
   - If a running step reaches the stall threshold in Notifications, choose Keep waiting to snooze for the same interval or Interrupt and continue to queue a follow-up. Terminal sessions offer Interrupt only.
   - When opening a conversation takes more than 1.5 seconds, choose Retry to request its history again.
+  - Paste a screenshot into a new or live chat to attach it. The image stays in the draft until Send; the clipboard’s alternate text is not inserted alongside it.
   - Hover over the paperclip or focus it with Tab to find out why attachments are unavailable. If a folder cannot accept files, the draft keeps them until you choose another destination or remove them.
   - The New Chat prompt describes missing selections and recovery limits for screen readers. A hint below the composer explains when a message is still needed.
   - In New Chat, you can add a folder on a writable machine even if the saved provider is unavailable. If adding fails, the dialog identifies the path and keeps it editable. Choose a supported provider before sending.
