@@ -1,3 +1,4 @@
+import type { readReviews } from "./reviews";
 import type { VcsRepoSummary } from "../../../../packages/protocol/src/vcs";
 import { PluginPanelDocument, type PluginPanelRow } from "../../../../packages/protocol/src/plugin-panel";
 import { summary as en } from "../../../../packages/client/src/i18n/catalogs/en/summary";
@@ -27,7 +28,7 @@ export function panelUrl(value:string){
 }
 
 // Keep basic status until the daemon supplies session-specific provenance.
-export function gitDocument(status:GitStatusState,locale:keyof typeof catalogs="en",repo?:VcsRepoSummary){
+export function gitDocument(status:GitStatusState,locale:keyof typeof catalogs="en",repo?:VcsRepoSummary,reviews?:Awaited<ReturnType<typeof readReviews>>){
   const label=(key:string)=>({message:"summary.git."+key});
   const paths=new Map<string,string>();
   const short=(value:string)=>value.length>8192?value.slice(0,8190)+"…":value;
@@ -63,8 +64,8 @@ export function gitDocument(status:GitStatusState,locale:keyof typeof catalogs="
     rows:!repo && rows.length?[{id:"diff",text:{en:"Diff",ja:"差分","zh-CN":"差异"}[locale],action:{id:"diff"}}]:undefined};
   const document=PluginPanelDocument.safeParse({version:3,blocks:[{
     kind:"group",id:"git",layout:"flat",title:label("groupTitle"),refresh:{id:"refresh",label:label("refresh")},
-    sections:!repo && status.error?[{kind:"section",id:"error",heading:"hidden",title:label("branchTitle"),
-      empty:{...label("failed"),values:{reason:status.error.slice(0,8192)}},tone:"negative"}]:[branch,...(repo?[commits]:[]),changes],
-  }]});
+    sections:[...(!repo && status.error?[{kind:"section",id:"error",heading:"hidden",title:label("branchTitle"),
+      empty:{...label("failed"),values:{reason:status.error.slice(0,8192)}},tone:"negative"}]:[branch,...(repo?[commits]:[]),changes]),...(reviews?.prs?[reviews.prs]:[])],
+  },...(reviews?.issues?[reviews.issues]:[])]});
   return {document:document.data,paths};
 }

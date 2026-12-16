@@ -1,3 +1,4 @@
+import { reviewSections } from "./src/components/summary/reviews";
 import { expect, open, test } from "nsh/test";
 import { gitDocument, panelText, panelUrl } from "./src/components/summary/panel";
 
@@ -94,4 +95,37 @@ test("Git summary binds relay replies to the chat and host and refreshes the exa
   await app.waitUntil(()=>app.texts().some(t=>t.includes("patch "+commit)));
   await app.press("id:refresh");
   expect(app.texts()).toContain(["worktree:src/foo.ts",commit,commit].join("|"));
+});
+
+test("Git reviews merge open and historical evidence and mark a stuck cursor partial",async()=>{
+  const app=await open("./GitSession.fixture.tsx",{platform:"windows",width:850,height:860});
+  await app.press("id:switch");
+  await app.waitUntil(()=>app.texts().includes("Opened by this session, open now"));
+  expect(app.texts()).toContain("Review search");
+  expect(app.texts().filter(t=>t==="#32").length).toBe(1);
+  expect(app.texts()).toContain("Refresh problem");
+  await app.hover("id:panel-help-kax.git-panel:kax.git-panel.summary-prs");
+  await app.waitUntil(()=>app.texts().includes("Only this session's recent history was read for pull requests."));
+});
+
+test("Git reviews distinguish equal numbers in different repos and retain unverified references",()=>{
+  const data=reviewSections({type:"vcs.remote.result",sessionId:"chat",requestId:"request",github:{owner:"org",repo:"app"},
+    prs:[{number:32,title:"Review search",url:"https://github.com/org/app/pull/32"}],referencedNumbers:[4,4,9]},
+    {items:[{number:32,repository:"other/app"}],ok:true,complete:true});
+  expect(data.prs?.rows?.length).toBe(2);
+  expect(JSON.stringify(data.prs)).not.toContain("prSourceBoth");
+  expect(data.issues?.rows?.length).toBe(2);
+  expect(JSON.stringify(data.issues?.notes)).toContain("referencesUnchecked");
+  expect(JSON.stringify(reviewSections(undefined,{items:[],ok:false,complete:false}))).toContain("prsFailed");
+});
+
+test("Git reviews remain visible on summary failure and deduplicate repository identities",()=>{
+  const reviews=reviewSections({type:"vcs.remote.result",sessionId:"chat",requestId:"request",github:{owner:"org",repo:"app"},
+    prs:[{number:32,title:"Review search",url:"https://github.com/org/app/pull/32"}]},
+    {items:[{number:32,repository:"ORG/App",url:"https://github.com/ORG/App/pull/32/"},
+      {number:42,repository:"org/app"},{number:42,repository:"org/app",url:"https://github.com/org/app/pull/42"}],ok:true,complete:true});
+  expect(reviews.prs?.rows?.length).toBe(2);
+  const {document}=gitDocument({isRepo:false,branch:"",files:[],error:"failed"},"en",undefined,reviews);
+  expect(JSON.stringify(document)).toContain("prSourceBoth");
+  expect(JSON.stringify(document)).toContain("https://github.com/org/app/pull/42");
 });

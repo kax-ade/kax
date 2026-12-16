@@ -69,6 +69,7 @@ use kax_protocol::generated::{
     SessionInterrupt, SessionList, SessionRename, SessionSetDone, SessionSetModel,
     SessionSetPermissionMode,
     ShellAttach, ShellClose, ShellInfo, ShellInput, ShellOpen, ShellPtyTarget, ShellResize,
+    SessionHistoryCmd, VcsRemoteCmd,
     VcsDiffCmd, VcsDiffResult, VcsStatusRequest, VcsStatusResult, VcsSummaryCmd, Vendor,
 };
 use kax_transport::{
@@ -1454,6 +1455,41 @@ impl KaxClient {
         let (id, cmd) = context_command(session_id, "local-nsh".to_owned(), &action)?;
         self.active_transport()?.send(&cmd);
         Ok(id)
+    }
+
+    /// Read branch review requests and referenced issues for the selected session.
+    pub fn vcs_remote(&self, session_id: String) -> Result<String, String> {
+        let client = self.active_transport()?;
+        let request_id = format!("remote-{}", uuid::Uuid::new_v4());
+        let command = ClientCommand::VcsRemoteCmd(VcsRemoteCmd {
+            request_id: request_id.clone(),
+            session_id,
+            r#type: VcsRemoteCmd::TYPE.to_owned(),
+        });
+        client.send(&command);
+        Ok(request_id)
+    }
+
+    /// Walk the daemon's normalized history by opaque cursor for Git panel evidence.
+    pub fn git_history(
+        &self,
+        machine_id: String,
+        session_id: String,
+        before: Option<String>,
+    ) -> Result<String, String> {
+        let client = self.active_transport()?;
+        let request_id = format!("git-history-{}", uuid::Uuid::new_v4());
+        let command = ClientCommand::SessionHistoryCmd(SessionHistoryCmd {
+            request_id: request_id.clone(),
+            machine_id,
+            session_id,
+            before,
+            max_bytes: Some(48 * 1024),
+            max_lines: None,
+            r#type: SessionHistoryCmd::TYPE.to_owned(),
+        });
+        client.send(&command);
+        Ok(request_id)
     }
 
     /// Request this session's Git summary; the reply arrives on the event stream.

@@ -1,4 +1,5 @@
-import { VcsDiffResult, VcsSummaryResult, type VcsSummaryResultMsg } from "../../packages/protocol/src/vcs";
+import { SessionHistoryResult } from "../../packages/protocol/src/history";
+import { VcsRemoteResult, VcsDiffResult, VcsSummaryResult, type VcsSummaryResultMsg } from "../../packages/protocol/src/vcs";
 import { batch, computed, effect, localeSettings, openUrl, signal, untracked } from "nsh";
 import { notificationCatalog, sessionCatalog, setupActions, spawnCatalog } from "./locale";
 import { createAlerts } from "./notifications";
@@ -1481,7 +1482,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       for (const receive of nameListeners) receive(origin,msg);
       if (type==="machine.name.result") return;
     }
-    if (type==="vcs.summary.result") {
+    if (type==="vcs.summary.result" || type==="vcs.remote.result" || type==="session.history.result") {
       for (const receive of gitListeners) receive(origin,msg);
       return;
     }
@@ -4389,12 +4390,14 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (!chat?.origin || draftMode() || !listed().includes(chat) || machineOffline(chat.origin,chat.machineId)) return null;
     return checkoutOwner();
   });
-  function readGitSummary(signal:AbortSignal):Promise<VcsSummaryResultMsg> {
+  function readGit<T>(signal:AbortSignal,schema:{safeParse:(event:unknown)=>{success:true;data:T}|{success:false}},
+    send:(client:KaxClient|RelayFleetClient,sessionId:string,machineId:string)=>string):Promise<T> {
     const chat=activeSession(),owner=gitSummaryTarget();
     return new Promise((resolve,reject)=>{
       if (!chat?.origin || !owner || signal.aborted) return reject(Error("No active checkout"));
       const origin=chat.origin;
-      const id=(origin==="local"?localClient:relayClient).vcsSummary(chat.sessionId);
+      const machine=origin==="local"?daemonInfo()?.machineId || chat.machineId:chat.machineId;
+      const id=send(origin==="local"?localClient:relayClient,chat.sessionId,machine);
       const finish=()=>{
         clearTimeout(timer);
         gitListeners.delete(receive);
@@ -4406,7 +4409,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
             (via==="relay" && event.sourceMachineId!==chat.machineId)) return;
         finish();
         if (owner!==gitSummaryTarget()) return reject(Error("Checkout changed"));
-        const result=VcsSummaryResult.safeParse(event);
+        if (event.type==="session.history.result" && event.machineId!==machine) return reject(Error("History machine changed"));
+        const result=schema.safeParse(event);
         if (result.success) resolve(result.data);
         else reject(Error("Invalid Git summary"));
       };
@@ -4415,6 +4419,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       signal.addEventListener("abort",cancel);
     });
   }
+  function readGitSummary(signal:AbortSignal):Promise<VcsSummaryResultMsg> {
+    return readGit(signal,VcsSummaryResult,(client,id)=>client.vcsSummary(id));
+  }
+  const readGitRemote=(signal:AbortSignal)=>readGit(signal,VcsRemoteResult,(client,id)=>client.vcsRemote(id));
+  const readGitHistory=(signal:AbortSignal,before?:string)=>readGit(signal,SessionHistoryResult,
+    (client,id,machine)=>client.gitHistory(machine,id,before));
   let dirTicket=0,gitTicket=0;
   let lastOwner=untracked(checkoutOwner);
   let lastTarget=untracked(checkoutTarget);
@@ -5031,7 +5041,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     dirEntries,
     dirLoading,
     dirError,
-    gitStatus,gitSummaryTarget,readGitSummary,openGitCommit,
+    gitStatus,gitSummaryTarget,readGitSummary,readGitRemote,readGitHistory,openGitCommit,
     savingFileId,
     fileStatusMessage,
     machineDisplayName,

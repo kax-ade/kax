@@ -1,4 +1,5 @@
 import { mount, signal, Text, View } from "nsh";
+import { Window } from "nsh/desktop";
 import { Button } from "nsh/base";
 import type { KaxClient, RelayFleetClient } from "kax-native";
 import { createKaxStore } from "./src/store";
@@ -14,6 +15,23 @@ mount(()=>{
     vcsStatus:async()=>JSON.stringify({available:true,files:[]}),
     listDir:async()=>JSON.stringify({entries:[]}),
     attachSession:()=>{},
+    vcsRemote(sessionId:string){
+      const requestId="remote-"+(++seq);
+      setTimeout(()=>emit(JSON.stringify({sourceMachineId:"worker",type:"vcs.remote.result",requestId,sessionId,
+        github:{owner:"org",repo:"app"},prs:[{number:32,title:"Review search",url:"https://github.com/org/app/pull/32"}],
+        issues:[{number:7,title:"Refresh problem",url:"https://github.com/org/app/issues/7",state:"OPEN"}],
+      })),10);
+      return requestId;
+    },
+    gitHistory(machineId:string,sessionId:string,before?:string){
+      const requestId="history-"+(++seq);
+      setTimeout(()=>emit(JSON.stringify({sourceMachineId:"worker",type:"session.history.result",requestId,machineId,sessionId,
+        hasMore:true,cursor:"next",events:before?[{seq:1,ts:"2026-08-01T00:00:00Z",event:{kind:"pr",data:{
+          number:32,repository:"org/app",url:"https://github.com/org/app/pull/32",
+        }}}]:[],
+      })),10);
+      return requestId;
+    },
     vcsSummary(sessionId:string){
       const requestId="summary-"+(++seq);
       const reply=(sourceMachineId:string,branch:string)=>emit(JSON.stringify({
@@ -44,7 +62,7 @@ mount(()=>{
   store.selectedSessionId.set("old");
   store.draftMode.set(false);
   const tab=()=>store.activeReferenceTab();
-  return <View class="flex-1 bg-background flex-row">
+  return <Window id="git" defaultSize={{width:850,height:860}}><View class="flex-1 bg-background flex-row">
     <View class="flex-1 p-2 gap-2">
       <Button testID="switch" onPress={()=>store.selectedSessionId.set("current")}><Text>Switch</Text></Button>
       <Button testID="late" onPress={()=>late()}><Text>Late</Text></Button>
@@ -53,5 +71,5 @@ mount(()=>{
       <Text>{JSON.stringify(tab())}</Text>
     </View>
     <SummaryCard store={store}/>
-  </View>;
+  </View></Window>;
 });

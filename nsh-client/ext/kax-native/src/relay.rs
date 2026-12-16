@@ -27,6 +27,7 @@ use kax_protocol::generated::{
     PermissionDecisionDecision, PermissionDecisionScope, SessionAttach,
     SessionInput, SessionInterrupt, SessionList, SessionSetModel, SessionSetPermissionMode,
     ShellAttach, ShellClose, ShellInput, ShellOpen, ShellPtyTarget, ShellResize,
+    SessionHistoryCmd, VcsRemoteCmd,
     VcsDiffCmd, VcsStatusRequest, VcsSummaryCmd,
 };
 use kax_transport::session_transport::SessionTransport;
@@ -1526,6 +1527,41 @@ impl RelayFleetClient {
         let (id, cmd) = crate::context_command(session_id, user_id, &action)?;
         SessionTransport::send(pool.as_ref(), &cmd);
         Ok(id)
+    }
+
+    /// Read branch review requests and referenced issues for the selected session.
+    pub fn vcs_remote(&self, session_id: String) -> Result<String, String> {
+        let (pool, _) = self.pool()?;
+        let request_id = format!("remote-{}", uuid::Uuid::new_v4());
+        let command = ClientCommand::VcsRemoteCmd(VcsRemoteCmd {
+            request_id: request_id.clone(),
+            session_id,
+            r#type: VcsRemoteCmd::TYPE.to_owned(),
+        });
+        SessionTransport::send(pool.as_ref(), &command);
+        Ok(request_id)
+    }
+
+    /// Walk the daemon's normalized history by opaque cursor for Git panel evidence.
+    pub fn git_history(
+        &self,
+        machine_id: String,
+        session_id: String,
+        before: Option<String>,
+    ) -> Result<String, String> {
+        let (pool, _) = self.pool()?;
+        let request_id = format!("git-history-{}", uuid::Uuid::new_v4());
+        let command = ClientCommand::SessionHistoryCmd(SessionHistoryCmd {
+            request_id: request_id.clone(),
+            machine_id,
+            session_id,
+            before,
+            max_bytes: Some(48 * 1024),
+            max_lines: None,
+            r#type: SessionHistoryCmd::TYPE.to_owned(),
+        });
+        SessionTransport::send(pool.as_ref(), &command);
+        Ok(request_id)
     }
 
     /// Request this session's Git summary; the reply arrives on the event stream.

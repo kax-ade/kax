@@ -1,3 +1,4 @@
+import { readReviews } from "./reviews";
 import { computed, effect, untracked, Image, localeSettings, openUrl, Scroll, signal, Text, token, View } from "nsh";
 import { PluginIconGlyph } from "../../../../packages/protocol/src/plugins";
 import { pluginArtwork } from "../../ui/pluginArtwork";
@@ -17,7 +18,7 @@ import { session } from "../../../../packages/client/src/i18n/catalogs/en/sessio
 
 const row = "px-1 py-1 flex-row items-center gap-1.5 rounded";
 const rowClass = row+" hover:bg-row-hover";
-const tooltip = (label:string)=><Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{label}</Text></Tooltip>;
+const tooltip = (label:string)=><Tooltip placement="left" offset={6} class={TOOLTIP_CLASS+" max-w-[280px]"}><Text class="text-xs text-popover-foreground">{label}</Text></Tooltip>;
 
 function PluginSectionIcon(props:{glyph?:string}) {
   const name=()=>PluginIconGlyph.safeParse(props.glyph).data??"puzzle";
@@ -86,7 +87,7 @@ function PluginPanelContent(props:{store:KaxStore;document:PluginPanelDocumentMs
   }
   function controls(id:string,refresh:PluginPanelSection["refresh"],help?:PluginPanelSection["help"]){
     return <View class="flex-row gap-1">
-      {help?<Button accessibilityLabel={text(help)} tooltip={tooltip(text(help))} class={ICON_BTN_24}><Icon name="info" size={13}/></Button>:null}
+      {help?<Button testID={"panel-help-"+props.namespace+"-"+id} accessibilityLabel={text(help)} tooltip={tooltip(text(help))} class={ICON_BTN_24}><Icon name="info" size={13}/></Button>:null}
       {refresh?<Button testID={"panel-refresh-"+props.namespace+"-"+id} class={ICON_BTN_24} accessibilityLabel={text(refresh.label)}
         tooltip={tooltip(text(refresh.label))} onPress={()=>props.onAction(refresh.id)}><Icon name="refresh" size={13} tone="muted"/></Button>:null}
     </View>;
@@ -147,26 +148,30 @@ export function SummaryCard(props: { store: KaxStore; overlay?: boolean }) {
     if (!plugin?.enabled || plugin.blocked?.length) return;
     return plugin.manifest.contributions?.find(c=>c.kind==="panelSection" && c.panel==="summary" && c.id===id+".summary");
   });
+  const reviews=signal<Awaited<ReturnType<typeof readReviews>>|undefined>(undefined);
   const refresh=signal(0);
   let lastTarget:string|null=null;
   const summary=signal<Awaited<ReturnType<KaxStore["readGitSummary"]>>|null>(null);
   effect(()=>{
     refresh();
     const target=gitSection()?store.gitSummaryTarget():null;
-    if (target!==lastTarget) summary.set(null);
+    if (target!==lastTarget) {summary.set(null);reviews.set(undefined);}
     lastTarget=target;
     if (!target) return;
     const request=new AbortController();
     void untracked(()=>store.readGitSummary(request.signal)).then(result=>{
       if(!request.signal.aborted && target===store.gitSummaryTarget()) summary.set(result);
     }).catch(()=>{ /* Older daemons still have the working-tree status. */ });
+    void untracked(()=>readReviews(store,request.signal)).then(result=>{
+      if(!request.signal.aborted && target===store.gitSummaryTarget()) reviews.set(result);
+    });
     return ()=>request.abort();
   });
   const git=computed(()=>{
     const status=store.gitStatus();
     const response=summary();
     return gitDocument(response?.error?{...status,error:response.error}:status,
-      resolveLocale(store.settings().locale,localeSettings().languages),response?.repo);
+      resolveLocale(store.settings().locale,localeSettings().languages),response?.repo,reviews());
   });
   function renderGit(snapshot:ReturnType<typeof gitDocument>){
     if(!snapshot.document) return null;
