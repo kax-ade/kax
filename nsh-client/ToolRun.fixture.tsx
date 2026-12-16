@@ -152,6 +152,7 @@ mount(() => {
         ])});
         push("tool_call",{id:"gen",name:"image_generation",input:{}});
         push("tool_result",{toolCallId:"gen",output:"out.png"});
+        push("state_update",{state:"idle"});
       }}><Text>Images</Text></Button>
       <Button testID="response-history" onPress={()=>batch(()=>{
         store.settings.update(s=>({...s,locale:"ja"}));
@@ -402,6 +403,7 @@ mount(() => {
         push("tool_call", { id:"both", name:"exec", input:
           "text(await tools.exec_command({cmd:'git branch'})); text(await tools.exec_command({cmd:'git tag'}))" });
         push("tool_result", {id:"both",output:"Batch interrupted",isError:true});
+        push("state_update",{state:"idle"});
       }}><Text>Combined</Text></Button>
       </View>
       <Button testID="plan" onPress={()=>{
@@ -423,6 +425,7 @@ mount(() => {
         }
         push("tool_result",{toolCallId:"wrapper",isError:false,
           output:"Script completed\nWall time: 0.1 seconds\nOutput:\n* topic\nv2.1"});
+        push("state_update",{state:"idle"});
       }}><Text>Helpers</Text></Button>
       <Button testID="block-batch" onPress={() => {
         push("user_message", {text:"Compare"});
@@ -433,6 +436,7 @@ mount(() => {
             i,status:"fulfilled",value:{output:i?"v2.1":"* topic",exit_code:0,chunk_id:String(i),wall_time_seconds:0.2},
           }),
         }))});
+        push("state_update",{state:"idle"});
       }}><Text>Blocks</Text></Button>
       <Button testID="batch" onPress={() => {
         push("user_message", { text: "Check branches" });
@@ -442,6 +446,7 @@ mount(() => {
           { i: 1, status: "fulfilled", value: { output: "v1.2", exit_code: 0, chunk_id: "b", wall_time_seconds: 0.2 } },
           { i: 0, status: "fulfilled", value: { output: "* feature", exit_code: 0, chunk_id: "a", wall_time_seconds: 0.1 } },
         ]) });
+        push("state_update",{state:"idle"});
       }}><Text>Batch</Text></Button>
       </View>
       <Button testID="mentions" onPress={()=>{
@@ -457,7 +462,7 @@ mount(() => {
         push("user_message", { text: "Explain" });
         push("assistant_text", { text: "A long paragraph.\n\n".repeat(80) });
       }}><Text>Essay</Text></Button>
-      <Button testID="stop" onPress={() => push("turn_complete", {})}><Text>Stop</Text></Button>
+      <Button testID="stop" onPress={() => push("status", {phase:"turn/completed"})}><Text>Stop</Text></Button>
       <Button testID="error" onPress={() => push("error", { message: "Late error" })}><Text>Error</Text></Button>
       <Button testID="long" onPress={() => push("tool_result", { id: "1", output: "line\n".repeat(14) + "last" })}><Text>Long</Text></Button>
       <Button testID="history" onPress={() => batch(()=>{
@@ -475,7 +480,7 @@ mount(() => {
       }}><Text>Round</Text></Button>
       <Button testID="append" onPress={() => push("tool_call", { id: "2", name: "Bash", input: { command: "git diff" } })}><Text>Append</Text></Button>
       <Button testID="finish" onPress={() => {
-        push("tool_result", { id: "1", output: "clean", exitCode: 0 });
+        if (!store.activeTranscript().toolResults["1"]) push("tool_result", { id: "1", output: "clean", exitCode: 0 });
         push("tool_result", { id: "2", output: "unchanged", exitCode: 0 });
       }}><Text>Finish</Text></Button>
       {store.activeWorkspacePage()==="home"?<Text>{"Home · "+store.activeSession()?.sessionId+" · "+store.activeSession()?.state}</Text>:store.hasReferenceColumn()?<ReferenceColumn store={store}/> : <SessionColumn store={store} />}

@@ -107,7 +107,7 @@ export type TranscriptDisplayItem =
   | { kind:"turn_images"; id:string; images:TurnImage[] }
   | { kind: "response"; id: string; anchor: TranscriptEntry; span?: KaxRoundSpan; outcome?: KaxRoundSpan["outcome"]; identity?: ResponseIdentity; end?: string; latest: boolean; collapsible: boolean; expanded: boolean }
   | { kind: "entry"; id: string; entry: TranscriptEntry; roundIndex?: number; sent?:KaxSentPayload }
-  | { kind: "tool_run"; id: string; calls: TranscriptEntry[]; results: Record<string, ToolResultDetail> };
+  | { kind: "tool_run"; id: string; turn: "running" | "unsettled" | "settled"; latest: boolean; calls: TranscriptEntry[]; results: Record<string, ToolResultDetail> };
 
 // Preserve settled part identity so the shared image extractor can reuse parsed blocks.
 const imageParts=new WeakMap<object,{toolCallId:string;result:unknown;type:string;toolName?:string;argsText:string;providerMetadata?:unknown}>();
@@ -876,7 +876,7 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
   function flushTools() {
     if (pendingTools.length === 0) return;
     items.push({
-      kind: "tool_run",
+      kind: "tool_run", turn: "settled", latest: false,
       id: `run-${pendingTools[0].id}`,
       calls: pendingTools,
       results: projection.toolResults,
@@ -933,6 +933,21 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
   }
 
   flushTools();
+  // Results arrive independently. Only the newest turn can still have pending
+  // calls, and only its last group can auto-open before the answer arrives.
+  if (!settled) {
+    let latest = true;
+    for (let i = items.length - 1; i > (roundDisplayIndices.at(-1) ?? -1); i--) {
+      const row = items[i];
+      if (row.kind === "tool_run") {
+        row.turn = roundOpen ? "running" : "unsettled";
+        row.latest = latest;
+        latest = false;
+      } else if (row.kind === "entry" && row.entry.kind === "assistant" && row.entry.text.trim()) {
+        latest = false;
+      }
+    }
+  }
   if (!expanded) return { items, rounds, roundDisplayIndices, activity, plan, roundOpen, edits, usage, board, outputs, delegations, subagentRuns, recorded };
 
   // Fold after pairing results, so a hidden tool's output never becomes an

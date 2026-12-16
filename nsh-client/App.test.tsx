@@ -891,6 +891,7 @@ test("edit tools show a refusal in an already open Review", async () => {
 test("edit tools show independent files and focus the selected patch in Review", async () => {
   const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 1050, height: 950 });
   await app.press("id:patch");
+  await app.press("id:settle");
   expect(app.texts()).toContain("Created 2 files");
   await app.press("id:tool-run-toggle-tc-3");
   expect(app.texts()).toContain("Created");
@@ -908,6 +909,33 @@ test("edit tools show independent files and focus the selected patch in Review",
   expect(app.texts().indexOf("second line") < app.texts().indexOf("first line")).toBe(true);
 });
 
+test("streaming tool runs stay open through partial results and fold on idle", async () => {
+  const app = await open("./ToolRun.fixture.tsx", {platform:"windows", width:1000, height:900});
+  const group = () => app.accessibility("id:tool-run-toggle-tc-1");
+  await app.press("id:append");
+  await app.press("id:paths");
+  expect(group()?.name).toBe("Running 2 commands");
+  expect(group()?.expanded).toBe(true);
+  expect(app.texts()).toContain("git diff");
+  await app.press("id:finish");
+  expect(group()?.name).toBe("Ran 2 commands");
+  expect(group()?.expanded).toBe(true);
+  await app.press("id:settle");
+  expect(group()?.expanded).toBe(false);
+  expect(app.texts()).not.toContain("git diff");
+});
+
+test("streaming tool runs stop auto-opening after text and stop running after a new prompt", async () => {
+  const app = await open("./ToolRun.fixture.tsx", {platform:"windows", width:1000, height:900});
+  const group = () => app.accessibility("id:tool-run-toggle-tc-1");
+  await app.press("id:append");
+  await app.press("id:mentions");
+  expect(group()?.expanded).toBe(false);
+  expect(group()?.name).toBe("Running 2 commands");
+  await app.press("id:round");
+  expect(group()?.name).toBe("Ran 2 commands");
+});
+
 test("streaming tool runs grow, settle, and retain manual expansion", async () => {
   // Leave room below the fixture's event controls for both command rows.
   const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 800, height: 800 });
@@ -920,6 +948,7 @@ test("streaming tool runs grow, settle, and retain manual expansion", async () =
   await app.press("id:tool-run-toggle-tc-1");
   await app.press("id:tool-toggle-tc-1");
   await app.press("id:finish");
+  await app.press("id:settle");
   expect(app.texts()).toContain("clean");
   expect(app.texts()).toContain("Exit code 0");
 });
@@ -1019,6 +1048,22 @@ test("command preview opens only the requested completed operation from a Codex 
   expect(app.texts()).toContain("v1.2");
   expect(app.texts()).toContain("Exit code 0");
   expect(app.texts().includes("* feature")).toBe(false);
+});
+
+test("tool failure labels take space only while inspecting the row", async () => {
+  const app = await open("./ToolRun.fixture.tsx", { platform:"windows", width:900, height:900 });
+  await app.press("id:failed-command");
+  const width = () => app.layout("id:tool-failure-tc-1")?.width ?? 0;
+  expect(width()).toBe(0);
+  await app.hover("id:tool-toggle-tc-1");
+  expect(width()).toBeGreaterThan(0);
+  expect(app.texts()).toContain("Exit code 2");
+  await app.hover("id:failed-command");
+  expect(width()).toBe(0);
+  for (let i=0; i<120 && !width(); i++) await app.keyboard.press("tab");
+  expect(width()).toBeGreaterThan(0);
+  await app.keyboard.press("enter");
+  expect(app.accessibility("id:tool-toggle-tc-1")?.expanded).toBe(true);
 });
 
 test("command preview preserves uncapped output and the failure code", async () => {

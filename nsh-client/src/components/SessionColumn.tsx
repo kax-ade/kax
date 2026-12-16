@@ -302,7 +302,7 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
 
           if (cur.kind === "tool_run") {
             return (
-              <ToolRunBlock store={store} calls={() => cur.calls} results={() => cur.results} />
+              <ToolRunBlock store={store} run={cur} />
             );
           }
 

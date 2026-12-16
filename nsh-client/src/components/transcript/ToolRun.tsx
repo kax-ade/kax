@@ -12,7 +12,7 @@ import { truncateForTooltip } from "../../../../packages/client/src/lib/tooltip"
 import { monoFamily } from "../../fonts";
 import { toolSteps } from "../../toolSteps";
 import type { KaxStore } from "../../store";
-import type { ToolResultDetail } from "../../transcript";
+import type { ToolResultDetail, TranscriptDisplayItem } from "../../transcript";
 import type { TranscriptEntry } from "../../types";
 import { Icon, type IconName } from "../../ui/icons";
 import { TOOLTIP_CLASS } from "../../ui/tokens";
@@ -269,13 +269,13 @@ function QuietToolCallRow(props: {
         </View>
       ) : null}
       {!i && outcome.failed ? (
-        <Text class="text-destructive text-[11px] opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100">{verdict()}</Text>
+        <Text testID={"tool-failure-"+entry.id} class="text-destructive text-xs hidden group-hover:flex group-focus-visible:flex">{verdict()}</Text>
       ) : null}
       {!i && duration && !(expanded() && activity.verb==="ran" && !activity.script) ? (
         <Text class="text-muted-foreground text-[11px] opacity-70">{duration}</Text>
       ) : null}
       {!i && hasBody() ? (
-        <View class="opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100">
+        <View class="hidden group-hover:flex group-focus-visible:flex">
           <Icon name={expanded() ? "chevronDown" : "chevronRight"} size={14} />
         </View>
       ) : null}
@@ -371,36 +371,34 @@ function SubagentOpenAction(props:{store:KaxStore;entryId:string;callId:string})
 }
 
 export function ToolRunBlock(props: {
-  store: KaxStore; calls: () => TranscriptEntry[]; results: () => Record<string, ToolResultDetail>;
+  store: KaxStore; run: Extract<TranscriptDisplayItem, {kind:"tool_run"}>;
 }) {
-  const { store, calls, results } = props;
-  const first = calls()[0];
-  const summary = computed(() => summarizeRun(calls().map(c => part(c, results()[c.toolCallId || c.id]))));
+  const { store, run } = props;
+  const first = run.calls[0];
+  const summary = computed(() => summarizeRun(run.calls.map(c => part(c, run.results[c.toolCallId || c.id]))));
   const grouped = () => summary().count > 1;
   const { open } = disclosureFor(first);
-  const latest = () => store.activeTranscriptDisplay().items.findLast(row =>
-    row.kind === "tool_run" || (row.kind === "entry" && (row.entry.kind === "assistant" || row.entry.kind === "user"))
-  )?.id === `run-${first.id}`;
-  const active = () => latest() && !!store.activeTranscript().activity;
-  const expanded = () => open() ?? active();
-  const heading = () => toolRunLabel(summary(), active() && summary().inFlight,sessionCatalog(store.settings().locale).tool);
+  const active = () => run.turn !== "settled";
+  const inFlight = () => active() && summary().inFlight;
+  const expanded = () => open() ?? (run.latest && (run.turn === "running" || inFlight()));
+  const heading = () => toolRunLabel(summary(), inFlight(),sessionCatalog(store.settings().locale).tool);
   return (
     <View testID={`tool-run-group-${first.id}`} class="w-full">
       {grouped() ? (
         <Button testID={`tool-run-toggle-${first.id}`} accessibilityLabel={heading()} accessibilityState={{expanded:expanded()}}
           class="group w-full h-6 px-1 rounded-sm hover:bg-accent/60 flex-row items-center gap-1.5"
           onPress={() => open.set(!expanded())}>
-          <Icon name={active() && summary().inFlight ? "loader" : summary().allShell ? "squareTerminal" : "layers"} size={14} />
-          <Text class="text-muted-foreground text-xs truncate group-hover:text-foreground">
+          <Icon name={inFlight() ? "loader" : summary().allShell ? "squareTerminal" : "layers"} size={14} />
+          <Text class="text-muted-foreground text-xs min-w-0 shrink truncate group-hover:text-foreground">
             {heading().split(/(\d+)/).map(p => /^\d+$/.test(p) ? <Text class="text-primary-ink font-medium">{p}</Text> : p)}
           </Text>
-          {summary().failed ? <Text class="text-destructive text-xs opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100">· {sessionCatalog(store.settings().locale).round.someFailed}</Text> : null}
-          <View class={summary().allShell ? "opacity-60 group-hover:opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100"}>
+          {summary().failed ? <Text class="text-destructive text-xs hidden group-hover:flex group-focus-visible:flex">· {sessionCatalog(store.settings().locale).round.someFailed}</Text> : null}
+          <View class={summary().allShell ? "opacity-60 group-hover:opacity-100" : "hidden group-hover:flex group-focus-visible:flex"}>
             <Icon name={expanded() ? "chevronDown" : "chevronRight"} size={14} />
           </View>
         </Button>
       ) : null}
-      {!grouped() || expanded() ? calls().flatMap(call => toolSteps(call, results()[call.toolCallId || call.id])).map(({entry: c, result}) => (
+      {!grouped() || expanded() ? run.calls.flatMap(call => toolSteps(call, run.results[call.toolCallId || call.id])).map(({entry: c, result}) => (
         <QuietToolCallRow store={store} entry={c} result={result} active={active}
           expanded={disclosureFor(c).details}
           toggle={() => disclosureFor(c).details.update(prev => !prev)} />
