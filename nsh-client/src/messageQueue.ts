@@ -1,5 +1,6 @@
 import { computed, effect, signal } from "nsh";
 import { QueueState, SessionCommands, type QueueEntry, type SlashCommand } from "../../packages/protocol/src/events";
+import { CONTINUE_WAIT_MS } from "../../packages/client/src/components/transcript/stallTiming";
 import type { SessionSummary } from "./types";
 
 type Operation = "clear" | "flush" | "remove" | "steer" | "defer";
@@ -50,11 +51,34 @@ export function messageQueue(options: {
   const commands = computed(() => current()?.commands ?? []);
   const canSteer = (s:SessionSummary) => snapshots().get(options.key(s))?.steer === true;
 
+  // Keep the watch with the connection, not the mounted conversation. A
+  // continuation delivered directly must never be interrupted by a late flush.
+  const pending=signal(new Map<string,{prompt:string;seq:number;before:Set<string>;timer:ReturnType<typeof setTimeout>}>());
+  function cancel(key:string) {
+    const item=pending().get(key);
+    if (!item) return;
+    clearTimeout(item.timer);
+    pending.update(prev=>{const next=new Map(prev); next.delete(key); return next;});
+  }
+  function continueTurn(s:SessionSummary,prompt:string,seq:number,dispatch:()=>boolean) {
+    const key=options.key(s);
+    if (pending().has(key)) return false;
+    const before=new Set(snapshots().get(key)?.entries.map(e=>e.id));
+    pending.update(prev=>new Map(prev).set(key,{prompt,seq,before,timer:setTimeout(()=>cancel(key),CONTINUE_WAIT_MS)}));
+    const sent=dispatch();
+    if (!sent) cancel(key);
+    return sent;
+  }
+  function delivered(key:string,text:unknown,seq=Infinity) {
+    const watch=pending().get(key);
+    if (watch && seq>watch.seq && watch.prompt===text) cancel(key);
+  }
   // Queues and advertised commands belong to a live connection, never transcript replay.
   effect(() => {
     const prev = snapshots();
-    if (!prev.size) return;
     const keys = new Set(live().map(options.key));
+    for (const key of pending().keys()) if (!keys.has(key)) cancel(key);
+    if (!prev.size) return;
     const next = new Map([...prev].filter(([key])=>keys.has(key)));
     if (next.size === prev.size) return;
     for (const [key,snapshot] of prev) {
@@ -116,6 +140,12 @@ export function messageQueue(options: {
         steer:event.type === "session.commands" ? event.canSteer === true : was?.steer ?? false,
       });
     });
+    const watch=pending().get(key);
+    if (watch && event.type==="queue.state" && event.entries.some(row=>
+      !watch.before.has(row.id) && row.text===watch.prompt && row.userId===options.mine(s))) {
+      cancel(key);
+      if (s.mode!=="pty" && options.writable(s)) options.send(s,"flush",null);
+    }
     return event.type === "queue.state";
   }
 
@@ -135,5 +165,5 @@ export function messageQueue(options: {
     const s = options.active();
     if (s && before === current() && allowed(action,entry)) options.send(s,action,entry?.id ?? null);
   }
-  return { entries, commands, allowed, act, canSteer, receive, recovery, clearRecovery, busy:options.busy };
+  return { entries, commands, continueTurn, delivered, continuing:(key:string)=>pending().has(key), allowed, act, canSteer, receive, recovery, clearRecovery, busy:options.busy };
 }

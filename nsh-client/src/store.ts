@@ -1995,6 +1995,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         const machineId = origin === "local" ? owner?.machineId ?? daemonInfo()?.machineId : msg.sourceMachineId;
         if (typeof machineId !== "string" || !machineId) break;
         const key = transcriptKey({origin, machineId, sessionId:ev.sessionId});
+        if (ev.event.kind==="user_message") queue.delivered(key,ev.event.data?.text,ev.seq);
         pendingEvents.push({ key, ev, cwd: owner?.cwd, live:liveTimestamp(owner,ev) });
         if (pendingEvents.length === 1) publishTimer = setTimeout(publishEvents, 16);
         if(owner && ev.ts && Number.isFinite(ev.seq) && (owner.state!=="occupied" || ev.vendorTimestamp))
@@ -3320,13 +3321,13 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     settingsStore.update({effortByVendor:prefs});
   }
 
-  function dispatchInput(sess: SessionSummary, text: string, recipients:MentionRef[] = []) {
+  function dispatchInput(sess: SessionSummary, text: string, recipients:MentionRef[] = [], allowSteer=true) {
     const { sessionId, machineId, origin } = sess;
     if (!origin) throw new Error(session.sessionPanel.composerNotLoaded);
     if (recipients.length && recipients.some(r=>r.relayUrl!==people().relayUrl)) {
       throw new Error("The relay changed. Select the recipients again.");
     }
-    const steer = !recipients.length && queue.canSteer(sess);
+    const steer = allowSteer && !recipients.length && queue.canSteer(sess);
     const payload = JSON.stringify(recipients);
     const preference = effortOptions(sess,false);
     const effort = preference?.send ?? null;
@@ -3348,6 +3349,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       (origin === "relay" && msg.sourceMachineId !== sent.machineId)) return;
     sentMessages.delete(key);
     if (accepted) return;
+    queue.delivered(transcriptKey(sent),sent.text);
     const message = String((msg as unknown as RawSessionEvent).event.data?.message ?? "").trim();
     const reason = /^unknown session \S+$/.test(message) ? spawn.sendFailure.unknownSession : message;
     refusals.update(prev => [...prev, { ...sent, reason, requestId: id }]);
@@ -3411,8 +3413,20 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }
   }
 
+  const canInterrupt = () => !draftMode() && activeSession()?.state==="alive" && !decisionBlock() && !writeBlock(activeSession());
+  const stallSnooze=draftField<{progressAt:string;at:number}|null>(chatKey,null);
+  function recoverStall(key:string,progressAt:string,prompt:string) {
+    publishEvents();
+    const s=activeSession();
+    const activity=activeTranscriptDisplay().activity;
+    if (!s || !canInterrupt() || transcriptKey(s)!==key ||
+        activity.kind!=="running" || activity.progressAt!==progressAt) return false;
+    if (s.mode==="pty") return interruptActiveSession();
+    return queue.continueTurn(s,prompt,activeTranscript().lastSeq,()=>writeSession(s,()=>dispatchInput(s,prompt,[],false)));
+  }
+
   function interruptActiveSession() {
-    writeSession(activeSession(), (id, remote) =>
+    return writeSession(activeSession(), (id, remote) =>
       remote ? relayClient.interruptSession(id) : localClient.interruptSession(id, null));
   }
 
@@ -5127,7 +5141,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     sendFailure,
     resendFailed,
     dismissFailure,
-    interruptActiveSession,
+    interruptActiveSession, recoverStall, canInterrupt, stallSnooze,
     canStopSubagent,
     stopSubagent,
     canControlLoop,

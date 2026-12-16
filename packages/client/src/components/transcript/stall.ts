@@ -10,11 +10,11 @@
 import type { StoreApi } from "zustand";
 import type { Controller } from "../../store/controller.js";
 import type { SessionState } from "../../store/store.js";
+import { CONTINUE_WAIT_MS } from "./stallTiming.js";
 
 export { STALL_MINUTES_OPTIONS, DEFAULT_STALL_MINUTES, isStallMinutes, stalledMinutes } from "./stallTiming.js";
 
-/** How long to wait for the daemon to say what it did with the continue prompt before giving up. */
-export const CONTINUE_WAIT_MS = 30_000;
+export { CONTINUE_WAIT_MS };
 
 /**
  * Stop the turn, and let the conversation go on.

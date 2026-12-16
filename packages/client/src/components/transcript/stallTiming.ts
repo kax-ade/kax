@@ -13,3 +13,6 @@ export function isStallMinutes(value: unknown): value is number {
 export function stalledMinutes(ms: number): number {
   return Math.max(1, Math.floor(ms / 60_000));
 }
+
+/** How long to wait for the daemon to say what it did with the continue prompt before giving up. */
+export const CONTINUE_WAIT_MS = 30_000;
