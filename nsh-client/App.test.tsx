@@ -12335,6 +12335,41 @@ function sharedDraft(registered = true) {
   return {...state,starts,replace:()=>roster("replacement")};
 }
 
+test("sidebar folder grouping resolves nested and linked checkouts within the registered project",()=>{
+  const {store,local,summary}=connectedStore();
+  store.machineFilter.set("local");
+  store.settings.update(s=>({...s,machineSessionViews:{local:{groupBy:"folder",sort:"created",pageSize:10,window:"all"}}}));
+  store.localProjects.set([
+    {projectId:"root",machineId:"local",name:"App",path:"/repo"},
+    {projectId:"docs",parentProjectId:"root",machineId:"local",name:"Docs",path:"/repo/docs"},
+    {projectId:"other",machineId:"local",name:"Other",path:"/repo/docs/private"},
+  ]);
+  store.worktrees.rows.set({docs:[{projectId:"docs",path:"/side",ref:"feature",worktreeId:"branch",isPrimary:false,status:{state:"clean",changedFiles:0}}]});
+  local.emit({type:"session.list.result",sessions:[
+    {sessionId:"nested",cwd:"/repo/docs/private/src"},
+    {sessionId:"sibling",cwd:"/repo/docs-other"},
+    {sessionId:"linked",cwd:"/other-drive",repoRoot:"/repo/docs"},
+    {sessionId:"listed",cwd:"/side/src"},
+  ].map(row=>({...summary,machineId:"local",projectId:"root",...row}))});
+  const chats=(label:string)=>sessionList(store,{}).groups.find(g=>g.label===label)?.sessions.map(s=>s.sessionId).sort();
+  expect(chats("docs")).toEqual(["linked","listed","nested"]);
+  expect(chats("repo")).toEqual(["sibling"]);
+  expect(chats("private")).toEqual([]);
+});
+
+test("sidebar folder grouping never assigns a same-path remote row to the current host",()=>{
+  const {store,summary}=sharedDraft();
+  store.machineFilter.set("a");
+  store.shared.workspaces.update(ws=>ws.map(w=>({...w,projects:w.projects.map(p=>({...p,checkouts:[
+    ...p.checkouts,{...p.checkouts[0],checkoutId:"docs",daemonProjectId:"docs",path:"/repo/docs"},
+  ]}))})));
+  const view={groupBy:"folder",sort:"created",pageSize:10,window:"all"} as const;
+  store.settings.update(s=>({...s,machineSessionViews:{a:view,b:view}}));
+  const rows=["a","b"].map(machineId=>({...summary,machineId,sessionId:machineId,cwd:"/repo/docs/src"}));
+  const list=sessionList({...store,filteredSessions:()=>rows} as typeof store,{});
+  expect(list.groups.flatMap(g=>g.sessions.map(s=>s.sessionId))).toEqual(["a"]);
+});
+
 test("workspace sidebar orders headings by pins then activity even when older rows are hidden",()=>{
   const {store,relay,summary}=sharedDraft();
   store.selectedSessionId.set(null);

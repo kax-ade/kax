@@ -235,6 +235,7 @@ export interface SessionSummary {
   branchedFrom?: import("../../packages/protocol/src/events").SessionSummary["branchedFrom"];
   occupant?: {kind:"process" | "unnamed"; pid?:number; processName?:string; procStart?:string; cwd?:string};
   worktreeId?: string;
+  repoRoot?: string;
   sessionId: string;
   machineId: string;
   vendor: VendorName | string;

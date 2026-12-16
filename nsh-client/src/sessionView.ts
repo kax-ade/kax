@@ -64,6 +64,17 @@ function folderKey(key: string, folder: ProjectEntry["root"]) {
   return JSON.stringify([key, folder.machineId, pathKey(folder.path || folder.repoRoot || "")]);
 }
 
+type FolderRoot = {path:string; folder:ProjectEntry["root"]};
+function deepest(path:string, roots:FolderRoot[]) {
+  const key=pathKey(path);
+  let best:FolderRoot|undefined;
+  for (const root of roots) {
+    if (root.path && (!best || root.path.length>best.path.length) &&
+      (key===root.path || key.startsWith(root.path+"/"))) best=root;
+  }
+  return best?.folder;
+}
+
 // Keep all checkouts in the project editor, but show only the selected
 // machine's folders. An empty workspace project still has a heading.
 export function sessionList(store: KaxStore, batches: Record<string, number>) {
@@ -78,6 +89,7 @@ export function sessionList(store: KaxStore, batches: Record<string, number>) {
   const now = Date.now();
   const split = (folder: ProjectEntry["root"]) =>
     chatView(store, folder.machineId || store.daemonInfo()?.machineId || "").groupBy === "folder";
+  const roots = new Map<string,FolderRoot[]>();
   for (const entry of projectEntries(projects)) {
     const { root, key } = entry;
     if (local && root.sharedId && !entry.folders.some(f=>f.machineId===local)) {
@@ -91,11 +103,36 @@ export function sessionList(store: KaxStore, batches: Record<string, number>) {
       map.set(key, {entry, folders, key, id: root.projectId || root.id || cwd || key,
         label: root.name || basenameOf(cwd), sessions: [], sessionCount:0, remaining: 0, pages: 1});
     }
-    for (const folder of here.filter(split)) {
+    const splitFolders=here.filter(split);
+    if (splitFolders.length>1) roots.set(key,splitFolders.map(folder=>({
+      path:pathKey(folder.path || folder.repoRoot || ""),folder,
+    })));
+    for (const folder of splitFolders) {
       const id = folderKey(key, folder);
       const name = basenameOf(folder.path || folder.repoRoot || "") || folder.name;
       map.set(id, {entry, folders: [folder], key: id, id, label:name, sessions: [], sessionCount:0, remaining: 0, pages: 1});
     }
+  }
+  // The registration decides project ownership. Resolve a more specific
+  // display heading only within that project and on the same machine.
+  const worktrees = new Map<string,FolderRoot[]>();
+  function heading(root:string,s:SessionSummary,registered:ProjectEntry["root"]) {
+    const paths=roots.get(root);
+    if (!paths) return registered;
+    const direct=deepest(s.cwd ?? "",paths) ?? (s.repoRoot ? deepest(s.repoRoot,paths) : undefined);
+    if (direct) return direct;
+    const key=JSON.stringify([root,s.origin,s.machineId]);
+    let trees=worktrees.get(key);
+    if (!trees) {
+      trees=paths.flatMap(({folder})=>{
+        if (!folder.projectId || folder.machineId!==s.machineId) return [];
+        const listed=s.origin==="local" ? (store.worktrees.rows()[folder.projectId]??[]).map(w=>w.path) :
+          s.origin==="relay" ? store.headerTree.paths(s.machineId,folder.projectId) : [];
+        return listed.map(path=>({path:pathKey(path),folder}));
+      });
+      worktrees.set(key,trees);
+    }
+    return deepest(s.cwd ?? "",trees) ?? registered;
   }
   const times = new Map<SessionSummary, number>();
   const newest = new Map<string,number>();
@@ -103,11 +140,11 @@ export function sessionList(store: KaxStore, batches: Record<string, number>) {
   let naming=false;
   for (const s of store.filteredSessions()) {
     const folder = registeredFolder(s, projects);
-    if (!folder) continue;
+    if (!folder || (folder.sharedId && s.machineId!==machine)) continue;
     const root = projectKey(projectRoot(folder, projects));
     const pin = pins.has(pinKey(s));
     if (hidden.has(root) && !pin) continue;
-    const group=map.get(split(folder) ? folderKey(root,folder) : root);
+    const group=map.get(split(folder) ? folderKey(root,heading(root,s,folder)) : root);
     const view = chatView(store, s.machineId);
     const span = machineSessionWindowSpan(view.window);
     const created = Date.parse(s.startedAt ?? "") || 0;

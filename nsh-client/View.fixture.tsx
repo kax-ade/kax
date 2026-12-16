@@ -45,7 +45,7 @@ mount(()=>{
     {machineId:"b",projectId:"three",name:"Remote project",path:"/Remote"},
   ];
   const rows = Array.from({length:12},(_,i)=>({
-    sessionId:"id"+i,machineId:"m",vendor:"codex",cwd:i===11?"/code/Server/src":"/code/Client/src",
+    sessionId:"id"+i,machineId:"m",vendor:"codex",projectId:"one",cwd:i===11?"/code/Server/src":"/code/Client/src",
     title:"Session "+(i+1),lastSeq:0,startedAt:new Date(Date.now()-i*86400000).toISOString(),
     modifiedAt:i===8 ? new Date(Date.now()+1000).toISOString() : undefined,
     titlePending:i===7,
@@ -79,10 +79,10 @@ mount(()=>{
       {history()==="mixed"?<Text>{["m","b","c"].map(id=>settings().machineSessionViews[id]?.window).join("/")}</Text>:null}
       <Text>{log()}</Text>
       <ChatList store={{...view,projects:()=>folders,filteredSessions:()=>history()==="mixed"?[rows[11],
-        {...rows[11],machineId:"b",cwd:"/Remote",sessionId:"r",startedAt:"2020-01-01T00:00:00Z",title:"Old remote"}]:
+        {...rows[11],machineId:"b",projectId:"three",cwd:"/Remote",sessionId:"r",startedAt:"2020-01-01T00:00:00Z",title:"Old remote"}]:
         history()==="older"?[rows[11]]:
         history()==="pending"?[rows[11],rows[7]]:[...rows,
-        {...rows[11],machineId:"b",cwd:"/Remote",sessionId:"r",title:"Older remote chat"}]}}/>
+        {...rows[11],machineId:"b",projectId:"three",cwd:"/Remote",sessionId:"r",title:"Older remote chat"}]}}/>
     </View> : null}
     {privacy()?<View class="flex-1 p-4 gap-3"><DaemonAddress store={view}/><Text>Reconnects: {reconnects()}</Text></View>:<WorkspaceSettingsPage store={view}/>}
   </View>;
