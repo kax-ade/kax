@@ -105,6 +105,12 @@ export interface AppSettings {
 }
 
 export interface MachinePluginContribution {
+  target?:string;
+  mode?:string;
+  version?:string;
+  handler?:string;
+  runtime?:string;
+  name?:string;
   entry?:string;
   panel?:string;
   sizeHint?:string;

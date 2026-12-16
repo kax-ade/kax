@@ -3,7 +3,7 @@ import type { SessionHistoryResultMsg } from "../../../../packages/protocol/src/
 import { panelUrl } from "./panel";
 import type { KaxStore } from "../../store";
 import type { PluginPanelSection, PluginPanelRow } from "../../../../packages/protocol/src/plugin-panel";
-import type { VcsRemoteResultMsg } from "../../../../packages/protocol/src/vcs";
+import { readForge, type ForgeReport, type ForgeTarget } from "./forge";
 import { PrData } from "../../../../packages/protocol/src/events";
 
 // Keep explicit PRs and command evidence on the same schema and URL checks.
@@ -34,36 +34,56 @@ async function history(store:KaxStore,signal:AbortSignal):Promise<History>{
   }
   return {items,ok:true,complete:complete && evidence.complete};
 }
-export async function readReviews(store:KaxStore,signal:AbortSignal){
-  const [forge,events]=await Promise.allSettled([store.readGitRemote(signal),history(store,signal)]);
+export async function readReviews(store:KaxStore,signal:AbortSignal,target?:ForgeTarget){
+  const [forge,events]=await Promise.allSettled([readForge(store,target,signal),history(store,signal)]);
   return reviewSections(forge.status==="fulfilled"?forge.value:undefined,
     events.status==="fulfilled"?events.value:{items:[],ok:false,complete:false});
 }
 const label=(key:string)=>({message:"summary.git."+key});
-export function reviewSections(answer:VcsRemoteResultMsg|undefined,events:History){
+export function reviewSections(answer:ForgeReport|undefined,events:History){
   const remote=answer?.error?undefined:answer;
   const notes:NonNullable<PluginPanelSection["notes"]>=[];
   if(!events.ok)notes.push(label("prsFailed"));
-  if(!remote || remote.unavailable) notes.push(label(events.items.length?"forgeUnavailable":"remoteFailed"));
+  const unavailable=!remote?.prs || remote.unavailable || remote.incomplete;
+  if(remote?.incomplete || (unavailable && events.items.length))notes.push(label("forgeUnavailable"));
+  if(unavailable && !events.items.length)notes.push(label("remoteFailed"));
   const link=(url?:string)=>url && panelUrl(url)?{url}:undefined;
   const rows=new Map<string,PluginPanelRow>();
-  const repo=remote?.github && (remote.github.owner+"/"+remote.github.repo).toLowerCase();
+  const repo=remote?.github?.owner && (remote.github.owner+"/"+remote.github.repo).toLowerCase();
   const keys=new Map<string,string>();
+  const titled=new Set<string>();
+  const open=new Set<string>();
+  const created=new Set<string>();
+  const detail=(key:string)=>open.has(key)?label(created.has(key)?"prSourceBoth":"prSourceGh"):created.has(key)?label("prSourceSession"):undefined;
   for(const pr of remote?.prs??[]){
-    const key=pr.url;
-    if (rows.has(key) || (repo && keys.has(repo+"#"+pr.number)))continue;
-    if(repo)keys.set(repo+"#"+pr.number,key);
-    rows.set(key,{id:"open:"+rows.size,text:pr.title.slice(0,8192)||"#"+pr.number,icon:"external-link",
-      detail:label("prSourceGh"),suffix:[{text:"#"+pr.number,mono:true}],action:link(pr.url)});
+    const project=pr.project?.toLowerCase()||repo;
+    const instance=pr.instance?.toLowerCase();
+    const prefix=instance && instance!=="github.com"?instance+"/":"";
+    const identity=prefix+(project||"")+"#"+pr.number;
+    const key=(pr.url && rows.has(pr.url)?pr.url:undefined)||(project && keys.get(identity))||pr.url||identity;
+    if(project)keys.set(identity,key);
+    if(!pr.provenance || pr.provenance.observedOnRemote)open.add(key);
+    if(pr.provenance?.createdBySession)created.add(key);
+    const existing=rows.get(key);
+    if(existing){
+      if(pr.title && !titled.has(key)){existing.text=pr.title.slice(0,8192);titled.add(key);}
+      existing.detail=detail(key);
+      if(!existing.action)existing.action=link(pr.url);
+      continue;
+    }
+    if(pr.title)titled.add(key);
+    rows.set(key,{id:"open:"+rows.size,text:pr.title?.slice(0,8192)||pr.project||"#"+pr.number,icon:"external-link",
+      detail:detail(key),suffix:[{text:"#"+pr.number,mono:true}],action:link(pr.url)});
   }
   for(const pr of events.items){
     const identity=pr.repository?pr.repository.toLowerCase()+"#"+pr.number:"#"+pr.number;
     const known=pr.repository && pr.number?keys.get(identity):undefined;
-    const key=known??(pr.url||identity);
-    if (pr.repository && pr.number) keys.set(identity,key);
+    const key=pr.url && rows.has(pr.url)?pr.url:known??(pr.url||identity);
+    if (pr.repository && pr.number && !known) keys.set(identity,key);
     const existing=rows.get(key);
     if(existing){
-      if(existing.id.startsWith("open:"))existing.detail=label("prSourceBoth");
+      created.add(key);
+      existing.detail=detail(key);
       if(!existing.action)existing.action=link(pr.url);
       continue;
     }
@@ -73,7 +93,7 @@ export function reviewSections(answer:VcsRemoteResultMsg|undefined,events:Histor
   }
   const partial=events.ok && !events.complete;
   if(rows.size>256)notes.push({...label("rowsOmitted"),values:{count:rows.size-256}});
-  const prs:PluginPanelSection|undefined=rows.size||partial||notes.length?{kind:"section",id:"prs",title:label("prsTitle"),
+  const prs:PluginPanelSection|undefined=rows.size||partial||notes.length?{kind:"section",id:"prs",title:label(remote?.gitlab?(remote.github?"reviewsTitle":"mrsTitle"):"prsTitle"),
     rows:[...rows.values()].slice(0,256),notes,help:partial?label("prsPartial"):undefined}:undefined;
   const issues:PluginPanelSection={kind:"section",id:"issues",title:label("issuesTitle"),rows:[]};
   if(remote?.github){

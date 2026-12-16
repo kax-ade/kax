@@ -15,6 +15,18 @@ mount(()=>{
     vcsStatus:async()=>JSON.stringify({available:true,files:[]}),
     listDir:async()=>JSON.stringify({entries:[]}),
     attachSession:()=>{},
+    sectionCall(origin:string){
+      const {pluginId,contributionId,instanceId,method,params,context}=JSON.parse(origin);
+      if(pluginId!=="kax.github" || contributionId!=="kax.github.reviews" || method!=="reviewRequests" ||
+        params.point!=="kax.git-panel.reviewRequests" || context.machineId!=="worker" || context.sessionId!=="current")throw Error();
+      const requestId="forge-"+(++seq);
+      const answer=(sourceMachineId:string,title:string)=>emit(JSON.stringify({type:"plugin.result",requestId,pluginId,
+        contributionId,instanceId,context,sourceMachineId,result:{ok:true,value:{applies:true,forge:"github",
+          requests:[{number:32,title,url:"https://github.com/org/app/pull/32",project:"org/app",provenance:{observedOnRemote:true}}],
+          issues:{issues:[{number:4,title:"Broker issue",url:"https://github.com/org/app/issues/4",state:"OPEN"}]}}}}));
+      setTimeout(()=>{answer("other","Wrong forge");answer("worker","Broker review");},10);
+      return requestId;
+    },
     vcsRemote(sessionId:string){
       const requestId="remote-"+(++seq);
       setTimeout(()=>emit(JSON.stringify({sourceMachineId:"worker",type:"vcs.remote.result",requestId,sessionId,
@@ -62,10 +74,22 @@ mount(()=>{
   }]}}]});
   store.selectedSessionId.set("old");
   store.draftMode.set(false);
+  function broker(){
+    const base={engines:{kax:">=0.2.25"},permissions:["panel"],version:"1.0.0"};
+    store.settings.update(s=>({...s,installedPlugins:[id,"kax.github"]}));
+    store.machinePlugins.set({worker:[{enabled:true,manifest:{...base,id,name:"Git",contributions:[
+      {kind:"panelSection",id:id+".summary",title:"Checkout",panel:"summary",sizeHint:"full",entry:"frame/git.html",scope:{min:"session",max:"session"}},
+      {kind:"extensionPoint",id:id+".reviewRequests",mode:"collection",version:"1.0.0"}]}},
+      {enabled:true,manifest:{...base,id:"kax.github",name:"GitHub",contributions:[
+        {kind:"service",id:"kax.github.service",name:"GitHub",runtime:"daemon",scope:{min:"session",max:"session"},methods:[{name:"reviewRequests",access:"read"}]},
+        {kind:"extension",id:"kax.github.reviews",target:id+".reviewRequests",version:"^1.0.0",handler:"reviewRequests"}]}}]});
+  }
   const tab=()=>store.activeReferenceTab();
   return <Window id="git" defaultSize={{width:850,height:860}}><View class="flex-1 bg-background flex-row">
     <View class="flex-1 p-2 gap-2">
       <Button testID="switch" onPress={()=>store.selectedSessionId.set("current")}><Text>Switch</Text></Button>
+      <Button testID="broker" onPress={broker}><Text>Broker</Text></Button>
+      <Button testID="disable-forge" onPress={()=>store.settings.update(s=>({...s,disabledAppPlugins:["kax.github"]}))}><Text>Disable forge</Text></Button>
       <Button testID="late" onPress={()=>late()}><Text>Late</Text></Button>
       <Button testID="refresh" onPress={()=>store.refreshDiffTab(tab()?.id??"")}><Text>Refresh</Text></Button>
       <Text>{sent().join("|")}</Text>

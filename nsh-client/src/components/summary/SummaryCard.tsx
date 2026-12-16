@@ -1,5 +1,6 @@
 import { PanelFrame } from "./PanelFrame";
 import { GIT_SECTION, summarySections, type OfferedSection } from "./sections";
+import { forgeTarget } from "./forge";
 import { readReviews } from "./reviews";
 import { computed, effect, untracked, Image, List, localeSettings, openUrl, Scroll, signal, Text, token, View } from "nsh";
 import { PluginIconGlyph } from "../../../../packages/protocol/src/plugins";
@@ -164,8 +165,10 @@ export function SummaryCard(props: { store: KaxStore; onClose: ()=>void }) {
     return section.compact?<Section store={store} id={section.id} label={section.title || t().git.groupTitle}
       pluginIcon={section.icon?.glyph || "puzzle"}>{body()}</Section>:body();
   }
+  const forge=computed(()=>gitSection()?forgeTarget(store):undefined,{equals:(a,b)=>JSON.stringify(a)===JSON.stringify(b)});
   const reviews=signal<Awaited<ReturnType<typeof readReviews>>|undefined>(undefined);
   const refresh=signal(0);
+  let lastBroker:ReturnType<typeof forgeTarget>;
   let lastTarget:string|null=null;
   const summary=signal<Awaited<ReturnType<KaxStore["readGitSummary"]>>|null>(null);
   effect(()=>{
@@ -175,11 +178,14 @@ export function SummaryCard(props: { store: KaxStore; onClose: ()=>void }) {
     if (target!==lastTarget) {summary.set(null);reviews.set(undefined);}
     lastTarget=target;
     if (!target || (section?.compact && store.settings().summaryFolds[section.id])) return;
+    const broker=forge();
+    if(lastBroker!==broker)reviews.set(undefined);
+    lastBroker=broker;
     const request=new AbortController();
     void untracked(()=>store.readGitSummary(request.signal)).then(result=>{
       if(!request.signal.aborted && target===store.gitSummaryTarget()) summary.set(result);
     }).catch(()=>{ /* Older daemons still have the working-tree status. */ });
-    void untracked(()=>readReviews(store,request.signal)).then(result=>{
+    void untracked(()=>readReviews(store,request.signal,broker)).then(result=>{
       if(!request.signal.aborted && target===store.gitSummaryTarget()) reviews.set(result);
     });
     return ()=>request.abort();

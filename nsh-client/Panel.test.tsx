@@ -1,3 +1,4 @@
+import { collectReviews } from "./src/components/summary/forge";
 import { summarySections } from "./src/components/summary/sections";
 import { createKaxStore } from "./src/store";
 import { reviewSections } from "./src/components/summary/reviews";
@@ -183,4 +184,43 @@ test("an open Summary, agent, loop and MCP panel follow the Chinese language swi
   expect(app.texts().join(" ")).toContain("已触发 1 次");
   expect(app.texts()).toContain("3 个令牌");
   expect(app.texts()).toContain("MCP 服务器");
+});
+
+test("Git broker honors disabled contributors and keeps recorded PRs on the relay chat",async()=>{
+  const app=await open("./GitSession.fixture.tsx",{platform:"windows",width:850,height:860});
+  await app.press("id:switch");
+  await app.waitUntil(()=>app.texts().includes("Review search"));
+  await app.press("id:broker");
+  await app.waitUntil(()=>app.texts().includes("Broker review"));
+  expect(app.texts()).not.toContain("Wrong forge");
+  expect(app.texts()).toContain("Broker issue");
+  expect(app.texts()).not.toContain("Review search");
+  await app.press("id:disable-forge");
+  await app.waitUntil(()=>app.texts().includes("#47"));
+  expect(app.texts()).not.toContain("Broker review");
+  expect(app.texts()).not.toContain("Broker issue");
+  expect(app.texts()).not.toContain("Review search");
+  expect(app.texts()).toContain("#32");
+});
+
+test("a failed forge leaves other contributors visible without claiming recorded-only PRs are open",()=>{
+  const base={pluginName:"Forge",pluginId:"example.forge",extensionId:"example.forge.reviews"};
+  const report=collectReviews([{...base,status:"error",message:"offline"},{...base,status:"ready",value:{
+    applies:true,requests:[{number:1,title:"Recorded",project:"o/p",instance:"github.com",provenance:{createdBySession:true}},
+      {number:1,title:"Other host",project:"o/p",instance:"enterprise.example",provenance:{observedOnRemote:true}}]}}]);
+  const {prs}=reviewSections(report,{items:[{repository:"o/p",number:1}],ok:true,complete:true});
+  expect(prs?.rows?.map(r=>r.text)).toEqual(["Recorded","Other host"]);
+  expect(prs?.rows?.map(r=>r.detail)).toEqual([{message:"summary.git.prSourceSession"},{message:"summary.git.prSourceGh"}]);
+  expect(prs?.notes).toEqual([{message:"summary.git.forgeUnavailable"}]);
+});
+
+test("an exact history URL wins over a matching number on a different forge",()=>{
+  const url="https://enterprise.example/org/app/pull/4";
+  const reviews=collectReviews(["github","gitlab"].map((forge,i)=>({pluginId:forge,pluginName:forge,
+    extensionId:forge+".reviews",status:"ready",value:{applies:true,forge,requests:[{number:4,project:"org/app",
+      instance:i?"enterprise.example":"github.com",title:forge,url:i?url:"https://github.com/org/app/pull/4",
+      provenance:{observedOnRemote:true}}]}})));
+  const {prs}=reviewSections(reviews,{ok:true,complete:true,items:[{repository:"org/app",number:4,url}]});
+  expect(prs?.rows?.map(r=>r.detail)).toEqual([{message:"summary.git.prSourceGh"},{message:"summary.git.prSourceBoth"}]);
+  expect(prs?.title).toEqual({message:"summary.git.reviewsTitle"});
 });
