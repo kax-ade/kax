@@ -386,6 +386,14 @@ mount(() => {
         push("tool_call",{id:"context",name:"Edit",input:{file_path:"a.ts",old_string:context+"old",new_string:context+"new"}});
         push("tool_result",{id:"context",output:"Success"});
       }}><Text>Context</Text></Button>
+      <Button testID="wide" onPress={()=>{
+        push("user_message",{text:"Long lines"});
+        push("tool_call",{id:"wide",name:"fileChange",input:{changes:[
+          {path:"wide.ts",kind:{type:"add"},diff:"const values = ["+"100, ".repeat(60)+"200];\nexport {values};"},
+        ]}});
+        push("tool_result",{id:"wide",output:"completed"});
+        push("state_update",{state:"idle"});
+      }}><Text>Wide</Text></Button>
       <Button testID="many" onPress={()=>{
         push("user_message",{text:"Many files"});
         push("tool_call",{id:"many",name:"fileChange",input:{changes:

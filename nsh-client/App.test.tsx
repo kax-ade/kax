@@ -844,6 +844,19 @@ test("turn edits and an open Review follow language changes without losing the s
   expect(app.texts()).toContain("セッション全体");
 });
 
+test("wide diffs keep code on one line and scroll without moving the file header", async () => {
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:850,height:1050});
+  await app.press("id:wide");
+  await app.press("id:turn-review-wide");
+  const code=()=>app.layout("text:export {values};")!;
+  const header=()=>app.layout("text:wide.ts")!;
+  expect(app.layout("text:const values = ["+"100, ".repeat(60)+"200];")!.height).toBe(code().height);
+  const before=[code().x,header().x];
+  await app.scroll("id:diff-wide.ts",160);
+  expect(code().x < before[0]).toBe(true);
+  expect(header().x).toBe(before[1]);
+});
+
 test("turn edits separate scratch files and expand the fourth workspace file", async () => {
   const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 1000, height: 1100 });
   await app.press("id:many");

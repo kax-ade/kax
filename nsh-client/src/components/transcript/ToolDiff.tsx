@@ -1,4 +1,4 @@
-import { computed, signal, Text, View } from "nsh";
+import { computed, Scroll, signal, Text, View } from "nsh";
 import { Button, Tooltip } from "nsh/base";
 import { buildRows } from "../../../../packages/client/src/diff/diffRows";
 import type { DiffLine } from "../../../../packages/client/src/diff/lineDiff";
@@ -19,17 +19,20 @@ export function DiffCounts(props:{added:number;removed:number}) {
   </View>;
 }
 
-function Line(props:{line:DiffLine; positioned:boolean}) {
+function Line(props:{line:DiffLine; positioned:boolean; preview?:boolean}) {
   const line = props.line;
   const tint = line.kind==="add"?"bg-ok/10":line.kind==="del"?"bg-destructive/10":"";
+  const wide = !props.preview;
   const sign = line.kind==="add"?"+":line.kind==="del"?"-":" ";
-  return <View class={"flex-row gap-1 px-1 "+tint}>
-    {props.positioned ? <View class="flex-row gap-1">
-      <Text style={{fontFamily:monoFamily()}} class="text-muted-foreground text-xs text-right w-9">{String(line.oldNo ?? "")}</Text>
-      <Text style={{fontFamily:monoFamily()}} class="text-muted-foreground text-xs text-right w-9">{String(line.newNo ?? "")}</Text>
+  return <View class={"flex-row gap-1 "+tint}>
+    {props.positioned ? <View class={wide?"sticky left-0 z-10 bg-background shrink-0":"shrink-0"}>
+      <View class={"grow flex-row gap-1 px-1 border-l-2 "+(line.kind==="add"?"border-ok bg-ok/20":line.kind==="del"?"border-destructive bg-destructive/20":"border-transparent")}>
+        <Text style={{fontFamily:monoFamily()}} class="text-muted-foreground text-xs text-right w-9 leading-5">{String(line.oldNo ?? "")}</Text>
+        <Text style={{fontFamily:monoFamily()}} class="text-muted-foreground text-xs text-right w-9 leading-5">{String(line.newNo ?? "")}</Text>
+      </View>
     </View> : null}
-    <Text style={{fontFamily:monoFamily()}} class="text-muted-foreground text-xs">{sign}</Text>
-    <Text class="flex-1 text-foreground text-xs leading-4" style={{fontFamily:monoFamily()}}>{line.text || " "}</Text>
+    <Text style={{fontFamily:monoFamily()}} class="text-muted-foreground text-xs text-center w-4 leading-5 shrink-0">{sign}</Text>
+    <Text class={wide?"shrink-0 pr-4 text-foreground text-xs leading-5":"flex-1 text-foreground text-xs leading-5"} style={{fontFamily:monoFamily()}}>{line.text || " "}</Text>
   </View>;
 }
 
@@ -38,7 +41,7 @@ export function FilePreview(props:{file:FileDiff; labels:ReviewLabels}) {
   return <View selectable class="max-w-[420px] gap-1">
     <Text class="text-xs text-popover-foreground">{file.path}</Text>
     {file.binary ? null : buildRows(file.edits,2).rows.slice(0,12).map(row =>
-      row.type === "line" ? <Line line={row.line} positioned={row.line.oldNo !== undefined || row.line.newNo !== undefined}/> :
+      row.type === "line" ? <Line line={row.line} preview positioned={row.line.oldNo !== undefined || row.line.newNo !== undefined}/> :
         row.type === "break" ? <View class="border-t border-divider"/> :
         <Text class="text-xs text-muted-foreground">{unmodified(props.labels,row.type === "gap" ? row.count : row.lines.length)}</Text>)}
   </View>;
@@ -68,14 +71,18 @@ function FileBlock(props:{edit:FileDiff; labels:ReviewLabels; cwd?:string; revie
       <DiffCounts added={edit.added} removed={edit.removed}/>
     </View>
     {edit.binary || !rows().length ? <Text class="text-xs text-muted-foreground px-2 py-1">{edit.binary?t().binary:t().noLines}</Text> :
-      rows().slice(0,limit()).map(row => {
-        if (row.type === "break") return <View class="h-2 border-t border-divider"/>;
-        if (row.type === "gap") return <Text class="text-xs text-muted-foreground px-2 bg-muted">{unmodified(t,row.count)}</Text>;
-        if (row.type === "line") return <Line line={row.line} positioned={positioned}/>;
-        return <Button testID={"diff-fold-"+row.id} class="px-2 py-1 bg-muted hover:bg-accent" onPress={()=>revealed.update(prev=>new Set([...prev,row.id]))}>
-          <Text class="text-xs text-muted-foreground">{unmodified(t,row.lines.length)}</Text>
-        </Button>;
-      })}
+      <Scroll horizontal focusable testID={"diff-"+edit.path} accessibilityLabel={edit.path} class="w-full">
+        <View class="min-w-full">
+          {rows().slice(0,limit()).map(row => {
+            if (row.type === "break") return <View class="h-2 border-t border-divider"/>;
+            if (row.type === "gap") return <View class="bg-muted"><Text class="sticky left-0 self-start text-xs text-muted-foreground px-2">{unmodified(t,row.count)}</Text></View>;
+            if (row.type === "line") return <Line line={row.line} positioned={positioned}/>;
+            return <Button testID={"diff-fold-"+row.id} class="py-1 bg-muted hover:bg-accent" onPress={()=>revealed.update(prev=>new Set([...prev,row.id]))}>
+              <Text class="sticky left-0 self-start px-2 text-xs text-muted-foreground">{unmodified(t,row.lines.length)}</Text>
+            </Button>;
+          })}
+        </View>
+      </Scroll>}
     {remaining()>0 ? <Button class="px-2 py-1 bg-muted hover:bg-accent" onPress={()=>limit.update(n=>n+batch)}>
       <Text class="text-xs text-muted-foreground">{(remaining()===1?t().showMore_one:t().showMore_other).replace("{{count}}",String(remaining()))}</Text>
     </Button> : null}
