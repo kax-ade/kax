@@ -749,6 +749,25 @@ test("session mode badge distinguishes a missing CLI from an existing terminal b
   expect(app.texts().includes("Why this one")).toBe(false);
 });
 
+test("session mode opens in the current language, stays in narrow windows and returns focus on Escape",async()=>{
+  const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:440,height:950});
+  await app.press("id:running-long");
+  await app.press("id:missing-cli");
+  await app.press("id:session-mode-badge");
+  expect(app.texts()).toContain("\u3053\u306e\u65b9\u5f0f\u3092\u4f7f\u3046\u7406\u7531");
+  const panel=app.layout("id:session-mode-panel")!;
+  expect(panel.x).toBeGreaterThanOrEqual(0);
+  expect(panel.x+panel.width).toBeLessThanOrEqual(440);
+  expect(panel.width).toBeGreaterThan(0);
+  expect(panel.height).toBeGreaterThan(0);
+  expect(panel.y).toBeGreaterThanOrEqual(0);
+  expect(panel.y+panel.height).toBeLessThanOrEqual(950);
+  await app.keyboard.press("escape");
+  expect(app.layout("id:session-mode-panel")).toBeNull();
+  await app.keyboard.press("enter");
+  expect(app.layout("id:session-mode-panel")).not.toBeNull();
+});
+
 test("waiting agents show latest reports, hide ambient work and leave when all finish", async () => {
   const app = await open("./ToolRun.fixture.tsx", { platform:"windows",width:950,height:900 });
   await app.press("id:workers");

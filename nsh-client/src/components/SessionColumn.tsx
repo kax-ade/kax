@@ -3,10 +3,10 @@ import { PermissionPrompt } from "./transcript/PermissionPrompt";
 import { resolveLocale } from "../../../packages/client/src/i18n/locale";
 import { AgentTerminal, DiffSummary, SessionViewSwitch } from "./SessionViews";
 import { AgentQuestionCard } from "./transcript/AgentQuestionCard";
-import { Clipboard, computed, effect, List, localeSettings, reduceMotion, Scroll, signal, Text, View, type ListRef, type ViewRef } from "nsh";
+import { Clipboard, computed, effect, List, localeSettings, reduceMotion, windowSize, Scroll, signal, Text, View, type ListRef, type ViewRef } from "nsh";
 import { terminalAvailability } from "../../../packages/client/src/components/terminalAvailability";
 import { spawn } from "../../../packages/client/src/i18n/catalogs/en/spawn";
-import { sessionCatalog } from "../locale";
+import { sessionCatalog, spawnCatalog } from "../locale";
 import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
 import { BranchDialog } from "./transcript/BranchDialog";
 import { RewindDialog } from "./transcript/RewindDialog";
@@ -57,10 +57,10 @@ import { ToolRunBlock } from "./transcript/ToolRun";
 function ModeBadge(props:{store: KaxStore; chat: SessionSummary; width: number; anchor:()=>ViewRef | null}) {
   const identity = () => JSON.stringify([props.chat.origin,props.chat.machineId,props.chat.sessionId]);
   const opened = signal<string|null>(null);
-  const t = spawn.spawnModeChoice;
-  const p = session.sessionPanel;
+  const t = ()=>spawnCatalog(props.store.settings().locale).spawnModeChoice;
+  const p = ()=>sessionCatalog(props.store.settings().locale).sessionPanel;
   const pty = () => props.chat.mode === "pty";
-  const name = () => pty() ? t.optionTerminal : t.optionChat;
+  const name = () => pty() ? t().optionTerminal : t().optionChat;
   const why = computed(() => {
     const chat = props.chat;
     if (pty()) return "";
@@ -73,25 +73,35 @@ function ModeBadge(props:{store: KaxStore; chat: SessionSummary; width: number; 
     } : undefined, vendor);
     if (terminal.supported) return "";
     const label = providerLabel(vendor);
-    if (terminal.reason === "cli-missing") return p.cliMissing.replaceAll("{{vendor}}",label)+" "+
-      (terminal.detail ?? p.cliMissingDetail.replaceAll("{{vendor}}",label));
-    return terminal.reason === "no-pty-adapter" ? p.noPtyAdapter.replaceAll("{{vendor}}",label) : t.terminalGated;
+    if (terminal.reason === "cli-missing") return p().cliMissing.replaceAll("{{vendor}}",label)+" "+
+      (terminal.detail ?? p().cliMissingDetail.replaceAll("{{vendor}}",label));
+    return terminal.reason === "no-pty-adapter" ? p().noPtyAdapter.replaceAll("{{vendor}}",label) : t().terminalGated;
   });
+  const panelStyle=()=>{
+    const {width,height}=windowSize();
+    const available=width>24?width-24:320;
+    return {width:Math.min(320,Math.max(160,(props.width || 344)-24),available),maxHeight:height>0?height*0.6:320};
+  };
+  let trigger:ViewRef|undefined;
+  let panel:ViewRef|undefined;
   return <Popover placement="bottom" align="start" offset={4} anchor={props.anchor()} margin={12}
-    open={opened()===identity()} onOpenChange={e=>opened.set(e.open?identity():null)}
+    open={opened()===identity()} onOpen={()=>panel?.focus()} onOpenChange={e=>{
+      opened.set(e.open?identity():null);
+      if (!e.open && e.reason==="cancel") trigger?.focus();
+    }}
     popupClass="rounded-md border border-border bg-popover shadow-md overflow-hidden"
-    trigger={<Button testID="session-mode-badge" accessibilityLabel={p.modeBadgeAria.replace("{{mode}}",name())}
+    trigger={<Button ref={v=>{trigger=v;}} testID="session-mode-badge" accessibilityState={{expanded:opened()===identity()}} accessibilityLabel={p().modeBadgeAria.replace("{{mode}}",name())}
       class="shrink-0 rounded-md bg-accent px-1.5 py-0.5 hover:bg-row-hover">
       <Text class="text-muted-foreground text-[11px] font-medium">{name()}</Text>
     </Button>}>
-    <Scroll testID="session-mode-panel" focusable accessibilityLabel={p.modeBadgePanelAria.replace("{{mode}}",name())}
-      style={{width:Math.min(320,Math.max(160,(props.width || 344)-24))}} class="max-h-[320px]" contentClass="p-2.5 gap-1.5">
+    <Scroll ref={v=>{panel=v;}} testID="session-mode-panel" role="group" focusable accessibilityLabel={p().modeBadgePanelAria.replace("{{mode}}",name())}
+      style={panelStyle()} contentClass="p-2.5 gap-1.5">
       <View selectable class="gap-1.5">
         <Text class="text-xs text-popover-foreground font-medium">{name()}</Text>
-        {(pty() ? [t.costBothViews,t.costChatLag,t.costApprovalDeadline] : [t.chatOnly]).map(note =>
+        {(pty() ? [t().costBothViews,t().costChatLag,t().costApprovalDeadline] : [t().chatOnly]).map(note =>
           <Text class="text-xs text-muted-foreground">{"• "+note}</Text>)}
         {why() ? <View class="border-t border-border pt-1.5 gap-0.5">
-          <Text class="text-xs text-foreground font-medium">{p.modeWhyHeading}</Text>
+          <Text class="text-xs text-foreground font-medium">{p().modeWhyHeading}</Text>
           <Text class="text-xs text-muted-foreground">{why()}</Text>
         </View> : null}
       </View>
