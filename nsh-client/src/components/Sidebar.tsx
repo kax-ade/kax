@@ -341,11 +341,6 @@ export function Sidebar(props: { store: KaxStore }) {
         >
           <Icon name="archive" size={14} tone="muted" />
           <Text class="text-foreground text-sm flex-1">{copy().workspace.nav.archived}</Text>
-          {store.archivedSessions().length > 0 ? (
-            <Text class="text-muted-foreground text-xs">
-              {`${store.archivedSessions().length}`}
-            </Text>
-          ) : null}
         </Button>
       </View>
 

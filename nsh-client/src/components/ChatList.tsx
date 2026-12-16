@@ -506,6 +506,10 @@ export function ChatList(props: { store: KaxStore }) {
   const copy=computed(()=>sidebarCatalog(store.settings().locale));
   const labels=()=>copy().session.chatList;
 
+  const archiveHovered = signal(false);
+  const archiveCount = computed(()=>store.archivedSessions().length);
+  const archiveLabel = () => (archiveCount()===1 ? labels().archivedCount_one : labels().archivedCount_other)
+    .replace("{{count}}",String(archiveCount()));
   const batches = signal<Record<string, number>>({});
   let reveal:{key:string;chat:string}|undefined;
   const list = computed(() => sessionList(store, batches()));
@@ -766,6 +770,15 @@ export function ChatList(props: { store: KaxStore }) {
             <Text class="text-xs text-foreground underline">{labels().windowShowAll}</Text>
           </Button>
         </View>:null}
+      {archiveCount()>0 ? (
+        <Button testID="archive-count" accessibilityLabel={archiveLabel()}
+          class="group mt-1 flex-row items-center gap-1.5 rounded-md px-2 py-1.5 hover:bg-accent"
+          onMouseEnter={()=>archiveHovered.set(true)} onMouseLeave={()=>archiveHovered.set(false)}
+          onPress={()=>{archiveHovered.set(false);store.openWorkspacePage("archived");}}>
+          <Icon name="archive" size={12} tone={archiveHovered()?"foreground":"muted"}/>
+          <Text class="shrink text-xs text-muted-foreground group-hover:text-foreground truncate">{archiveLabel()}</Text>
+        </Button>
+      ) : null}
     </View>
   );
 }

@@ -8675,9 +8675,27 @@ test("archived session pinning stays in the archive until restored",async()=>{
   expect(app.texts()).toContain("Unpin");
 });
 
+test("sidebar archive footer opens the archived chats and disappears on restoring the last one",async()=>{
+  const app=await open("./Filing.fixture.tsx",{platform:"windows",width:1050,height:800});
+  const footer="id:archive-count";
+  expect(app.layout(footer)).toBeNull();
+  await app.hover("id:session-row-test-0");
+  await app.press("id:session-archive-test-0");
+  await app.waitFor(footer);
+  expect(app.texts()).toContain("1 archived");
+  expect(app.texts()).not.toContain("1");
+  await app.press(footer);
+  await app.waitUntil(()=>(app.layout("id:session-row-test-0")?.x??0)>300);
+  await app.hover("id:session-row-test-0");
+  await app.press("id:session-archive-test-0");
+  await app.waitUntil(()=>app.layout(footer)===null);
+  expect(app.texts().join(" ")).toContain("Nothing archived yet.");
+});
+
 test("archived page explains unfiling, restores from the menu, and opens an archived chat",async()=>{
   const app=await open("./Filing.fixture.tsx",{platform:"windows",width:1050,height:800});
   await app.press("id:seed-archive");
+  expect(app.texts()).toContain("3 archived");
   expect(app.texts().join(" ")).toContain("Sending a message in it moves it back to the chat list.");
   expect(app.layout("id:session-row-test-2")!.y).toBeLessThan(app.layout("id:session-row-test-0")!.y);
   await app.hover("id:session-row-test-2");
