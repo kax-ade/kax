@@ -346,17 +346,15 @@ export function DraftPanel(props: { store: KaxStore }) {
         ) : null}
         {/* Centered RecentFolders pill chips (`spawn-draft-recent-folders.png`) */}
         {alternatives().length > 0 ? (
-          <View class="flex-row flex-wrap items-center justify-center gap-1.5 pt-1">
+          <View role="list" accessibilityLabel={labels().recentAria} class="flex-row flex-wrap items-center justify-center gap-1.5 pt-1">
             {alternatives().map(chip => (
               <Button
-                class="px-2.5 py-1 rounded-full max-w-[256px] bg-card border border-border hover:bg-accent"
+                testID={"recent-folder-"+chip.path}
+                class="px-2.5 py-1 rounded-full max-w-[256px] bg-card border border-border hover:bg-accent disabled:opacity-40"
                 disabled={locked()}
                 accessibilityLabel={labels().recentChipAria.replace("{{path}}", () => chip.path)}
-                tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{chip.path}</Text></Tooltip>}
-                onPress={() => {
-                  const entry = store.draftGroups().find(p => p.folders.some(f => pathKey(f.path || f.repoRoot || "") === pathKey(chip.path)));
-                  if (entry) store.chooseDraftLocation(entry, chip.path);
-                }}
+                tooltip={<Tooltip class={TOOLTIP_CLASS}><View selectable><Text class="text-xs text-popover-foreground">{chip.path}</Text></View></Tooltip>}
+                onPress={() => store.chooseRecentFolder(chip)}
               >
                 <Text style={{fontFamily:monoFamily()}} class="text-foreground text-xs truncate">{chip.label}</Text>
               </Button>

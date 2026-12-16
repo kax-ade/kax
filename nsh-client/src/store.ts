@@ -923,6 +923,16 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       recovery.choose(entry?.key ?? null,path);
     });
   }
+  function chooseRecentFolder(chip: {machineId:string; path:string}) {
+    if (chip.machineId !== draftMachine() || !draftOnline()) return;
+    const contains = (p:ProjectEntry) => p.folders.some(f =>
+      pathKey(f.path || f.repoRoot || "") === pathKey(chip.path));
+    // A path can occur in multiple shared projects. Keep the selected
+    // checkout's project when possible, matching the project picker.
+    const selected = draftProject();
+    const entry = selected && contains(selected) ? selected : draftGroups().find(contains);
+    if (entry) chooseDraftLocation(entry, chip.path);
+  }
   const recentFolders = computed(() => {
     const machineId = draftMachine();
     const recent = listed().filter(s => s.origin === spawnOrigin())
@@ -4843,6 +4853,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     archivedSessions,
     sidebarHosts,sidebarMachine,selectSidebarMachine,archiveMachine:sidebarMachine,
     recentFolders,
+    chooseRecentFolder,
     selectedSessionId,
     activeSession,
     activeSessionSubagents,

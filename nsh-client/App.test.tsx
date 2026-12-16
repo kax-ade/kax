@@ -12534,6 +12534,29 @@ test("draft target uses the local child folder's registration rather than its pr
   store.cancelDraft();
 });
 
+test("draft target keeps the selected project when a recent path has two checkouts",async()=>{
+  const {store,relay,summary,starts}=sharedDraft();
+  store.shared.workspaces.update(ws=>ws.map(w=>{
+    const p=w.projects[0];
+    const folder={...p.checkouts[1],path:"/second",daemonProjectId:"child",checkoutId:"selected"};
+    return {...w,projects:[
+      {...p,projectId:"other",name:"Other",checkouts:[{...folder,projectId:"other",checkoutId:"wrong"}]},
+      {...p,checkouts:[...p.checkouts,folder]},
+    ]};
+  }));
+  relay.emit({type:"session.list.result",sourceMachineId:"b",sessions:[
+    {...summary,sessionId:"recent",machineId:"b",cwd:"/second",projectId:"child"},
+  ]});
+  const chip=store.recentFolders()[0];
+  expect(chip.path).toBe("/second");
+  store.chooseRecentFolder({...chip,machineId:"a"});
+  expect(store.spawnCwd()).toBe("/repo");
+  store.chooseRecentFolder(chip);
+  await store.spawnNewSession();
+  expect([starts[0]?.machineId,starts[0]?.orgProjectId,starts[0]?.checkoutId]).toEqual(["b","org","selected"]);
+  store.cancelDraft();
+});
+
 test("draft target carries the selected machine's project and checkout for identical paths",async()=>{
   const {store,starts}=sharedDraft();
   await store.spawnNewSession();

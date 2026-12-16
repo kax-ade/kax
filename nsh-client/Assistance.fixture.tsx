@@ -38,8 +38,10 @@ mount(()=>{
   } as unknown as KaxClient);
   store.connectionState.set("connected");
   store.draftMode.set(true);
-  receive(JSON.stringify({type:"project.list.result",projects:[{projectId:"demo",machineId:"local",name:"Example",path:"/repo"}]}));
-  receive(JSON.stringify({type:"session.list.result",sessions:[{sessionId:"chat",machineId:"local",cwd:"/repo",state:"dead",vendor:"codex",lastSeq:0}]}));
+  receive(JSON.stringify({type:"project.list.result",projects:[{projectId:"demo",machineId:"local",name:"Example",path:"/repo"},
+    {projectId:"docs",parentProjectId:"demo",machineId:"local",name:"Notes",path:"/design/notes"}]}));
+  receive(JSON.stringify({type:"session.list.result",sessions:[{sessionId:"chat",machineId:"local",cwd:"/repo",state:"dead",vendor:"codex",lastSeq:0},
+    {sessionId:"notes",machineId:"local",cwd:"/design/notes",state:"dead",vendor:"codex",lastSeq:0}]}));
   store.openNewChatDraft("/repo","local");
   store.spawnVendor.set("claude");
   store.draftText.set("Update the notes");
