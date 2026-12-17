@@ -1512,7 +1512,7 @@ async fn a_grant_this_identity_cannot_unbox_is_named_and_its_drops_are_reported_
         "the connect itself must say so: {logged}"
     );
 
-    // Two machine-scope commands, one line.
+    // Four machine-scope commands, one line.
     harness
         .client
         .send(&ClientCommand::SessionList(SessionList {
@@ -1523,6 +1523,15 @@ async fn a_grant_this_identity_cannot_unbox_is_named_and_its_drops_are_reported_
         .send(&ClientCommand::SessionList(SessionList {
             r#type: SessionList::TYPE.to_owned(),
         }));
+    // A connected socket with no usable machine key must not lead the
+    // composer to wait for a reply to a draft it never sent.
+    let draft: ClientCommand = serde_json::from_value(serde_json::json!({
+        "type":"session.spawn", "machineId":MACHINE_ID, "vendor":"codex",
+        "target":{"kind":"project","projectId":"folder"}, "args":{}
+    }))
+    .unwrap();
+    assert!(!harness.client.try_send_spawn(&draft));
+    harness.client.send(&draft);
     settle().await;
     assert!(
         harness.frames().is_empty(),

@@ -2679,6 +2679,14 @@ struct Recording {
 }
 
 impl kax_transport::session_transport::SessionTransport for Recording {
+    fn try_send_spawn(&self, command: &kax_protocol::generated::ClientCommand) -> bool {
+        self.handed
+            .lock()
+            .expect("handed mutex")
+            .push((self.machine.clone(), command.clone()));
+        self.inner.try_send_spawn(command)
+    }
+
     fn connect(
         &self,
     ) -> kax_transport::session_transport::BoxFuture<'_, Result<(), kax_transport::ClientError>>
@@ -2764,11 +2772,15 @@ async fn start_machine(
     common::TempDir,
 ) {
     let identity = generate_signing_key_pair();
-    let host = TestHost::new(vec![summary(session_id)]);
+    // Both machines use C:/work, with distinct daemon folder registrations.
+    let mut row = summary(session_id);
+    row.machine_id = machine_id.to_owned();
+    row.project_id = Some(format!("folder-{machine_id}"));
+    let host = TestHost::new(vec![row.clone()]);
     *host.echo.lock().expect("echo") = Some(
         kax_protocol::generated::DaemonEvent::SessionListResult(SessionListResult {
             r#type: SessionListResult::TYPE.to_owned(),
-            sessions: vec![summary(session_id)],
+            sessions: vec![row],
         }),
     );
     let fence_dir = common::TempDir::new_public(&format!("live-two-{machine_id}-fence"));
@@ -2967,7 +2979,7 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
     // (Raised by an independent review.)
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     let roster = loop {
-        let mut found: Vec<(String, String)> = attributed
+        let mut found: Vec<_> = attributed
             .lock()
             .expect("events mutex")
             .iter()
@@ -2976,7 +2988,14 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
                     result
                         .sessions
                         .iter()
-                        .map(|s| (machine.clone(), s.session_id.clone()))
+                        .map(|s| {
+                            (
+                                machine.clone(),
+                                s.session_id.clone(),
+                                s.cwd.clone(),
+                                s.project_id.clone(),
+                            )
+                        })
                         .collect::<Vec<_>>(),
                 ),
                 _ => None,
@@ -2997,8 +3016,18 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
     assert_eq!(
         roster,
         vec![
-            (MM_A.to_owned(), SESSION_A.to_owned()),
-            (MM_B.to_owned(), SESSION_B.to_owned())
+            (
+                MM_A.into(),
+                SESSION_A.into(),
+                "C:/work".into(),
+                Some("folder-mm-a".into())
+            ),
+            (
+                MM_B.into(),
+                SESSION_B.into(),
+                "C:/work".into(),
+                Some("folder-mm-b".into())
+            )
         ],
         "each session must be filed under the machine whose uplink answered for it"
     );
@@ -3197,6 +3226,43 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
         "and it must not have been broadcast to the machine that is still pooled: {:?}",
         command_types(&host_a)
     );
+
+    // ---- 5. Retry a project draft after re-adding B to the client pool.
+    // No cwd or session id identifies the destination. The project belongs
+    // to B, even though A still advertises the very same working directory.
+    let (machine, _, _, project) = &roster[1];
+    let draft: ClientCommand = serde_json::from_value(serde_json::json!({
+        "type":"session.spawn", "requestId":"retry-project", "machineId":machine,
+        "vendor":"codex", "target":{"kind":"project","projectId":project},
+        "args":{"orgProjectId":"org","checkoutId":"second"}
+    }))
+    .unwrap();
+    let before_a = handed_to(&handed, MM_A, "session.spawn");
+    let before_b = handed_to(&handed, MM_B, "session.spawn");
+    assert!(!pool.dispatch_spawn(&draft));
+    assert_eq!(handed_to(&handed, MM_A, "session.spawn"), before_a);
+    assert_eq!(handed_to(&handed, MM_B, "session.spawn"), before_b);
+    clients.lock().unwrap().remove(MM_B);
+    pool.add_machine(MM_B).await;
+    assert!(pool.machine_dial_failures().is_empty());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !clients.lock().unwrap()[MM_B].has_machine_key() {
+        assert!(tokio::time::Instant::now() < deadline, "missing B grant");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(pool.dispatch_spawn(&draft));
+    assert_eq!(handed_to(&handed, MM_A, "session.spawn"), before_a);
+    assert_eq!(handed_to(&handed, MM_B, "session.spawn"), before_b + 1);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !host_b.commands().contains(&draft) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "B did not receive the complete project target: {:?}",
+            host_b.commands()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!host_a.commands().contains(&draft));
 
     pool.close().await;
     forwarder_a.stop().await;

@@ -99,7 +99,7 @@ mod roster;
 fn dispatch_draft(pool: &MultiMachineTransport, options: &str) -> Result<String, String> {
     let (id, command) = crate::draft::command(options)?;
     if !pool.dispatch_spawn(&command) {
-        return Err("The selected machine is not connected. Reconnect and try again.".into());
+        return Err("The selected machine is not ready. Check the connection and try again.".into());
     }
     Ok(id)
 }

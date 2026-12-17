@@ -797,6 +797,10 @@ fn describe(err: &ClientError) -> String {
 }
 
 impl SessionTransport for MultiMachineTransport {
+    fn try_send_spawn(&self, command: &ClientCommand) -> bool {
+        self.dispatch_spawn(command)
+    }
+
     fn connect(&self) -> BoxFuture<'_, Result<(), ClientError>> {
         // Machines are connected dynamically by `add_machine`.
         Box::pin(async { Ok(()) })
@@ -1218,8 +1222,7 @@ impl MultiMachineTransport {
             };
             Arc::clone(&member.client)
         };
-        client.send(command);
-        true
+        client.try_send_spawn(command)
     }
 
     /// Project IDs can collide across hosts. Recheck only the selected checkout.

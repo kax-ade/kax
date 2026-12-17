@@ -1132,8 +1132,8 @@ impl RelayTransportClient {
                 self.refetch_once();
                 return true;
             }
-            // **Said out loud, and issue #177 is why.** The `true` below is pre-§7.13 behaviour and
-            // is kept — a key still in flight is a race, not a refusal, and a caller with a text
+            // **Said out loud, and issue #177 is why.** Keep pre-§7.13 behaviour for callers
+            // with fallbacks — a key still in flight is a race, and a caller with a text
             // fallback would only send the fallback into the same missing key. What is *not* kept is
             // the silence: a caller told "sent" about a discarded command has no evidence at all,
             // and `kax spawn --machine` is exactly the case where the discarded command is the
@@ -1162,7 +1162,9 @@ impl RelayTransportClient {
                 ));
             }
             self.refetch_once();
-            return true;
+            // A machine-scoped spawn is not held for a grant. Its caller
+            // needs to keep the draft rather than wait for a reply.
+            return value["type"] != "session.spawn";
         };
         drop(awaiting);
         self.emit_sealed(&client, value, &key)
@@ -2616,6 +2618,11 @@ impl SessionTransport for RelayTransportClient {
             tokio::spawn(self.clone().serve(events, generation));
             Ok(())
         })
+    }
+
+    fn try_send_spawn(&self, command: &ClientCommand) -> bool {
+        matches!(command, ClientCommand::SessionSpawn(s) if s.machine_id == self.inner.machine_id)
+            && serde_json::to_value(command).is_ok_and(|value| self.emit_frame(&value))
     }
 
     fn send(&self, command: &ClientCommand) {
