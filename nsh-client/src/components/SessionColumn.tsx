@@ -1,3 +1,4 @@
+import { TranscriptAnnouncer } from "./transcript/TranscriptAnnouncer";
 import { keyLabel } from "../keybindings";
 import { PermissionPrompt } from "./transcript/PermissionPrompt";
 import { resolveLocale } from "../../../packages/client/src/i18n/locale";
@@ -856,6 +857,7 @@ export function SessionColumn(props: { store: KaxStore }) {
 
           {/* Center Transcript Row: RoundNav + Virtualized List + optional pinned SummaryCard */}
           <View class="relative flex-1 flex-row" style={{paddingRight:summaryReserve()}}>
+            <TranscriptAnnouncer store={store}/>
             <RoundNav
               locale={store.settings().locale}
               rounds={() => store.activeTranscriptDisplay().rounds}

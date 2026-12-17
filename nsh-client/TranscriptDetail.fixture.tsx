@@ -28,6 +28,10 @@ mount(()=>{
   push("state_update",{state:"idle"});
   return <View class="flex-1 bg-background">
     <Button testID="open-detail" onPress={()=>store.openSettings("appearance")}><Text class="text-foreground">Appearance</Text></Button>
+    <Button testID="report-more" onPress={()=>push("assistant_text",{delta:" More."})}><Text>Continue</Text></Button>
+    <Button testID="report-next" onPress={()=>push("user_message",{text:"Next",fullText:"Private instructions. Next"})}><Text>Next turn</Text></Button>
+    <Button testID="report-tool" onPress={()=>push("tool_call",{toolCallId:"read",name:"Read",input:{path:"report"}})}><Text>Read</Text></Button>
+    <Button testID="report-switch" onPress={()=>store.selectedSessionId.set("empty")}><Text>Switch</Text></Button>
     <SessionColumn store={fixture}/>
     <SettingsModal store={fixture}/>
   </View>;

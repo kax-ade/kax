@@ -563,6 +563,9 @@ rows as tool calls. Open a row to read its details. Warnings and errors keep vis
 labels; **Settings > Appearance > Transcript detail** controls which activity levels are shown.
 At **debug** or **trace**, expand **full input sent to the model** below a prompt to inspect
 the extra instructions sent with it. This appears only when the session recorded the full input.
+In NSH, screen readers receive the latest message after a short pause. When a reply
+continues, only the new words are announced.
+
 In NSH, choose **trace** to inspect raw transcript lines. Expand a line to
 read the payload. It stays separate from the assistant's answer, including
 in the preview you see when hovering over a history dot.

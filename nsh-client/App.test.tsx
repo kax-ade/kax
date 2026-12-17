@@ -10290,6 +10290,24 @@ test("transcript detail keeps a steer inside the folded turn even at errors only
   expect(display.items.filter(row=>row.kind==="entry" && row.entry.log?.note==="Keep the tests").length).toBe(1);
 });
 
+test("transcript detail announces quiet chunks, skips repeated words and keeps injected text private",async()=>{
+  const app=await open("./TranscriptDetail.fixture.tsx",{platform:"windows",width:1024,height:900});
+  const announcement=()=>app.accessibility("id:transcript-announcer")?.name;
+  await app.waitUntil(()=>announcement()==="Agent: The build finished.");
+  await app.press("id:report-more");
+  await app.wait(250);
+  await app.press("id:report-more");
+  await app.press("id:report-tool");
+  expect(announcement()).toBe("Agent: The build finished.");
+  await app.waitUntil(()=>announcement()==="Agent: More. More.");
+  await app.press("id:report-next");
+  await app.waitUntil(()=>announcement()==="You: Next");
+  await app.press("id:report-more");
+  await app.press("id:report-switch");
+  await app.wait(1050);
+  expect(announcement()??"").toBe("");
+});
+
 test("transcript detail protects injected text until Debug and a separate disclosure",async()=>{
   const app=await open("./TranscriptDetail.fixture.tsx",{platform:"windows",width:1024,height:900});
   await app.waitUntil(()=>app.texts().includes("The build finished."));
