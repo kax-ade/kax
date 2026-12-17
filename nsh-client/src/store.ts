@@ -298,7 +298,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     remote: boolean; name: string; workspace: string; filter: string; accountId: string | null; url: string | null;
   }>({remote:false, name:"Local", workspace:"", filter:"local", accountId:null, url:null});
   const remoteMachines = signal<RemoteMachineInfo[]>([]);
-  const shared = sharedProjectStore(relayClient, remoteMachines, () => relayProjects());
+  const shared = sharedProjectStore(relayClient, remoteMachines, () => relayProjects(),()=>{
+    // A revoked workspace must not transfer the selection to a local copy.
+    selectedSessionId.set(null);
+  });
   function archiveManager() {
     const target = workspaceTarget();
     const current = () => shared.workspaces().find(w=>w.workspaceId===target.workspace);
@@ -763,12 +766,19 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     return relayProjects().filter(p => p.machineId === filter);
   });
 
+  // Background requests belong to their transport, even when their workspace
+  // isn't visible. Never reconcile them against the session-ID-only view.
+  const allRosters=computed(()=>[...localSessions(),...relaySessions()]);
   const sessions = computed<SessionSummary[]>(() => {
     const byId = new Map<string, SessionSummary>();
     for (const s of relaySessions()) {
       if (!byId.has(s.sessionId)) byId.set(s.sessionId, { ...s, origin: "relay" });
     }
+    // The same daemon can be connected directly and through its workspace.
+    // Keep the local copy out of the workspace before indexing by session ID.
+    const workspace=shared.selected();
     for (const s of localSessions()) {
+      if (workspace && byId.has(s.sessionId)) continue;
       byId.set(s.sessionId, { ...s, origin: "local" });
     }
     return [...byId.values()];
@@ -1903,7 +1913,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
           });
           if (origin === "local") {
             const selected = selectedSessionId();
-            if (selected && localSessions().some(s => s.sessionId === selected) && !list.some(s => s.sessionId === selected)) {
+            if (selected && activeSession()?.origin==="local" && !ids.has(selected)) {
               selectedSessionId.set(null);
             }
             localSessions.set(list);
@@ -1922,7 +1932,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
             // Only a roster that dropped the selected chat may clear it.
             // Another machine can still own a visible copy of the same ID.
             const selected=selectedSessionId();
-            if (selected && removed.some(s=>s.sessionId===selected) && !activeSession()) {
+            if (selected && removed.some(s=>s.sessionId===selected) &&
+                (!activeSession() || (shared.selected() && activeSession()?.origin!=="relay"))) {
               selectedSessionId.set(null);
             }
             if (resumeAfterDial?.revision===relayRevision && resumeAfterDial.machine===msg.sourceMachineId) {
@@ -2026,7 +2037,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
           lastSwitch = undefined;
         }
         if (ev.event.kind === "error" && msg.requestId) {
-          const target = sessions().find(s => s.sessionId === ev.sessionId && s.origin === origin &&
+          const target = allRosters().find(s => s.sessionId === ev.sessionId && s.origin === origin &&
             (origin === "local" || s.machineId === msg.sourceMachineId));
           if (target && takeover.refused(target, msg.requestId, ev.event.data ?? undefined)) break;
           if (target && copyStatus().get(transcriptKey(target))?.request === msg.requestId) {
@@ -3251,7 +3262,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   // longer carries cleanupThreat. Don't infer success from a send alone.
   effect(()=>{
     if (!copyStatus().size) return;
-    const threatened = new Set(sessions().filter(s=>s.state==="dead" && s.cleanupThreat).map(transcriptKey));
+    const threatened = new Set(allRosters().filter(s=>s.state==="dead" && s.cleanupThreat).map(transcriptKey));
     for (const key of copyStatus().keys()) if (!threatened.has(key)) finishCopy(key);
   });
   const cleanupHint = computed(()=>{
@@ -3303,7 +3314,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
   effect(()=>{
     if (!resumes().size) return;
-    const current = new Set(sessions().map(resumeIdentity));
+    const current = new Set(allRosters().map(resumeIdentity));
     for (const key of resumes().keys()) if (!current.has(key)) finishResume(key);
   });
   function resumeSession(key:string|null) {
@@ -3320,7 +3331,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     (s, kill) => (s.origin === "relay" ? relayClient : localClient).takeoverSession(s.sessionId,kill),
     s => s.origin === "relay" ? relayClient.refreshSessions() : localClient.refresh(),
     message => workspaceNotice.set(message));
-  effect(() => takeover.reconcile(sessions()));
+  effect(() => takeover.reconcile(allRosters()));
 
   const branch = branchState({
     active:activeSession, modelsFor,
@@ -3418,7 +3429,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   });
   const queue = messageQueue({
     active: () => draftMode() ? null : activeSession(),
-    roster: () => [...localSessions(),...relaySessions()].filter(s=>s.origin && !machineOffline(s.origin,s.machineId)),
+    roster: () => allRosters().filter(s=>s.origin && !machineOffline(s.origin,s.machineId)),
     key: transcriptKey,
     writable: s => !writeBlock(s),
     mine: s => s.origin === "relay" ? relayClient.relayUserId : "local-nsh",

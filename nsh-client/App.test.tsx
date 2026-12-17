@@ -8054,6 +8054,63 @@ test("closing Projects resumes a registered chat or a draft after the selected f
   }
 });
 
+test("shared workspace keeps the relay chat when the local roster lists then drops the same session ID",()=>{
+  const {store,local,relay,summary}=sharedDraft();
+  store.selectSession("chat");
+  store.composerDraft.set("relay draft");
+  relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",seq:1,
+    event:{kind:"permission_request",data:{requestId:"relay-request",tool:"Read"}}});
+  local.emit({type:"project.list.result",projects:[{projectId:"local",machineId:"desk",name:"Personal",path:"/repo"}]});
+  const copy={...summary,machineId:"desk",name:"Personal"};
+  const register=()=>local.emit({type:"session.list.result",sessions:[copy]});
+  register();
+  local.emit({type:"session.event",sessionId:"chat",seq:1,
+    event:{kind:"permission_request",data:{requestId:"local-request",tool:"Edit"}}});
+  register();
+  expect(store.listed().map(s=>s.machineId)).toEqual(["a"]);
+  expect(store.activeSession()?.origin).toBe("relay");
+  expect(store.composerDraft()).toBe("relay draft");
+  expect(store.permission()?.requestId).toBe("relay-request");
+  local.emit({type:"session.list.result",sessions:[]});
+  expect(store.selectedSessionId()).toBe("chat");
+  register();
+  relay.emit({type:"session.list.result",sourceMachineId:"a",sessions:[]});
+  expect(store.activeSession()).toBeNull();
+  store.switchWorkspace("local");
+  store.selectSession("chat");
+  expect(store.activeSession()?.origin).toBe("local");
+  expect(store.composerDraft()).toBe("");
+  expect(store.permission()?.requestId).toBe("local-request");
+});
+
+test("a pending local keep-copy survives a visit to a shared workspace and reports the local reply",()=>{
+  const {store,local,summary,calls}=sharedDraft();
+  store.switchWorkspace("local");
+  local.emit({type:"project.list.result",projects:[{projectId:"local",machineId:"desk",name:"Personal",path:"/repo"}]});
+  local.emit({type:"session.list.result",sessions:[{...summary,machineId:"desk",vendor:"claude",state:"dead",cleanupThreat:{daysLeft:1}}]});
+  store.selectSession("chat");
+  store.keepCopy(store.cleanupHint()!.key);
+  expect(calls).toContain("local:copy:chat");
+  store.switchWorkspace("all","w");
+  local.emit({type:"session.event",sessionId:"chat",requestId:"copy-"+calls.length,
+    seq:-1,event:{kind:"error",data:{message:"Local copy unavailable"}}});
+  store.switchWorkspace("local");
+  store.selectSession("chat");
+  expect(store.cleanupHint()?.error).toBe("Local copy unavailable");
+});
+
+test("losing workspace access cannot select a local copy of the open relay session",async()=>{
+  const {store,local,relay,summary}=sharedDraft();
+  local.emit({type:"project.list.result",projects:[{projectId:"local",machineId:"desk",name:"Personal",path:"/repo"}]});
+  local.emit({type:"session.list.result",sessions:[{...summary,machineId:"desk"}]});
+  store.selectSession("chat");
+  expect(store.activeSession()?.origin).toBe("relay");
+  Object.assign(relay,{orgTree:async()=>JSON.stringify({workspaces:[]})});
+  await store.shared.refresh();
+  expect(store.shared.selected()).toBe("");
+  expect(store.activeSession()).toBeNull();
+});
+
 test("closing Projects returns to Home only when the owning relay machine dropped the chat",()=>{
   const {store,relay}=sharedDraft();
   store.draftMode.set(false);

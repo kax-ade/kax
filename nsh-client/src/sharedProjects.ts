@@ -23,7 +23,8 @@ type Client = Pick<RelayFleetClient, "orgTree" | "createOrgProject" | "registerF
   "relayUserId" | "relayUrl" | "updateWorkspace" | "workspaceMembers" | "projectMembers" | "renameOrgProject" | "deleteOrgProject" |
   "setProjectRole" | "transferProjectOwnership" | "deleteCheckout" | "unregisterFolder" | "machineAccess">;
 
-export function sharedProjectStore(client: Client, machines: () => RemoteMachineInfo[], registrations: () => ProjectInfo[] = () => []) {
+export function sharedProjectStore(client: Client, machines: () => RemoteMachineInfo[], registrations: () => ProjectInfo[] = () => [],
+  onWorkspaceLost?:()=>void) {
   const permissions = signal<Record<string,MachinePermission> | null>(null);
   // The relay omits shared for non-owners. False is an owner's private machine.
   const sharing=signal(new Map<string,boolean>());
@@ -94,6 +95,13 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
 
   const offline=signal(false);
   const connection=signal(0);
+  function leaveWorkspace() {
+    if (!selected()) return;
+    batch(()=>{
+      onWorkspaceLost?.();
+      selected.set("");
+    });
+  }
   function clear(keepSnapshot=false) {
     generation++;
     offline.set(keepSnapshot);
@@ -109,8 +117,8 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
       scopes.set(undefined);
       receivedTree=false;
       retrySessions=false;
+      leaveWorkspace();
       workspaces.set([]);
-      selected.set("");
     }
     error.set("");
   }
@@ -131,9 +139,11 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
         if (before.size!==after.size || [...after].some(key=>!before.has(key))) retrySessions=true;
       }
       receivedTree=true;
-      workspaces.set(resolved);
-      offline.set(false);
-      if (selected() && !workspaces().some(w => w.workspaceId === selected())) selected.set("");
+      batch(()=>{
+        workspaces.set(resolved);
+        offline.set(false);
+        if (selected() && !workspaces().some(w => w.workspaceId === selected())) leaveWorkspace();
+      });
       error.set("");
       if (retrySessions && rev===revision && epoch===generation) {
         client.refreshSessions();
