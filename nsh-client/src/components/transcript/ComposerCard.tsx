@@ -436,10 +436,10 @@ export function ComposerCard(props: { store: KaxStore }) {
         <View class={COMPOSER_CARD+(dragging() && canDrop()?" ring-2 ring-inset ring-primary-ink":"")} style={store.palette.pop()}
           onFileDragEnter={e=>dragging.set(canDrop() && e.uris.length>0)}
           onFileDragLeave={()=>dragging.set(false)}
-          onFileDrop={e=>{
+          onFileDrop={canDrop()?e=>{
             dragging.set(false);
             if(canDrop() && e.uris.length) void store.readComposerAttachments(()=>readDroppedAttachments(e));
-          }}>
+          }:undefined}>
           <View ref={node=>anchor.set(node)} style={{pointerEvents:"none"}} class="absolute left-2 right-2 top-0 bottom-0"/>
           {occupied() ? <>
             <OccupiedNotice store={store} />

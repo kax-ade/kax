@@ -180,10 +180,10 @@ export function DraftPanel(props: { store: KaxStore }) {
         <View testID="draft-card" style={store.palette.pop()} class={"w-full "+COMPOSER_CARD+(dragging() && canDrop()?" ring-2 ring-inset ring-primary-ink":"")}
           onFileDragEnter={e=>dragging.set(canDrop() && e.uris.length>0)}
           onFileDragLeave={()=>dragging.set(false)}
-          onFileDrop={e=>{
+          onFileDrop={canDrop()?e=>{
             dragging.set(false);
             if(canDrop() && e.uris.length) void store.readDraftAttachments(()=>readDroppedAttachments(e));
-          }}>
+          }:undefined}>
           <View ref={node=>anchor.set(node)} style={{pointerEvents:"none"}} class="absolute left-2 right-2 top-0 bottom-0"/>
           <SuggestionStatus count={rows().length} labels={pickerCatalog(store).session.commands}/>
           {rows().length?<Overlay anchor={anchor()} placement="top" align="start" margin={8} offset={4}

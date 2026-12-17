@@ -1616,8 +1616,8 @@ test("new chat file drop preserves the prompt and respects the folder requiremen
   await app.waitFor("text:"+name);
   expect(app.value(field)).toBe("Review this");
   await app.press("id:draft-clear-folder");
-  await app.dropFiles(field,[uri]);
-  await app.wait(100);
+  const blocked=await app.dropFiles(field,[uri]).then(()=>"",String);
+  expect(blocked).toContain("listens to `onFileDrop`");
   expect(app.texts().filter(t=>t===name).length).toBe(1);
   expect(app.enabled("id:spawn-submit-btn")).toBe(false);
 });
@@ -1668,6 +1668,16 @@ test("live composer file drop holds Send until local reading finishes",async()=>
   await app.press("id:switch-chat");
   await app.waitFor("text:report.txt");
   expect(!!app.accessibility("id:send-btn")?.disabled).toBe(false);
+});
+
+test("live composer file drop becomes available only after the chat is writable",async()=>{
+  const app=await open("./Occupied.fixture.tsx",{platform:"windows",width:1100,height:900});
+  const {name,uri}=stagedDiagram();
+  const blocked=await app.dropFiles("id:occupied-notice",[uri]).then(()=>"",String);
+  expect(blocked).toContain("listens to `onFileDrop`");
+  await app.press("id:work");
+  await app.dropFiles("id:composer-input",[uri]);
+  await app.waitFor("text:"+name);
 });
 
 test("live composer file drop keeps duplicate filenames independent and skips links",async()=>{

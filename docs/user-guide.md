@@ -1870,7 +1870,8 @@ that turn's end notifies as usual.
 Paste a video file, drop it onto the message field, or choose it with the paperclip in a new or
 existing chat. Each file is limited to 32 MiB. The card shows a local player, the original filename
 and byte size. Playback depends on the browser's codecs; an unavailable preview does not prevent
-sending. In NSH, choose a folder before dropping a file into a new chat. Send stays disabled
+sending. In NSH, choose a folder before dropping a file into a new chat. The composer
+accepts drops only while you can attach files. Send stays disabled
 until the files finish loading. Discarding the draft also cancels pending attachments. Remove a card to
 discard an individual file before sending. Attachments do not survive closing the tab.
 
