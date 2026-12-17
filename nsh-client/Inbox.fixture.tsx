@@ -6,12 +6,14 @@ import { WorkspaceRail } from "./src/components/WorkspaceRail";
 
 mount(()=>{
   let emit!:(raw:string)=>void;
-  const store=createKaxStore({onEvent(fn:typeof emit){emit=fn;},attachSession(){}} as unknown as KaxClient);
+  let refuse=false;
+  const store=createKaxStore({onEvent(fn:typeof emit){emit=fn;},attachSession(){if(refuse){refuse=false;throw Error("Unable to attach");}}} as unknown as KaxClient);
   const sessionId="notify";
   const machineId="local";
   store.connectionState.set("connected");
   emit(JSON.stringify({type:"project.list.result",projects:[{projectId:"p",name:"Test",machineId,path:"/repo"}]}));
-  emit(JSON.stringify({type:"session.list.result",sessions:[{sessionId,machineId,cwd:"/repo",projectId:"p",name:"Release",state:"alive",lastSeq:3}]}));
+  emit(JSON.stringify({type:"session.list.result",sessions:[{sessionId,machineId,cwd:"/repo",projectId:"p",name:"Release",state:"alive",lastSeq:3},
+    {sessionId:"previous",machineId,cwd:"/repo",projectId:"p",name:"Previous chat",state:"alive",lastSeq:0}]}));
   let seq=0;
   const event=(kind:string,data:object)=>emit(JSON.stringify({type:"session.event",sessionId,
     seq:++seq,ts:new Date().toISOString(),event:{kind,data}}));
@@ -21,6 +23,8 @@ mount(()=>{
   return <View class="flex-1 flex-row bg-background">
     <WorkspaceRail store={store}/>
     <View class="flex-1 items-end p-4 gap-3">
+      <Text>{"Selected: "+(store.selectedSessionId()??"none")}</Text>
+      <Button testID="fail-attach" onPress={()=>{store.selectSession("previous");refuse=true;}}><Text>Fail once</Text></Button>
       <Button testID="resolve" onPress={()=>{
         event("permission_withdrawn",{requestId:"run"});
         event("question_answered",{requestId:"ask"});

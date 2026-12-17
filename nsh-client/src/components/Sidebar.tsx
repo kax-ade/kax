@@ -67,7 +67,7 @@ export function Sidebar(props: { store: KaxStore }) {
     const workspace=store.shared.selected() || (host?.origin==="relay"?
       store.sidebarHosts().find(m=>m.machineId===host.machineId)?.workspaceId:undefined);
     const name=workspace?store.shared.workspaces().find(w=>w.workspaceId===workspace)?.name ?? workspace:
-      host?.origin==="local"?"Local":"No workspace";
+      host?.origin==="local"?copy().project.workspaceRail.localTitle:copy().noWorkspace;
     if(!host) return name;
     const badge=here()?" ("+copy().session.chatList.thisMachineBadge+")":"";
     return (host.origin==="local" && name===host.name?"":name+" - ")+host.name+badge;
@@ -271,7 +271,7 @@ export function Sidebar(props: { store: KaxStore }) {
           >
             <Icon name="refresh" size={14} tone="muted" />
             <Text class="text-popover-foreground text-sm flex-1">
-              {store.connectionState() === "connected" ? "Refresh" : "Connect engine"}
+              {store.connectionState() === "connected" ? copy().refresh : copy().connectEngine}
             </Text>
           </MenuItem>
           {connected()?<MenuSeparator class={MENU_SEP_CLASS}/>:null}
@@ -373,13 +373,13 @@ export function Sidebar(props: { store: KaxStore }) {
       store.connectionState() !== "connected" && store.connectionState() !== "connecting" &&
         (!store.engine.notice() || store.engine.status()?.state==="running" || store.settings().daemonAddress) ? (
         <View class="mx-2 mb-2 px-2.5 py-2 rounded-md bg-background flex-row items-center justify-between gap-2">
-          <Text class="text-muted-foreground text-xs flex-1">Engine offline</Text>
+          <Text class="text-muted-foreground text-xs flex-1">{copy().engineOffline}</Text>
           <Button
             testID="connect-btn"
             class="px-2 py-0.5 rounded bg-accent hover:bg-row-selected"
             onPress={() => void store.connect()}
           >
-            <Text class="text-foreground text-xs font-medium">Connect</Text>
+            <Text class="text-foreground text-xs font-medium">{copy().workspace.machines.connect}</Text>
           </Button>
         </View>
       ) : null}

@@ -2,10 +2,9 @@ import { effect, keymap, Scroll, signal, Text, View } from "nsh";
 import { keyLabel, shortcut } from "../keybindings";
 import { currentWindow } from "nsh/desktop";
 import { Button, Dialog, Tooltip } from "nsh/base";
-import { notificationCatalog } from "../locale";
+import { commonCatalog, notificationCatalog, sidebarCatalog } from "../locale";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import { ServerMenu } from "./ServerMenu";
-import { sidebarCatalog } from "../locale";
 import { initials } from "../../../packages/client/src/lib/initials";
 import type { KaxStore } from "../store";
 import { Icon } from "../ui/icons";
@@ -23,6 +22,7 @@ function RailTooltip(props: { label: string }) {
 export function WorkspaceRail(props: { store: KaxStore }) {
   const { store } = props;
   const rail=()=>sidebarCatalog(store.settings().locale).project.workspaceRail;
+  const failed=signal<string|null>(null);
   const inboxOpen = signal<boolean>(false);
   const adding = signal(false);
   const autoHide = () => store.settings().railAutoHide;
@@ -77,6 +77,7 @@ export function WorkspaceRail(props: { store: KaxStore }) {
   const inbox=store.inbox;
   const t=()=>notificationCatalog(store.settings().locale);
   const openInbox=()=>{
+    failed.set(null);
     inbox.mark(inbox.rows().filter(e=>!e.waiting));
     inboxOpen.set(true);
   };
@@ -88,7 +89,7 @@ export function WorkspaceRail(props: { store: KaxStore }) {
     ) : null}
     {!autoHide() || revealed() || held() ? (
     <View
-      testID="workspace-rail"
+      testID="workspace-rail" role="navigation" accessibilityLabel={rail().navAria}
       class={autoHide()
         ? "absolute left-1.5 top-10 bottom-1.5 w-[60px] bg-card/95 rounded-lg shadow-lg py-2 flex-col items-center justify-between"
         : "w-[60px] bg-transparent py-2 flex-col items-center justify-between"}
@@ -109,7 +110,7 @@ export function WorkspaceRail(props: { store: KaxStore }) {
             testID="rail-local-btn"
             accessibilityLabel={rail().localAria}
             selected={isLocalSelected()}
-            tooltip={<RailTooltip label="Local" />}
+            tooltip={<RailTooltip label={rail().localTitle} />}
             class={
               isLocalSelected()
                 ? "w-10 h-10 rounded-full bg-accent hover:bg-row-selected items-center justify-center"
@@ -193,22 +194,22 @@ export function WorkspaceRail(props: { store: KaxStore }) {
           backdropClass="bg-black/50" class="m-auto w-[576px] max-w-[92%] max-h-[80%] rounded-xl bg-background p-5 gap-3">
           <View class="flex-row items-center gap-2">
             <Text class="flex-1 text-base font-semibold text-foreground">{t().inbox}</Text>
-            <Button testID="inbox-settings-btn" accessibilityLabel="Notification settings" class={ICON_BTN_24}
+            <Button testID="inbox-settings-btn" accessibilityLabel={sidebarCatalog(store.settings().locale).inboxSettings} class={ICON_BTN_24}
               onPress={()=>{inboxOpen.set(false);store.openSettings("notifications");}}><Icon name="settings" size={14}/></Button>
-            <Button testID="inbox-close" accessibilityLabel="Close notifications" class={ICON_BTN_24}
+            <Button testID="inbox-close" accessibilityLabel={commonCatalog(store.settings().locale).window.close} class={ICON_BTN_24}
               onPress={()=>inboxOpen.set(false)}><Icon name="x" size={14}/></Button>
           </View>
           <Text class="text-sm text-muted-foreground">{t().inboxDescription}</Text>
           <View class="flex-row gap-3">
-            <Button testID="inbox-mark" onPress={()=>inbox.mark(inbox.rows())}><Text class="text-xs text-muted-foreground">{t().markRead}</Text></Button>
-            <Button testID="inbox-clear" onPress={inbox.clear}><Text class="text-xs text-muted-foreground">{t().clearRead}</Text></Button>
+            <Button testID="inbox-mark" onPress={()=>{failed.set(null);inbox.mark(inbox.rows());}}><Text class="text-xs text-muted-foreground">{t().markRead}</Text></Button>
+            <Button testID="inbox-clear" onPress={()=>{failed.set(null);inbox.clear();}}><Text class="text-xs text-muted-foreground">{t().clearRead}</Text></Button>
           </View>
+          {failed() && inbox.rows().some(row=>row.id===failed())?<Text role="alert" class="text-sm text-destructive">{t().openFailed}</Text>:null}
           {!inbox.rows().length?<Text class="py-8 text-center text-sm text-muted-foreground">{t().empty}</Text>:
             <Scroll class="shrink max-h-[440px]" contentClass="gap-2">
               {inbox.rows().map(row=><Button class="rounded-lg p-3 bg-card hover:bg-accent gap-1" onPress={()=>{
-                if (!inbox.rows().some(current=>current.id===row.id)) return;
-                store.selectSession(row.sessionId);
-                inbox.mark([row]);
+                failed.set(null);
+                if (!store.openNotification(row.id)) {failed.set(row.id);return;}
                 inboxOpen.set(false);
               }}>
                 <View class="flex-row flex-wrap gap-2 items-center">
@@ -234,8 +235,8 @@ export function WorkspaceRail(props: { store: KaxStore }) {
         </Button>
         <Button
           testID="rail-settings-btn"
-          accessibilityLabel="Settings"
-          tooltip={<RailTooltip label="Settings (Ctrl+,)" />}
+          accessibilityLabel={rail().settingsAria}
+          tooltip={<RailTooltip label={rail().settingsTitle} />}
           class={
             store.settingsOpen()
               ? "w-9 h-9 rounded-lg bg-accent items-center justify-center"

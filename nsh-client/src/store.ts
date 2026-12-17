@@ -2461,6 +2461,26 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const target=saved && rows.find(s=>s.origin===first.origin && s.machineId===first.machineId && s.sessionId===saved);
     selectSession((target || first).sessionId,false,false);
   }
+  function attachChat(sess:SessionSummary) {
+    const id=sess.sessionId;
+    const fromSeq=transcripts()[id]?.lastSeq??0;
+    if (sess.origin==="relay" && relayState()==="connected") relayClient.attachSession(id,fromSeq);
+    else if (sess.origin==="local" && connectionState()==="connected") localClient.attachSession(id,fromSeq);
+  }
+
+  // An inbox click must not discard the current view if attachment fails.
+  // Revalidate the scoped item, since ids can repeat across relay accounts.
+  function openNotification(id:string) {
+    publishEvents();
+    const row=inbox.rows().find(item=>item.id===id);
+    const session=row && inboxRoster().find(s=>s.sessionId===row.sessionId);
+    if (!session)return false;
+    try { attachChat(session); } catch { return false; }
+    selectSession(session.sessionId,true);
+    inbox.mark([row]);
+    return true;
+  }
+
   function selectSession(sessionId: string, attached = false, remember=true) {
     navigationRevision++;
     finishSpawn("Chat changed before creation completed. Your message was not sent.");
@@ -2508,20 +2528,11 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         settingsStore.update({selectionMemory:rememberSession(memory,scope,undefined,sessionId)});
     }
     const origin = sess?.origin;
-    const existing = transcripts()[sessionId];
-    const fromSeq = existing ? existing.lastSeq : 0;
-
-    if (!attached && origin === "relay" && relayState() === "connected") {
-      try {
-        relayClient.attachSession(sessionId, fromSeq);
-      } catch (err) {
-        relayError.set(err instanceof Error ? err.message : String(err));
-      }
-    } else if (!attached && origin === "local" && connectionState() === "connected") {
-      try {
-        localClient.attachSession(sessionId, fromSeq);
-      } catch (err) {
-        connectionError.set(err instanceof Error ? err.message : String(err));
+    if (!attached && sess) {
+      try { attachChat(sess); }
+      catch (err) {
+        const error=origin==="relay"?relayError:connectionError;
+        error.set(err instanceof Error ? err.message : String(err));
       }
     }
 
@@ -4922,7 +4933,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     activeSummaryHasContent,
     activeApprovals,
     totalPendingApprovals,
-    inbox,
+    inbox,openNotification,
     alerts,
     sessionWorking,
     sessionMentions,

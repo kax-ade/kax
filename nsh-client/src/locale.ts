@@ -91,9 +91,9 @@ export function commonCatalog(locale:LocaleSetting) {
 }
 
 const sidebar={
-  en:{language:"en",connection:connectionEn,project:projectEn,workspace:workspaceEn,session:sessionEn,palette:"Command palette",search:"Search chats"},
-  ja:{language:"ja",connection:connectionJa,project:projectJa,workspace:workspaceJa,session:sessionJa,palette:"コマンドパレット",search:"チャットを検索"},
-  "zh-CN":{language:"zh-CN",connection:connectionZh,project:projectZh,workspace:workspaceZh,session:sessionZh,palette:"命令面板",search:"搜索对话"},
+  en:{language:"en",connection:connectionEn,project:projectEn,workspace:workspaceEn,session:sessionEn,palette:"Command palette",search:"Search chats",inboxSettings:"Notification settings",engineOffline:"Engine offline",connectEngine:"Connect engine",refresh:"Refresh",noWorkspace:"No workspace"},
+  ja:{language:"ja",connection:connectionJa,project:projectJa,workspace:workspaceJa,session:sessionJa,palette:"コマンドパレット",search:"チャットを検索",inboxSettings:"通知設定",engineOffline:"エンジンはオフラインです",connectEngine:"エンジンに接続",refresh:"更新",noWorkspace:"ワークスペースなし"},
+  "zh-CN":{language:"zh-CN",connection:connectionZh,project:projectZh,workspace:workspaceZh,session:sessionZh,palette:"命令面板",search:"搜索对话",inboxSettings:"通知设置",engineOffline:"引擎离线",connectEngine:"连接引擎",refresh:"刷新",noWorkspace:"暂无工作区"},
 };
 export function sidebarCatalog(locale:LocaleSetting) {
   return sidebar[resolveLocale(locale,localeSettings().languages)];

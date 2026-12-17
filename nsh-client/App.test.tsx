@@ -10750,6 +10750,19 @@ test("notification inbox keeps waiting questions and approvals after clearing re
   expect(app.texts()).toContain("No notifications yet.");
 });
 
+test("notification inbox retains a failed request and retries the same chat",async()=>{
+  const app=await open("./Inbox.fixture.tsx",{platform:"windows",width:960,height:820});
+  await app.press("id:fail-attach");
+  await app.press("id:rail-approvals-btn");
+  await app.waitFor("text:Ship today?");
+  await app.press("text:Ship today?");
+  expect(app.texts()).toContain("Could not open this session.");
+  expect(app.texts()).toContain("Selected: previous");
+  await app.press("text:Ship today?");
+  await app.waitUntil(()=>!app.layout("id:inbox-close"));
+  expect(app.texts()).toContain("Selected: notify");
+});
+
 test("notification inbox caps its attention badge at 99+",async()=>{
   const app=await open("./Inbox.fixture.tsx",{platform:"windows",width:960,height:820});
   await app.press("id:many");

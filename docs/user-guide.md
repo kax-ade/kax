@@ -3554,6 +3554,7 @@ connect to extra workspaces. Remote entries are hidden while remote features are
 NSH saves completion and error activity and read markers. It rebuilds questions,
 approvals, plans and background tasks from received transcripts. Only sessions
 listed for the current account and registered folders appear in the NSH inbox.
+If a chat fails to open, the inbox stays open so you can select the same entry to try again.
 
 KAX can also put a notification on your desktop when a session needs you:
 
