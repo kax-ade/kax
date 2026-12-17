@@ -24,6 +24,8 @@ mount(() => {
     {vendor:"claude",id:"sonnet[1m]",label:"Sonnet (1M context)"},
     {vendor:"claude",id:"opus[1m]",label:"Opus (1M context)",origin:"cli"},
   ]]]));
+  keymap.bind("f3",()=>store.settings.update(s=>({...s,locale:"en"})),{when:"always",forFocus:true});
+  keymap.bind("f4",()=>store.settings.update(s=>({...s,locale:"ja"})),{when:"always",forFocus:true});
   keymap.bind("f5",()=>store.spawnVendor.set("future" as ReturnType<typeof store.spawnVendor>),{when:"always",forFocus:true});
   keymap.bind("f9",()=>store.spawnMachineId.set("previous-local"),{when:"always",forFocus:true});
   keymap.bind("f8",()=>store.remoteMachines.set([{machineId:"worker-west-0135",name:"West laptop",online:true,capabilities:[]}]),{when:"always",forFocus:true});

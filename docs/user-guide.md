@@ -2205,7 +2205,7 @@ them. Sessions KAX started, sessions you take over, and sessions KAX cannot clas
 listed. Hiding automated sessions does not close their open tabs.
 
 Hovering a session in the list shows what started it (for example *Started from: Codex CLI (exec)*
-or *Started in KAX by Ann*), when it began, and when it was last active. The last-active time
+or *Started in KAX by Ann*), when it began, and when it was last active. The dates and elapsed times follow the app language. The last-active time
 updates as a mirrored conversation continues, even when its transcript is not open. Opening a
 mirror does not count reading old records as new activity. Move into the panel to select and copy
 its title, folder path, or other details. With keyboard focus on the session row,

@@ -6,7 +6,7 @@ import { activityTime, chatView, localBinding, pinKey, sessionList, type Project
 import { redactEndpoint } from "../../../packages/protocol/src/redactEndpoint";
 import { formatInstant, spawnSourceLine } from "../../../packages/client/src/components/sessionProvenanceText";
 import { badgeLabel } from "../../../packages/client/src/components/transcript/mentions";
-import { activityLabel, sidebarCatalog } from "../locale";
+import { activityLabel, cardRelativeTime, messageTimestamp, sidebarCatalog } from "../locale";
 import { truncateForTooltip } from "../../../packages/client/src/lib/tooltip";
 
 import type { SessionSummary } from "../types";
@@ -31,35 +31,38 @@ function sourceText(catalog:ReturnType<typeof sidebarCatalog>['session'],key:str
 }
 
 function Provenance(props:{copy:ReturnType<typeof sidebarCatalog>;chat:SessionSummary; last:number}) {
-  const chat = props.chat;
   const translate=(key:string,params?:Record<string,unknown>)=>sourceText(props.copy.session,key,params);
-  const source = spawnSourceLine(translate, chat);
-  const now = Date.now();
+  const source=computed(()=>spawnSourceLine(translate,props.chat));
   const time = (at:number) => {
     if (!Number.isFinite(at) || at <= 0) return undefined;
     const date = new Date(at);
-    if (typeof Intl !== "undefined" && typeof Intl.RelativeTimeFormat === "function" && typeof Intl.DateTimeFormat === "function")
-      return formatInstant(date.toISOString(),props.copy.language,now);
-    const delta = (at-now)/60000;
-    const [size,unit] = Math.abs(delta) >= 1440 ? [1440,"day"] as const : Math.abs(delta) >= 60 ?
-      [60,"hour"] as const : [1,"minute"] as const;
-    const n = Math.abs(Math.round(delta/size));
-    const span = n+" "+unit+(n===1?"":"s");
-    const relative = Math.abs(delta)<1 ? "now" : delta>0 ? "in "+span : span+" ago";
-    return {relative,absolute:date.toLocaleString()};
+    const now=Date.now();
+    const language=props.copy.language;
+    try {
+      if (typeof Intl!=="undefined" && Intl.RelativeTimeFormat?.supportedLocalesOf?.(language).length &&
+          Intl.DateTimeFormat?.supportedLocalesOf?.(language).length)
+        return formatInstant(date.toISOString(),language,now);
+    } catch { /* Older engines can report locale support but reject formatting options. */ }
+    return {relative:cardRelativeTime(at-now,language),
+      absolute:messageTimestamp(date,language,true)};
   };
-  const start = Date.parse(chat.startedAt ?? "");
-  const started = time(start);
-  const last = !chat.modifiedAt && props.last === start ? undefined : time(props.last);
-  if (!source && !started && !last) return null;
-  return <View class="gap-1">
-    {source ? <View class="flex-row items-center gap-2">
-      <Icon name={chat.automated ? "cpu" : "squareTerminal"} size={14}/>
-      <Text class="text-xs text-muted-foreground flex-1">{source}</Text>
+  const start = ()=>Date.parse(props.chat.startedAt ?? "");
+  const started=computed(()=>time(start()));
+  const last=computed(()=>!props.chat.modifiedAt && props.last===start()?undefined:time(props.last));
+  return <>{source() || started() || last() ? <View class="gap-1.5">
+    {source() ? <View class="flex-row items-center gap-2">
+      <Icon name={props.chat.automated ? "bot" : "squareTerminal"} size={14}/>
+      <Text class="text-xs text-muted-foreground flex-1">{source()}</Text>
     </View> : null}
-    {started ? <Text class="text-xs text-muted-foreground">{translate("session.chatList.cardStarted",started)}</Text> : null}
-    {last ? <Text class="text-xs text-muted-foreground">{translate("session.chatList.cardLastActive",last)}</Text> : null}
-  </View>;
+    {started() ? <View class="flex-row items-center gap-2">
+      <Icon name="clock" size={14}/>
+      <Text class="text-xs text-muted-foreground flex-1">{translate("session.chatList.cardStarted",started())}</Text>
+    </View> : null}
+    {last() ? <View class="flex-row items-center gap-2">
+      <Icon name="history" size={14}/>
+      <Text class="text-xs text-muted-foreground flex-1">{translate("session.chatList.cardLastActive",last())}</Text>
+    </View> : null}
+  </View> : null}</>;
 }
 
 // Like Tauri's hoverCard.ts, defer a competing title only inside the

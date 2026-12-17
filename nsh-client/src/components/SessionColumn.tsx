@@ -7,7 +7,7 @@ import { AgentQuestionCard } from "./transcript/AgentQuestionCard";
 import { Clipboard, computed, effect, List, keymap, localeSettings, reduceMotion, windowSize, Scroll, signal, Text, View, type ListRef, type ViewRef } from "nsh";
 import { terminalAvailability } from "../../../packages/client/src/components/terminalAvailability";
 import { spawn } from "../../../packages/client/src/i18n/catalogs/en/spawn";
-import { elapsedLabel, sessionCatalog, sessionCommands, sidebarCatalog, spawnCatalog } from "../locale";
+import { elapsedLabel, messageTimestamp, sessionCatalog, sessionCommands, sidebarCatalog, spawnCatalog } from "../locale";
 import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
 import { BranchDialog } from "./transcript/BranchDialog";
 import { RewindDialog } from "./transcript/RewindDialog";
@@ -225,14 +225,7 @@ function MessageActions(props:{store:KaxStore;entry:TranscriptEntry}) {
   const sent = new Date(typeof props.entry.ts==="string"?Date.parse(props.entry.ts):NaN);
   const stamp=(full:boolean)=>{
     const locale=resolveLocale(props.store.settings().locale,localeSettings().languages);
-    if (typeof Intl!=="undefined" && typeof Intl.DateTimeFormat==="function") {
-      try {
-        return new Intl.DateTimeFormat(locale,full?{dateStyle:"medium",timeStyle:"short"}:{hour:"numeric",minute:"2-digit"}).format(sent);
-      } catch { /* Some native hosts only support basic time formats. */ }
-    }
-    const pad=(n:number)=>String(n).padStart(2,"0");
-    const time=pad(sent.getHours())+":"+pad(sent.getMinutes());
-    return full?sent.getFullYear()+"-"+pad(sent.getMonth()+1)+"-"+pad(sent.getDate())+" "+time:time;
+    return messageTimestamp(sent,locale,full);
   };
   const fullTime=computed(()=>user && Number.isFinite(sent.getTime())?stamp(true):"");
   return <View class={"flex-row flex-wrap items-center min-h-6 gap-0.5 "+(user ?

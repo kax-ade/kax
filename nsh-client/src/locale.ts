@@ -99,6 +99,56 @@ export function sidebarCatalog(locale:LocaleSetting) {
   return sidebar[resolveLocale(locale,localeSettings().languages)];
 }
 
+// NSH hosts without Intl.RelativeTimeFormat still need the full words used
+// in sessionProvenanceText, including its calendar words and rounding.
+const cardUnits = [
+  [525600,"year","年","年","去年","明年","昨年","来年"],
+  [43200,"month","个月","か月","上个月","下个月","先月","来月"],
+  [10080,"week","周","週間","上周","下周","先週","来週"],
+  [1440,"day","天","日","昨天","明天","昨日","明日"],
+  [60,"hour","小时","時間"],
+  [1,"minute","分钟","分"],
+] as const;
+export function cardRelativeTime(deltaMs:number,language:string) {
+  const minutes=deltaMs/60000;
+  const unit=cardUnits.find(([size])=>Math.abs(minutes)>=size);
+  if (!unit) return language==="zh-CN"?"现在":language==="ja"?"今":"now";
+  const [size,en,zh,ja,pastZh,nextZh,pastJa,nextJa]=unit;
+  const count=Math.abs(Math.round(minutes/size));
+  const future=minutes>0;
+  const twoDays=en==="day" && count===2;
+  if (language==="zh-CN") {
+    if (count===1 && pastZh) return future?nextZh:pastZh;
+    if (twoDays) return future?"后天":"前天";
+    return count+zh+(future?"后":"前");
+  }
+  if (language==="ja") {
+    if (count===1 && pastJa) return future?nextJa:pastJa;
+    if (twoDays) return future?"明後日":"一昨日";
+    return count+" "+ja+(future?"後":"前");
+  }
+  if (count===1 && en==="day") return future?"tomorrow":"yesterday";
+  if (count===1 && en!=="minute" && en!=="hour") return (future?"next ":"last ")+en;
+  const span=count+" "+en+(count===1?"":"s");
+  return future?"in "+span:span+" ago";
+}
+
+// Some desktop engines expose Intl but ship only en-US locale data.
+export function messageTimestamp(date:Date,language:string,full:boolean) {
+  try {
+    if (typeof Intl!=="undefined" && Intl.DateTimeFormat?.supportedLocalesOf?.(language).length) {
+      return new Intl.DateTimeFormat(language,full?{dateStyle:"medium",timeStyle:"short"}:{hour:"numeric",minute:"2-digit"}).format(date);
+    }
+  } catch { /* A partial Intl implementation may reject dateStyle / timeStyle. */ }
+  const pad=(n:number)=>String(n).padStart(2,"0");
+  const time=(language==="ja"?date.getHours():pad(date.getHours()))+":"+pad(date.getMinutes());
+  if (!full) return time;
+  const year=date.getFullYear(),month=date.getMonth()+1,day=date.getDate();
+  if (language==="zh-CN") return year+"年"+month+"月"+day+"日 "+time;
+  if (language==="ja") return year+"/"+pad(month)+"/"+pad(day)+" "+time;
+  return year+"-"+pad(month)+"-"+pad(day)+" "+time;
+}
+
 // Same thresholds as session-list.relativeTime. Short dates use the
 // machine's regional preferences, elapsed labels use the UI language.
 export function activityLabel(at:number,labels:ReturnType<typeof sidebarCatalog>["session"]["sessionList"]){

@@ -7295,6 +7295,22 @@ test("project registration gates the sidebar and more chats reveals a batch at a
   expect(app.texts()).toContain("opened:10,opened:20");
 });
 
+test("sidebar hover uses the selected language for both timestamps",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:800,height:600});
+  await app.press("id:zh");
+  await app.hover("id:session-row-fixture");
+  await app.waitFor("id:session-card-fixture");
+  expect(app.texts().some(t=>/^开始于 2\s*小时前 · \d{4}年/.test(t))).toBe(true);
+  expect(app.texts().some(t=>t.startsWith("最近活动 现在 · "))).toBe(true);
+  await app.keyboard.press("f4");
+  expect(app.texts().some(t=>t.startsWith("開始元: "))).toBe(true);
+  expect(app.texts().some(t=>/^開始 2\s*時間前 · \d{4}\//.test(t))).toBe(true);
+  expect(app.texts().some(t=>t.startsWith("最終動作 今 · "))).toBe(true);
+  await app.keyboard.press("f3");
+  expect(app.texts()).toContain("Started from: Codex CLI");
+  expect(app.texts().some(t=>t.startsWith("Started 2 hours ago · "))).toBe(true);
+});
+
 test("sidebar hover swaps status for provider and time for actions", async () => {
   const app = await open("./Controls.fixture.tsx", { platform: "windows", width: 800, height: 600 });
   const opacity = (id: string) => app.viewStyle("id:session-" + id + "-fixture")?.effectiveOpacity;
