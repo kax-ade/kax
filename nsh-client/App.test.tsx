@@ -2815,6 +2815,7 @@ test("checkout refresh follows folder moves across hosts and ignores superseded 
 test("checkout waits for the targeted daemon, deduplicates retries and cancels on disconnect", async () => {
   const calls: string[] = [];
   let requestId = "";
+  let workspaceId="w";
   const workspace = { workspaceId:"w", name:"Team", role:"member", projects:[] };
   const shared = sharedProjectStore({
     machineAccess:async () => JSON.stringify([{machineId:"a",permission:"write"}]), deleteCheckout:async () => "", unregisterFolder:async () => {},
@@ -2829,7 +2830,7 @@ test("checkout waits for the targeted daemon, deduplicates retries and cancels o
       return JSON.stringify({projectId,machineId,path,daemonProjectId,checkoutId:"c"});
     },
     refreshSessions: () => { throw new Error("disconnected after save"); },
-  }, () => [{machineId:"a",name:"Alpha",online:true,capabilities:[]}]);
+  }, () => [{machineId:"a",workspaceId,name:"Alpha",online:true,capabilities:[]}]);
   await shared.refresh();
   await shared.loadAccess();
   const id = await shared.create("w","My App");
@@ -2843,11 +2844,16 @@ test("checkout waits for the targeted daemon, deduplicates retries and cancels o
   const retry = shared.add("w",id,"a","/app");
   ack("a");
   await retry;
+  const changed = shared.add("w",id,"a","/moved").catch(err=>String(err));
+  workspaceId="another";
+  ack("a");
+  expect(await changed).toContain("offline or read-only");
+  workspaceId="w";
   const cancelled = shared.add("w",id,"a","/other").catch(err => String(err));
   shared.clear();
   ack("a");
   expect(await cancelled).toContain("disconnected");
-  expect(calls.join(",")).toBe("a/app,daemon-a,a/other");
+  expect(calls.join(",")).toBe("a/app,daemon-a,a/moved,a/other");
 });
 
 test("idle cleanup freezes selection, withdraws dirty rows, skips HEAD deletion and keeps refusals", async () => {
@@ -3137,6 +3143,19 @@ test("project folders respect the selected machine even if its roster arrives af
   expect(app.texts()).toContain("On Beta");
   expect(app.layout("id:remove-checkout-a")).toBeNull();
   expect(app.enabled("id:remove-checkout-b")).toBe(true);
+});
+
+for(const route of ["shared","existing-projects"]) test("project machine picker excludes machines assigned elsewhere: "+route,async()=>{
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:980,height:980});
+  await app.press("id:"+route);
+  await app.press("id:scope-beta");
+  if(route==="existing-projects") {
+    await app.press("id:edit-q");
+    await app.press("id:project-nav-Folders");
+  }
+  await app.press("id:project-machine");
+  expect(app.layout("id:project-machine-a")).not.toBeNull();
+  expect(app.layout("id:project-machine-b")).toBeNull();
 });
 
 test("project folders open on the bound machine before allowing an explicit change",async()=>{
@@ -7683,6 +7702,10 @@ test("checkout filing follows nested folder claims without crossing a workspace 
   expect(relay.roundReads).toEqual([]);
   store.selectSession("moved",true);
   expect(relay.roundReads).toEqual(["a|moved||recent:"]);
+  const roster=store.remoteMachines();
+  store.remoteMachines.set(roster.map(m=>({...m,workspaceId:"other"})));
+  expect(store.listed()).toEqual([]);
+  store.remoteMachines.set(roster);
   const [studio,other]=store.shared.workspaces();
   store.shared.workspaces.set([studio,{...other,projects:[...other.projects,
     project("other","Transferred","a","/repo/docs/public")]}]);
@@ -12938,6 +12961,20 @@ test("draft target carries the selected machine's project and checkout for ident
   expect(starts.length).toBe(1);
   expect([starts[0].machineId,starts[0].projectId,starts[0].checkoutId,starts[0].orgProjectId])
     .toEqual(["b","beta","second","org"]);
+  store.cancelDraft();
+});
+
+test("draft target holds the prompt while its online host belongs to another workspace",async()=>{
+  const {store,starts}=sharedDraft();
+  const machines=store.remoteMachines();
+  store.remoteMachines.set(machines.map(m=>m.machineId==="b"?{...m,workspaceId:"another"}:m));
+  await store.spawnNewSession();
+  expect(starts.length).toBe(0);
+  expect(store.draftText()).toBe("hello");
+  store.remoteMachines.set(machines);
+  await store.spawnNewSession();
+  expect(starts[0]?.machineId).toBe("b");
+  expect(starts[0]?.checkoutId).toBe("second");
   store.cancelDraft();
 });
 

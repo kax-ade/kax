@@ -15,7 +15,7 @@ import { basenameOf } from "../../workspace";
 import { workspace as workspaceEn } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
 import { workspace as workspaceJa } from "../../../../packages/client/src/i18n/catalogs/ja/workspace";
 import { workspace as workspaceZh } from "../../../../packages/client/src/i18n/catalogs/zh-CN/workspace";
-import { pathKey, projectKey, writable } from "../../projects";
+import { pathKey, projectKey, projectMachines, writable } from "../../projects";
 import { localFiling } from "../../localFiling";
 import { localBinding } from "../../sessionView";
 import { Icon } from "../../ui/icons";
@@ -154,7 +154,7 @@ export function FolderBrowse(props: {
 }
 
 export function ProjectMachine(props: {
-  store: KaxStore; shared: boolean; machine?: {name:string;machineId:string}; disabled: boolean; choose: (id:string) => void;
+  store: KaxStore; workspaceId?:string; machine?: {name:string;machineId:string}; disabled: boolean; choose: (id:string) => void;
   requireWrite?:boolean; offlineName?:string;
 }) {
   const copy=()=>creationLabels(props.store);
@@ -162,18 +162,18 @@ export function ProjectMachine(props: {
           <Text class="text-xs text-foreground font-medium">{copy().project.panel.machineLabel}</Text>
           <Menu placement="bottom" align="start" popupClass={MENU_POPUP_CLASS + " w-64"}
             trigger={<Button testID="project-machine" accessibilityLabel={copy().project.panel.machineAria}
-              disabled={!props.shared || props.disabled} class={field + " flex-row items-center justify-between"}>
+              disabled={!props.workspaceId || props.disabled} class={field + " flex-row items-center justify-between"}>
               <Text class="text-xs text-foreground shrink truncate">{props.machine?.name ?? props.offlineName ?? copy().project.panel.machinePlaceholder}</Text>
               <Icon name="chevronDown" size={14} />
             </Button>}>
-            {props.store.remoteMachines().filter(m => m.online).map(m => <MenuItem testID={"project-machine-" + m.machineId}
+            {projectMachines(props.store.remoteMachines(),props.workspaceId).map(m => <MenuItem testID={"project-machine-" + m.machineId}
               disabled={props.requireWrite && !props.store.shared.writableMachine(m.machineId)}
               class={MENU_ITEM_CLASS} onSelect={() => props.choose(m.machineId)}>
               <MachineAccessMark store={props.store} machineId={m.machineId}/>
               <Text class="text-xs text-popover-foreground">{m.name}</Text>
             </MenuItem>)}
           </Menu>
-          {props.shared && props.machine ? <MachineAccessNotice store={props.store} machineId={props.machine.machineId}/> : null}
+          {props.workspaceId && props.machine ? <MachineAccessNotice store={props.store} machineId={props.machine.machineId}/> : null}
   </>;
 }
 
@@ -190,7 +190,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
   const workspaceId = signal(store.shared.selected());
   const workspace = () => store.shared.workspaces().find(w => w.workspaceId === workspaceId());
   const shared = () => !!workspaceId();
-  const online = () => store.remoteMachines().filter(m => m.online);
+  const online = () => projectMachines(store.remoteMachines(),workspaceId());
   const chosen = signal(draft?.machine ?? online()[0]?.machineId ?? "");
   // A late roster must never turn an unaddressed path into a checkout.
   const machine = () => shared() ? online().find(m => m.machineId === chosen())
@@ -407,7 +407,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
           </View>
         )}</View> : null}
         <View class="gap-1.5">
-          <ProjectMachine store={store} shared={shared()} machine={machine()} disabled={busy()} choose={chooseMachine}
+          <ProjectMachine store={store} workspaceId={workspaceId()} machine={machine()} disabled={busy()} choose={chooseMachine}
             requireWrite={!chosen() && !!path()} />
           {shared() && !machine() && (chosen() || !online().length) ?
             <Text class={"text-xs "+(path().trim() || chosen()?"text-destructive":"text-muted-foreground")}>{chosen() ?

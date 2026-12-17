@@ -21,7 +21,7 @@ The import audit found **293** of the 308 indexed modules from the [desktop entr
 
 ## What to check first
 
-1. **Projects and routing.** Try two live relay machines with the same checkout path, disconnect one, retry, and verify the target of a new chat. The fixture covers partial retry and name-only creation; it does not test two live machines. Check remote browsing, role overrides, ownership and rename/delete with a live relay. Check simultaneous moves from two live clients; worktree creation and individual management remain gaps.
+1. **Projects and routing.** Try two live relay machines with the same checkout path, disconnect one, retry, and verify the target of a new chat. The fixture covers partial retry, workspace reassignment during a draft and name-only creation; it does not test two live machines. Check remote browsing, role overrides, ownership and rename/delete with a live relay. Check simultaneous moves from two live clients; worktree creation and individual management remain gaps.
 2. **Session actions.** Verify permission requests, questions, plans, takeover, branching and rewind. Test hover panels with both keyboard and pointer, including moving into the panel. Compare sticky response headers, visible history marks and tool output while streaming, scrolling and reconnecting.
 3. **Accounts and administration.** Connecting an existing account does not cover enrollment, recovery, workspace members, invitations or machine sharing. Check read-only, offline and revoked access separately.
 4. **Content and tools.** Compare image/video handling, plugin installation and frames, review panes, terminal output and search scope using the same data on both clients.

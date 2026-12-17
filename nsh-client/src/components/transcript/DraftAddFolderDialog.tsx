@@ -1,6 +1,6 @@
 import { cleanup, effect, signal, Text, View } from "nsh";
 import { Button, Dialog } from "nsh/base";
-import { pathKey, writable } from "../../projects";
+import { pathKey, projectMachines, writable } from "../../projects";
 import { localFiling } from "../../localFiling";
 import type { KaxStore } from "../../store";
 import { creationLabels, FolderAdder } from "../pages/NewProjectPage";
@@ -25,7 +25,7 @@ export function DraftAddFolderDialog(props: { store: KaxStore; close: (picked: b
   });
   const remote = () => {
     if (!workspace) return undefined;
-    const host = store.remoteMachines().find(m => m.machineId === machine && m.online);
+    const host = projectMachines(store.remoteMachines(),workspace).find(m => m.machineId === machine);
     return host ? {store,machine:host} : null;
   };
   function check() {

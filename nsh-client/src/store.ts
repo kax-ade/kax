@@ -30,7 +30,7 @@ import { KAX_COMMANDS, parseSlashInput, type SlashIntent } from "../../packages/
 import { CommandsListResult, type SlashCommand } from "../../packages/protocol/src/events";
 import { recentChips } from "../../packages/client/src/components/draft/recentChips";
 import { isControllable, isTerminal, type LoopRow } from "../../packages/client/src/components/transcript/automation";
-import { checkoutRegistration, projectEntries, registeredFolder, registeredProject, projectKey, pathKey, sharedFolders, type ProjectEntry } from "./projects";
+import { checkoutRegistration, projectEntries, projectMachines, registeredFolder, registeredProject, projectKey, pathKey, sharedFolders, type ProjectEntry } from "./projects";
 import { rememberDraftLocation, type DraftLocationReceipt } from "../../packages/client/src/store/draftLocations";
 import { recallMachine, recallSession, rememberMachine, rememberSession } from "../../packages/client/src/store/selectionMemory";
 import { sharedProjectStore } from "./sharedProjects";
@@ -791,9 +791,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     ...projects(),
     ...shared.workspaces().filter(w=>w.workspaceId!==shared.selected()).flatMap(sharedFolders),
   ]);
+  const foreignMachines=computed(()=>new Set(remoteMachines().filter(m=>m.workspaceId && m.workspaceId!==shared.selected()).map(m=>m.machineId)));
   function registeredChat(s:SessionSummary){
     const workspace=shared.selected();
-    return workspace ? s.origin==="relay" && !!registeredFolder(s,claims(),workspace)
+    return workspace ? s.origin==="relay" && !foreignMachines().has(s.machineId) && !!registeredFolder(s,claims(),workspace)
       : !!registeredFolder(s,s.origin==="relay"?relayProjects():localProjects());
   }
   const listed = computed(() => listedSessions(sessions(), settingsStore.settings().showAutomatedSessions)
@@ -857,7 +858,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     return spawnOrigin() === "local" && (!machine || machine === "local") ? draftMachine() : machine;
   }
   const draftOnline = () => spawnOrigin() === "local" ? connectionState() === "connected" :
-    relayState() === "connected" && remoteMachines().some(m => m.machineId === draftMachine() && m.online);
+    relayState() === "connected" && projectMachines(remoteMachines(),shared.selected()).some(m => m.machineId === draftMachine());
   const draftGroups = computed(() => {
     const machine = draftMachine();
     const source = shared.selected() ? projects() : spawnOrigin() === "relay" ? relayProjects() :
@@ -3249,7 +3250,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }
   });
 
-  const draftWriteBlock = computed(() => machineWriteBlock(spawnOrigin(), spawnMachineId()));
+  const draftWriteBlock = computed(() => machineWriteBlock(spawnOrigin(), spawnMachineId()) ??
+    (spawnOrigin()==="relay" && !draftOnline() ? "The selected machine is outside this workspace." : null));
   const draftBlock = computed(() => draftWriteBlock() ??
     (recovery.unsupported() ? "The saved provider is unavailable. Choose a provider to continue." : null));
   function providerMachine(origin:"local"|"relay",id:string) {

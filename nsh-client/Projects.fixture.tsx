@@ -166,6 +166,9 @@ mount(() => {
       fake.workspaces.set([workspace]);
       managed.switchWorkspace("all","studio");
     }}><Text>Open shared workspace</Text></Button>
+    <Button testID="scope-beta" onPress={()=>store.remoteMachines.update(ms=>ms.map(m=>m.machineId==="b"?{...m,workspaceId:"another"}:m))}>
+      <Text>Move Beta</Text>
+    </Button>
     <Button testID="disconnect-alpha" onPress={()=>store.remoteMachines.update(ms=>ms.filter(m=>m.machineId!=="a"))}>
       <Text>Disconnect Alpha</Text>
     </Button>

@@ -1,4 +1,4 @@
-import type { ProjectInfo, SessionSummary } from "./types";
+import type { ProjectInfo, SessionSummary, RemoteMachineInfo } from "./types";
 import type { OrgWorkspaceNode } from "../../packages/protocol/src/relay";
 
 export type SharedWorkspace = Omit<OrgWorkspaceNode, "createdAt"> & {
@@ -16,6 +16,12 @@ export function sharedFolders(workspace: SharedWorkspace): ProjectInfo[] {
     return [root, ...p.checkouts.map(c => ({...identity, machineId:c.machineId, path:c.path,
       checkoutId:c.checkoutId, projectId:c.daemonProjectId ?? undefined}))];
   });
+}
+
+// Older rosters have no workspace field. An explicit assignment limits the
+// machine to that workspace, even if a stale grant still permits writes.
+export function projectMachines(machines: readonly RemoteMachineInfo[], workspaceId?:string) {
+  return machines.filter(m=>m.online && (!workspaceId || !m.workspaceId || m.workspaceId===workspaceId));
 }
 
 export function pathKey(path: string) {

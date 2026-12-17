@@ -4,7 +4,7 @@ import type { RelayFleetClient } from "kax-native";
 import { addFolder } from "../../packages/client/src/components/addFolder";
 import { machineAccessState } from "../../packages/client/src/components/machineAccessState";
 import { RelayOrgError } from "../../packages/client/src/relay/orgError";
-import { checkoutRegistration, pathKey, writable, type SharedWorkspace } from "./projects";
+import { checkoutRegistration, pathKey, projectMachines, writable, type SharedWorkspace } from "./projects";
 import type { ProjectInfo, RemoteMachineInfo } from "./types";
 import { canManageWorkspace, discoveryLocked, resolveWorkspaceTrust } from "./workspaceTrust";
 
@@ -36,7 +36,7 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
     return machineAccessState(permission,true,rows===null ? "pending" : accessError() ? "failed" : "loaded");
   };
   let accessRevision = 0;
-  const writableMachine = (machine:string) => machines().some(m => m.machineId === machine && m.online)
+  const writableMachine = (machine:string,workspaceId?:string) => projectMachines(machines(),workspaceId).some(m => m.machineId === machine)
     && machineAccess(machine) === "write";
   async function loadAccess() {
     const epoch = generation;
@@ -233,7 +233,7 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
     }
     async function detach(checkoutId:string, unregister:boolean,expectedId?:string) {
       const checkout = current().project.checkouts.find(c => c.checkoutId === checkoutId);
-      if (!checkout || !access().canWrite || !writableMachine(checkout.machineId)) throw new Error("This folder is no longer writable.");
+      if (!checkout || !access().canWrite || !writableMachine(checkout.machineId,id)) throw new Error("This folder is no longer writable.");
       if (unregister && !removedOnHost.has(checkoutId)) {
         const registration=()=>checkout.daemonProjectId ||
           checkoutRegistration(registrations(),checkout.machineId,checkout.path)?.projectId;
@@ -258,7 +258,7 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
           (other.daemonProjectId===daemonId || pathKey(other.path)===pathKey(live.path)))))) {
           throw new Error("This folder is used by another checkout. Take it out of this project instead.");
         }
-        if (!access().canWrite || !writableMachine(checkout.machineId)) throw new Error("This folder is no longer writable.");
+        if (!access().canWrite || !writableMachine(checkout.machineId,id)) throw new Error("This folder is no longer writable.");
         await client.unregisterFolder(checkout.machineId,daemonId);
         if (epoch === generation) removedOnHost.add(checkoutId);
       }
@@ -335,7 +335,7 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
       const w = requireWorkspace(id,epoch);
       const project = w.projects.find(p => p.projectId === projectId);
       if (!project) throw new Error("This project no longer exists.");
-      if (!writableMachine(machineId)) throw new Error("Machine is offline or read-only.");
+      if (!writableMachine(machineId,id)) throw new Error("Machine is offline or read-only.");
       return {w,project};
     };
     const {w,project} = get();
