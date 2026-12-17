@@ -117,26 +117,6 @@ function HeaderTooltip(props: { label: string }) {
   );
 }
 
-function QuietThoughtRow(props: { text: string }) {
-  const expanded = signal(false);
-  return (
-    <View class="w-full gap-1">
-      <Button
-        class="py-0.5 px-1 rounded-sm hover:bg-accent/60 flex-row items-center gap-1.5"
-        onPress={() => expanded.update((v) => !v)}
-      >
-        <Text class="text-muted-foreground text-xs">Thought</Text>
-        <Icon name={expanded() ? "chevronDown" : "chevronRight"} size={12} tone="muted" />
-      </Button>
-      {expanded() ? (
-        <View selectable class="ml-2 px-2.5 py-1.5 rounded-md bg-muted/40">
-          <Text class="text-muted-foreground text-xs">{props.text}</Text>
-        </View>
-      ) : null}
-    </View>
-  );
-}
-
 function ResponseHeader(props: { store: KaxStore; row: Extract<TranscriptDisplayItem, { kind: "response" }>; onPinnedToggle?: () => void }) {
   const { store, row } = props;
   const running = () => row.latest && store.activeTranscriptDisplay().roundOpen;
@@ -354,10 +334,6 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
                 <MessageActions store={store} entry={entry}/>
               </View>
             );
-          }
-
-          if (entry.kind === "thought") {
-            return <QuietThoughtRow text={entry.text} />;
           }
 
           if (entry.kind === "tool_result") return <OrphanOutput store={store} entry={entry}/>;

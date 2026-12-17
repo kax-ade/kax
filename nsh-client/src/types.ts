@@ -308,7 +308,6 @@ export interface MachineDialFailure {
 export type TranscriptEntryKind =
   | "user"
   | "assistant"
-  | "thought"
   | "tool_call"
   | "tool_result"
   | "subagent"

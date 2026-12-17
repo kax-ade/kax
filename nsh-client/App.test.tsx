@@ -581,6 +581,43 @@ test("Phase 5 settings normalization, theme cycling, and notification migration"
   expect(shouldNotify(true,{...front,minimized:true})).toBe(true);
 });
 
+test("live reasoning stays in activity without breaking tool groups or returning in replay",()=>{
+  const session={sessionId:"live",machineId:"local",vendor:"codex",cwd:"/repo",state:"alive",lastSeq:0};
+  let state=emptyTranscriptState();
+  function send(kind:string,data:Record<string,unknown>) {
+    state=reduceSessionEvent(state,{type:"session.event",sessionId:"live",seq:++session.lastSeq,
+      ts:new Date(1770000000000+session.lastSeq*1000).toISOString(),event:{kind,data}});
+  }
+  send("user_message",{text:"Check both files"});
+  send("state_update",{state:"running"});
+  send("tool_call",{id:"one",name:"Read",input:{path:"one"}});
+  send("tool_result",{id:"one",output:"ok"});
+  send("agent_thought_chunk",{text:"Checking "});
+  send("agent_thought_chunk",{text:"another file"});
+  const live=buildTranscriptDisplay(state,{has:()=>true},session);
+  expect(live.activity.kind==="running" && live.activity.thought).toBe("Checking another file");
+  expect(live.items.map(item=>item.kind)).toEqual(["entry","response","tool_run","activity"]);
+  send("tool_call",{id:"two",name:"Read",input:{path:"two"}});
+  const reading=buildTranscriptDisplay(state,{has:()=>true},session).activity;
+  expect(reading.kind==="running" && reading.thought===undefined).toBe(true);
+  send("tool_result",{id:"two",output:"ok"});
+  send("assistant_text",{text:"Both files passed."});
+  send("state_update",{state:"idle"});
+  const replay=buildTranscriptDisplay(state,{has:()=>true},session);
+  expect(replay.items.map(item=>item.kind)).toEqual(["entry","response","tool_run","entry"]);
+  expect(replay.items.find(item=>item.kind==="tool_run")?.calls.length).toBe(2);
+  expect(replay.rounds[0]?.answer).toBe("Both files passed.");
+
+  send("user_message",{text:"Check again"});
+  send("state_update",{state:"running"});
+  send("assistant_text",{delta:"Checking."});
+  send("agent_thought_chunk",{text:"Reviewing"});
+  send("agent_thought_chunk",{completed:true});
+  send("assistant_text",{delta:"Still "});
+  send("assistant_text",{delta:"passing."});
+  expect(state.entries.slice(-2).map(e=>e.text)).toEqual(["Checking.","Still passing."]);
+});
+
 test("1:1 Visual Parity pure helpers: ToolRun grouping, RunningPlan, Outputs, RoundNav, Search facets, and timestamps", () => {
   let state = emptyTranscriptState();
   state = reduceSessionEvent(state, {

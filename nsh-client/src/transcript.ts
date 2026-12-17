@@ -69,6 +69,8 @@ export interface SessionTranscriptState {
   promptEvents?: WireEvent[];
   inboxPlan?: WireEvent;
   history?: EventNode;
+  /** Deltas after a reasoning break start a new assistant text block. */
+  lastThoughtSeq?: number;
   taskCache?: {rows?:BackgroundTask[];minutes?:number};
   editCache?: { value?: ReturnType<typeof sessionEdits>; outputs?: ReturnType<typeof sessionOutputs> };
   entries: TranscriptEntry[];
@@ -313,7 +315,7 @@ export function reduceSessionEvent(
       if (chunk) {
         const last = entries[entries.length - 1];
         const isDelta = data.delta !== undefined || data.streaming === true;
-        if (last && last.kind === "assistant" && (isDelta || data.append === true)) {
+        if (last?.kind === "assistant" && last.seq > (prev.lastThoughtSeq ?? -1) && (isDelta || data.append === true)) {
           entries = [
             ...entries.slice(0, -1),
             { ...last, seq, ts: ts || last.ts, text: last.text + chunk },
@@ -346,32 +348,12 @@ export function reduceSessionEvent(
       break;
     }
 
-    case "agent_thought_chunk": {
-      const chunk = extractText(data);
-      if (chunk) {
-        const last = entries[entries.length - 1];
-        if (last && last.kind === "thought") {
-          entries = [
-            ...entries.slice(0, -1),
-            { ...last, seq, ts: ts || last.ts, text: last.text + chunk },
-          ];
-        } else {
-          entries = [
-            ...entries,
-            {
-              id: `th-${seq}`,
-              seq,
-              ts,
-              kind: "thought",
-              title: "Thinking",
-              text: chunk,
-            },
-          ];
-        }
-        activity = "Thinking...";
-      }
+    case "agent_thought_chunk":
+      // sessionActivity reads the original chunks from history. A transcript
+      // entry here would split a tool group and persist after the turn ends.
+      if (data.completed === true) activity = null;
+      else if (extractText(data)) activity = "Thinking...";
       break;
-    }
 
     case "plan":
     case "plan_update":
@@ -625,6 +607,7 @@ export function reduceSessionEvent(
   return {
     firstPrompt,firstCodexPrompt,
     history: { event: wire, previous: prev.history },
+    lastThoughtSeq: kind === "agent_thought_chunk" ? seq : prev.lastThoughtSeq,
     inboxPlan: typeof data.subagentId==="string"?prev.inboxPlan:
       kind==="user_message" || kind==="binding_changed"?undefined:
       kind==="plan" && Array.isArray(data.entries)?wire:prev.inboxPlan,
@@ -981,7 +964,7 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
   // A bounded replay can begin in the middle of a response. Use the first
   // agent row as its anchor, without fabricating a user turn or a duration.
   const first = visible.find(row => row.kind === "tool_run" ||
-    (row.kind === "entry" && (row.entry.kind === "assistant" || row.entry.kind === "thought")));
+    (row.kind === "entry" && row.entry.kind === "assistant"));
   const anchor = first?.kind === "tool_run" ? first.calls[0] : first?.kind === "entry" ? first.entry : undefined;
   if (first && anchor) {
     visible.splice(visible.indexOf(first), 0, {
@@ -1034,10 +1017,10 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
       const active = i === roundDisplayIndices.length - 1 && roundOpen;
       const open = expanded.has(prompt.entry,active);
       // Errors and unmatched results stay visible even if they arrive after
-      // the answer. A closing thought shouldn't displace the answer either.
+      // the answer.
       const lastTool = body.findLastIndex(row=>row.kind==="tool_run");
       // The answer is the entire run of paragraphs since the last tool,
-      // even when a notice or thought separates two text blocks.
+      // even when a notice separates two text blocks.
       const answer = new Set(body.slice(lastTool+1).filter(row=>
         row.kind==="entry" && row.entry.kind==="assistant" && row.entry.text.trim()));
       const closing = answer.size ? undefined : body[lastTool] ?? tail;

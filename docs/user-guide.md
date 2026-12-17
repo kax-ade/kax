@@ -1669,7 +1669,7 @@ Hovering a session row replaces its status dot with the provider's logo. The log
 while that session works; moving away restores the status dot.
 The logo keeps spinning between tools in a running turn and stops while the
 agent waits for approval. In provider settings, it reflects work on the selected machine.
-Thinking appears only at the bottom of the conversation while the agent is reasoning. It disappears when reasoning stops and is not saved as a transcript row. Tool group headers describe the work performed. New replies reveal progressively; saved replies and reduced motion settings skip the animation.
+In both Tauri and NSH, thinking appears only at the bottom of the conversation while the agent is reasoning. It disappears when reasoning stops and is not saved as a transcript row. Tool group headers describe the work performed. New replies reveal progressively; saved replies and reduced motion settings skip the animation.
 Opening a file edit shows a framed diff with its project-relative path and line counts.
 In supported languages, syntax highlighting follows multiline comments and strings across visible lines in the diff and its hover preview.
 
