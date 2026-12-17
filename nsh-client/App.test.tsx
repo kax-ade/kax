@@ -3535,9 +3535,11 @@ test("workspace chat list options keep pinned and selected chats and scope the h
   expect(app.texts().includes("Session 8")).toBe(false);
   expect(app.texts().indexOf("Session 9") < app.texts().indexOf("Session 1")).toBe(true);
   await app.press("id:keep");
+  // The pin appears in both the pinned band and the project's first batch.
+  expect(app.texts().filter(text=>text==="Session 8").length).toBe(2);
   // Selection bypasses the horizon, but the first batch still has ten rows.
   expect(app.texts().includes("Session 12")).toBe(false);
-  expect(app.texts()).toContain("1 more chat");
+  expect(app.texts()).toContain("2 more chats");
   await app.press("id:more-chats-one");
   expect(app.texts()).toContain("Session 12");
   await app.press("id:view-window-7d");
@@ -13118,6 +13120,7 @@ test("workspace sidebar orders headings by pins then activity even when older ro
     {...summary,sessionId:"second",startedAt:"2020-01-01",modifiedAt:"2020-01-01"},
   ]});
   expect(sessionList(store,{}).pinned.map(s=>s.sessionId)).toEqual(["first","second"]);
+  expect(groups()[1].sessions.map(s=>s.sessionId)).toEqual(["second","first"]);
 });
 
 test("workspace sidebar scopes same-path folders, counts and bulk review to the selected machine",()=>{

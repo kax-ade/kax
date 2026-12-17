@@ -135,6 +135,7 @@ export function sessionList(store: KaxStore, batches: Record<string, number>) {
     return deepest(s.cwd ?? "",trees) ?? registered;
   }
   const times = new Map<SessionSummary, number>();
+  const pinActivity = new Map<SessionSummary, number>();
   const newest = new Map<string,number>();
   const hiddenByWindow=new Set<string>();
   let naming=false;
@@ -158,14 +159,16 @@ export function sessionList(store: KaxStore, batches: Record<string, number>) {
       if (s.titlePending) { naming=true; continue; }
       if (span!==undefined && activity<now-span) { hiddenByWindow.add(s.machineId); continue; }
     }
-    times.set(s, !pin && view.sort === "created" ? created : activity);
+    times.set(s, view.sort === "created" ? created : activity);
     if (pin) {
+      // Pins also keep their place in the project, ahead of unpinned chats.
       pinned.push(s);
-      continue;
+      pinActivity.set(s,activity);
     }
     group?.sessions.push(s);
   }
-  const compare = (a: SessionSummary, b: SessionSummary) => times.get(b)! - times.get(a)!;
+  const compare = (a: SessionSummary, b: SessionSummary) =>
+    Number(pinActivity.has(b))-Number(pinActivity.has(a)) || times.get(b)! - times.get(a)!;
   for (const group of map.values()) {
     group.sessions.sort(compare);
     group.pages = batches[group.key] ?? 1;
@@ -192,6 +195,6 @@ export function sessionList(store: KaxStore, batches: Record<string, number>) {
   const groups=[...map.values()].sort((a,b) => rank(b) - rank(a) ||
     (newest.get(b.key) ?? 0) - (newest.get(a.key) ?? 0) ||
     a.label.localeCompare(b.label,undefined,{sensitivity:"base"}) || a.label.localeCompare(b.label));
-  return {pinned: pinned.sort(compare), groups,
+  return {pinned: pinned.sort((a,b)=>pinActivity.get(b)!-pinActivity.get(a)!), groups,
     naming:!times.size && naming, hiddenByWindow:times.size || naming?[]:[...hiddenByWindow]};
 }

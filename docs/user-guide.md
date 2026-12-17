@@ -2541,6 +2541,11 @@ Choose **Projects › ⋯ › Open projects list** in the session sidebar to see
 in the active workspace, including projects with no folders. Use **Hide projects with no local folder**
 to hide projects that have no folder on this machine. The filter applies when this machine is
 linked to the workspace. The full Projects page and pinned chats are unaffected.
+
+Pinned chats appear at the top of their project or folder and in the pinned section.
+The pinned section always shows the most recently active chat first. Within a group,
+pinned chats follow your selected sort order.
+
 Hover over a project heading or its actions to see its details. Move into the card
 to pin or edit the project. An **offline** or **sign in** mark on the heading means a
 checkout needs attention. Use **Reconnect** or **Sign in** in the card for that machine.

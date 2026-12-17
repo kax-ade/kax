@@ -232,11 +232,13 @@ function previewNavigation(card:ReturnType<typeof previewCard>,target:()=>ViewRe
 export function SessionRow(props: {
   store: KaxStore;
   session: SessionSummary;
+  inPinnedBand?: boolean;
   archived?: boolean;
   showFolder?: boolean;
   onReady?: (node:ViewRef)=>void;
 }) {
   const { store, session, archived = false, showFolder = false } = props;
+  const rowId=(control:string)=>(props.inPinnedBand?"pinned-":"")+control+"-"+session.sessionId;
   const copy=computed(()=>sidebarCatalog(store.settings().locale));
   const labels=()=>copy().session.chatList;
   const endpoint=session.endpoint && redactEndpoint(session.endpoint);
@@ -340,17 +342,17 @@ export function SessionRow(props: {
     >
       {editing() ? <View class="flex-1 flex-row gap-2 items-center px-2">
         <View class="w-3.5 h-3.5 items-center justify-center">
-          <View testID={"session-status-"+session.sessionId} class={"w-1.5 h-1.5 rounded-full "+dot}/>
+          <View testID={rowId("session-status")} class={"w-1.5 h-1.5 rounded-full "+dot}/>
         </View>
         {pinned()?<Icon name="pin" size={12} tone="muted"/>:null}
-        <Input testID={"rename-input-"+session.sessionId} ref={node=>{editor=node;}}
+        <Input testID={rowId("rename-input")} ref={node=>{editor=node;}}
         class="flex-1 h-7 rounded-md px-2 text-xs bg-accent text-foreground border border-primary"
         value={draft() ?? ""} accessibilityLabel={renameAria()}
         onChange={e=>draft.set(e.value)} onSubmit={()=>finish(true,true)} onBlur={()=>finish(true,false)}/>
       </View>
         : <>
       <View role="button" focusable ref={node=>{opener=node; if(node) props.onReady?.(node);}}
-        testID={`session-row-${session.sessionId}`}
+        testID={rowId("session-row")}
         onMouseEnter={titleEnter} onMouseLeave={card.offTitle}
         onPressDown={e=>{if(e.clickCount)card.press();}}
         onFocus={navigation.enter} onBlur={navigation.unregister}
@@ -367,9 +369,9 @@ export function SessionRow(props: {
       >
         <View class="relative w-3.5 h-3.5 items-center justify-center"
           onMouseEnter={()=>card.change({open:false,reason:"hover"})} onMouseLeave={titleEnter}
-          tooltip={<Tooltip disabled={menuOpen()} class={TOOLTIP_CLASS}><Text testID={"provider-hint-"+session.sessionId} class="text-xs text-popover-foreground">{providerLabel(session.vendor)}</Text></Tooltip>}>
-          <View testID={`session-status-${session.sessionId}`} class={`w-1.5 h-1.5 rounded-full group-hover:opacity-0 ${dot}`} />
-          <View testID={`session-provider-${session.sessionId}`} class="absolute inset-0 opacity-0 group-hover:opacity-100">
+          tooltip={<Tooltip disabled={menuOpen()} class={TOOLTIP_CLASS}><Text testID={rowId("provider-hint")} class="text-xs text-popover-foreground">{providerLabel(session.vendor)}</Text></Tooltip>}>
+          <View testID={rowId("session-status")} class={`w-1.5 h-1.5 rounded-full group-hover:opacity-0 ${dot}`} />
+          <View testID={rowId("session-provider")} class="absolute inset-0 opacity-0 group-hover:opacity-100">
             <ProviderIcon vendor={session.vendor} working={store.sessionWorking(session)} />
           </View>
         </View>
@@ -380,23 +382,23 @@ export function SessionRow(props: {
             : store.sessionTitle(session)}
         </Text>
         {badge() ? (
-          <View testID={"session-mentions-"+session.sessionId} class="shrink-0 px-1.5 rounded-full bg-primary"
+          <View testID={rowId("session-mentions")} class="shrink-0 px-1.5 rounded-full bg-primary"
             tooltip={<Tooltip disabled={menuOpen()} class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">
               {sourceText(copy().session,"session.chatList.mentionBadgeTitle_"+plural(),{count:mentions()})}
             </Text></Tooltip>}>
             <Text class="text-primary-foreground text-[10px] leading-4 font-medium">{badge()}</Text>
           </View>
         ) : null}
-        <Text testID={`session-time-${session.sessionId}`} class={`text-muted-foreground text-[11px] min-w-12 text-right group-hover:opacity-0 group-focus-within:opacity-0 ${menuOpen() ? "opacity-0" : ""}`}>{relTime()}</Text>
+        <Text testID={rowId("session-time")} class={`text-muted-foreground text-[11px] min-w-12 text-right group-hover:opacity-0 group-focus-within:opacity-0 ${menuOpen() ? "opacity-0" : ""}`}>{relTime()}</Text>
       </View>
 
-      <Button {...actionHover} testID={`session-pin-${session.sessionId}`} class={`${actionClass} right-14`}
+      <Button {...actionHover} testID={rowId("session-pin")} class={`${actionClass} right-14`}
         accessibilityLabel={pinAria()}
         tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{truncateForTooltip(pinAria())}</Text></Tooltip>}
         onPress={togglePin}>
         <Icon name={pinned() ? "pinOff" : "pin"} size={12} />
       </Button>
-      <Button {...actionHover} testID={`session-archive-${session.sessionId}`} class={`${actionClass} right-[30px]`}
+      <Button {...actionHover} testID={rowId("session-archive")} class={`${actionClass} right-[30px]`}
         accessibilityLabel={archiveAria()}
         accessibilityState={{disabled:!!blocked()}} accessibilityDescription={blocked()??undefined}
         tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{blocked() || archiveLabel()}</Text></Tooltip>}
@@ -411,7 +413,7 @@ export function SessionRow(props: {
         popupClass={`w-44 ${MENU_POPUP_CLASS}`}
         trigger={
           <Button
-            testID={`session-menu-${session.sessionId}`}
+            testID={rowId("session-menu")}
             {...actionHover}
             accessibilityLabel={labels().sessionMenuAria.replace("{{title}}",()=>store.sessionTitle(session))}
             tooltip={<Tooltip disabled={menuOpen()} class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{labels().sessionMenuTitle}</Text></Tooltip>}
@@ -421,24 +423,24 @@ export function SessionRow(props: {
           </Button>
         }
       >
-        <MenuItem testID={"rename-session-"+session.sessionId} accessibilityLabel={renameAria()} class={MENU_ITEM_CLASS+(renameBlock()?" opacity-50":"")}
+        <MenuItem testID={rowId("rename-session")} accessibilityLabel={renameAria()} class={MENU_ITEM_CLASS+(renameBlock()?" opacity-50":"")}
           accessibilityState={{disabled:!!renameBlock()}} accessibilityDescription={renameBlock()}
           closeOnSelect={!renameBlock()} onSelect={rename}
           tooltip={renameBlock()?<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{renameBlock()}</Text></Tooltip>:undefined}>
           <Icon name="pencil" size={14} tone="foreground"/>
           <Text class="text-sm text-popover-foreground">{labels().renameTitle}</Text>
         </MenuItem>
-        {renameBlock() && inputModality()==="keyboard"?<Text testID={"rename-reason-"+session.sessionId}
+        {renameBlock() && inputModality()==="keyboard"?<Text testID={rowId("rename-reason")}
           class="text-[11px] text-muted-foreground px-2 pb-1">{renameBlock()}</Text>:null}
-        <MenuItem testID={`session-menu-pin-${session.sessionId}`} accessibilityLabel={pinAria()} class={MENU_ITEM_CLASS} onSelect={togglePin}>
+        <MenuItem testID={rowId("session-menu-pin")} accessibilityLabel={pinAria()} class={MENU_ITEM_CLASS} onSelect={togglePin}>
           <Icon name={pinned() ? "pinOff" : "pin"} size={14} tone="foreground" />
           <Text class="text-sm text-popover-foreground">{pinned()?labels().unpin:labels().pin}</Text>
         </MenuItem>
         <MenuItem accessibilityLabel={archiveAria()}
           testID={
             archived
-              ? `unarchive-session-${session.sessionId}`
-              : `archive-session-${session.sessionId}`
+              ? rowId("unarchive-session")
+              : rowId("archive-session")
           }
           class={MENU_ITEM_CLASS+(blocked()?" opacity-50":"")}
           accessibilityState={{disabled:!!blocked()}} accessibilityDescription={blocked()}
@@ -450,12 +452,12 @@ export function SessionRow(props: {
             {archiveLabel()}
           </Text>
         </MenuItem>
-        {blocked() && inputModality()==="keyboard"?<Text testID={"archive-reason-"+session.sessionId}
+        {blocked() && inputModality()==="keyboard"?<Text testID={rowId("archive-reason")}
           class="text-[11px] text-muted-foreground px-2 pb-1">{blocked()}</Text>:null}
       </Menu>
       </>}
     </View>}>
-      <View testID={"session-card-"+session.sessionId} selectable class="p-3 gap-1.5"
+      <View testID={rowId("session-card")} selectable class="p-3 gap-1.5"
         focusable ref={node=>{details=node;card.ref(node);}} onFocusIn={navigation.enterPopup} onFocusOut={navigation.leavePopup}
         onLayout={card.measure} onMouseEnter={card.reached}
         onMouseLeave={()=>card.change({open:false,reason:"hover"})}
@@ -556,7 +558,7 @@ export function ChatList(props: { store: KaxStore }) {
             <Icon name="pin" size={12} />
             <Text class="text-muted-foreground text-[11px] font-medium">{labels().pinnedSessionsHeading.toUpperCase()}</Text>
           </View>
-          {pinned().map(session => <SessionRow store={store} session={session} />)}
+          {pinned().map(session => <SessionRow inPinnedBand store={store} session={session} />)}
         </View>
       ) : null}
       {groups().length === 0 && !pinned().length ? (
