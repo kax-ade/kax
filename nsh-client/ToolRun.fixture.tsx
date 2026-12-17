@@ -529,15 +529,6 @@ mount(() => {
         ]) });
         push("state_update",{state:"idle"});
       }}><Text>Batch</Text></Button>
-      </View>
-      <Button testID="mentions" onPress={()=>{
-        store.connectionState.set("connected");
-        push("assistant_text",{text:"See clips/absent.mp4 and clips/a.mp4 twice: clips/a.mp4. Also `clips/b.mov` and [demo](clips/c.webm). Next clips/d.mp4\n\n~~~sh\nclips/skip.mp4\n~~~\n\nhttps://example.invalid/clip.mp4"});
-      }}><Text>Clips</Text></Button>
-      <Button testID="media" onPress={()=>{
-        store.connectionState.set("connected");
-        push("assistant_text",{text:"![Recording](out/my%20clip.mp4)\n\n![Poster](out.png)\n\n![Remote](https://example.invalid/clip.mp4) ![Second](out.png)\n\nCaption.\n\n![After](.kax/attachments/sample.png)"});
-      }}><Text>Media</Text></Button>
       <Button testID="replay-reply" onPress={()=>{
         const snapshot=JSON.parse(roster);
         snapshot.sessions[0].lastSeq=seq+2;
@@ -552,7 +543,16 @@ mount(() => {
         push("user_message",{text:"Any updates?"});
         push("assistant_text",{text:"Build completed.\n\nAll tests passed.\n\nReady to review."});
       }}><Text>Reply</Text></Button>
-      <Button testID="append-reply" onPress={()=>push("assistant_text",{delta:" More details."})}><Text>Append</Text></Button>
+      <Button testID="append-reply" onPress={()=>push("assistant_text",{delta:" More details."})}><Text>Delta</Text></Button>
+      </View>
+      <Button testID="mentions" onPress={()=>{
+        store.connectionState.set("connected");
+        push("assistant_text",{text:"See clips/absent.mp4 and clips/a.mp4 twice: clips/a.mp4. Also `clips/b.mov` and [demo](clips/c.webm). Next clips/d.mp4\n\n~~~sh\nclips/skip.mp4\n~~~\n\nhttps://example.invalid/clip.mp4"});
+      }}><Text>Clips</Text></Button>
+      <Button testID="media" onPress={()=>{
+        store.connectionState.set("connected");
+        push("assistant_text",{text:"![Recording](out/my%20clip.mp4)\n\n![Poster](out.png)\n\n![Remote](https://example.invalid/clip.mp4) ![Second](out.png)\n\nCaption.\n\n![After](.kax/attachments/sample.png)"});
+      }}><Text>Media</Text></Button>
       <Button testID="fragment" onPress={() => push("assistant_text", { text: "Partial answer.\n\n".repeat(28) })}><Text>Fragment</Text></Button>
       <Button testID="essay" onPress={() => {
         push("user_message", { text: "Explain" });
