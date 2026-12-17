@@ -1655,7 +1655,8 @@ on the command row. The full count is shown by default, with the number highligh
 group to browse a long list without scrolling the chat.
 
 NSH skips the extra **Used exec** row when it can match a successful Codex
-batch to the commands and output already on screen. If a command fails, a result
+batch to the commands and output already on screen. This includes batches that pass the
+commands as a list. If a command fails, a result
 is missing or the batch prints additional text, the wrapper stays available.
 Changing the app language updates the composer, approval menu, command labels
 and history previews in place.

@@ -1284,8 +1284,9 @@ test("Codex commands in one batch open independently with their own output", asy
 });
 
 for(const source of ['await eval(load("commands"))("git status","git diff")',
+    'await eval(load("batch"))(["git status","git diff"])',
     "// @exec: {\"yield_time_ms\":10}\nawait eval(load('commands'))('git status', 'git diff');"]){
-test("a successful stored helper only disappears when every command and result survives: "+(source.startsWith("//")?"timed":"plain"),()=>{
+test("a successful stored helper only disappears when every command and result survives: "+(source.startsWith("//")?"timed":source.includes("[")?"array":"plain"),()=>{
   let state=emptyTranscriptState();
   function push(kind:string,data:Record<string,unknown>) {
     state=reduceSessionEvent(state,{type:"session.event",sessionId:"s",seq:state.lastSeq+1,event:{kind,data}});

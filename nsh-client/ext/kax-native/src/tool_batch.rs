@@ -227,13 +227,26 @@ fn helper_commands(source: &str) -> Option<Vec<String>> {
     for token in [")", ")", "("] {
         source = source.trim_start().strip_prefix(token)?;
     }
+    // Some stored helpers take one array instead of variadic commands.
+    // Accept only literal, flat arrays and require them to be the sole argument.
+    let array = source.trim_start().strip_prefix('[');
+    let close = if array.is_some() { ']' } else { ')' };
+    source = array.unwrap_or(source);
     let mut commands = Vec::new();
     while commands.len() < 64 {
         let (command, rest) = helper_argument(source)?;
         commands.push(command);
         let rest = rest.trim_start();
         let after_comma = rest.strip_prefix(',').map(str::trim_start);
-        if let Some(end) = after_comma.unwrap_or(rest).strip_prefix(')') {
+        if let Some(mut end) = after_comma.unwrap_or(rest).strip_prefix(close) {
+            if array.is_some() {
+                end = end.trim_start();
+                end = end
+                    .strip_prefix(',')
+                    .unwrap_or(end)
+                    .trim_start()
+                    .strip_prefix(')')?;
+            }
             return matches!(end.trim(), "" | ";").then_some(commands);
         }
         source = after_comma?;
@@ -321,6 +334,16 @@ mod tests {
         ]);
         for (source, fold) in [
             ("await eval(load('batch'))('git status');", true),
+            ("await eval(load('batch'))(['git status']);", true),
+            (
+                "await eval(load('batch'))([ {cmd:'git status'}, ], );",
+                true,
+            ),
+            ("await eval(load('batch'))(['git status'], other())", false),
+            ("await eval(load('batch'))(['git status', ...more])", false),
+            ("await eval(load('batch'))([['git status']])", false),
+            ("await eval(load('batch'))(['git status',,])", false),
+            ("await eval(load('batch'))(['git status')", false),
             ("await eval(load('batch'))('git status', );", true),
             (
                 "await eval(load('batch'))({cmd:'git status',yield_time_ms:10})",
