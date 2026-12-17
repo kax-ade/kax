@@ -1,3 +1,4 @@
+import { holdWorkspaceShortcuts } from "../../keybindings";
 import { computed, effect, signal, Text, View } from "nsh";
 import { Button, Dialog, Terminal, Tooltip, type TerminalRef } from "nsh/base";
 import { plainCommandOutput } from "../../../../packages/client/src/replyCommands/text";
@@ -33,6 +34,7 @@ export function ReplyActions(props:{store:KaxStore;entry:TranscriptEntry;block:n
   const enabled=()=>visible() && client.connected();
   const expanded=signal(false);
   const terminal=signal(false);
+  effect(()=>{if(terminal() && started() && visible())return holdWorkspaceShortcuts(store);});
   const node=signal<TerminalRef|null>(null);
   const size=signal<{cols:number;rows:number}|null>(null);
   let last="";

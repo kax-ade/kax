@@ -1,5 +1,24 @@
-import { keymap, platform } from "nsh";
+import { cleanup, keymap, platform } from "nsh";
+import type { KaxStore } from "./store";
 import type { AppSettings } from "./types";
+
+// Release on unmount too: NSH does not dispatch focus-out for a removed view.
+export function holdWorkspaceShortcuts(store:KaxStore) {
+  store.workspaceShortcutHolds.update(n=>n+1);
+  return ()=>store.workspaceShortcutHolds.update(n=>n-1);
+}
+
+export function terminalFocus(store:KaxStore) {
+  let release:(()=>void)|undefined;
+  const onFocusOut=()=>{release?.();release=undefined;};
+  cleanup(onFocusOut);
+  return {onFocusIn:()=>{release??=holdWorkspaceShortcuts(store);},onFocusOut};
+}
+
+export function workspaceShortcutsBlocked(store:KaxStore) {
+  return !!(store.workspaceShortcutHolds() || store.setupOpen() || store.settingsOpen() || store.machineSettingsTarget() || store.commandPaletteOpen() ||
+    store.projectDialog() || store.workspaceDialog() || store.pluginsOpen() || store.branch.intent());
+}
 
 export const defaults={
   navBack:"alt+left",navForward:"alt+right",openSearch:"ctrl+shift+f",closeSession:"mod+w",

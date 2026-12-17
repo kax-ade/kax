@@ -1716,7 +1716,8 @@ For a dated prompt, the preview includes the elapsed time if the end time is kno
 Space for the rail stays reserved while history loads, keeping the chat and composer width stable.
 In NSH, open **Show the work** on an earlier round to load its original messages and tool
 results from the selected machine. The control stays at the top as you scroll through a
-long reply. You can copy code blocks from either the preview or the expanded answer.
+long reply. Expand a group of tool calls, then select an individual command to see its
+input and output. You can copy code blocks from either the preview or the expanded answer.
 If the read fails, choose **Retry**. Earlier rounds are
 read-only: old approval requests cannot authorize new work.
 Opening a session shows its newest rounds and their final replies first, then fills in the
@@ -3099,7 +3100,9 @@ In NSH, choose **Settings › Keybindings**, select a shortcut and press its
 replacement. Use Ctrl, Alt or Command with a key, or a function key on its own.
 Escape cancels capture. **Reset to defaults** under the seven editable actions
 restores just the shortcuts. Back and Forward visit previously opened chats
-in the current workspace.
+in the current workspace. While typing in the composer, you can still
+navigate Back and Forward, open Search, and toggle the sidebar or rail.
+Close chat leaves the text field in control.
 
 File and folder pickers use a compact tree. Click a row to select it, and use its chevron
 to expand a folder. Arrow keys move through the tree; Enter confirms the selection.

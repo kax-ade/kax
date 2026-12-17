@@ -1,3 +1,4 @@
+import { terminalFocus } from "../keybindings";
 import { cleanup, List, signal, Text, View } from "nsh";
 import { Button, Terminal } from "nsh/base";
 import { providerLabel } from "../ui/ProviderIcon";
@@ -40,7 +41,7 @@ export function AgentTerminal(props:{store:KaxStore}) {
       </Text>:null}
     {terminal.error()?<Text class="px-3 py-1 text-xs text-destructive">{terminal.error()}</Text>:null}
     {terminal.truncated()?<Text class="px-3 py-1 text-xs text-warn">Earlier output was truncated.</Text>:null}
-    <View class="flex-1 mx-2 my-2 bg-background" onLayout={e=>available.set(e.bounds.size.height)}>
+    <View {...terminalFocus(store)} class="flex-1 mx-2 my-2 bg-background" onLayout={e=>available.set(e.bounds.size.height)}>
       <Terminal testID="agent-terminal" class="bg-background" accessibilityLabel="Agent terminal"
         style={{height:Math.floor(available()/line())*line()}}
         ref={node=>{close?.();close=terminal.mount(node);}}

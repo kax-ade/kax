@@ -236,6 +236,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const draftLocationMenu = signal<"folder" | "project" | null>(null);
   const projectFromDraft = signal<{key: string; machine: string; workspace: string} | null>(null);
   const machineSettingsTarget = signal<MachineSettingsRequest | null>(null);
+  const workspaceShortcutHolds=signal(0);
   const sidebarHidden = signal<boolean>(false);
   function toggleSummarySection(id:string) {
     const folds = settingsStore.settings().summaryFolds;
@@ -5167,6 +5168,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       setupListeners.add(listener);
       return ()=>{setupListeners.delete(listener);};
     },
+    workspaceShortcutHolds,
     sidebarHidden,
     recentSearches,
     isSessionArchived,

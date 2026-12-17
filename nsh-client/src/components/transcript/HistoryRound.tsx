@@ -7,7 +7,7 @@ import { elapsedLabel, sessionCatalog } from "../../locale";
 import type { KaxStore } from "../../store";
 import type { Preview } from "../../roundIndex";
 import { providerLabel, ProviderIcon } from "../../ui/ProviderIcon";
-import { describeToolCall } from "./ToolRun";
+import { ToolRunBlock } from "./ToolRun";
 import { TranscriptLog } from "./TranscriptLog";
 import { SentInput } from "./PromptBubble";
 
@@ -71,14 +71,7 @@ export function HistoryRound(props:{store:KaxStore;preview:Preview;part:"prompt"
     </View>:null}
     {open() && details()?.items?.length?<View selectable class="gap-2">
       {details()?.items?.map(item=>{
-        if(item.kind==="tool_run")return <View class="gap-1">{item.calls.map(call=>{
-          const result=item.results[call.toolCallId||call.id];
-          const desc=describeToolCall(call,result,session().tool);
-          return <View class="gap-1 rounded-md p-2 bg-muted/30">
-            <Text class="text-xs text-muted-foreground">{desc.verb+" "+(desc.command||desc.filePath||call.toolName||"")}</Text>
-            {result?.text?<Text class={"text-xs font-mono "+(result.isError?"text-destructive":"text-muted-foreground")}>{result.text}</Text>:null}
-          </View>;
-        })}</View>;
+        if(item.kind==="tool_run")return <ToolRunBlock store={props.store} run={item} historical/>;
         if(item.kind!=="entry" || item===prompt())return null;
         if(item.entry.log)return <TranscriptLog store={props.store} log={item.entry.log}
           identity={item.entry.disclosureKey??item.entry} id={item.entry.id}/>;

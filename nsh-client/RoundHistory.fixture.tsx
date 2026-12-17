@@ -8,6 +8,13 @@ mount(()=>{
   let emit!:(raw:string)=>void;
   let reads=0;
   let hold=false;
+  let command={id:"git",name:"Bash",input:{command:"git status"}} as {id:string;name:string;input:unknown};
+  let output="nothing to commit";
+  const script="text(await tools.exec_command({cmd:'git branch'})); text(await tools.exec_command({cmd:'git tag'}))";
+  const results=JSON.stringify([
+    {i:1,status:"fulfilled",value:{output:"v1.2",exit_code:0,chunk_id:"b",wall_time_seconds:0.2}},
+    {i:0,status:"fulfilled",value:{output:"* feature",exit_code:0,chunk_id:"a",wall_time_seconds:0.1}},
+  ]);
   let stale:(()=>void)|undefined;
   let release: (()=>void)|undefined;
   let failOnce=true;
@@ -28,8 +35,8 @@ mount(()=>{
       const reply={type:"session.rounds.result",requestId,machineId,sessionId,roundId,count:1,
         rounds:roundId || empty?[]:[row],hasMore:first,cursor:first?"forward:2":undefined,
         error:roundId && failOnce?"History unavailable":refusal,
-        events:!roundId?[]:first?[prompt,frame(20,"tool_call",{id:"git",name:"Bash",input:{command:"git status"}})]:
-          [frame(21,"tool_result",{toolCallId:"git",output:"nothing to commit"}),answer]};
+        events:!roundId?[]:first?[prompt,frame(20,"tool_call",command)]:
+          [frame(21,"tool_result",{toolCallId:command.id,output}),answer]};
       if(roundId)failOnce=false;
       refusal=undefined;
       const deliver=()=>emit(JSON.stringify(reply));
@@ -51,6 +58,14 @@ mount(()=>{
     <Button testID="hold-read" onPress={()=>{hold=true;store.roundHistory.reload();}}><Text>Hold</Text></Button>
     <Button testID="late-read" onPress={()=>stale?.()}><Text>Late</Text></Button>
     <Button testID="finish-read" onPress={()=>{hold=false;release?.();}}><Text>Finish</Text></Button>
+    <View class="flex-row">
+      <Button testID="batch" onPress={()=>{command={id:"git",name:"functions.exec",input:script};output=results;failOnce=false;}}><Text>Batch</Text></Button>
+      <Button testID="edit-record" onPress={()=>{
+        command={id:"edit",name:"Edit",input:{file_path:"/repo/header.ts",old_string:"old",new_string:"new"}};
+        output="Edited with warnings";
+        failOnce=false;
+      }}><Text>Edit</Text></Button>
+    </View>
     <Button testID="detail" onPress={()=>store.settings.update(s=>({...s,logLevel:s.logLevel==="debug"?"info":"debug"}))}><Text>Detail</Text></Button>
     <Button testID="long-history" onPress={()=>{
       answer.event.data={text:Array.from({length:80},(_,i)=>"Paragraph "+i).join("\n\n")};

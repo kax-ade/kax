@@ -1,4 +1,4 @@
-import { cleanup, effect, keymap, windowSize, type ScrollRef, platform, Scroll, signal, Text, untracked, View } from "nsh";
+import { cleanup, effect, windowSize, type ScrollRef, platform, Scroll, signal, Text, untracked, View } from "nsh";
 import { SandboxSection } from "./SandboxSection";
 import { DaemonAddress } from "./DaemonAddress";
 import { Button, Dialog, Tooltip } from "nsh/base";
@@ -97,8 +97,6 @@ export function QuickSetup(props:{store:KaxStore}) {
     checking.set(false);
   }
   cleanup(cancel);
-  // Consume Escape before the native dialog tears down the active step during a write.
-  cleanup(keymap.bind("escape",()=>close(),{when:"always",forFocus:true}));
   function check(finish=false,chat=false) {
     cancel();
     problem.set("");
@@ -182,7 +180,7 @@ export function QuickSetup(props:{store:KaxStore}) {
   const wide=()=>windowSize().width>=640;
   const column=()=>wide()?"w-full max-w-[1024px] self-center px-10":"w-full px-6";
   return <Dialog open testID="quick-setup" accessibilityLabel={t().full} animation="none"
-    onOpenChange={event=>{if(!event.open)close();}} class="w-full h-full bg-background overflow-hidden">
+    closeOnEscape={false} onCancel={()=>close()} class="w-full h-full bg-background overflow-hidden">
     <View testID="setup-toolbar" desktop={{windowDrag:true}} class="h-14 bg-card border-b border-divider flex-row items-center">
       {wide()?<Text class="mx-10 text-sm text-foreground font-semibold">{t().heading}</Text>:null}
       <Scroll horizontal ref={node=>{steps=node??undefined;}} testID="setup-steps"

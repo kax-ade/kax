@@ -1,5 +1,5 @@
 import { effect, keymap, Scroll, signal, Text, View } from "nsh";
-import { keyLabel, shortcut } from "../keybindings";
+import { holdWorkspaceShortcuts, keyLabel, shortcut, workspaceShortcutsBlocked } from "../keybindings";
 import { currentWindow } from "nsh/desktop";
 import { Button, Dialog, Tooltip } from "nsh/base";
 import { commonCatalog, notificationCatalog, sidebarCatalog } from "../locale";
@@ -31,6 +31,7 @@ export function WorkspaceRail(props: { store: KaxStore }) {
   const focused = signal(false);
   const serversOpen = signal(false);
   const held = () => inboxOpen() || adding() || serversOpen();
+  effect(()=>{if (held()) return holdWorkspaceShortcuts(store);});
   const hide = () => {
     revealed.set(false);
     hovered.set(false);
@@ -47,7 +48,7 @@ export function WorkspaceRail(props: { store: KaxStore }) {
   const leave = () => hovered.set(false);
   const pinTitle = () => autoHide() ? rail().keepRailOpenTitle : rail().autoHideRailTitle;
   effect(() => {
-    if (!store.settingsOpen()) return keymap.bind(shortcut(store.settings(),"toggleRailAutoHide"),toggle,{when:"always",overFocused:true});
+    if (!workspaceShortcutsBlocked(store)) return keymap.bind(shortcut(store.settings(),"toggleRailAutoHide"),toggle,{when:"always"});
   });
   effect(() => {
     if (!autoHide() || !revealed() || held() || focused() || hovered()) return;

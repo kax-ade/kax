@@ -60,10 +60,11 @@ export function toolRunLabel(summary: ReturnType<typeof summarizeRun>, running: 
 
 // Output is literal text, never Markdown. Only verified paths become
 // interactive; preserve the cheap single text node for ordinary output.
-function OutputText(props:{store:KaxStore;text:string;top?:()=>number;full?:()=>boolean}) {
+function OutputText(props:{store:KaxStore;text:string;historical?:boolean;top?:()=>number;full?:()=>boolean}) {
   const {store}=props;
   const font="text-muted-foreground text-xs leading-4";
   const plain=(text:string)=><Text style={{fontFamily:monoFamily()}} class={props.top?font:font+" max-w-full min-w-0 shrink"}>{text}</Text>;
+  if (props.historical) return plain(props.text);
   const lines=props.text.split("\n");
   const parts=lines.map(segmentPaths);
   if (!parts.some(row=>row.some(p=>p.kind==="path"))) return plain(props.text);
@@ -103,16 +104,16 @@ function OutputText(props:{store:KaxStore;text:string;top?:()=>number;full?:()=>
   return <>{render(binding())}</>;
 }
 
-function CliOutput(props:{store:KaxStore;entry:TranscriptEntry; text:string; label:string}) {
+function CliOutput(props:{store:KaxStore;entry:TranscriptEntry; text:string; historical?:boolean; label:string}) {
   const top=signal(0);
   return <Scroll onScroll={e=>top.set(Math.floor(e.offset.y/16))} testID={"tool-cli-"+props.entry.id} focusable accessibilityLabel={props.label} class="w-full max-h-40">
     <Scroll horizontal class="w-full">
-      <OutputText top={top} store={props.store} text={outputLines(props.text).join("\n")}/>
+      <OutputText historical={props.historical} top={top} store={props.store} text={outputLines(props.text).join("\n")}/>
     </Scroll>
   </Scroll>;
 }
 
-function CappedText(props: { store:KaxStore; entry: TranscriptEntry; text: string; output?: boolean }) {
+function CappedText(props: { store:KaxStore; entry: TranscriptEntry; text: string; historical?:boolean; output?: boolean }) {
   const labels=()=>sessionCatalog(props.store.settings().locale).tool;
   const state = disclosureFor(props.entry);
   const full = props.output ? state.output : state.input;
@@ -123,7 +124,7 @@ function CappedText(props: { store:KaxStore; entry: TranscriptEntry; text: strin
     <View class="gap-1">
       <View class="overflow-hidden" style={full()?{}:{maxHeight:256}}>
         <View class="shrink-0" onLayout={e=>overflow.set(e.bounds.size.height>256)}>
-          {props.output?<OutputText full={full} store={props.store} text={text()}/>:<Text style={{fontFamily:monoFamily()}} class="text-muted-foreground text-xs leading-4">{text()}</Text>}
+          {props.output?<OutputText historical={props.historical} full={full} store={props.store} text={text()}/>:<Text style={{fontFamily:monoFamily()}} class="text-muted-foreground text-xs leading-4">{text()}</Text>}
         </View>
       </View>
       {long() ? (
@@ -154,7 +155,7 @@ export function CommandCode(props:{id:string;command:string;language:string}) {
 }
 
 function QuietToolCallRow(props: {
-  store: KaxStore; entry: TranscriptEntry; result?: ToolResultDetail; active: () => boolean; expanded: () => boolean; toggle: () => void;
+  store: KaxStore; entry: TranscriptEntry; result?: ToolResultDetail; historical?:boolean; active: () => boolean; expanded: () => boolean; toggle: () => void;
 }) {
   const { store, entry, result } = props;
   const session=()=>sessionCatalog(store.settings().locale);
@@ -176,12 +177,12 @@ function QuietToolCallRow(props: {
     typeof params==="string" ? params : JSON.stringify(params,null,2);
   const hasBody = () => desc.command !== undefined || !!input || !!result || !running();
   const shell = desc.kind === "shell";
-  const file = orphan ? undefined : entry.filePath ?? desc.filePath;
-  const target = desc.filePath && (desc.activities?.length??0)<=1 ? trustedFileRef(desc.filePath) : undefined;
+  const file = orphan || props.historical ? undefined : entry.filePath ?? desc.filePath;
+  const target = !props.historical && desc.filePath && (desc.activities?.length??0)<=1 ? trustedFileRef(desc.filePath) : undefined;
   const {command}=desc;
   const cli = command !== undefined && !desc.script && !desc.activities;
   const language = raw.toolName === "PowerShell" ? "powershell" : "shellscript";
-  const preview = cli && !outcome.running ? {
+  const preview = !props.historical && cli && !outcome.running ? {
     command,
     language,
     output: result?.batch ? "" : outcome.output,
@@ -192,13 +193,13 @@ function QuietToolCallRow(props: {
     exitCode: result?.batch ? undefined : outcome.exitCode,
   } : undefined;
   const keepInput = ["Write","write_file","write_to_file"].includes(raw.toolName);
-  const output=()=>outcome.failed ? outcome.output : imageOutput(outcome.output,result?.raw);
-  const images=()=>result && !result.batch?<ToolImages store={store} id={entry.id} metadata={raw.providerMetadata}
+  const output=()=>props.historical || outcome.failed ? outcome.output : imageOutput(outcome.output,result?.raw);
+  const images=()=>!props.historical && result && !result.batch?<ToolImages store={store} id={entry.id} metadata={raw.providerMetadata}
     call={{toolName:raw.toolName,toolCallId:entry.toolCallId,input:args,output:result.text,result:result.raw,
       running:outcome.running,failed:outcome.failed}}/>:null;
   if (!orphan && entry.toolCallId && isEditToolName(raw.toolName)) {
     const callId = entry.toolCallId;
-    const fromSession = store.activeTranscriptDisplay().edits().byToolCall.get(callId);
+    const fromSession = props.historical ? undefined : store.activeTranscriptDisplay().edits().byToolCall.get(callId);
     const edits = fromSession ?? editsOfToolCall(callId, raw.toolName, args,
       result && !result.batch ? {output: result.text, isError: result.isError} : undefined);
     if (edits.length) {
@@ -238,16 +239,16 @@ function QuietToolCallRow(props: {
                 onPress={() => store.openToolReview(callId, index)}><Icon name="split" size={14}/></Button> : null}
             </View>
             {open() ? <View selectable class="mt-1 mb-1.5 gap-2">
-              <ToolDiff labels={()=>session().review} edits={[edit]} cwd={store.activeSession()?.cwd}/>
+              <ToolDiff labels={()=>session().review} edits={[edit]} cwd={props.historical?undefined:store.activeSession()?.cwd}/>
               {index===0?images():null}
-              {keepInput && input ? <CappedText store={store} entry={entry} text={input}/> : null}
-              {outcome.failed && !result?.batch && outcome.output ? <CappedText store={store} entry={entry} text={outcome.output} output/> : null}
+              {keepInput && input ? <CappedText historical={props.historical} store={store} entry={entry} text={input}/> : null}
+              {(props.historical ? index===0 : outcome.failed) && !result?.batch && outcome.output ? <CappedText historical={props.historical} store={store} entry={entry} text={outcome.output} output/> : null}
             </View> : null}
           </View>;
         })}
         {result?.batch === "combined" && result.text ? <View selectable>
           <Text class="text-xs text-muted-foreground">{labels().combinedOutput}</Text>
-          <CliOutput store={store} entry={entry} text={result.text} label={labels().output}/>
+          <CliOutput historical={props.historical} store={store} entry={entry} text={result.text} label={labels().output}/>
         </View> : null}
       </View>;
     }
@@ -300,7 +301,7 @@ function QuietToolCallRow(props: {
           accessibilityLabel={status()+": "+(desc.activities??[desc]).map(activityLabel).join(", ")}
           class="group flex-1 py-0.5 px-1 rounded-sm hover:bg-accent/60"
           onPress={props.toggle}>{content()}</Button> : <View class="flex-1 py-0.5 px-1">{content()}</View>}
-        {desc.kind==="agent" && entry.toolCallId?
+        {!props.historical && desc.kind==="agent" && entry.toolCallId?
           <SubagentOpenAction store={store} entryId={entry.id} callId={entry.toolCallId}/>:null}
         {preview ? (
           <Button testID={"command-preview-" + entry.id} accessibilityLabel={labels().openCommandPreview}
@@ -330,14 +331,14 @@ function QuietToolCallRow(props: {
           {desc.command !== undefined || input ? <Text class="text-muted-foreground text-[11px] font-medium">{shell ? labels().agentInput : labels().input}</Text> : null}
           {desc.command !== undefined ? <CommandCode id={entry.id} command={desc.command} language={language}/> : null}
           {desc.command !== undefined && input ? <Text class="text-muted-foreground text-[11px]">{labels().arguments}</Text> : null}
-          {input ? <CappedText store={store} entry={entry} text={input} /> : null}
+          {input ? <CappedText historical={props.historical} store={store} entry={entry} text={input} /> : null}
           {result ? (
             <View class="pt-2 border-t border-border/60 gap-2">
               <Text class="text-muted-foreground text-[11px] font-medium">{shell && !desc.script ? labels().cliOutput : labels().output}</Text>
               {result.batch === "combined" ? <Text class="text-muted-foreground text-xs italic">{labels().combinedOutput}</Text> : null}
               {(cli || result.batch==="combined") && output() && result.batch!=="shared" ?
-                <CliOutput store={store} entry={entry} text={output()} label={result.batch==="combined"?labels().output:labels().cliOutput}/> :
-                <CappedText store={store} entry={entry} text={result.batch === "shared" ? labels().sharedOutput :
+                <CliOutput historical={props.historical} store={store} entry={entry} text={output()} label={result.batch==="combined"?labels().output:labels().cliOutput}/> :
+                <CappedText historical={props.historical} store={store} entry={entry} text={result.batch === "shared" ? labels().sharedOutput :
                 outcome.output ? output() : labels().noOutput} output />}
               {images()}
             </View>
@@ -383,6 +384,8 @@ function SubagentOpenAction(props:{store:KaxStore;entryId:string;callId:string})
 }
 
 export function ToolRunBlock(props: {
+  // History shares disclosure and formatting, but never resolves IDs or paths against live work.
+  historical?:boolean;
   store: KaxStore; run: Extract<TranscriptDisplayItem, {kind:"tool_run"}>;
 }) {
   const { store, run } = props;
@@ -390,9 +393,9 @@ export function ToolRunBlock(props: {
   const summary = computed(() => summarizeRun(run.calls.map(c => part(c, run.results[c.toolCallId || c.id]))));
   const grouped = () => summary().count > 1;
   const { open } = disclosureFor(first);
-  const active = () => run.turn !== "settled";
+  const active = () => !props.historical && run.turn !== "settled";
   const inFlight = () => active() && summary().inFlight;
-  const expanded = () => open() ?? (run.latest && (run.turn === "running" || inFlight()));
+  const expanded = () => open() ?? (active() && run.latest && (run.turn === "running" || inFlight()));
   const heading = () => toolRunLabel(summary(), inFlight(),sessionCatalog(store.settings().locale).tool);
   return (
     <View testID={`tool-run-group-${first.id}`} class="w-full">
@@ -411,7 +414,7 @@ export function ToolRunBlock(props: {
         </Button>
       ) : null}
       {!grouped() || expanded() ? run.calls.flatMap(call => toolSteps(call, run.results[call.toolCallId || call.id])).map(({entry: c, result}) => (
-        <QuietToolCallRow store={store} entry={c} result={result} active={active}
+        <QuietToolCallRow historical={props.historical} store={store} entry={c} result={result} active={active}
           expanded={disclosureFor(c).details}
           toggle={() => disclosureFor(c).details.update(prev => !prev)} />
       )) : null}

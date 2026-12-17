@@ -7735,6 +7735,72 @@ test("keybinding editor navigation follows registered chats and close returns ho
   expect(app.texts()).toContain("Active: beta");
 });
 
+test("workspace shortcuts allow history while typing but leave Close to the field",async()=>{
+  const app=await open("./Bindings.fixture.tsx",{platform:"windows",width:1050,height:750});
+  await app.press("id:alpha");
+  await app.press("id:beta");
+  await app.type("id:field","message");
+  await app.keyboard.press("ctrl+w");
+  expect(app.texts()).toContain("Active: beta");
+  await app.keyboard.press("alt+left");
+  expect(app.texts()).toContain("Active: alpha");
+  await app.keyboard.press("alt+right");
+  expect(app.texts()).toContain("Active: beta");
+});
+
+test("workspace shortcuts leave terminal control keys to the shell",async()=>{
+  const app=await open("./Bindings.fixture.tsx",{platform:"windows",width:1050,height:750});
+  await app.press("id:alpha");
+  await app.press("id:shell");
+  await app.keyboard.press("ctrl+b");
+  expect(app.texts()).toContain("Terminal: "+JSON.stringify("\x02"));
+  expect(app.texts()).toContain("Sidebar: shown");
+  await app.keyboard.press("ctrl+w");
+  expect(app.texts()).toContain("Active: alpha");
+});
+
+test("workspace shortcuts yield to the rail inbox",async()=>{
+  const app=await open("./App.tsx",{platform:"windows",width:1200,height:820,storage:setupDeferred});
+  await app.waitFor("id:rail-approvals-btn");
+  await app.press("id:rail-approvals-btn");
+  await app.waitFor("id:inbox-close");
+  await app.keyboard.press("ctrl+b");
+  expect(app.layout("id:sidebar-collapse-btn")).not.toBeNull();
+  await app.press("id:inbox-close");
+  await app.keyboard.press("ctrl+b");
+  expect(app.layout("id:sidebar-collapse-btn")).toBeNull();
+});
+
+test("workspace shortcuts toggle the sidebar and search without losing draft text",async()=>{
+  const app=await open("./App.tsx",{platform:"windows",width:1200,height:820,storage:setupDeferred});
+  await app.waitFor("id:new-chat-btn");
+  await app.press("id:new-chat-btn");
+  await app.type("id:draft-prompt-input","still writing");
+  await app.keyboard.press("ctrl+alt+b");
+  await app.waitFor("id:rail-edge");
+  await app.keyboard.press("ctrl+alt+b");
+  await app.waitFor("id:workspace-rail");
+  await app.keyboard.press("ctrl+b");
+  expect(app.layout("id:sidebar-collapse-btn")).toBeNull();
+  await app.keyboard.press("ctrl+b");
+  await app.waitFor("id:sidebar-collapse-btn");
+  await app.keyboard.press("ctrl+shift+f");
+  await app.waitFor("id:global-search-input");
+  await app.keyboard.press("ctrl+alt+b");
+  expect(app.layout("id:rail-edge")).toBeNull();
+  await app.press("id:workspace-dialog-close");
+  expect(app.value("id:draft-prompt-input")).toBe("still writing");
+});
+
+test("workspace shortcuts leave Quick Setup in control",async()=>{
+  const app=await open("./App.tsx",{platform:"windows",width:1200,height:820});
+  await app.waitFor("id:setup-later");
+  await app.keyboard.press("ctrl+alt+b");
+  expect(app.layout("id:rail-edge")).toBeNull();
+  await app.keyboard.press("escape");
+  await app.waitUntil(()=>!app.layout("id:quick-setup"));
+});
+
 test("keybinding editor localizes capture and resets only the shortcuts",async()=>{
   const app=await open("./Fonts.fixture.tsx",{platform:"windows",width:1060,height:850});
   await app.press("id:edit");
@@ -8425,7 +8491,40 @@ test("older round index pins the response control and keeps one active dot throu
   await app.waitFor("id:history-retry-old");
   expect(app.layout("id:history-retry-old")!.y).toBeGreaterThan(header!.y);
   await app.press("id:history-retry-old");
+  await app.waitFor("id:tool-toggle-tc-20");
+  await app.press("id:tool-toggle-tc-20");
   await app.waitFor("text:nothing to commit");
+});
+
+test("older round index retains successful edit warnings without live file actions",async()=>{
+  const app=await open("./RoundHistory.fixture.tsx",{platform:"windows",width:1000,height:1060});
+  await app.waitFor("id:history-toggle-old");
+  await app.press("id:edit-record");
+  await app.press("id:history-toggle-old");
+  await app.waitFor("id:tool-toggle-tc-20");
+  await app.press("id:tool-toggle-tc-20");
+  expect(app.texts()).toContain("Edited with warnings");
+  expect(app.layout("id:tool-review-tc-20")).toBeNull();
+  expect(app.layout("id:tool-open-file-tc-20")).toBeNull();
+});
+
+test("older round index splits a Codex batch into read-only steps with independent results",async()=>{
+  const app=await open("./RoundHistory.fixture.tsx",{platform:"windows",width:1000,height:1060});
+  await app.waitFor("id:history-toggle-old");
+  await app.press("id:batch");
+  await app.press("id:history-toggle-old");
+  await app.waitFor("id:tool-run-toggle-tc-20");
+  await app.press("id:tool-run-toggle-tc-20");
+  expect(app.layout("id:command-preview-tc-20-0")).toBeNull();
+  await app.press("id:tool-toggle-tc-20-0");
+  expect(app.texts()).toContain("* feature");
+  expect(app.texts()).not.toContain("v1.2");
+  await app.press("id:tool-toggle-tc-20-1");
+  expect(app.texts()).toContain("v1.2");
+  await app.press("id:history-toggle-old");
+  expect(app.texts()).not.toContain("* feature");
+  await app.press("id:history-toggle-old");
+  expect(app.texts()).toContain("* feature");
 });
 
 test("older round index shows the answer, retries a failed read and pairs tools across pages",async()=>{
@@ -8435,6 +8534,8 @@ test("older round index shows the answer, retries a failed read and pairs tools 
   await app.press("id:history-toggle-old");
   await app.waitFor("id:history-retry-old");
   await app.press("id:history-retry-old");
+  await app.waitFor("id:tool-toggle-tc-20");
+  await app.press("id:tool-toggle-tc-20");
   await app.waitFor("text:nothing to commit");
   expect(app.texts()).toContain("The working tree is clean.");
   await app.press("id:detail");

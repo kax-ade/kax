@@ -1,5 +1,5 @@
 import { cleanup, effect, keymap, Notifications } from "nsh";
-import { shortcut } from "./keybindings";
+import { shortcut, workspaceShortcutsBlocked } from "./keybindings";
 import { currentWindow, Menu, Window, type MenuItem } from "nsh/desktop";
 import type { KaxStore } from "./store";
 
@@ -37,19 +37,20 @@ export function setupDesktopIntegration(store: KaxStore) {
     }
   }
   effect(()=>{
-    if (store.setupOpen() || store.settingsOpen() || store.machineSettingsTarget() || store.commandPaletteOpen() ||
-        store.projectDialog() || store.workspaceDialog() || store.pluginsOpen()) return;
+    if (workspaceShortcutsBlocked(store)) return;
     const settings=store.settings();
-    return keymap.bind({
+    // Navigation and column controls work from the composer. A terminal still owns its keys.
+    const release=keymap.bind({
       [shortcut(settings,"navBack")]:()=>navigate(-1),
       [shortcut(settings,"navForward")]:()=>navigate(1),
       [shortcut(settings,"openSearch")]:()=>store.openWorkspacePage("search"),
       [shortcut(settings,"toggleSidebar")]:()=>store.toggleSidebar(),
-      [shortcut(settings,"closeSession")]:()=>{
-        if (!store.activeSession() || store.draftMode() || store.activeWorkspacePage()) return;
-        store.openWorkspacePage("home");
-      },
+    },{when:"always"});
+    const releaseClose=keymap.bind(shortcut(settings,"closeSession"),()=>{
+      if (!store.activeSession() || store.draftMode() || store.activeWorkspacePage()) return;
+      store.openWorkspacePage("home");
     },{when:"notEditing"});
+    return ()=>{release();releaseClose();};
   });
 
   // 1. Native application menu & global window shortcuts

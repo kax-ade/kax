@@ -1,3 +1,4 @@
+import { terminalFocus } from "../keybindings";
 import { cleanup, computed, effect, List, Scroll, signal, Text, View, type ScrollRef } from "nsh";
 import {
   Button,
@@ -363,7 +364,7 @@ function TerminalTabView(props: { store: KaxStore; tab: () => TerminalReferenceT
   });
 
   return (
-    <View class="flex-1 flex-col bg-background">
+    <View {...terminalFocus(store)} class="flex-1 flex-col bg-background">
       <View class="px-3 py-1.5 border-b border-border bg-card/60 flex-row items-center justify-between gap-2">
         <Text class="text-muted-foreground text-xs truncate flex-1">
           {`${tab().shell || "shell"} · ${tab().cwd}`}
