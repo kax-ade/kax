@@ -7286,8 +7286,10 @@ test("sidebar language switches project actions, chat details and paging without
   const app=await open("./Projects.fixture.tsx",{platform:"windows",width:800,height:950});
   const key=JSON.stringify(["m","p"]);
   await app.press("id:register");
+  await app.hover("id:more-chats-p");
   expect(app.texts()).toContain("11 more chats");
   await app.press("id:zh-project");
+  await app.hover("id:more-chats-p");
   expect(app.texts()).toContain("还有 11 个对话");
   expect(app.accessibility("id:project-menu-p")?.name).toBe("MyProject 的操作");
   await app.hover("id:project-header-"+key);
@@ -7304,11 +7306,13 @@ test("sidebar language switches project actions, chat details and paging without
   await app.keyboard.press("escape");
   await app.press("id:more-chats-p");
   expect(app.accessibility("id:more-chats-p")?.name).toBe("在 MyProject 中再显示 1 个对话");
-  const expanded=await open("./Projects.fixture.tsx",{platform:"windows",width:800,height:950});
+  // This fixture puts its controls above the list without a scroll container.
+  const expanded=await open("./Projects.fixture.tsx",{platform:"windows",width:800,height:1300});
   await expanded.press("id:register");
   await expanded.press("id:more-chats-p");
   await expanded.press("id:zh-project");
   expect(expanded.texts()).toContain("Chat 20");
+  await expanded.hover("id:more-chats-p");
   expect(expanded.texts()).toContain("还有 1 个对话");
 });
 
@@ -7473,7 +7477,9 @@ test("keybinding editor rejects bare keys and rebinds a live rail action until r
 test("app and machine settings use compact navigation in a 576px or narrower frame", async () => {
   const app = await open("./App.tsx",{platform:"windows",width:640,height:780,storage:setupDeferred});
   await app.waitFor("id:rail-settings-btn");
+  await app.waitUntil(()=>{const node=app.accessibility("id:nav-machine-settings-btn");return !!node && !node.disabled;});
   await app.press("id:rail-settings-btn");
+  await app.waitFor("id:settings-section-picker");
   expect(app.layout("id:settings-rail")).toBeNull();
   await app.press("id:settings-section-picker");
   await app.press("id:settings-nav-keybindings");
@@ -7481,6 +7487,7 @@ test("app and machine settings use compact navigation in a 576px or narrower fra
   expect(app.layout("id:settings-reset-btn")).toBeNull();
   await app.press("id:settings-close-btn");
   await app.press("id:nav-machine-settings-btn");
+  await app.waitFor("id:machine-section-picker");
   expect(app.layout("id:machine-settings-rail")).toBeNull();
   await app.press("id:machine-section-picker");
   await app.press("id:machine-nav-permissions");
@@ -7491,11 +7498,13 @@ test("desktop panels fit and center in the available window", async () => {
   for (const [width, height] of [[1440, 880], [800, 500]]) {
     const app = await open("./App.tsx", { platform: "windows", width, height,storage:setupDeferred });
     await app.waitFor("id:rail-settings-btn");
+    await app.waitUntil(()=>{const node=app.accessibility("id:nav-machine-settings-btn");return !!node && !node.disabled;});
     for (const [trigger, dialog, close] of [
       ["rail-settings-btn", "settings-rail", "settings-close-btn"],
       ["nav-machine-settings-btn", "machine-settings-header", "machine-settings-close-btn"],
     ]) {
       await app.press("id:" + trigger);
+      await app.waitFor("id:"+dialog);
       const panel = app.layout("id:" + dialog)!;
       // Dialog itself is the overlay. Measure the visible panel via its first child.
       const border = dialog === "settings-rail" ? 0 : 1;
