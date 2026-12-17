@@ -2945,6 +2945,7 @@ returns to idle.
 
 In NSH, type `/` at the start of the composer to see the chat’s commands.
 Use the arrow keys and Enter or Tab, or click a suggestion, to fill the draft.
+While you compose text with an input method, the arrow keys stay with its candidate list.
 For `/model`, type part of the model name to narrow the list. Press Escape to
 dismiss suggestions. Screen readers can announce the number of matching
 commands or people and the highlighted option while focus stays in the composer.

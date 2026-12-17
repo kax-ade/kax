@@ -292,8 +292,13 @@ export function ComposerCard(props: { store: KaxStore }) {
 
   const isRunning = () => store.activeTranscriptDisplay().activity.kind === "running";
   const inputFocused = signal(false);
+  // Arrows, Tab, Space, Escape and Enter belong to the IME candidate window.
+  const composing = signal(false);
+  effect(()=>{
+    if (composerLocked() || store.activeSession()?.suspension) composing.set(false);
+  });
   effect(() => {
-    if (!inputFocused() || store.draftMode() || store.branch.intent() || store.settingsOpen() ||
+    if (!inputFocused() || composing() || store.draftMode() || store.branch.intent() || store.settingsOpen() ||
         store.pluginsOpen() || store.commandPaletteOpen() || store.activeWorkspacePage() || store.workspaceDialog()) return;
     const menu = slashMatches().length || people().length || mentionMatches().length;
     if (!menu && (!isRunning() || store.decisionBlock())) return;
@@ -303,7 +308,7 @@ export function ComposerCard(props: { store: KaxStore }) {
     }, {when:"always",forFocus:true});
   });
   effect(()=>{
-    if (!inputFocused() || !slashMatches().length) return;
+    if (!inputFocused() || composing() || !slashMatches().length) return;
     const step=(delta:number)=>{
       const n=slashMatches().length;
       const next=(slashIndex()+delta+n)%n;
@@ -316,7 +321,7 @@ export function ComposerCard(props: { store: KaxStore }) {
     return ()=>{up();down();tab();};
   });
   effect(()=>{
-    if (!inputFocused() || slashMatches().length || !people().length) return;
+    if (!inputFocused() || composing() || slashMatches().length || !people().length) return;
     const step = (delta:number)=>{
       selectedPerson.update(n=>(n+delta+people().length)%people().length);
       reveal(selectedPerson());
@@ -388,7 +393,7 @@ export function ComposerCard(props: { store: KaxStore }) {
         <SuggestionStatus count={slashMatches().length?0:people().length} labels={pickerCatalog(store).session.mentions}/>
         {slashMatches().length || people().length || mentionMatches().length ?
           <Overlay anchor={anchor()} align="start" placement="top" margin={8} offset={4}
-            onPosition={e=>available.set(Math.max(0,e.available.height))} onPressOutside={dismiss} onCancel={dismiss}
+            onPosition={e=>available.set(Math.max(0,e.available.height))} onPressOutside={dismiss} onCancel={composing()?undefined:dismiss}
             style={{width:Math.min(slashMatches().length?320:256,Math.max(1,windowSize().width-16))}}>
           {slashMatches().length > 0 ? (
           <SlashMenu rows={slashMatches()} labels={pickerCatalog(store).session.commands} vendor={providerLabel(vendorLabel())}
@@ -456,7 +461,8 @@ export function ComposerCard(props: { store: KaxStore }) {
               accessibilityControls={slashMatches().length?nav.controls():people().length || mentionMatches().length?mentions.controls():null}
               accessibilityActiveDescendant={slashMatches().length?nav.active(slashIndex()):people().length?mentions.active(selectedPerson()):null}
               testID="composer-input" readonly={store.assistance.planLocked()} disabled={store.sending() || !!store.composerBlock()}
-              onFocus={()=>inputFocused.set(true)} onBlur={()=>inputFocused.set(false)}
+              onFocus={()=>inputFocused.set(true)} onBlur={()=>{inputFocused.set(false);composing.set(false);}}
+              onCompositionChange={e=>composing.set(e.composing)}
               class="w-full bg-transparent text-foreground text-sm"
               style={{ minHeight: 46, maxHeight: 160 }}
               multiline
@@ -477,7 +483,7 @@ export function ComposerCard(props: { store: KaxStore }) {
                 selectedPerson.set(0);
                 store.composerDraft.set(e.value);
               }}
-              onSubmit={(e) => submitText(e.text)}
+              onSubmit={e=>{if(!composing()) submitText(e.text);}}
             />
           </View>}
 

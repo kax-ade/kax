@@ -1580,6 +1580,46 @@ test("mention space commits only a typed unique name, never a paste or dismissed
   expect(app.value(field)).toBe("@Ali @Sam 1 @Sam 2 @Sam 3 ");
 });
 
+test("composer typeahead leaves candidate navigation to the IME and resumes after cancellation",async()=>{
+  const app=await open("./Typeahead.fixture.tsx",{platform:"windows",width:640,height:520});
+  const field="id:composer-input";
+  await app.paste(field,{text:"@Sa"});
+  await app.compose(field,"ni");
+  await app.keyboard.press("down");
+  await app.compose(field,"");
+  expect(app.accessibility("id:mention-person-user0")?.selected).toBe(true);
+  await app.keyboard.press("down");
+  await app.keyboard.press("tab");
+  expect(app.value(field)).toBe("@Sam 1 ");
+});
+
+test("composer typeahead leaves Escape and Enter to the IME instead of dismissing or accepting a command",async()=>{
+  const app=await open("./Typeahead.fixture.tsx",{platform:"windows",width:640,height:520});
+  const field="id:composer-input";
+  await app.paste(field,{text:"/"});
+  await app.compose(field,"ni");
+  await app.keyboard.press("escape");
+  expect(app.texts()).toContain("12 commands available");
+  await app.compose(field,"hao");
+  await app.keyboard.press("enter");
+  await app.compose(field,"");
+  expect(app.value(field)).toBe("/");
+  await app.keyboard.press("enter");
+  expect(app.value(field)).toBe("/task0 ");
+});
+
+test("draft slash keeps IME navigation out of the command list",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:720,height:820});
+  const field="id:draft-prompt-input";
+  await app.paste(field,{text:"/"});
+  expect(app.accessibility("id:slash-cmd-goal")?.selected).toBe(true);
+  await app.compose(field,"ni");
+  await app.keyboard.press("down");
+  await app.compose(field,"");
+  await app.keyboard.press("tab");
+  expect(app.value(field)).toBe("/goal ");
+});
+
 test("composer typeahead keeps the replacement highlighted when the previous option detaches",()=>{
   const nav=suggestionNavigation();
   const old=nav.option(0);

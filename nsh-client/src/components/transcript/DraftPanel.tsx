@@ -76,6 +76,8 @@ export function DraftPanel(props: { store: KaxStore }) {
   const alternatives = store.recentFolders;
   const anchor=signal<ViewRef|null>(null);
   const focused=signal(false);
+  const composing=signal(false);
+  effect(()=>{if(locked()) composing.set(false);});
   const dismissed=signal(false);
   const selected=signal(0);
   const caret=signal<{text:string;pos:number}|null>(null);
@@ -108,7 +110,7 @@ export function DraftPanel(props: { store: KaxStore }) {
     input?.setSelection(edit.caret);
   }
   effect(()=>{
-    if(!focused() || !rows().length) return;
+    if(!focused() || composing() || !rows().length) return;
     const move=(step:number)=>{
       const count=rows().length;
       selected.set((highlighted()+step+count)%count);
@@ -191,7 +193,7 @@ export function DraftPanel(props: { store: KaxStore }) {
           <SuggestionStatus count={rows().length} labels={pickerCatalog(store).session.commands}/>
           {rows().length?<Overlay anchor={anchor()} placement="top" align="start" margin={8} offset={4}
             onPosition={e=>available.set(Math.max(0,e.available.height))}
-            onPressOutside={()=>dismissed.set(true)} onCancel={()=>dismissed.set(true)}
+            onPressOutside={()=>dismissed.set(true)} onCancel={composing()?undefined:()=>dismissed.set(true)}
             style={{width:Math.min(320,Math.max(1,windowSize().width-16))}}>
             <SlashMenu rows={rows()} labels={pickerCatalog(store).session.commands} vendor={providerLabel(store.spawnVendor())}
               navigation={nav} available={available()} selected={highlighted()} highlight={i=>selected.set(i)} choose={choose}
@@ -274,7 +276,8 @@ export function DraftPanel(props: { store: KaxStore }) {
               pasteBehavior="report" pasteMaxSize={MAX_ATTACHMENT_BYTES}
               onPaste={e=>{if(!locked()) pasteIntoComposer(e,input,attachBlock()?undefined:pickAttachments);}}
               testID="draft-prompt-input" disabled={locked()} readonly={store.assistance.planLocked()}
-              ref={node=>{input=node;}} onFocus={()=>focused.set(true)} onBlur={()=>focused.set(false)}
+              ref={node=>{input=node;}} onFocus={()=>focused.set(true)} onBlur={()=>{focused.set(false);composing.set(false);}}
+              onCompositionChange={e=>composing.set(e.composing)}
               onSelectionChange={e=>caret.set({text:store.draftText(),pos:e.start})}
               class="w-full bg-transparent text-foreground text-sm"
               style={{ minHeight: 66, maxHeight: 192 }}
@@ -283,7 +286,7 @@ export function DraftPanel(props: { store: KaxStore }) {
               placeholder={labels().placeholder}
               value={store.draftText()}
               onChange={e=>{dismissed.set(false);selected.set(0);nav.reset();store.draftText.set(e.value);}}
-              onSubmit={(e) => submitDraft(e.text)}
+              onSubmit={e=>{if(!composing()) submitDraft(e.text);}}
             />
           </View>
 
