@@ -1471,6 +1471,15 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }
 
     const type = typeof msg.type === "string" ? msg.type : "";
+    // A native callback queued before removal can arrive after publication.
+    // While dialing or refreshing, new hosts can answer before their roster.
+    if(origin==="relay" && relayState()==="connected" && lastRoster()!==null &&
+      typeof msg.sourceMachineId==="string" &&
+      (type==="session.list.result" || type==="session.event" || type==="project.list.result" || type==="project.lifecycle") &&
+      !remoteMachines().some(m=>m.machineId===msg.sourceMachineId && m.online)) {
+      if(earlyInventory?.revision===relayRevision) earlyInventory.frames.push(raw);
+      return;
+    }
     if(type==="session.rounds.result"){
       publishEvents();
       history.receive(origin,msg);
@@ -2300,7 +2309,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         relayAccountId.set(res.accountId ?? accountId ?? null);
         relayUrl.set(res.relayUrl ?? relayClient.relayUrl ?? null);
         relayAccountLabel.set(res.displayName || res.accountId || "Relay");
-        remoteMachines.set(Array.isArray(res.machines) ? res.machines : []);
+        if(Array.isArray(res.machines)) publishRelayRoster(res.machines);
         relayError.set(null);
       });
       refreshRelayPlugins();
@@ -2428,10 +2437,38 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }
   }
 
+  // Only a fresh registry answer can evict a machine. Keep the read-only
+  // snapshot through a relay outage and leave unsent drafts keyed to their
+  // original host. Shared workspace folders are independent of this inventory.
+  function publishRelayRoster(machines:RemoteMachineInfo[]) {
+    const online=new Set(machines.filter(m=>m.online).map(m=>m.machineId));
+    const scope=namespace("relay");
+    const selected=activeSession();
+    batch(()=>{
+      publishEvents();
+      remoteMachines.set(machines);
+      if(selected?.origin==="relay" && !online.has(selected.machineId)) selectedSessionId.set(null);
+      if(resumeAfterDial && !online.has(resumeAfterDial.machine)) resumeAfterDial=undefined;
+      relaySessions.update(rows=>rows.filter(row=>online.has(row.machineId)));
+      relayProjects.update(rows=>rows.filter(row=>!!row.machineId && online.has(row.machineId)));
+      transcriptCache.update(cache=>{
+        const stale=Object.keys(cache).filter(key=>{
+          const [account,machine]=JSON.parse(key);
+          return account===scope && !online.has(machine);
+        });
+        if(!stale.length) return cache;
+        const next={...cache};
+        for(const key of stale) delete next[key];
+        return next;
+      });
+    });
+  }
+
   // The pool supplies the backoff. One fresh roster covers every due dial,
   // including failures that arrived before connectAccount finished.
   const retryAt=new WeakMap<MachineDialFailure,number>();
   const refreshingRoster=signal<number|null>(null);
+  let earlyInventory:{revision:number;frames:string[]}|undefined;
   let rosterError:{revision:number;message:string}|undefined;
   effect(()=>{
     if(relayState()!=="connected" || relayBusy() || refreshingRoster()===relayRevision) return;
@@ -2457,6 +2494,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const revision=relayRevision;
     if(refreshingRoster()===revision) return;
     refreshingRoster.set(revision);
+    const waiting:string[]=[];
+    earlyInventory={revision,frames:waiting};
     const failures=Object.values(dialFailures());
     const started=Date.now();
     try {
@@ -2470,16 +2509,17 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         if(failure.retryAfter<=started) retryAt.set(failure,finished+30_000);
         else if(failure.retryAfter<=finished) retryAt.set(failure,finished+250);
       }
-      await Promise.all([shared.refresh(), shared.loadAccess()]);
-      if (revision!==relayRevision) return;
       const res = JSON.parse(raw) as { machines?: RemoteMachineInfo[] };
+      earlyInventory=undefined;
       if (Array.isArray(res.machines)) {
-        remoteMachines.set(res.machines);
+        publishRelayRoster(res.machines);
         lastRoster.set(Date.now());
+        for(const frame of waiting) handleIncomingEvent("relay",frame);
         if(rosterError?.revision===revision && relayError()===rosterError.message) relayError.set(null);
         rosterError=undefined;
         refreshRelayPlugins();
       }
+      await Promise.all([shared.refresh(), shared.loadAccess()]);
     } catch (err) {
       if (revision===relayRevision) {
         // A failed roster fetch never reached the pool. Delay the next
@@ -2490,6 +2530,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         relayError.set(rosterError.message);
       }
     } finally {
+      if(earlyInventory?.revision===revision) earlyInventory=undefined;
       if(refreshingRoster()===revision) refreshingRoster.set(null);
     }
   }

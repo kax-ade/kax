@@ -55,7 +55,9 @@ the workspace’s **Machines** page. NSH requests that machine’s registered fo
 sessions, models and plugins without disconnecting your other machines. While
 the relay stays connected, NSH automatically retries failed connections to
 machines listed as online. When a refresh shows a machine offline, its
-previous error and retry delay clear.
+previous error and retry delay clear. Its sessions and live folder registrations
+leave the list until the machine returns. Shared workspace folders remain listed,
+and unsent text stays with the original chat.
 
 Set your local display name in **Settings > Account > Local workspace > Display name**.
 Saving updates the name shown in local session presence immediately and keeps it for the next

@@ -5429,6 +5429,59 @@ test("plugin package local file cancellation, URL refusal and remote permission 
   expect(app.texts()).toContain("relay:worker:q1:true");
 });
 
+test("relay roster drops only offline machine inventory and replay while retaining unsent text",async()=>{
+  const {store,relay,roster}=connectedStore();
+  const a=store.remoteMachines()[0];
+  const b={...a,machineId:"b",name:"Beta"};
+  store.remoteMachines.set([a,b]);
+  store.machineFilter.set("all");
+  relay.emit({type:"project.list.result",sourceMachineId:"b",projects:[
+    {projectId:"alpha",machineId:"b",name:"Beta",path:"/repo"},
+  ]});
+  relay.emit({type:"session.list.result",sourceMachineId:"b",sessions:[
+    {sessionId:"other",machineId:"b",vendor:"codex",cwd:"/repo",lastSeq:0},
+  ]});
+  store.selectSession("chat");
+  store.composerDraft.set("unsent");
+  relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",seq:1,event:{kind:"user_message",data:{text:"Before"}}});
+  let online=false;
+  let fail=false;
+  Object.assign(relay,{
+    refreshMachines:async()=>{
+      if(fail) {roster();throw Error("Unavailable");}
+      if(online) roster();
+      return JSON.stringify({machines:[{...a,online},b]});
+    },
+    orgTree:async()=>JSON.stringify({workspaces:[]}),
+    machineAccess:async()=>"[]",
+  });
+  await store.refreshRelayMachines();
+  expect(store.sessions().map(s=>s.sessionId)).toEqual(["other"]);
+  expect(store.projects().map(p=>p.machineId)).toEqual(["b"]);
+  expect(store.selectedSessionId()).toBeNull();
+  relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",seq:2,event:{kind:"user_message",data:{text:"Late"}}});
+  roster();
+  relay.emit({type:"project.list.result",sourceMachineId:"a",projects:[
+    {projectId:"alpha",machineId:"a",name:"Alpha",path:"/repo"},
+  ]});
+  expect(store.sessions().map(s=>s.sessionId)).toEqual(["other"]);
+  expect(store.projects().map(p=>p.machineId)).toEqual(["b"]);
+  fail=true;
+  await store.refreshRelayMachines();
+  expect(store.sessions().map(s=>s.sessionId)).toEqual(["other"]);
+  fail=false;
+  online=true;
+  await store.refreshRelayMachines();
+  expect(store.sessions().map(s=>s.sessionId)).toContain("chat");
+  store.selectSession("chat");
+  await new Promise(resolve=>setTimeout(resolve,60));
+  expect(store.activeTranscript().entries.length).toBe(0);
+  expect(store.composerDraft()).toBe("unsent");
+  Object.assign(relay,{refreshMachines:async()=>JSON.stringify({machines:[b]})});
+  await store.refreshRelayMachines();
+  expect(store.sessions().map(s=>s.sessionId)).toEqual(["other"]);
+});
+
 test("relay dial retries an online host once per failure and cancels cleared and replaced attempts",async()=>{
   const {store,relay}=connectedStore();
   const attempts:string[]=[];
