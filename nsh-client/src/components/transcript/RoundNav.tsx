@@ -1,6 +1,6 @@
-import { computed, createMotion, effect, inputModality, reduceMotion, signal, Text, View } from "nsh";
+import { cleanup, computed, Overlay, type ViewRef, createMotion, effect, inputModality, reduceMotion, signal, Text, View } from "nsh";
 import { elapsedLabel, formatTurnTimestamp, sessionCatalog } from "../../locale";
-import { Button, Tooltip } from "nsh/base";
+import { Button } from "nsh/base";
 import { elapsedMs } from "../../../../packages/client/src/components/transcript/elapsed";
 import type { TranscriptRound } from "../../transcript";
 
@@ -33,6 +33,24 @@ export function RoundNav(props: {
   const locale=()=>props.locale??"system";
   const session=computed(()=>sessionCatalog(locale()));
   const height=signal(0);
+  // A native Tooltip cannot be hovered. Share one selectable overlay across
+  // dots, keeping Tauri's pointer-only delay and grace when crossing the gap.
+  const preview=signal<string|null>(null);
+  const anchor=signal<ViewRef|null>(null);
+  let hovering:string|undefined;
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  const cancel=()=>clearTimeout(timer);
+  const dismiss=()=>{cancel();hovering=undefined;preview.set(null);anchor.set(null);};
+  const leave=()=>{cancel();timer=setTimeout(dismiss,80);};
+  function enter(id:string,node:ViewRef) {
+    cancel();
+    hovering=id;
+    anchor.set(node);
+    if (preview()===id) return;
+    preview.set(null);
+    timer=setTimeout(()=>preview.set(id),400);
+  }
+  cleanup(cancel);
   const focus=signal<string|null>(null);
   const top=computed(()=>{
     // Each 16px button has a 6px gap to the next, with 12px at both ends.
@@ -49,6 +67,7 @@ export function RoundNav(props: {
   const ready=computed(()=>height()>0 && rounds().length>0);
   effect(()=>{
     void props.chat; // Reset focus and motion when the conversation changes.
+    dismiss();
     previous=undefined;
     focus.set(null);
     slide.reset();
@@ -70,12 +89,14 @@ export function RoundNav(props: {
       onWheel={e=>{
         const delta=railWheelDelta(e.delta.y,e.deltaMode,e.modifiers.control);
         if(!delta)return;
+        dismiss();
         focus.set(null);
         props.onWheel(delta);
       }}>
           <View class="absolute inset-x-0 items-center gap-1.5 py-3"
             style={{top:top(),transform:slide.transform}}>
             {rounds().map((round, idx) => {
+              let dot:ViewRef|undefined;
               const isLast = idx === rounds().length - 1;
               const active = () => visibleRounds().has(round.index);
               const dotClass = () => {
@@ -88,26 +109,19 @@ export function RoundNav(props: {
 
               return (
                 <View class="w-full h-4 shrink-0"
+                  ref={node=>{
+                    dot=node;
+                    // A streamed answer can replace the native dot under the same round ID.
+                    if (node && hovering===round.id) anchor.set(node);
+                  }}
+                  onMouseEnter={()=>{if(dot)enter(round.id,dot);}} onMouseLeave={leave}
                   onFocusIn={()=>focus.set(inputModality()==="keyboard"?round.id:null)}
                   onFocusOut={()=>{if(focus()===round.id)focus.set(null);}}>
                 <Button
                   testID={`round-dot-${round.index}`}
                   accessibilityLabel={round.prompt?session().round.jumpTo.replace("{{prompt}}",()=>round.prompt!):session().round.jumpToUntitled}
-                  tooltip={<Tooltip placement="right" class="w-80 px-3 py-2 gap-1.5 rounded-md bg-popover border border-border shadow-md">
-                    {round.ts ? <Text class="text-xs text-muted-foreground">{roundWhen(round,isLast && running(),locale(),session())}</Text> : null}
-                    <View>
-                      <Text class="text-[11px] text-muted-foreground font-medium">{session().round.summaryQuestion}</Text>
-                      <Text class="text-popover-foreground text-xs leading-4 max-h-12 overflow-hidden">{round.prompt || session().round.summaryUntitled}</Text>
-                    </View>
-                    <View>
-                      <Text class="text-[11px] text-muted-foreground font-medium">{session().round.summaryAnswer}</Text>
-                      {round.answer ? (
-                        <Text class="text-popover-foreground text-xs leading-4 max-h-20 overflow-hidden">{round.answer}</Text>
-                      ) : <Text class="text-muted-foreground text-xs italic">{isLast && running() ? session().round.summaryRunning : session().round.summaryNoAnswer}</Text>}
-                    </View>
-                  </Tooltip>}
                   class="group w-full h-4 rounded-sm items-center justify-center"
-                  onPress={() => onSelectRound(round.index)}
+                  onPress={() => {dismiss();onSelectRound(round.index);}}
                 >
                   <View testID={`round-mark-${round.index}`} class={dotClass()} />
                 </Button>
@@ -115,6 +129,30 @@ export function RoundNav(props: {
               );
             })}
           </View>
+      {(()=>{
+        const target=preview();
+        if (!target) return null;
+        const round=rounds().find(r=>r.id===target);
+        if (!round) return null;
+        const isLast=round===rounds().at(-1);
+        return <Overlay anchor={anchor()} placement="right" margin={6} offset={4}
+          onMouseEnter={cancel} onMouseLeave={leave} onCancel={dismiss} onPressOutside={dismiss}
+          class="w-80 px-3 py-2 rounded-md bg-popover border border-border shadow-md">
+          <View selectable class="gap-1.5">
+            {round.ts ? <Text class="text-xs text-muted-foreground">{roundWhen(round,isLast && running(),locale(),session())}</Text> : null}
+            <View>
+              <Text class="text-[11px] text-muted-foreground font-medium">{session().round.summaryQuestion}</Text>
+              <Text class="text-popover-foreground text-xs leading-4 max-h-12 overflow-hidden">{round.prompt || session().round.summaryUntitled}</Text>
+            </View>
+            <View>
+              <Text class="text-[11px] text-muted-foreground font-medium">{session().round.summaryAnswer}</Text>
+              {round.answer ? (
+                <Text class="text-popover-foreground text-xs leading-4 max-h-20 overflow-hidden">{round.answer}</Text>
+              ) : <Text class="text-muted-foreground text-xs italic">{isLast && running() ? session().round.summaryRunning : session().round.summaryNoAnswer}</Text>}
+            </View>
+          </View>
+        </Overlay>;
+      })()}
     </View>
   );
 }

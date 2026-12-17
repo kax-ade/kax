@@ -1474,8 +1474,35 @@ test("history rail centers the newest visible prompt and follows keyboard focus"
   await app.wait(250);
   // Native Tab starts at the first visible button in the clipped rail.
   expect(mark(10).y+3).toBe(220);
+  expect(app.texts()).not.toContain("Question");
   await app.keyboard.press("enter");
   expect(app.texts()).toContain("Selected 10");
+});
+
+test("history rail waits for deliberate hover and keeps the summary open over the panel",async()=>{
+  const app=await open("./HistoryRail.fixture.tsx",{platform:"windows",width:440,height:440,clock:{}});
+  await app.hover("id:round-dot-20");
+  await app.wait(275);
+  await app.hover("id:round-dot-19");
+  await app.wait(175);
+  expect(app.texts()).not.toContain("Question");
+  await app.wait(250);
+  expect(app.texts()).toContain("Question");
+  const original=app.layout("text:Final answer")!;
+  await app.hover("text:Final answer");
+  await app.keyboard.press("f6");
+  await app.wait(230);
+  expect(app.texts()).toContain("Answer 19 updated");
+  expect(app.layout("text:Final answer")?.y).toBe(original.y);
+  expect(app.texts()).toContain("Question");
+  await app.keyboard.press("escape");
+  expect(app.texts()).not.toContain("Question");
+  await app.hover("id:round-dot-20");
+  await app.wait(450);
+  expect(app.texts()).toContain("Question");
+  await app.hover("text:Selected 19,20");
+  await app.wait(100);
+  expect(app.texts()).not.toContain("Question");
 });
 
 test("history rail keeps the active end in view while scrolling a long transcript", async()=>{
