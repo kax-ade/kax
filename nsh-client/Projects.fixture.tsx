@@ -22,6 +22,7 @@ mount(() => {
   let batchMoves=false;
   let failNext = false;
   let refusePermissions=false;
+  let movedBeta=false;
   let accessAttempt = 0;
   let withdraw = false;
   const fixtureTree = ():string => JSON.stringify({workspaces:fake.workspaces()});
@@ -52,7 +53,8 @@ mount(() => {
         if (attempt===2) return "[]";
         return JSON.stringify([{machineId:"a",permission:"read"},{machineId:"b",permission:"none"}]);
       }
-      return JSON.stringify(["a","b"].map(machineId=>({machineId,permission:"write"})));
+      return JSON.stringify(["a","b"].map(machineId=>({machineId,permission:"write",
+        projectWorkspaceId:movedBeta ? (machineId==="b"?"another":"studio") : undefined})));
     },
     deleteCheckout:async id => {actions.update(a=>[...a,"unfile:"+id]);return "";},
     unregisterFolder:async (machine,id) => {actions.update(a=>[...a,"remove:"+machine+":"+id]);},
@@ -166,7 +168,7 @@ mount(() => {
       fake.workspaces.set([workspace]);
       managed.switchWorkspace("all","studio");
     }}><Text>Open shared workspace</Text></Button>
-    <Button testID="scope-beta" onPress={()=>store.remoteMachines.update(ms=>ms.map(m=>m.machineId==="b"?{...m,workspaceId:"another"}:m))}>
+    <Button testID="scope-beta" onPress={()=>{movedBeta=true;void fake.loadAccess();}}>
       <Text>Move Beta</Text>
     </Button>
     <Button testID="disconnect-alpha" onPress={()=>store.remoteMachines.update(ms=>ms.filter(m=>m.machineId!=="a"))}>

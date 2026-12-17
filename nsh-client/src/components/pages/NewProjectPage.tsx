@@ -15,7 +15,7 @@ import { basenameOf } from "../../workspace";
 import { workspace as workspaceEn } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
 import { workspace as workspaceJa } from "../../../../packages/client/src/i18n/catalogs/ja/workspace";
 import { workspace as workspaceZh } from "../../../../packages/client/src/i18n/catalogs/zh-CN/workspace";
-import { pathKey, projectKey, projectMachines, writable } from "../../projects";
+import { pathKey, projectKey, writable } from "../../projects";
 import { localFiling } from "../../localFiling";
 import { localBinding } from "../../sessionView";
 import { Icon } from "../../ui/icons";
@@ -155,9 +155,11 @@ export function FolderBrowse(props: {
 
 export function ProjectMachine(props: {
   store: KaxStore; workspaceId?:string; machine?: {name:string;machineId:string}; disabled: boolean; choose: (id:string) => void;
-  requireWrite?:boolean; offlineName?:string;
+  requireWrite?:boolean; offlineName?:string; chosenId?:string;
 }) {
   const copy=()=>creationLabels(props.store);
+  const notice=()=>props.machine?.machineId ?? (props.chosenId &&
+    props.store.shared.machineAccess(props.chosenId)==="unknown" ? props.chosenId : undefined);
   return <>
           <Text class="text-xs text-foreground font-medium">{copy().project.panel.machineLabel}</Text>
           <Menu placement="bottom" align="start" popupClass={MENU_POPUP_CLASS + " w-64"}
@@ -166,14 +168,14 @@ export function ProjectMachine(props: {
               <Text class="text-xs text-foreground shrink truncate">{props.machine?.name ?? props.offlineName ?? copy().project.panel.machinePlaceholder}</Text>
               <Icon name="chevronDown" size={14} />
             </Button>}>
-            {projectMachines(props.store.remoteMachines(),props.workspaceId).map(m => <MenuItem testID={"project-machine-" + m.machineId}
+            {props.store.shared.projectMachines(props.workspaceId).map(m => <MenuItem testID={"project-machine-" + m.machineId}
               disabled={props.requireWrite && !props.store.shared.writableMachine(m.machineId)}
               class={MENU_ITEM_CLASS} onSelect={() => props.choose(m.machineId)}>
               <MachineAccessMark store={props.store} machineId={m.machineId}/>
               <Text class="text-xs text-popover-foreground">{m.name}</Text>
             </MenuItem>)}
           </Menu>
-          {props.workspaceId && props.machine ? <MachineAccessNotice store={props.store} machineId={props.machine.machineId}/> : null}
+          {props.workspaceId && notice() ? <MachineAccessNotice store={props.store} machineId={notice()!}/> : null}
   </>;
 }
 
@@ -190,7 +192,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
   const workspaceId = signal(store.shared.selected());
   const workspace = () => store.shared.workspaces().find(w => w.workspaceId === workspaceId());
   const shared = () => !!workspaceId();
-  const online = () => projectMachines(store.remoteMachines(),workspaceId());
+  const online = () => store.shared.projectMachines(workspaceId());
   const chosen = signal(draft?.machine ?? online()[0]?.machineId ?? "");
   // A late roster must never turn an unaddressed path into a checkout.
   const machine = () => shared() ? online().find(m => m.machineId === chosen())
@@ -407,7 +409,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
           </View>
         )}</View> : null}
         <View class="gap-1.5">
-          <ProjectMachine store={store} workspaceId={workspaceId()} machine={machine()} disabled={busy()} choose={chooseMachine}
+          <ProjectMachine store={store} workspaceId={workspaceId()} machine={machine()} chosenId={chosen()} disabled={busy()} choose={chooseMachine}
             requireWrite={!chosen() && !!path()} />
           {shared() && !machine() && (chosen() || !online().length) ?
             <Text class={"text-xs "+(path().trim() || chosen()?"text-destructive":"text-muted-foreground")}>{chosen() ?

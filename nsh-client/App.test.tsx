@@ -2847,7 +2847,7 @@ test("checkout waits for the targeted daemon, deduplicates retries and cancels o
   const changed = shared.add("w",id,"a","/moved").catch(err=>String(err));
   workspaceId="another";
   ack("a");
-  expect(await changed).toContain("offline or read-only");
+  expect(await changed).toContain("outside this workspace");
   workspaceId="w";
   const cancelled = shared.add("w",id,"a","/other").catch(err => String(err));
   shared.clear();
@@ -6783,6 +6783,54 @@ test("machine access distinguishes first check, failed or omitted hosts and expl
   expect(app.enabled("id:project-browse")).toBe(false);
 });
 
+test("machine access excludes stale hosts before the first verified workspace response",async()=>{
+  const {store,relay}=connectedStore();
+  store.shared.clear();
+  store.shared.selected.set("studio");
+  Object.assign(relay,{machineAccess:async()=>{throw Error("offline");}});
+  const loading=store.shared.loadAccess();
+  expect(store.sidebarHosts()).toEqual([]);
+  await loading;
+  expect(store.sidebarHosts()).toEqual([]);
+  Object.assign(relay,{machineAccess:async()=>"[]"});
+  await store.shared.loadAccess();
+  expect(store.sidebarHosts()).toEqual([]);
+  Object.assign(relay,{machineAccess:async()=>JSON.stringify([{machineId:"a",permission:"write"}])});
+  await store.shared.loadAccess();
+  expect(store.sidebarHosts().length).toBe(1);
+});
+
+test("machine access scopes projects without changing the direct machine roster",async()=>{
+  const {store,relay}=connectedStore();
+  const shared=store.shared;
+  shared.selected.set("studio");
+  const refresh=async(projectWorkspaceId?:string|null)=>{
+    Object.assign(relay,{machineAccess:async()=>JSON.stringify([{machineId:"a",permission:"write",projectWorkspaceId}])});
+    await shared.loadAccess();
+  };
+  await refresh();
+  expect(shared.writableMachine("a","studio")).toBe(true);
+  await refresh("other");
+  expect(shared.writableMachine("a","studio")).toBe(false);
+  expect(shared.writableMachine("a","other")).toBe(true);
+  expect(store.sidebarHosts()).toEqual([]);
+  await refresh(null);
+  expect(shared.writableMachine("a","other")).toBe(false);
+  expect(shared.writableMachine("a")).toBe(true);
+  expect(store.remoteMachines().length).toBe(1);
+  Object.assign(relay,{machineAccess:async()=>{throw Error("unavailable");}});
+  await shared.loadAccess();
+  expect(store.sidebarHosts()).toEqual([]);
+  shared.clear(true);
+  expect(store.sidebarHosts()).toEqual([]);
+  await refresh("studio");
+  expect(store.sidebarHosts().length).toBe(1);
+  await refresh(null);
+  shared.clear();
+  await refresh();
+  expect(shared.writableMachine("a","studio")).toBe(true);
+});
+
 test("machine access refresh ignores superseded requests and results from a disconnected account",async()=>{
   const {store,relay}=connectedStore();
   store.shared.clear();
@@ -6790,7 +6838,7 @@ test("machine access refresh ignores superseded requests and results from a disc
   Object.assign(relay,{machineAccess:()=>new Promise<string>(resolve=>pending.push(resolve))});
   const first=store.shared.loadAccess();
   const next=store.shared.loadAccess();
-  const write=JSON.stringify([{machineId:"a",permission:"write"}]);
+  const write=JSON.stringify([{machineId:"a",permission:"write",projectWorkspaceId:null}]);
   pending[0](write);
   await first;
   expect(store.shared.checkingAccess()).toBe(true);
@@ -6800,6 +6848,8 @@ test("machine access refresh ignores superseded requests and results from a disc
   await next;
   expect(store.shared.checkingAccess()).toBe(false);
   expect(store.shared.writableMachine("a")).toBe(false);
+  store.shared.selected.set("studio");
+  expect(store.sidebarHosts().length).toBe(1);
 });
 
 test("local project creation reuses a registered child's root and confirms moving it elsewhere",async()=>{
@@ -7706,6 +7756,15 @@ test("checkout filing follows nested folder claims without crossing a workspace 
   store.remoteMachines.set(roster.map(m=>({...m,workspaceId:"other"})));
   expect(store.listed()).toEqual([]);
   store.remoteMachines.set(roster);
+  let accessRows=[{machineId:"a",permission:"write",projectWorkspaceId:"studio"}];
+  Object.assign(relay,{machineAccess:async()=>JSON.stringify(accessRows)});
+  await store.shared.loadAccess();
+  expect(store.listed().length).toBe(2);
+  accessRows=[];
+  await store.shared.loadAccess();
+  expect(store.listed()).toEqual([]);
+  accessRows=[{machineId:"a",permission:"write",projectWorkspaceId:"studio"}];
+  await store.shared.loadAccess();
   const [studio,other]=store.shared.workspaces();
   store.shared.workspaces.set([studio,{...other,projects:[...other.projects,
     project("other","Transferred","a","/repo/docs/public")]}]);
@@ -12961,6 +13020,38 @@ test("draft target carries the selected machine's project and checkout for ident
   expect(starts.length).toBe(1);
   expect([starts[0].machineId,starts[0].projectId,starts[0].checkoutId,starts[0].orgProjectId])
     .toEqual(["b","beta","second","org"]);
+  store.cancelDraft();
+});
+
+test("draft target survives reconnect when another workspace takes its host at the same path",async()=>{
+  const {store,relay,starts}=sharedDraft();
+  const relayUrl="https://work.invalid";
+  store.relayAccountId.set("one");
+  store.relayUrl.set(relayUrl);
+  store.relayAccounts.set([{accountId:"one",relayUrl,userId:"me",displayName:"Alice",signedOut:false,hasSecretKey:true}]);
+  store.spawnVendor.set("claude");
+  store.draftText.set("continue here");
+  let moved=false;
+  Object.assign(relay,{
+    connectAccount:async()=>JSON.stringify({accountId:"one",relayUrl,machines:store.remoteMachines()}),
+    orgTree:async()=>JSON.stringify({workspaces:store.shared.workspaces()}),
+    machineAccess:async()=>JSON.stringify(["a","b"].map(machineId=>({
+      machineId,permission:"write",projectWorkspaceId:moved && machineId==="b"?"other":"w",
+    }))),
+  });
+  await store.shared.loadAccess();
+  relay.emit({type:"nsh.relay.state",state:"disconnected"});
+  moved=true;
+  await store.outage.retry();
+  expect(store.relayState()).toBe("connected");
+  expect(store.sidebarHosts().map(m=>m.machineId)).toEqual(["a"]);
+  await store.spawnNewSession();
+  expect(starts.length).toBe(0);
+  expect(store.draftText()).toBe("continue here");
+  moved=false;
+  await store.shared.loadAccess();
+  await store.spawnNewSession();
+  expect([starts[0]?.machineId,starts[0]?.checkoutId]).toEqual(["b","second"]);
   store.cancelDraft();
 });
 

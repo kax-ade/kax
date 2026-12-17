@@ -3,7 +3,7 @@ import { Button, Dialog, Menu, MenuItem, Tooltip } from "nsh/base";
 import { Input } from "../../ui/Input";
 import { draftField, type KaxStore } from "../../store";
 import type { ProjectInfo } from "../../types";
-import { pathKey, projectEntries, projectKey, projectMachines, registeredProject } from "../../projects";
+import { pathKey, projectEntries, projectKey, registeredProject } from "../../projects";
 import { localFiling } from "../../localFiling";
 import { Icon } from "../../ui/icons";
 import { formatRelativeTime, ICON_BTN_24, MENU_ITEM_CLASS, MENU_POPUP_CLASS, SECTION_LABEL, SETTINGS_DIALOG_SIZE, TOOLTIP_CLASS } from "../../ui/tokens";
@@ -49,7 +49,7 @@ export function ProjectSettings(props: {store: KaxStore}) {
   const localProject = () => !root().sharedId && root().origin !== "relay";
   const local = () => localProject() && !!root().projectId && root().machineId === store.daemonInfo()?.machineId;
   const workspace = () => store.shared.workspaces().find(w => w.workspaceId === root().workspaceId);
-  const online = () => projectMachines(store.remoteMachines(),root().workspaceId);
+  const online = () => store.shared.projectMachines(root().workspaceId);
   const chosen = signal("");
   const machine = () => online().find(m => m.machineId === chosen());
   const {workspaceId,sharedId}=root();
@@ -523,7 +523,7 @@ export function ProjectSettings(props: {store: KaxStore}) {
               </> : null}
               {editor() && !editor()!.roster() ? <ProjectAccessStatus store={store} editor={editor()!}/> : null}
               {editor() ? <View class="gap-2">
-                {editor()!.access().canWrite?<ProjectMachine store={store} workspaceId={workspaceId} machine={machine()} offlineName={chosen() && !machine() ? hostName(chosen()) : undefined} disabled={busy()} choose={id => chosen.set(id)} />:null}
+                {editor()!.access().canWrite?<ProjectMachine store={store} workspaceId={workspaceId} machine={machine()} chosenId={chosen()} offlineName={chosen() && !machine() ? hostName(chosen()) : undefined} disabled={busy()} choose={id => chosen.set(id)} />:null}
                 {here()?<>
                 <View class="flex-row items-center gap-2">
                   <Text class="text-xs font-medium text-foreground shrink truncate">{labels().thisMachine.replace("{{machine}}",()=>hostName(here()!))}</Text>

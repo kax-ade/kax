@@ -549,6 +549,17 @@ func (m *MachineRoutes) listAccess(w http.ResponseWriter, r *http.Request, princ
 			// the button a client offers and the answer it gets cannot disagree.
 			Manage: CanManage(role),
 		}
+		if machine.WorkspaceID != "" {
+			workspaceID := machine.WorkspaceID
+			workspaceRole, err := rolelattice.Resolve(ctx, lattice, principal.ID, rolelattice.Scope{WorkspaceID: workspaceID})
+			if err != nil {
+				m.storeFailure(w, err, "the workspace membership behind a machine's access")
+				return
+			}
+			if CanRead(Role(workspaceRole)) {
+				row.ProjectWorkspaceID = &workspaceID
+			}
+		}
 		// The switch, for the one caller it belongs to. See MachineAccess.Shared.
 		if machine.OwnerUserID == principal.ID {
 			shared := machine.Shared
@@ -563,6 +574,9 @@ func (m *MachineRoutes) listAccess(w http.ResponseWriter, r *http.Request, princ
 type MachineAccess struct {
 	MachineID  string     `json:"machineId"`
 	Permission Permission `json:"permission"`
+	// Personal machines and direct shares to non-members both return null.
+	// A share must not disclose another workspace's ID.
+	ProjectWorkspaceID *string `json:"projectWorkspaceId"`
 	// Shared is the sharing switch, and it is **omitted for anybody but the machine's owner**.
 	//
 	// # Why it rides on this route

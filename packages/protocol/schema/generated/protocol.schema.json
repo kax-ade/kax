@@ -5015,6 +5015,17 @@
         "permission": {
           "$ref": "#/$defs/MachinePermission"
         },
+        "projectWorkspaceId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "shared": {
           "type": "boolean"
         },

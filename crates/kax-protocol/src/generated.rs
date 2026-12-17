@@ -5113,6 +5113,8 @@ pub struct MachineAccess {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub manage: Option<bool>,
     pub permission: MachinePermission,
+    #[serde(rename = "projectWorkspaceId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::nullable_optional")]
+    pub project_workspace_id: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub shared: Option<bool>,
 }

@@ -2524,7 +2524,10 @@ people in the project can see where it lives (see [§6](#6-what-the-relay-can-se
 
 The workspace sidebar groups conversations on the selected machine by project.
 Switching machines updates the chat rows, counts and bulk archive preview. Project
-settings still list folders on every machine. When the client receives a workspace
+settings still list folders on every machine. With a relay that reports workspace
+assignments, NSH offers only machines in the project’s workspace when adding
+a folder. A direct machine share alone does not grant workspace membership.
+When the client receives a workspace
 update that moves a folder between machines, it refreshes the session list
 even if the folder path is the same on both machines.
 Choose **Projects › ⋯ › Open projects list** in the session sidebar to see and edit all projects

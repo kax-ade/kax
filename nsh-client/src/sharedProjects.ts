@@ -4,7 +4,7 @@ import type { RelayFleetClient } from "kax-native";
 import { addFolder } from "../../packages/client/src/components/addFolder";
 import { machineAccessState } from "../../packages/client/src/components/machineAccessState";
 import { RelayOrgError } from "../../packages/client/src/relay/orgError";
-import { checkoutRegistration, pathKey, projectMachines, writable, type SharedWorkspace } from "./projects";
+import { checkoutRegistration, pathKey, writable, type SharedWorkspace } from "./projects";
 import type { ProjectInfo, RemoteMachineInfo } from "./types";
 import { canManageWorkspace, discoveryLocked, resolveWorkspaceTrust } from "./workspaceTrust";
 
@@ -36,7 +36,22 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
     return machineAccessState(permission,true,rows===null ? "pending" : accessError() ? "failed" : "loaded");
   };
   let accessRevision = 0;
-  const writableMachine = (machine:string,workspaceId?:string) => projectMachines(machines(),workspaceId).some(m => m.machineId === machine)
+  // Keep the last successful access snapshot for read-only outage views.
+  // A legacy *row* lacks a scope; a missing row excludes a stale roster entry.
+  const scopes=signal<Map<string,string|null|undefined>|undefined>(undefined);
+  function inWorkspace(machine:string,workspaceId?:string) {
+    if (!workspaceId) return true;
+    const rows=scopes();
+    if (rows) {
+      if (!rows.has(machine)) return false;
+      const scope=rows.get(machine);
+      if (scope!==undefined) return scope===workspaceId;
+    } else if (checkingAccess() || accessError()) return false;
+    const assigned=machines().find(m=>m.machineId===machine)?.workspaceId;
+    return !assigned || assigned===workspaceId;
+  }
+  const projectMachines=(workspaceId?:string)=>machines().filter(m=>m.online && inWorkspace(m.machineId,workspaceId));
+  const writableMachine = (machine:string,workspaceId?:string) => projectMachines(workspaceId).some(m => m.machineId === machine)
     && machineAccess(machine) === "write";
   async function loadAccess() {
     const epoch = generation;
@@ -48,6 +63,7 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
       const owned=new Map<string,boolean>();
       for (const row of rows) if (typeof row.shared==="boolean") owned.set(row.machineId,row.shared);
       batch(()=>{
+        scopes.set(new Map(rows.map(row=>[row.machineId,row.projectWorkspaceId])));
         permissions.set(Object.fromEntries(rows.map(row => [row.machineId,row.permission])));
         sharing.set(owned);
         manageable.set(new Set(rows.filter(row=>row.manage===true).map(row=>row.machineId)));
@@ -90,6 +106,7 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
     accessError.set("");
     for (const job of requests.values()) job.finish(undefined, "Relay disconnected.");
     if (!keepSnapshot) {
+      scopes.set(undefined);
       receivedTree=false;
       retrySessions=false;
       workspaces.set([]);
@@ -335,6 +352,7 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
       const w = requireWorkspace(id,epoch);
       const project = w.projects.find(p => p.projectId === projectId);
       if (!project) throw new Error("This project no longer exists.");
+      if (!inWorkspace(machineId,id)) throw new Error("The selected machine is outside this workspace.");
       if (!writableMachine(machineId,id)) throw new Error("Machine is offline or read-only.");
       return {w,project};
     };
@@ -376,6 +394,6 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
     catch (err) { error.set("Checkout saved. Could not refresh chats: " + String(err)); }
     return result.path;
   }
-  return {workspaces,selected,offline,connection,error,clear,refresh,create,add,register,settle,edit,workspaceEditor,writableMachine,loadAccess,permissions,accessError,
+  return {workspaces,selected,offline,connection,error,clear,refresh,create,add,register,settle,edit,workspaceEditor,inWorkspace,projectMachines,writableMachine,loadAccess,permissions,accessError,
     machineAccess,checkingAccess,sharing,manageable};
 }
