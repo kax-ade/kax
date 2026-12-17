@@ -51,14 +51,15 @@ export async function pickAttachmentsForSend(): Promise<{ files: PendingAttachme
   return readAttachments(picked.map(item=>item.file));
 }
 
-// Report mode lets image pastes suppress their HTML/text fallback. Reinsert
+// Report mode lets media pastes suppress their HTML/text fallback. Reinsert
 // plain text through the native input to keep selection and undo behavior.
 export function pasteIntoComposer(event:PasteEvent, input:InputRef|undefined, attach:((files:(File|undefined)[])=>void)|undefined) {
   if(attach) {
-    const images=event.files.filter(f=>f.type.startsWith("image/"));
-    const oversized=event.tooLarge.filter(f=>f.type.startsWith("image/"));
-    if(images.length || oversized.length) {
-      attach([...images,...oversized.map(()=>undefined)]);
+    const media=(f:Pick<File,"name"|"type">)=>f.type.startsWith("image/") || isVideoReference(f);
+    const files=event.files.filter(media);
+    const oversized=event.tooLarge.filter(media);
+    if(files.length || oversized.length) {
+      attach([...files,...oversized.map(()=>undefined)]);
       return;
     }
   }

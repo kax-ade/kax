@@ -6,7 +6,7 @@ import { parseSlashInput } from "../../../../packages/client/src/components/tran
 import { providerLabel } from "../../ui/ProviderIcon";
 import { Button, Menu, MenuItem, Tooltip } from "nsh/base";
 import { Input } from "../../ui/Input";
-import { MAX_ATTACHMENT_BYTES, pasteIntoComposer, pickAttachmentsForSend, readAttachments } from "../../attachments";
+import { MAX_ATTACHMENT_BYTES, pasteIntoComposer, pickAttachmentsForSend, readAttachments, readDroppedAttachments } from "../../attachments";
 import { AttachmentChips } from "./AttachmentChips";
 import { ApprovalPicker } from "./ApprovalPicker";
 import { displayFamily, monoFamily } from "../../fonts";
@@ -128,7 +128,7 @@ export function DraftPanel(props: { store: KaxStore }) {
     return !!intent && intent.kind!=="loop" && intent.kind!=="loopStatus";
   }
   const canSend = () =>
-    !locked() && !store.draftBlock() && !store.draftProviderProblem() &&
+    !locked() && !store.draftReading() && !store.draftBlock() && !store.draftProviderProblem() &&
     !!store.draftFolder() && (!attachments().length || !attachBlock()) && (!!store.draftText().trim() || attachments().length > 0) &&
     (!!store.resolvedDraftModel() || canRunWithoutModel());
 
@@ -149,21 +149,10 @@ export function DraftPanel(props: { store: KaxStore }) {
   const recoveryNote=()=>store.recovery.error()?"Draft recovery unavailable. Copy your text before closing.":
     store.recovery.overflow()?labels().overflowNote.replaceAll("{{limit}}",String(MAX_DRAFT_TEXT)):undefined;
 
-  async function pickAttachments(pasted?:(File|undefined)[]) {
-    if (locked() || attachBlock()) return;
-    attachError.set(null);
-    const target = attachments.key();
-    try {
-      const { files: staged, error } = await (pasted?readAttachments(pasted):pickAttachmentsForSend());
-      if (staged.length > 0) {
-        attachments.update((prev) => [...prev, ...staged], target);
-      }
-      if (error) {
-        attachError.update(() => error, target);
-      }
-    } catch (err) {
-      attachError.update(() => err instanceof Error ? err.message : "Could not attach files", target);
-    }
+  const dragging=signal(false);
+  const canDrop=()=>!locked() && !attachBlock();
+  function pickAttachments(pasted?:(File|undefined)[]) {
+    return store.readDraftAttachments(()=>pasted?readAttachments(pasted):pickAttachmentsForSend());
   }
 
   function submitDraft(explicitText?: string) {
@@ -188,7 +177,13 @@ export function DraftPanel(props: { store: KaxStore }) {
         </Text>
 
         {/* Single Unified COMPOSER_CARD (`composer-chrome.ts`) */}
-        <View testID="draft-card" style={store.palette.pop()} class={`w-full ${COMPOSER_CARD}`}>
+        <View testID="draft-card" style={store.palette.pop()} class={"w-full "+COMPOSER_CARD+(dragging() && canDrop()?" ring-2 ring-inset ring-primary-ink":"")}
+          onFileDragEnter={e=>dragging.set(canDrop() && e.uris.length>0)}
+          onFileDragLeave={()=>dragging.set(false)}
+          onFileDrop={e=>{
+            dragging.set(false);
+            if(canDrop() && e.uris.length) void store.readDraftAttachments(()=>readDroppedAttachments(e));
+          }}>
           <View ref={node=>anchor.set(node)} style={{pointerEvents:"none"}} class="absolute left-2 right-2 top-0 bottom-0"/>
           <SuggestionStatus count={rows().length} labels={pickerCatalog(store).session.commands}/>
           {rows().length?<Overlay anchor={anchor()} placement="top" align="start" margin={8} offset={4}

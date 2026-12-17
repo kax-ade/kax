@@ -1578,6 +1578,16 @@ test("a replay starting inside a response keeps its header without inventing a p
 });
 
 for (const [fixture,input] of [["Controls","draft-prompt-input"],["Typeahead","composer-input"]]) {
+  test("video paste stages a reference without inserting its clipboard fallback: "+input,async()=>{
+    const app=await open("./"+fixture+".fixture.tsx",{platform:"windows",width:920,height:900});
+    const field="id:"+input;
+    const clip=LocalDaemon.stageAttachment(null,"capture.mp4","AP+A");
+    const name=clip.replaceAll("\\","/").split("/").pop()!;
+    await app.paste(field,{files:[clip],text:"do not insert"});
+    await app.waitFor("text:"+name);
+    expect(app.value(field)).toBe("");
+  });
+
   test("image paste stages a screenshot without inserting its clipboard fallback: "+input,async()=>{
     const app=await open("./"+fixture+".fixture.tsx",{platform:"windows",width:920,height:900});
     const field="id:"+input;
@@ -1589,6 +1599,58 @@ for (const [fixture,input] of [["Controls","draft-prompt-input"],["Typeahead","c
     expect(app.value(field)).toBe("Look: details");
   });
 }
+
+function stagedDiagram() {
+  const path=LocalDaemon.stageAttachment(null,"diagram.png","AP+A").replaceAll("\\","/");
+  const name=path.split("/").pop()!;
+  const uri="file://"+(path.startsWith("/")?"":"/")+path.split("/").map(part=>/^[A-Za-z]:$/.test(part)?part:encodeURIComponent(part)).join("/");
+  return {name,uri};
+}
+
+test("new chat file drop preserves the prompt and respects the folder requirement",async()=>{
+  const app=await open("./Controls.fixture.tsx",{platform:"windows",width:920,height:900});
+  const {name,uri}=stagedDiagram();
+  const field="id:draft-prompt-input";
+  await app.paste(field,{text:"Review this"});
+  await app.dropFiles(field,[uri]);
+  await app.waitFor("text:"+name);
+  expect(app.value(field)).toBe("Review this");
+  await app.press("id:draft-clear-folder");
+  await app.dropFiles(field,[uri]);
+  await app.wait(100);
+  expect(app.texts().filter(t=>t===name).length).toBe(1);
+  expect(app.enabled("id:spawn-submit-btn")).toBe(false);
+});
+
+test("new chat file reads block sending and cannot restore discarded attachments",async()=>{
+  const {store,calls}=connectedStore();
+  store.openNewChatDraft("/repo","a");
+  store.spawnVendor.set("claude");
+  store.draftText.set("Check this");
+  let finish!:()=>void;
+  const waiting=new Promise<void>(resolve=>{finish=resolve;});
+  const reading=store.readDraftAttachments(async()=>{
+    await waiting;
+    return {files:[{id:"late",payload:"AA==",name:"secret.txt",bytes:1}],error:"Some files failed"};
+  });
+  expect(store.draftReading()).toBe(true);
+  await store.spawnNewSession();
+  expect(calls).not.toContain("relay:spawn");
+  store.openNewChatDraft(undefined,"local");
+  expect(store.draftReading()).toBe(false);
+  store.openNewChatDraft("/repo","a");
+  expect(store.draftReading()).toBe(true);
+  store.cancelDraft();
+  store.openNewChatDraft("/repo","a");
+  expect(store.draftReading()).toBe(false);
+  finish();
+  await reading;
+  expect(store.draftFiles()).toEqual([]);
+  expect(store.draftAttachError()).toBeNull();
+  store.spawnVendor.set("claude");
+  await store.spawnNewSession("Send now");
+  expect(calls).toContain("relay:spawn");
+});
 
 test("live composer file drop holds Send until local reading finishes",async()=>{
   const app=await open("./Typeahead.fixture.tsx",{platform:"windows",width:920,height:900});
@@ -1610,9 +1672,7 @@ test("live composer file drop holds Send until local reading finishes",async()=>
 
 test("live composer file drop keeps duplicate filenames independent and skips links",async()=>{
   const app=await open("./Typeahead.fixture.tsx",{platform:"windows",width:920,height:900});
-  const path=LocalDaemon.stageAttachment(null,"diagram.png","AP+A").replaceAll("\\","/");
-  const name=path.split("/").pop()!;
-  const uri="file://"+(path.startsWith("/")?"":"/")+path.split("/").map(part=>/^[A-Za-z]:$/.test(part)?part:encodeURIComponent(part)).join("/");
+  const {name,uri}=stagedDiagram();
   const field="id:composer-input";
   await app.paste(field,{text:"Check both."});
   await app.dropFiles(field,["https://example.com/ignored.png",uri,uri]);
@@ -5679,13 +5739,29 @@ test("server menu sign-out drops cached history and queued text before signing i
   relay.emit({type:"session.event",sessionId:"chat",sourceMachineId:"a",seq:1,event:{kind:"user_message",data:{text:"Private"}}});
   store.selectSession("chat");
   store.composerDraft.set("Unsent");
+  let finish!:()=>void;
+  const waiting=new Promise<void>(resolve=>{finish=resolve;});
+  const originalKey=store.composerFiles.key();
+  const reading=store.readComposerAttachments(async()=>{
+    await waiting;
+    return {files:[{id:"late",payload:"AA==",name:"private.txt",bytes:1}],error:"Private file"};
+  });
+  expect(store.attachmentReads()).toBe(1);
   await store.signOut(account);
+  finish();
+  await reading;
+  store.relayState.set("connected");
+  store.remoteMachines.set([{machineId:"a",name:"Alpha",online:true,capabilities:[]}]);
+  store.relayAccounts.set([account]);
   store.relayAccountId.set(account.accountId);
   store.relayUrl.set(account.relayUrl);
   roster();
   store.selectSession("chat");
   expect(store.activeTranscript().entries.length).toBe(0);
   expect(store.composerDraft()).toBe("");
+  expect(store.composerFiles.key()).toBe(originalKey);
+  expect(store.composerFiles()).toEqual([]);
+  expect(store.composerAttachError()).toBeNull();
 });
 
 test("server menu slow reply respects a later switch to Local",async()=>{
@@ -12588,7 +12664,7 @@ test("reopening a project draft on the same machine preserves the chosen folder,
   expect(store.draftText()).toBe("");
 });
 
-test("reopening a project draft with only an attachment does not move it away from the default folder",()=>{
+test("reopening a project draft with only an attachment does not move it away from the default folder",async()=>{
   const {store,relay}=connectedStore();
   relay.emit({type:"project.list.result",sourceMachineId:"a",projects:[
     {projectId:"alpha",machineId:"a",name:"Alpha",path:"/repo"},
@@ -12596,7 +12672,10 @@ test("reopening a project draft with only an attachment does not move it away fr
   ]});
   store.openNewChatDraft(undefined,"a");
   expect(store.spawnCwd()).toBe("/repo");
-  store.draftFiles.set([{id:"f",payload:"AA==",name:"file",bytes:1}]);
+  const reading=store.readDraftAttachments(async()=>({files:[{id:"f",payload:"AA==",name:"file",bytes:1}],error:null}));
+  store.openNewChatDraft("/extra","a");
+  expect(store.spawnCwd()).toBe("/repo");
+  await reading;
   store.openNewChatDraft("/extra","a");
   expect(store.spawnCwd()).toBe("/repo");
   expect(store.draftFiles().length).toBe(1);

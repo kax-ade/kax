@@ -607,7 +607,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const focusChat = signal(0);
   const picked = draftField<PickedUser[]>(chatKey,[]);
   const composerAttachError = draftField<string | null>(chatKey, null);
-  const attachmentReads = draftField(chatKey, 0);
+  const composerReads = draftField<symbol[]>(chatKey, []);
+  const attachmentReads = () => composerReads().length;
   const composerFiles = draftField<PendingAttachment[]>(chatKey, []);
   const sending = draftField(chatKey, false);
 
@@ -626,6 +627,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     ? settingsStore.settings().daemonAddress?.trim() || "local" : spawnMachineId(), shared.selected()]);
   const draftAttachError = draftField<string | null>(draftKey, null);
   const draftFiles = draftField<PendingAttachment[]>(draftKey, []);
+  const draftReads = draftField<symbol[]>(draftKey, []);
+  const draftReading = computed(()=>draftReads().length>0);
   const recovery = draftRecovery(draftKey,draftStorage);
   const {text:draftText,model:draftModel,vendor:spawnVendor,permission:draftPermissionMode,choice:draftChoice}=recovery;
   type Spawn = {
@@ -2358,8 +2361,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       const scope = JSON.stringify([url,accountId]);
       const matches = (key:string) => JSON.parse(key)[0] === scope;
       transcriptCache.update(cache => Object.fromEntries(Object.entries(cache).filter(([key]) => !matches(key))));
-      for (const field of [composerDraft, composerFiles, attachmentReads, composerAttachError, picked, sending,
-        draftFiles, draftAttachError, selectedView]) field.forget(matches);
+      for (const field of [composerDraft, composerFiles, composerReads, composerAttachError, picked, sending,
+        draftFiles, draftReads, draftAttachError, selectedView]) field.forget(matches);
       recovery.forget(matches);
       relayAccounts.update(rows=>rows.flatMap(a=>a.accountId!==accountId || a.userId!==userId || a.relayUrl!==url
         ? [a] : deleted ? [] : [{...a,signedOut:true}]));
@@ -2879,7 +2882,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       if (pending && pending.key===draftKey() && pending.machine===draftMachine()) return;
       finishSpawn(null);
       draftError.set(null);
-      if ((!explicitCwd && !entry) || recovery.exists() || draftFiles().length) return;
+      if ((!explicitCwd && !entry) || recovery.exists() || draftFiles().length || draftReading()) return;
       const path = explicitCwd || "";
       const project = entry ?? draftGroups().find(p =>
         p.folders.some(f => pathKey(f.path || f.repoRoot || "") === pathKey(path)));
@@ -2893,6 +2896,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     finishSpawn(null);
     assistance.cancel();
     recovery.clear();
+    draftReads.set([]);
     draftFiles.set([]);
     draftAttachError.set(null);
     draftLocationMenu.set(null);
@@ -2915,8 +2919,47 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     return foldAttachmentPaths(text, paths);
   }
 
+  // A read belongs to the draft or chat that initiated it, even across tab
+  // switches. Discard and sign-out remove outstanding tickets: a late read
+  // cannot revive a discarded file or unlock a newer read under the same key.
+  type AttachmentReader=()=>Promise<{files:PendingAttachment[];error:string|null}>;
+  async function stageAttachments(read:AttachmentReader, reads:typeof draftReads,
+    files:typeof draftFiles, error:typeof draftAttachError, locked:()=>unknown) {
+    if (locked()) return;
+    const target=reads.key();
+    const ticket=Symbol();
+    reads.update(prev=>[...prev,ticket],target);
+    error.set(null);
+    let result:Awaited<ReturnType<AttachmentReader>>;
+    try {
+      result=await read();
+    } catch(err) {
+      result={files:[],error:err instanceof Error?err.message:"Could not attach files"};
+    }
+    batch(()=>{
+      let valid=false;
+      reads.update(prev=>{
+        valid=prev.includes(ticket);
+        return prev.filter(id=>id!==ticket);
+      },target);
+      if (!valid || (reads.key()===target && locked())) return;
+      if (result.files.length) files.update(prev=>[...prev,...result.files],target);
+      if (result.error) error.update(()=>result.error,target);
+    });
+  }
+
+  function readDraftAttachments(read:AttachmentReader) {
+    if (draftAttachmentBlock()) return Promise.resolve();
+    return stageAttachments(read,draftReads,draftFiles,draftAttachError,()=>spawning() || assistance.planLocked());
+  }
+
+  function readComposerAttachments(read:AttachmentReader) {
+    return stageAttachments(read,composerReads,composerFiles,composerAttachError,
+      ()=>sending() || composerBlock() || assistance.planLocked() || activeSession()?.suspension);
+  }
+
   async function spawnNewSession(initialPrompt?: string) {
-    if (pending) return;
+    if (pending || draftReading()) return;
     if (!recovery.hasProvider()) {
       draftError.set(draftBlock() ?? spawnCatalog(settingsStore.settings().locale).draft.reasonProvider);
       return;
@@ -3434,26 +3477,6 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     const sess = activeSession();
     if (failure?.text && sess && writeSession(sess, () => dispatchInput(sess, failure.text,
         "recipients" in failure ? failure.recipients : undefined))) dismissFailure(failure);
-  }
-
-  // Reads outlive the view when a user switches tabs. Keep both the result and
-  // the send interlock on the draft that received the files.
-  async function readComposerAttachments(read:()=>Promise<{files:PendingAttachment[];error:string|null}>) {
-    const target=chatKey();
-    const locked=()=>chatKey()===target && (sending() || composerBlock() || assistance.planLocked() || activeSession()?.suspension);
-    if(locked()) return;
-    attachmentReads.update(n=>n+1,target);
-    composerAttachError.set(null);
-    try {
-      const {files,error}=await read();
-      if(locked()) return;
-      if(files.length) composerFiles.update(prev=>[...prev,...files],target);
-      if(error) composerAttachError.update(()=>error,target);
-    } catch(err) {
-      if(!locked()) composerAttachError.update(()=>err instanceof Error?err.message:"Could not attach files",target);
-    } finally {
-      attachmentReads.update(n=>Math.max(0,n-1),target);
-    }
   }
 
   async function sendMessage(explicitText?: string) {
@@ -5145,6 +5168,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     composerFiles,
     attachmentReads,
     readComposerAttachments,
+    readDraftAttachments,
+    draftReading,
     composerAttachError,
     draftAttachError,
     draftAttachmentBlock,
