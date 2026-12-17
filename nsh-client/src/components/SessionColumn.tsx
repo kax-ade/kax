@@ -829,7 +829,7 @@ export function SessionColumn(props: { store: KaxStore }) {
       {/* Main Session Body: Inline DraftPanel OR Live Transcript + RoundNav + SummaryCard */}
       {tree.error()?<View class="mx-3 flex-row items-center gap-2">
         <Text role="alert" class="flex-1 text-xs text-destructive">{tree.error()}</Text>
-        <Button accessibilityLabel="Dismiss" class={ICON_BTN_24} onPress={()=>tree.error.set("")}>
+        <Button accessibilityLabel={copy().longConversation.dismiss} class={ICON_BTN_24} onPress={tree.dismiss}>
           <Icon name="x" size={12} tone="muted"/>
         </Button>
       </View>:null}

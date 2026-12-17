@@ -1,14 +1,15 @@
 import { computed, effect, signal } from "nsh";
 import { WorktreeLifecycle, WorktreeListResult } from "../../packages/protocol/src/events";
 import type { WorktreeInfo } from "../../packages/protocol/src/vcs";
-import { session } from "../../packages/client/src/i18n/catalogs/en/session";
+import type { sessionCatalog } from "./locale";
 import type { SessionSummary, ProjectInfo } from "./types";
 
 type Origin = "local"|"relay";
 type Action = "merge"|"discard"|"review";
-const labels = session.sessionHeader;
+type DiscardNotice = {kind:"refused";reason:string} | {kind:"unconfirmed"};
 
 export function sessionWorktree(deps:{
+  copy:()=>ReturnType<typeof sessionCatalog>;
   chat:()=>SessionSummary|null;
   projects:(origin:Origin)=>ProjectInfo[];
   context:(origin:Origin)=>string;
@@ -19,7 +20,17 @@ export function sessionWorktree(deps:{
 }) {
   const tree = signal<WorktreeInfo|null>(null);
   const siblings = signal<WorktreeInfo[]>([]);
-  const error = signal("");
+  const immediateError = signal("");
+  const notices=signal(new Map<string,DiscardNotice>());
+  function setNotice(key:string,message?:DiscardNotice) {
+    notices.update(previous=>{
+      if (!message && !previous.has(key)) return previous;
+      const next=new Map(previous);
+      if (message) next.set(key,message);
+      else next.delete(key);
+      return next;
+    });
+  }
   const target = computed(()=>{
     const chat = deps.chat();
     if (!chat?.origin || !chat.projectId || !chat.worktreeId || deps.offline(chat.origin,chat.machineId)) return;
@@ -30,28 +41,57 @@ export function sessionWorktree(deps:{
     const key=JSON.stringify([origin,deps.context(origin),machineId,projectId,worktreeId]);
     return {origin,machineId,projectId,worktreeId,sessionId,vcs,key};
   },{equals:(a,b)=>JSON.stringify(a)===JSON.stringify(b)});
-  const pending=signal(new Map<string,{id:string;timer:ReturnType<typeof setTimeout>}>());
+  const error=computed(()=>{
+    if (immediateError()) return immediateError();
+    const notice=notices().get(target()?.key??"");
+    if (!notice) return "";
+    if (notice.kind==="unconfirmed") return "Removal not confirmed. Check the worktree before retrying.";
+    return deps.copy().sessionHeader.discardFailed+": "+notice.reason;
+  });
+  function dismiss() {
+    if (immediateError()) return immediateError.set("");
+    const key=target()?.key;
+    if (key) setNotice(key);
+  }
+  const pending=signal(new Map<string,{id:string;origin:Origin;machineId:string;projectId:string;worktreeId:string;timer:ReturnType<typeof setTimeout>}>());
   const busy=computed(()=>pending().has(target()?.key ?? ""));
-  function finish(key:string,message="") {
-    clearTimeout(pending().get(key)?.timer);
-    pending.update(prev=>{
+  function finish(key:string,message?:DiscardNotice) {
+    const job=pending().get(key);
+    if (job) clearTimeout(job.timer);
+    if (job) pending.update(prev=>{
       const next=new Map(prev);
       next.delete(key);
       return next;
     });
-    if (target()?.key===key) error.set(message);
+    setNotice(key,message);
   }
   effect(()=>{
     const t=target();
     tree.set(null);
     siblings.set([]);
-    error.set("");
+    immediateError.set("");
     if (t) {
       try { deps.list(t.origin,t.machineId,t.projectId); }
-      catch(e) { error.set(String(e)); }
+      catch(e) { immediateError.set(String(e)); }
     }
   });
   function receive(origin:Origin,msg:Record<string,unknown>) {
+    // The response can arrive after a tab or checkout change. Resolve it
+    // independently of the visible inventory, using the original host.
+    if (msg.requestId && (msg.type==="worktree.lifecycle" || (msg.type==="session.event" && msg.sessionId==="vcs"))) {
+      for (const [key,job] of pending()) {
+        if (job.origin!==origin || job.id!==msg.requestId || (origin==="relay" && msg.sourceMachineId!==job.machineId)) continue;
+        if (msg.type==="session.event") {
+          const event=msg.event as {kind?:string;data?:{message?:string}}|undefined;
+          if (event?.kind==="error") finish(key,{kind:"refused",reason:event.data?.message || "Removal refused."});
+        } else {
+          const event=WorktreeLifecycle.safeParse(msg);
+          if (event.success && event.data.change==="removed" && event.data.worktree.projectId===job.projectId &&
+              event.data.worktree.worktreeId===job.worktreeId) finish(key);
+        }
+        break;
+      }
+    }
     const t=target();
     if (!t || t.origin!==origin || (origin==="relay" && msg.sourceMachineId!==t.machineId)) return;
     if (msg.type==="worktree.list.result" && msg.projectId===t.projectId) {
@@ -60,7 +100,7 @@ export function sessionWorktree(deps:{
       siblings.set(result.data.worktrees.filter(w=>w.projectId===t.projectId));
       const row=result.data.worktrees.find(w=>w.projectId===t.projectId && w.worktreeId===t.worktreeId);
       tree.set(row ?? null);
-      if (!row && busy()) finish(t.key);
+      if (!row) finish(t.key);
     } else if (msg.type==="worktree.lifecycle") {
       const event=WorktreeLifecycle.safeParse(msg);
       if (!event.success) return;
@@ -76,33 +116,34 @@ export function sessionWorktree(deps:{
     } else if (msg.type==="session.event" && msg.sessionId==="vcs") {
       const event=msg.event as {kind?:string;data?:{message?:string}}|undefined;
       if (event?.kind!=="error") return;
-      if (msg.requestId && msg.requestId===pending().get(t.key)?.id) {
-        finish(t.key,labels.discardFailed+": "+(event.data?.message || "Removal refused."));
-      } else if (!msg.requestId && event.data?.message) {
-        error.set("A version-control action failed: "+event.data.message);
+      if (!msg.requestId && event.data?.message) {
+        immediateError.set("A version-control action failed: "+event.data.message);
       }
     }
   }
   const reason = computed(()=>{
     const chat=deps.chat();
-    return chat ? deps.blocked(chat) : session.sessionPanel.composerNotLoaded;
+    return chat ? deps.blocked(chat) : deps.copy().sessionPanel.composerNotLoaded;
   });
   const actions = computed(()=>{
     const t=target();
     const row=tree();
     if (!t || !row) return [];
+    const labels=deps.copy().sessionHeader;
     function item(action:Action,label:string) {
       return {action,label,run:()=>{
         if (!t || !row || t!==target() || tree()!==row || busy() || reason()) return;
-        error.set("");
+        immediateError.set("");
+        if (action==="discard") setNotice(t.key);
         try {
           const id=deps.send(t.origin,t.machineId,row.worktreeId,action);
           if (action==="discard") {
-            const timer=setTimeout(()=>finish(t.key,"Removal not confirmed. Check the worktree before retrying."),60000);
-            pending.update(prev=>new Map(prev).set(t.key,{id,timer}));
+            const timer=setTimeout(()=>finish(t.key,{kind:"unconfirmed"}),60000);
+            pending.update(prev=>new Map(prev).set(t.key,{id,timer,origin:t.origin,machineId:t.machineId,
+              projectId:t.projectId,worktreeId:t.worktreeId}));
           }
           return true;
-        } catch(e) { error.set(String(e)); return false; }
+        } catch(e) { immediateError.set(String(e)); return false; }
       }};
     }
     return [
@@ -117,5 +158,5 @@ export function sessionWorktree(deps:{
     return t?.origin==="relay" && t.machineId===machine && t.projectId===project?siblings():[];
   }
   const paths=(machine:string,project:string)=>relayRows(machine,project).map(w=>w.path);
-  return {receive,ref,actions,busy,error,reason,paths,relayRows};
+  return {receive,ref,actions,busy,error,dismiss,reason,paths,relayRows};
 }

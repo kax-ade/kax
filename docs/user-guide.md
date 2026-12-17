@@ -3170,7 +3170,8 @@ into the chat's **⋯** menu.
 
 In NSH, each action goes to the machine that hosts the chat. **Discard** asks that
 machine to remove the checkout while keeping the branch. If the checkout is dirty
-or still in use, the header shows the machine's reason for refusing.
+or still in use, the header shows the machine's reason for refusing. If you
+switch chats while waiting, the reason appears when you return to that checkout.
 
 ### Managing a repository's worktrees
 

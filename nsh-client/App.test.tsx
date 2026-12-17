@@ -8329,6 +8329,56 @@ test("worktree header folds actions into More in a narrow session",async()=>{
   expect(app.texts()).toContain("review:tree");
 });
 
+test("worktree header settles a discard after leaving the chat and keeps the refusal on its own checkout",()=>{
+  const {store,relay,roster}=connectedStore();
+  let attempt=0;
+  Object.assign(relay,{listWorktrees(){},worktreeAction(){return "req-"+(++attempt);}});
+  const projectId="alpha";
+  const vcs={kind:"git",refKind:"branch",capabilities:{isolation:"worktree",merge:true}};
+  relay.emit({type:"project.list.result",sourceMachineId:"a",projects:[
+    {machineId:"a",name:"A",path:"/repo",projectId,vcs},
+  ]});
+  store.draftMode.set(false);
+  const worktrees=["first","second"].map(worktreeId=>({
+    worktreeId,projectId,path:"/"+worktreeId,ref:worktreeId,isPrimary:false,status:{state:"clean",changedFiles:0},
+  }));
+  const tree=store.headerTree;
+  const select=(worktreeId:string)=>{
+    roster({projectId,worktreeId});
+    relay.emit({type:"worktree.list.result",sourceMachineId:"a",projectId,worktrees});
+  };
+  const discard=()=>tree.actions().find(row=>row.action==="discard")!.run();
+  const refuse=(sourceMachineId:string,requestId:string)=>relay.emit({sourceMachineId,type:"session.event",
+    sessionId:"vcs",requestId,event:{kind:"error",data:{message:"Dirty checkout"}}});
+  select("first");
+  discard();
+  select("second");
+  discard();
+  refuse("b","req-1");
+  select("first");
+  expect(tree.busy()).toBe(true);
+  select("second");
+  refuse("a","req-1");
+  expect(tree.error()).toBe("");
+  expect(tree.busy()).toBe(true);
+  select("first");
+  expect(tree.busy()).toBe(false);
+  expect(tree.error()).toContain("Dirty checkout");
+  store.settings.update(s=>({...s,locale:"zh-CN"}));
+  expect(tree.actions().map(row=>row.label)).toEqual(["合并","丢弃","打开评审"]);
+  expect(tree.error()).toContain("未能移除工作树");
+  relay.emit({sourceMachineId:"a",type:"session.event",sessionId:"vcs",event:{kind:"error",data:{message:"Review failed"}}});
+  expect(tree.error()).toContain("Review failed");
+  tree.dismiss();
+  expect(tree.error()).toContain("Dirty checkout");
+  tree.dismiss();
+  expect(tree.error()).toBe("");
+  relay.emit({type:"worktree.lifecycle",change:"removed",sourceMachineId:"a",worktree:worktrees[1],requestId:"req-2"});
+  select("second");
+  expect(tree.busy()).toBe(false);
+  expect(tree.error()).toBe("");
+});
+
 test("worktree header rejects a sibling machine, a stale selection, read-only changes and primary discard",async()=>{
   const {store,relay,roster,calls}=connectedStore();
   Object.assign(relay,{

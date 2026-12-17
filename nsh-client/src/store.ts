@@ -2158,6 +2158,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
   const relayIdentity=()=>JSON.stringify([relayAccountId(),serverAddress(relayUrl())]);
   const headerTree=sessionWorktree({
+    copy:()=>sessionCatalog(settingsStore.settings().locale),
     chat:()=>draftMode()?null:activeSession(),
     projects:origin=>origin==="relay"?relayProjects():localProjects(),
     context:origin=>origin==="relay"?JSON.stringify([relayIdentity(),shared.selected()]):
