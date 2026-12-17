@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { suggestionNavigation } from "./src/components/transcript/SlashMenu";
 import { fileChecks, ignoredPaths, machineHomes } from "./src/fileChecks";
 import { imageRows } from "./src/components/transcript/ChatMedia";
 import { mediaPath, planVideos } from "./src/videoMentions";
@@ -1579,9 +1580,23 @@ test("mention space commits only a typed unique name, never a paste or dismissed
   expect(app.value(field)).toBe("@Ali @Sam 1 @Sam 2 @Sam 3 ");
 });
 
+test("composer typeahead keeps the replacement highlighted when the previous option detaches",()=>{
+  const nav=suggestionNavigation();
+  const old=nav.option(0);
+  const next=nav.option(0);
+  const node={} as import("nsh").ViewRef;
+  old({} as import("nsh").ViewRef);
+  next(node);
+  old(null);
+  expect(nav.active(0)).toBe(node);
+  next(null);
+  expect(nav.active(0)).toBeNull();
+});
+
 test("composer typeahead groups vendor commands without adding an extra keyboard stop",async()=>{
   const app=await open("./Typeahead.fixture.tsx",{platform:"windows",width:640,height:540});
   await app.paste("id:composer-input",{text:"/"});
+  expect(app.texts()).toContain("12 commands available");
   expect(app.texts().filter(t=>t==="Codex commands").length).toBe(1);
   expect(app.layout("text:Check workspace 0")!.y).toBeGreaterThan(app.layout("text:/task0")!.y);
   await app.keyboard.press("up");
@@ -1591,6 +1606,7 @@ test("composer typeahead groups vendor commands without adding an extra keyboard
   expect(last.y+last.height<=menu.y+menu.height).toBe(true);
   await app.keyboard.press("enter");
   expect(app.value("id:composer-input")).toBe("/task11 ");
+  expect(app.texts().includes("12 commands available")).toBe(false);
 });
 
 test("composer typeahead escapes clipping below a high composer and follows window resizing",async()=>{
@@ -1630,6 +1646,8 @@ test("composer typeahead scrolls to the last person and accepts it with Tab",asy
   await app.keyboard.press("up");
   await app.wait(100);
   const menu=app.layout("id:inline-mention-menu")!;
+  expect(app.texts()).toContain("10 names available");
+  expect(app.accessibility("id:mention-person-user9")?.selected).toBe(true);
   const last=app.layout("id:mention-person-user9")!;
   expect(last.y+last.height).toBeLessThan(menu.y+menu.height);
   await app.keyboard.press("tab");
@@ -2711,6 +2729,7 @@ test("draft slash passes a loop to the confirmed new session without sending a p
 test("draft slash changes model without starting a chat and keeps session-only commands editable",async()=>{
   const app=await open("./Controls.fixture.tsx",{platform:"windows",width:720,height:820});
   await app.paste("id:draft-prompt-input",{text:"/mod"});
+  expect(app.texts()).toContain("1 command available");
   await app.press("id:slash-cmd-model");
   await app.press("id:slash-cmd-sonnet");
   await app.press("id:spawn-submit-btn");

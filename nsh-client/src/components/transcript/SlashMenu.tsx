@@ -4,16 +4,42 @@ import type { SlashRow } from "../../../../packages/client/src/components/transc
 import { monoFamily } from "../../fonts";
 import type { sessionCatalog } from "../../locale";
 
-export function slashNavigation() {
+// Keep this mounted while the popover is closed. Highlight changes are
+// announced by the input's active descendant, independently of the count.
+export function SuggestionStatus(props:{count:number;labels:ReturnType<typeof sessionCatalog>["commands"|"mentions"]}) {
+  return <Text accessibilityLiveRegion="polite" style={{pointerEvents:"none"}} class="absolute w-px h-px overflow-hidden text-transparent">
+    {props.count ? (props.count===1?props.labels.pickerAvailable_one:props.labels.pickerAvailable_other)
+      .replace("{{count}}",String(props.count)) : ""}
+  </Text>;
+}
+
+export function suggestionNavigation() {
   const options=new Map<number,ViewRef>();
-  let list:ScrollRef|undefined;
+  const controls=signal<ScrollRef|null>(null);
+  const revision=signal(0);
   return {
-    list:(node:ScrollRef)=>{list=node;},
-    option:(index:number)=>(node:ViewRef|null)=>{
-      if(node) options.set(index,node);
-      else options.delete(index);
+    controls,
+    list:(node:ScrollRef|null)=>{controls.set(node);},
+    active:(index:number)=>{
+      revision();
+      return options.get(index)??null;
     },
-    reset:()=>list?.scrollTo({y:0,animated:false}),
+    option:(index:number)=>{
+      let attached:ViewRef|undefined;
+      return (node:ViewRef|null)=>{
+        if (node) {
+          attached=node;
+          if (options.get(index)===node) return;
+          options.set(index,node);
+        } else {
+          if (!attached || options.get(index)!==attached) return;
+          options.delete(index);
+          attached=undefined;
+        }
+        revision.update(n=>n+1);
+      };
+    },
+    reset:()=>controls()?.scrollTo({y:0,animated:false}),
     reveal:(index:number)=>options.get(index)?.reveal({vertical:"nearest",animated:false}),
   };
 }
@@ -24,7 +50,7 @@ export function SlashMenu(props:{
   vendor:string;
   available:number;
   selected:number;
-  navigation:ReturnType<typeof slashNavigation>;
+  navigation:ReturnType<typeof suggestionNavigation>;
   highlight:(index:number)=>void;
   choose:(index:number)=>void;
   refusal:(name:string)=>string;

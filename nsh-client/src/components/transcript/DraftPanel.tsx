@@ -1,4 +1,4 @@
-import { SlashMenu, slashNavigation } from "./SlashMenu";
+import { SlashMenu, SuggestionStatus, suggestionNavigation } from "./SlashMenu";
 import { computed, effect, keymap, Overlay, signal, Text, View, windowSize, type InputRef, type ViewRef } from "nsh";
 import { findSlashQuery, matchSlashRows, replaceSlashRow } from "../../../../packages/client/src/components/transcript/slashQuery";
 import { modelOptionFor } from "../../../../packages/client/src/components/modelOptions";
@@ -81,7 +81,7 @@ export function DraftPanel(props: { store: KaxStore }) {
   const caret=signal<{text:string;pos:number}|null>(null);
   const available=signal(288);
   let input:InputRef|undefined;
-  const nav=slashNavigation();
+  const nav=suggestionNavigation();
   const slash=computed(()=>{
     if(dismissed() || locked()) return;
     const text=store.draftText();
@@ -188,6 +188,7 @@ export function DraftPanel(props: { store: KaxStore }) {
         {/* Single Unified COMPOSER_CARD (`composer-chrome.ts`) */}
         <View testID="draft-card" style={store.palette.pop()} class={`w-full ${COMPOSER_CARD}`}>
           <View ref={node=>anchor.set(node)} style={{pointerEvents:"none"}} class="absolute left-2 right-2 top-0 bottom-0"/>
+          <SuggestionStatus count={rows().length} labels={pickerCatalog(store).session.commands}/>
           {rows().length?<Overlay anchor={anchor()} placement="top" align="start" margin={8} offset={4}
             onPosition={e=>available.set(Math.max(0,e.available.height))}
             onPressOutside={()=>dismissed.set(true)} onCancel={()=>dismissed.set(true)}
@@ -266,6 +267,8 @@ export function DraftPanel(props: { store: KaxStore }) {
 
           <View class="px-3 pt-3 pb-1">
             <Input
+              accessibilityControls={rows().length?nav.controls():null}
+              accessibilityActiveDescendant={rows().length?nav.active(highlighted()):null}
               accessibilityLabel={labels().messageAria}
               accessibilityDescription={[status()?.text,recoveryNote()].filter(Boolean).join(" ")||undefined}
               pasteBehavior="report" pasteMaxSize={MAX_ATTACHMENT_BYTES}
