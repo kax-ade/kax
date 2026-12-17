@@ -3418,7 +3418,8 @@ to stop further use.
 
 Open the machine switcher and choose **Workspace settings → Chat list**. Choose a machine
 to group its chats by project or folder, sort by last response or creation date, and load
-10, 25 or 50 chats at a time. The date filter always uses recent activity. Pinned chats
+10, 25 or 50 chats at a time. Use Tab to move between groups and the arrow keys to
+change the selected option. The date filter always uses recent activity. Pinned chats
 and the selected chat stay visible even outside that range. The switch for chats started
 by scripts and agents applies across machines.
 

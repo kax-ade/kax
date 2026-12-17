@@ -3596,6 +3596,26 @@ test("sidebar hover strips provider credentials, query and fragment",async()=>{
   expect(app.texts().some(text=>text.includes("secret") || text.includes("user:p") || text.includes("#part"))).toBe(false);
 });
 
+test("workspace chat list options follow the app language and keyboard selection",async()=>{
+  const app=await open("./View.fixture.tsx",{platform:"windows",width:1100,height:920});
+  await app.press("id:view-groupBy-project");
+  await app.keyboard.press("f6");
+  expect(app.texts()).toContain("显示由脚本和智能体启动的会话");
+  expect(app.texts()).toContain("最近 7 天");
+  expect(app.texts()).toContain("每批加载");
+  await app.keyboard.press("right");
+  expect(app.accessibility("id:view-groupBy-folder")?.checked).toBe("true");
+  expect(app.accessibility("id:view-groupBy-project")?.checked).toBe("false");
+  expect(app.texts()).toContain("Client");
+  await app.keyboard.press("right");
+  expect(app.accessibility("id:view-groupBy-project")?.checked).toBe("true");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("end");
+  expect(app.accessibility("id:view-sort-created")?.checked).toBe("true");
+  expect(app.accessibility("id:view-sort-activity")?.checked).toBe("false");
+  expect(app.accessibility("id:view-groupBy-project")?.checked).toBe("true");
+});
+
 test("workspace chat list options split checkouts, adjust batch size and preserve settings when switching sections", async () => {
   const app = await open("./View.fixture.tsx",{platform:"windows",width:1100,height:920});
   expect(app.texts().includes("Session 12")).toBe(false);

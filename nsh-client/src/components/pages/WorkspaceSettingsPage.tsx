@@ -1,9 +1,6 @@
-import { computed, effect, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, keymap, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Button, Switch } from "nsh/base";
-import { sidebarCatalog } from "../../locale";
-import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
-import { project } from "../../../../packages/client/src/i18n/catalogs/en/project";
-import { settings } from "../../../../packages/client/src/i18n/catalogs/en/settings";
+import { settingsLabels, sidebarCatalog } from "../../locale";
 import { MACHINE_SESSION_PAGE_SIZES, type MachineSessionView } from "../../../../packages/client/src/store/machineSessionView";
 import type { KaxStore } from "../../store";
 import { chatView } from "../../sessionView";
@@ -14,10 +11,12 @@ import { WorkspaceArchives } from "./WorkspaceArchives";
 import { WorkspaceMachines } from "./WorkspaceMachines";
 import { canManageWorkspace } from "../../workspaceTrust";
 
-const choices = project.machineSwitcher;
-
 function ViewSettings(props:{store:KaxStore}) {
   const store = props.store;
+  const copy=computed(()=>sidebarCatalog(store.settings().locale));
+  const choices=()=>copy().project.machineSwitcher;
+  const chat=()=>copy().session.chatList;
+  const automated=()=>settingsLabels(store.settings().locale).appearance.showAutomated;
   const chosen = signal("");
   const machines = () => {
     const {remote, filter, workspace, accountId} = store.workspaceTarget();
@@ -37,21 +36,38 @@ function ViewSettings(props:{store:KaxStore}) {
     if (!id) return;
     store.updateSettings({machineSessionViews:{...store.settings().machineSessionViews,[id]:{...view(),...patch}}});
   }
-  function pick<K extends keyof MachineSessionView>(key:K,label:string,values:[MachineSessionView[K],string][]) {
+  function pick<K extends keyof MachineSessionView>(key:K,label:()=>string,values:[MachineSessionView[K],()=>string][]) {
+    const focused=signal(false);
+    const refs:ViewRef[]=[];
+    function choose(index:number) {
+      const value=values[index][0];
+      if (view()[key]!==value) change({[key]:value});
+      refs[index]?.focus();
+    }
+    effect(()=>{
+      if (!focused()) return;
+      const move=(step:number)=>choose((values.findIndex(([value])=>value===view()[key])+step+values.length)%values.length);
+      return keymap.bind({up:()=>move(-1),left:()=>move(-1),right:()=>move(1),down:()=>move(1),
+        home:()=>choose(0),end:()=>choose(values.length-1)},{when:"notEditing",forFocus:true});
+    });
     return <View class="gap-2">
-      <Text class="text-sm text-foreground font-medium">{label}</Text>
-      <View class="flex-row flex-wrap gap-1">
-        {values.map(([value,text])=><Button testID={`view-${key}-${value}`} onPress={()=>change({[key]:value})}
-          class={"h-8 rounded-md px-3 justify-center "+(view()[key]===value?"bg-primary":"bg-muted hover:bg-accent")}>
-          <Text class={"text-xs "+(view()[key]===value?"text-primary-foreground":"text-foreground")}>{text}</Text>
+      <Text class="text-sm text-foreground font-medium">{label()}</Text>
+      <View role="radiogroup" accessibilityLabel={label()} accessibilityDescription={key==="groupBy"?choices().groupByHint:undefined}
+        class="flex-row flex-wrap self-start max-w-full gap-1 rounded-md bg-accent p-1"
+        onFocusIn={()=>focused.set(true)} onFocusOut={()=>focused.set(false)}>
+        {values.map(([value,text],index)=><Button testID={`view-${key}-${value}`} onPress={()=>choose(index)}
+          role="radio" ref={node=>{refs[index]=node;}} focusable={view()[key]===value}
+          accessibilityLabel={text()} accessibilityState={{checked:view()[key]===value}}
+          class={"rounded px-2 py-1 justify-center focus-visible:ring-2 focus-visible:ring-ring"+(view()[key]===value?" bg-background":"")}>
+          <Text class={"text-xs "+(view()[key]===value?"font-medium text-foreground":"text-muted-foreground hover:text-foreground")}>{text()}</Text>
         </Button>)}
       </View>
     </View>;
   }
   return <View class="gap-4">
     <View class="flex-row items-center gap-3">
-      <Text class="text-sm flex-1 text-foreground">{settings.appearance.showAutomated}</Text>
-      <Switch accessibilityLabel={settings.appearance.showAutomated} checked={store.settings().showAutomatedSessions}
+      <Text class="text-sm flex-1 text-foreground">{automated()}</Text>
+      <Switch accessibilityLabel={automated()} checked={store.settings().showAutomatedSessions}
         trackClass="w-10 h-5 rounded-full bg-muted checked:bg-primary p-0.5 justify-center"
         thumbClass="w-4 h-4 rounded-full bg-background checked:translate-x-5"
         onChange={e=>store.updateSettings({showAutomatedSessions:e.checked})}/>
@@ -65,11 +81,11 @@ function ViewSettings(props:{store:KaxStore}) {
             <Text class="text-sm text-foreground">{store.machineDisplayName(id,"relay")}</Text>
           </Button>
         )}</View>}
-      {pick("groupBy",choices.groupBy,[["project",choices.groupByProject],["folder",choices.groupByFolder]])}
-      <Text class="text-xs text-muted-foreground">{choices.groupByHint}</Text>
-      {pick("sort",choices.sortBy,[["activity",choices.sortActivity],["created",choices.sortCreated]])}
-      {pick("window",choices.show,[["7d",session.chatList.window7d],["1m",session.chatList.window1m],["all",session.chatList.windowAll]])}
-      {pick("pageSize",choices.batch,MACHINE_SESSION_PAGE_SIZES.map(n=>[n,String(n)]))}
+      {pick("groupBy",()=>choices().groupBy,[["project",()=>choices().groupByProject],["folder",()=>choices().groupByFolder]])}
+      <Text class="text-xs text-muted-foreground">{choices().groupByHint}</Text>
+      {pick("sort",()=>choices().sortBy,[["activity",()=>choices().sortActivity],["created",()=>choices().sortCreated]])}
+      {pick("window",()=>choices().show,[["7d",()=>chat().window7d],["1m",()=>chat().window1m],["all",()=>chat().windowAll]])}
+      {pick("pageSize",()=>choices().batch,MACHINE_SESSION_PAGE_SIZES.map(n=>[n,()=>String(n)]))}
     </View> : null}
   </View>;
 }
