@@ -283,6 +283,7 @@ mount(() => {
     <Button testID="manage" onPress={() => { manage.set(true); store.openWorkspacePage("projects"); }}><Text>Manage</Text></Button>
     {manage() ? <WorkspacePageHost store={managed} /> : <View class="w-[308px]">
     <Button testID="register" onPress={() => registered.set(true)}><Text>Register</Text></Button>
+    <Button testID="restore-oldest" onPress={()=>store.selectedSessionId.set("20")}><Text>Restore last chat</Text></Button>
     <ChatList store={{ ...store,
       projects: () => registered() ? [{ machineId: "m", projectId: "p", name: "MyProject", path: "C:/work/Sample" }] : [],
       filteredSessions: () => rows,

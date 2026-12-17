@@ -173,19 +173,20 @@ export function sessionList(store: KaxStore, batches: Record<string, number>) {
     // soon as adding another row would exceed that machine's batch size.
     const counts = new Map<string, number>();
     let page = 1;
-    const pages = group.sessions.map(s => {
+    let shown=0;
+    for (const s of group.sessions) {
       if ((counts.get(s.machineId) ?? 0) >= chatView(store, s.machineId).pageSize) {
         page++;
         counts.clear();
       }
+      // Selection bypasses the date filter, but only Show more opens another batch.
+      if (page>group.pages) break;
       counts.set(s.machineId, (counts.get(s.machineId) ?? 0) + 1);
-      if (s.sessionId === selected) group.pages = Math.max(group.pages, page);
-      return page;
-    });
-    const visible = group.sessions.filter((_, i) => pages[i] <= group.pages);
-    group.remaining = group.sessions.length - visible.length;
-    if (group.remaining) group.nextChat=pinKey(group.sessions[visible.length]);
-    group.sessions = visible;
+      shown++;
+    }
+    group.remaining = group.sessions.length - shown;
+    if (group.remaining) group.nextChat=pinKey(group.sessions[shown]);
+    group.sessions = group.sessions.slice(0,shown);
   }
   const rank = (g: ProjectGroup) => Number(store.settings().pinnedProjects.includes(g.entry.key));
   const groups=[...map.values()].sort((a,b) => rank(b) - rank(a) ||

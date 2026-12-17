@@ -3418,6 +3418,10 @@ test("workspace chat list options keep pinned and selected chats and scope the h
   expect(app.texts().includes("Session 8")).toBe(false);
   expect(app.texts().indexOf("Session 9") < app.texts().indexOf("Session 1")).toBe(true);
   await app.press("id:keep");
+  // Selection bypasses the horizon, but the first batch still has ten rows.
+  expect(app.texts().includes("Session 12")).toBe(false);
+  expect(app.texts()).toContain("1 more chat");
+  await app.press("id:more-chats-one");
   expect(app.texts()).toContain("Session 12");
   await app.press("id:view-window-7d");
   await app.press("id:view-sort-created");
@@ -7213,6 +7217,20 @@ test("sidebar language switches project actions, chat details and paging without
   await expanded.press("id:zh-project");
   expect(expanded.texts()).toContain("Chat 20");
   expect(expanded.texts()).toContain("还有 1 个对话");
+});
+
+test("restoring the oldest chat keeps the project batch and Show more available",async()=>{
+  const app=await open("./Projects.fixture.tsx",{platform:"windows",width:800,height:970});
+  await app.press("id:register");
+  await app.press("id:restore-oldest");
+  expect(app.texts()).toContain("Selected: 20");
+  expect(app.texts()).toContain("11 more chats");
+  expect(app.layout("id:session-row-20")).toBeNull();
+  await app.press("id:more-chats-p");
+  expect(app.texts()).toContain("1 more chat");
+  await app.press("id:more-chats-p");
+  expect(app.layout("id:session-row-20")).not.toBeNull();
+  expect(app.layout("id:more-chats-p")).toBeNull();
 });
 
 test("project registration gates the sidebar and more chats reveals a batch at a time", async () => {
