@@ -461,6 +461,7 @@ mount(() => {
       <Button testID="wide" onPress={()=>{
         push("user_message",{text:"Long lines"});
         push("tool_call",{id:"wide",name:"fileChange",input:{changes:[
+          {path:"comment.ts",kind:{type:"add"},diff:"/* start\nconst inside = 1;\nend */ const outside = 2;"},
           {path:"wide.ts",kind:{type:"add"},diff:"const values = ["+"100, ".repeat(60)+"200];\nexport {values};"},
         ]}});
         push("tool_result",{id:"wide",output:"completed"});

@@ -7,6 +7,7 @@
 //!   `RelayTransportClient`, `FileMachineKeyPins`, `RelayRest`, OS-vault accounts)
 //! - `LocalGit`: porcelain `-z` git status & unified diffs for `nsh/base` `<DiffView>`.
 
+mod diff_syntax;
 mod git;
 mod pr_evidence;
 mod upload;
@@ -208,6 +209,20 @@ pub struct LocalDaemon;
 
 #[module]
 impl LocalDaemon {
+    /// Highlight visible diff lines as one unit, retaining their individual layout.
+    pub async fn diff_syntax(language: String, lines: Vec<String>) -> Option<String> {
+        // Opening a many-file review should not monopolize the blocking pool.
+        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+        let permit = SLOTS.acquire().await.ok()?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            diff_syntax::highlight(&language, &lines)
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     /// Read a local file dropped into the composer, independently of its chat machine.
     pub async fn dropped_attachment(uri: String) -> Result<String, String> {
         tokio::task::spawn_blocking(move || dropped::read(&uri))
