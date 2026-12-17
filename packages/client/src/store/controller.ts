@@ -6164,6 +6164,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (event.type === "project.lifecycle" && store.getState().active.contextId === LOCAL_CONTEXT_ID
         && (event.change === "added" || event.change === "removed")) {
       refreshFolderSessions(event.project.machineId);
+      if (store.getState().localImportableFolders) engine.send({ type: "project.list" });
     }
     /**
      * A refusal, surfaced where a dismissable notice can render it - by two routes, in this order.

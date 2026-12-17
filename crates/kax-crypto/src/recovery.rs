@@ -102,10 +102,20 @@ pub fn generate_recovery_code() -> String {
 /// Dashes are stripped from anywhere in `code`, not just at the group boundaries — the
 /// TypeScript uses a global regex, so `A-B-C-D…` and `ABCD…` are the same password.
 pub fn derive_recovery_key(code: &str, salt_b64: &str) -> Result<String> {
-    let salt = b64_decode(salt_b64)?;
     let mut password = Zeroizing::new(String::with_capacity(code.len()));
     password.extend(code.chars().filter(|c| *c != '-'));
+    derive_key(&password, salt_b64)
+}
 
+// Account passwords preserve every character, including recovery-code
+// separators. Keep the NUL delimiter in sync with @kax/crypto.
+fn password_key(password: &str, salt_b64: &str) -> Result<String> {
+    let input = Zeroizing::new(format!("kax-root-password\0{password}"));
+    derive_key(&input, salt_b64)
+}
+
+fn derive_key(password: &str, salt_b64: &str) -> Result<String> {
+    let salt = b64_decode(salt_b64)?;
     let params = Params::new(
         ARGON2_MEMORY_KIB,
         ARGON2_ITERATIONS,
@@ -133,8 +143,18 @@ pub fn seal_with_recovery_code_parts(
     salt: &[u8; RECOVERY_SALT_LEN],
     nonce: &[u8; NONCE_LEN],
 ) -> Result<RecoveryCodeWrap> {
+    seal_parts(secret_b64, code, salt, nonce, derive_recovery_key)
+}
+
+fn seal_parts(
+    secret_b64: &str,
+    credential: &str,
+    salt: &[u8; RECOVERY_SALT_LEN],
+    nonce: &[u8; NONCE_LEN],
+    kdf: fn(&str, &str) -> Result<String>,
+) -> Result<RecoveryCodeWrap> {
     let salt_b64 = b64_encode(salt);
-    let key = Zeroizing::new(derive_recovery_key(code, &salt_b64)?);
+    let key = Zeroizing::new(kdf(credential, &salt_b64)?);
     // What is sealed is the base64 *string* of the secret, not its bytes — `secretboxSeal`
     // takes a UTF-8 string, and the caller hands it `secretB64`. So the plaintext inside the
     // box is ASCII base64, and `openWithRecoveryCode` returns that string unchanged.
@@ -148,17 +168,42 @@ pub fn seal_with_recovery_code_parts(
 
 /// `sealWithRecoveryCode(secretB64, code)` — salt and nonce from the OS CSPRNG.
 pub fn seal_with_recovery_code(secret_b64: &str, code: &str) -> Result<RecoveryCodeWrap> {
+    seal(secret_b64, code, derive_recovery_key)
+}
+
+/// Seal the account root using a fresh salt and the exact sign-in password.
+/// # Errors
+/// Returns a derivation or secretbox failure.
+pub fn seal_root_with_password(secret_b64: &str, password: &str) -> Result<RecoveryCodeWrap> {
+    seal(secret_b64, password, password_key)
+}
+
+fn seal(
+    secret_b64: &str,
+    credential: &str,
+    kdf: fn(&str, &str) -> Result<String>,
+) -> Result<RecoveryCodeWrap> {
     let mut salt = [0u8; RECOVERY_SALT_LEN];
     OsRng.fill_bytes(&mut salt);
     let mut nonce = [0u8; NONCE_LEN];
     OsRng.fill_bytes(&mut nonce);
-    seal_with_recovery_code_parts(secret_b64, code, &salt, &nonce)
+    seal_parts(secret_b64, credential, &salt, &nonce, kdf)
 }
 
 /// `openWithRecoveryCode(wrap, code)` → the sealed base64 string, or `None` for a wrong code.
 #[must_use]
 pub fn open_with_recovery_code(wrap: &RecoveryCodeWrap, code: &str) -> Option<String> {
-    let key = Zeroizing::new(derive_recovery_key(code, &wrap.salt).ok()?);
+    open_wrap(wrap, derive_recovery_key(code, &wrap.salt))
+}
+
+/// Open a password-sealed account root. The caller still checks the public key.
+#[must_use]
+pub fn open_root_with_password(wrap: &RecoveryCodeWrap, password: &str) -> Option<String> {
+    open_wrap(wrap, password_key(password, &wrap.salt))
+}
+
+fn open_wrap(wrap: &RecoveryCodeWrap, key: Result<String>) -> Option<String> {
+    let key = Zeroizing::new(key.ok()?);
     secretbox_open(
         &Sealed {
             nonce: wrap.nonce.clone(),
@@ -171,6 +216,33 @@ pub fn open_with_recovery_code(wrap: &RecoveryCodeWrap, code: &str) -> Option<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opens_the_typescript_password_vector_including_hyphens_and_unicode() {
+        let wrap = RecoveryCodeWrap {
+            salt: "AAECAwQFBgcICQoLDA0ODw==".into(),
+            nonce: "EBESExQVFhcYGRobHB0eHyAhIiMkJSYn".into(),
+            ciphertext: "3Odza3vOYg837sjGYwwEeCOD/jM9UQdUJp789T2EuEFzyTkFA/iSXetw0SrJSlIHOVbr8B7Oy7gzEdqSjyT3tro9vDbDxWLIkOYIOYoptRsUa2ZTQg4M8UaKiuZJhoH68Q3cJXMYWs0=".into(),
+        };
+        let password = "test-密码-42";
+        let root = crate::signing_key_pair_from_seed(&std::array::from_fn(|i| {
+            u8::try_from(i + 1).unwrap()
+        }));
+        assert_eq!(
+            open_root_with_password(&wrap, password).as_ref(),
+            Some(&root.secret_key)
+        );
+        assert!(open_root_with_password(&wrap, "test密码42").is_none());
+        let sealed = seal_parts(
+            &root.secret_key,
+            password,
+            &std::array::from_fn(|i| u8::try_from(i).unwrap()),
+            &std::array::from_fn(|i| u8::try_from(i + 16).unwrap()),
+            password_key,
+        )
+        .unwrap();
+        assert_eq!(sealed.ciphertext, wrap.ciphertext);
+    }
 
     #[test]
     fn maps_prng_bytes_to_the_alphabet_in_groups_of_four() {

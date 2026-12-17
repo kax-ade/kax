@@ -95,7 +95,7 @@ pub fn same_directory(a: &str, b: &str) -> bool {
 }
 
 /// The comparable spelling of a directory. See [`same_directory`].
-fn lexical_key(path: &str) -> String {
+pub(crate) fn lexical_key(path: &str) -> String {
     // Not trimmed: a Windows folder name can end in a space, and that is a different folder.
     let mut key = path.replace('\\', "/");
     for verbatim in ["//?/UNC/", "//?/", "//./"] {

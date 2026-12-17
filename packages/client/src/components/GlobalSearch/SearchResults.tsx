@@ -27,6 +27,7 @@ import { useMemo, useRef } from "react";
 import type { SessionSearchHitMsg, SearchRangeMsg } from "@kax/protocol";
 import { useT } from "../../i18n/index.js";
 import { groupBySession, type HitGroup } from "../../search/results.js";
+import { hitSnippet, highlightParts } from "../../search/highlight.js";
 import { relativeTime } from "../session-list.js";
 import { FOCUS_RING_ROW } from "../ui/focus.js";
 
@@ -52,31 +53,7 @@ export interface SearchResultsProps {
  * matter, and is dropped outright; see the filter below for what one would otherwise do.
  */
 export function Highlight({ text, ranges }: { text: string; ranges: readonly SearchRangeMsg[] }) {
-  const parts = useMemo(() => {
-    /*
-     * Non-finite offsets are dropped before anything is measured against them, because clamping
-     * cannot rescue one: `Math.max(at, Math.min(NaN, len))` is NaN, `NaN <= NaN` is false so the
-     * range is not skipped either, and `at` becomes NaN for good - after which `at < text.length`
-     * is false and the *rest of the excerpt is never rendered at all*. One malformed range would
-     * blank the text it was supposed to highlight.
-     */
-    const usable = ranges.filter(
-      (range) => Number.isFinite(range.start) && Number.isFinite(range.len),
-    );
-    const sorted = [...usable].sort((a, b) => a.start - b.start);
-    const out: { text: string; hit: boolean }[] = [];
-    let at = 0;
-    for (const range of sorted) {
-      const start = Math.max(at, Math.min(range.start, text.length));
-      const end = Math.max(start, Math.min(range.start + range.len, text.length));
-      if (end <= start) continue;
-      if (start > at) out.push({ text: text.slice(at, start), hit: false });
-      out.push({ text: text.slice(start, end), hit: true });
-      at = end;
-    }
-    if (at < text.length) out.push({ text: text.slice(at), hit: false });
-    return out;
-  }, [text, ranges]);
+  const parts = useMemo(() => highlightParts(text, ranges), [text, ranges]);
 
   return (
     <>
@@ -106,18 +83,7 @@ function authorLabel(author: string, t: ReturnType<typeof useT>): string {
   }
 }
 
-/**
- * The words that name one hit: up to 80 characters around its first match, cut on code points so an
- * emoji is never split in half. The daemon may shift an excerpt back from the end of a message, so
- * the match is not always at the start of it - and the match is the part that tells two hits apart.
- */
-export function hitSnippet(hit: { excerpt: string; ranges: readonly { start: number; len: number }[] }): string {
-  const text = hit.excerpt.replace(/\s+/g, " ").trim();
-  const first = hit.ranges[0];
-  const around = first !== undefined && Number.isFinite(first.start) ? Math.max(0, first.start - 20) : 0;
-  const chars = Array.from(text.slice(around));
-  return (around > 0 ? "…" : "") + chars.slice(0, 80).join("") + (chars.length > 80 ? "…" : "");
-}
+export { hitSnippet };
 
 export function SearchResults({ hits, machineName, onOpen }: SearchResultsProps) {
   const t = useT();

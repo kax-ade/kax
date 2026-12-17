@@ -292,8 +292,13 @@ pub struct PtyTuning {
 /// (or `accounts/_local/transcripts/`).
 pub type VaultResolver = Arc<dyn Fn(&str) -> Arc<TranscriptVault> + Send + Sync>;
 
+/// Registered (folder, project id) pairs, including known linked worktrees.
+pub type RegisteredFolders = Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>;
+
 /// Everything injected. Held behind an `Arc` so a timer callback can read it without the state lock.
 pub struct Deps {
+    /// Snapshot of registered project and worktree paths. Only absent in registry-free embedders.
+    pub registered_folders: Option<RegisteredFolders>,
     /// Native-only adapter acceptance observer; never fed from public DaemonEvent.
     pub input_observer: Option<Arc<dyn crate::input_provenance::InputObserver>>,
     pub registry: Arc<AdapterRegistry>,
@@ -514,6 +519,7 @@ impl Deps {
             pty: PtyTuning::default(),
             conversations: None,
             resolve_target: None,
+            registered_folders: None,
             plugin_prompts: None,
             archive: None,
             portable_history: None,
@@ -1258,12 +1264,10 @@ impl SessionManager {
                 // The registry each uplink publishes was already filtered this way
                 // (`list_session_summaries_for`); this makes the reply agree with it.
                 //
-                // A local caller (the desktop app, `kax ps` against loopback) and the daemon's own
-                // internal contexts still see everything: they are this machine's OS user, for whom
-                // the accounts are not a boundary (#203 SB, "not a security boundary").
+                // Both surfaces honor registration. The full inventory stays internal.
                 let sessions = match ctx.binding_id.as_deref() {
                     Some(binding_id) if !ctx.local => self.list_session_summaries_for(binding_id),
-                    _ => self.inner.with_state(State::publishable_all),
+                    _ => self.inner.with_state(|state| state.listed_summaries(None)),
                 };
                 self.inner.with_state(|state| {
                     state.reply(
@@ -1555,7 +1559,7 @@ impl SessionManager {
     #[must_use]
     pub fn list_session_summaries_for(&self, binding_id: &str) -> Vec<SessionSummary> {
         self.inner
-            .with_state(|state| state.publishable_for_binding(binding_id))
+            .with_state(|state| state.listed_summaries(Some(binding_id)))
     }
 
     /// Lightweight `(session_id, cwd, name)` snapshot for filesystem write-root construction,
@@ -1647,7 +1651,10 @@ impl SessionManager {
     pub fn session_is_listed_for(&self, binding_id: &str, session_id: &str) -> bool {
         self.inner.with_state(|state| {
             state.session_bindings.get(session_id).map(String::as_str) == Some(binding_id)
-                && state.summaries.contains_key(session_id)
+                && state
+                    .summaries
+                    .get(session_id)
+                    .is_some_and(|s| state.deps.roster_scope().contains(&s.cwd))
         })
     }
 
@@ -1668,7 +1675,7 @@ impl SessionManager {
     pub fn search_roster(&self) -> Vec<SearchRosterEntry> {
         self.inner.with_state(|state| {
             state
-                .publishable_all()
+                .listed_summaries(None)
                 .into_iter()
                 .map(|summary| {
                     let id = summary.session_id.clone();

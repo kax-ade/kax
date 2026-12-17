@@ -1,7 +1,7 @@
 /** Machine settings navigation. General comes first; related controls share a labelled group. */
 
 import { PROVIDERS, PROVIDER_IDS, type Vendor } from "@kax/protocol";
-import type { MessageKey } from "../../i18n/index.js";
+import type { MessageKey } from "../../i18n/messageKey.js";
 
 /** Destinations in the machine settings dialog; list preferences live in the machine switcher. */
 export type MachineSettingsSection = "daemon" | "general" | "permissions" | "providers" | "promptEnhancement" | "computerUse" | "node" | "sandbox";

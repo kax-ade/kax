@@ -16,7 +16,7 @@
 import { resultText, toolFilePath, toolHeadline } from "./tool-line.js";
 import { codexExecCalls, codexExecOutput, codexExecResults } from "./codexExec.js";
 import { codexExecOperations, shellScript, unwrapPowerShell } from "./codexCommands.js";
-import { writeChangeKind } from "../../diff/fileEdits.js";
+import { writeChangeKind } from "../../diff/writeChangeKind.js";
 
 /** Which icon a call draws. One per row of the brief: shell, file read, edit, search, web, MCP, subagent. */
 export type ToolKind = "shell" | "read" | "edit" | "search" | "web" | "mcp" | "agent" | "other";

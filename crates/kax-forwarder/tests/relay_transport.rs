@@ -590,6 +590,32 @@ async fn a_denied_session_join_releases_what_was_held_and_reports_it() {
     );
 }
 
+#[tokio::test]
+async fn desktop_client_requires_relay_admission_before_releasing_input() {
+    let harness = connected(|o| {
+        o.enable_webrtc();
+        o.relay_only = true;
+    })
+    .await;
+    harness.relay.deny_room("session:s-1");
+    harness
+        .client
+        .send(&ClientCommand::SessionAttach(SessionAttach {
+            from_seq: 0,
+            session_id: "s-1".into(),
+            r#type: SessionAttach::TYPE.into(),
+        }));
+    harness.client.send(&session_input("s-1", "denied"));
+    until("the refused join to be reported", || {
+        harness.logged().contains("join failed")
+    })
+    .await;
+    assert_eq!(harness.client.held_frame_count(), 0);
+    harness.client.send(&session_input("s-1", "still denied"));
+    assert!(harness.frames().is_empty());
+    harness.client.close().await;
+}
+
 /// A `session.detach` that arrives while the attach's join is still in flight leaves the room
 /// **after** its own frame, not before the join it is undoing.
 ///
@@ -1486,7 +1512,7 @@ async fn a_grant_this_identity_cannot_unbox_is_named_and_its_drops_are_reported_
         "the connect itself must say so: {logged}"
     );
 
-    // Two machine-scope commands, one line.
+    // Four machine-scope commands, one line.
     harness
         .client
         .send(&ClientCommand::SessionList(SessionList {
@@ -1497,6 +1523,15 @@ async fn a_grant_this_identity_cannot_unbox_is_named_and_its_drops_are_reported_
         .send(&ClientCommand::SessionList(SessionList {
             r#type: SessionList::TYPE.to_owned(),
         }));
+    // A connected socket with no usable machine key must not lead the
+    // composer to wait for a reply to a draft it never sent.
+    let draft: ClientCommand = serde_json::from_value(serde_json::json!({
+        "type":"session.spawn", "machineId":MACHINE_ID, "vendor":"codex",
+        "target":{"kind":"project","projectId":"folder"}, "args":{}
+    }))
+    .unwrap();
+    assert!(!harness.client.try_send_spawn(&draft));
+    harness.client.send(&draft);
     settle().await;
     assert!(
         harness.frames().is_empty(),

@@ -22,7 +22,7 @@
  */
 
 import type { SlashCommand } from "@kax/protocol";
-import type { TypeaheadEdit, TypeaheadRun } from "./composerTypeahead.js";
+import type { TypeaheadEdit, TypeaheadRun } from "./typeaheadTypes.js";
 import { ARGUMENT_WORDS, COMMANDS_WITH_ARGUMENTS, type CommandWithArguments } from "./slashCommands.js";
 
 /** A row the `/` menu draws: a command by name, or one word a command's argument may be. */

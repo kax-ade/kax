@@ -30,6 +30,36 @@ import { CLOSE_TOOL, SPAWN_TOOLS, attachSubagentSessions, childIdOf, codexSpawnO
 /** How a subagent ended, or that it has not. */
 export type SubagentRunStatus = "running" | "completed" | "failed" | "cancelled";
 
+/** One subagent, as every surface draws it. Untrusted model output in every string - render as text. */
+export interface SessionSubagent extends SubagentRun {
+  /** What a row leads with: Codex's nickname, else the agent type, else the tool name. */
+  name: string;
+  /** The child's vendor, once the roster holds it. */
+  vendor?: string;
+  /**
+   * What the child is doing now - its latest tool call (`Read src/app.ts`) or, failing that, the
+   * first line of its latest reply. Only known while the child's own transcript is loaded.
+   */
+  activity?: string;
+  /**
+   * Tokens the child has used, when the data says. No transcript the daemon mirrors carries a
+   * per-subagent count yet, so this is absent today; the field is here so the live events can fill it
+   * without a change to any reader.
+   */
+  tokens?: number;
+  /**
+   * `activity` came from the adapter's live report (`subagent` events), which is current. Otherwise
+   * it was read off the child's transcript, which can lag.
+   */
+  reported?: boolean;
+  /** The adapter's id for this agent (`subagent.subagentId`): what a Stop addresses. */
+  subagentId?: string;
+  /** The live report says it can be stopped, sent to the background, or messaged directly right now. */
+  canStop?: boolean;
+  canBackground?: boolean;
+  canInput?: boolean;
+}
+
 export interface SubagentRun {
   /** The parent's spawn call. Stable, and the key everything joins on. */
   toolCallId: string;

@@ -503,17 +503,8 @@ const ROOT_PASSWORD_DOMAIN = "kax-root-password\u0000";
  * p=1): they already exceed the OWASP argon2id floor, they are proven to run in this webview, and
  * one set of cost parameters is one thing to re-tune rather than two that can drift.
  *
- * # There is no Rust twin, on purpose
- *
- * `kax-crypto` mirrors this package for everything the *daemon* needs, and the daemon never
- * derives a root from a password: it holds the root in `~/.kax/accounts/<id>.json`, written by
- * the desktop app's enrolment. Only the client derives, so a Rust twin here would be speculative
- * code with no caller — and a golden vector pinning two implementations that agree because only
- * one of them is ever exercised.
- *
- * If a headless `kax login` ever needs to unlock a root from a password, that is the point to
- * add the twin **and** a golden-vector section, in the same change, so the agreement is fenced
- * from the first commit rather than asserted.
+ * The native desktop signs in through Rust. Its twin in `kax-crypto/src/recovery.rs`
+ * shares a fixed password-wrap vector with `vectors/golden-vectors.test.ts`.
  */
 export async function deriveRootKeyFromPassword(password: string, saltB64: string): Promise<string> {
   const hash = await argon2id({

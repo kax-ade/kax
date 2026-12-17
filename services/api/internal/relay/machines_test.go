@@ -517,6 +517,38 @@ func TestAnUnreadableOwnerOmitsTheNameAndKeepsTheID(t *testing.T) {
 
 // ---- GET /machines/access ---------------------------------------------------------------------
 
+func TestMachineAccessProjectWorkspaceRequiresMembership(t *testing.T) {
+	harness := newMachineHarness(t)
+	if err := harness.registry.UpsertShare(context.Background(), testMachine, testStranger, ShareObserver); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		caller, machine string
+		want            any
+	}{
+		{testAdmin, testMachine, testWorkspace},
+		{testOwner, testMachine, testWorkspace},
+		{testOwner, testPersonalMachine, nil},
+		{testStranger, testMachine, nil},
+	} {
+		answer := harness.call(t, http.MethodGet, "/machines/access", tc.caller, nil)
+		var rows []map[string]any
+		answer.json(t, &rows)
+		found := false
+		for _, row := range rows {
+			if row["machineId"] == tc.machine {
+				found = true
+				if got, present := row["projectWorkspaceId"]; !present || got != tc.want {
+					t.Errorf("%s on %s: got %v, want explicit projectWorkspaceId %v", tc.caller, tc.machine, row, tc.want)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s lost access to %s", tc.caller, tc.machine)
+		}
+	}
+}
+
 // The icons the desktop draws under each machine name are this route's answer, so what it must
 // guarantee is *agreement with enforcement*, not any particular string. Each row below therefore
 // asserts the permission **and** the route that enforces it.

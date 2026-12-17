@@ -1,4 +1,4 @@
-import i18next, { type ParseKeys, type TFunction } from "i18next";
+import i18next, { type TFunction } from "i18next";
 import { initReactI18next, useTranslation } from "react-i18next";
 import { en, type Catalog } from "./catalogs/en/index.js";
 import { DEFAULT_LOCALE, type Locale } from "./locale.js";
@@ -97,7 +97,7 @@ export const t = i18next.t.bind(i18next);
  * a literal so `t` accepts it; `satisfies` still checks every entry names a real key, so a typo is
  * caught at the map rather than at the call site.
  */
-export type MessageKey = ParseKeys<"translation">;
+export type { MessageKey } from "./messageKey.js";
 
 /**
  * The hook every component must use, re-exported from here rather than imported from

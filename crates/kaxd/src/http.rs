@@ -449,9 +449,26 @@ fn http_proxy_authority(proxy: &str) -> Option<String> {
     ))
 }
 
+// The transport owns the serialized proof and bearer, including if the future
+// is cancelled during a connection or refused before any bytes are sent.
+struct Outgoing(HttpRequest);
+impl Drop for Outgoing {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        for (_, value) in &mut self.0.headers {
+            value.zeroize();
+        }
+        if self.0.method == "DELETE" {
+            self.0.body.zeroize();
+        }
+    }
+}
+
 #[async_trait]
 impl HttpTransport for DaemonHttpTransport {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, ArchiveError> {
+        let outgoing = Outgoing(request);
+        let request = &outgoing.0;
         // **From the body this request will actually write.** A `PUT` of a 21 MiB archive needs
         // longer than a `GET` of nothing, and this is the one place that knows which it is.
         // **An idle window, not a duration.** See `IDLE_TIMEOUT`: a total deadline aborted a
@@ -484,7 +501,7 @@ impl HttpTransport for DaemonHttpTransport {
         let progress = Arc::new(Progress::default());
         let work = self.connect_and_exchange_progress(
             &target,
-            &request,
+            request,
             MAX_RESPONSE_BYTES,
             Arc::clone(&progress),
         );
@@ -923,12 +940,20 @@ async fn exchange_reporting<S: AsyncRead + AsyncWrite + Unpin>(
     progress: &Progress,
 ) -> std::io::Result<Exchanged> {
     let body = request.body.as_deref().unwrap_or(&[]);
-    let mut head = format!(
+    let mut head = zeroize::Zeroizing::new(format!(
         "{} {} HTTP/1.1\r\nhost: {}\r\nconnection: close\r\ncontent-length: {}\r\n",
         request.method,
         target.path,
         target.host_header,
         body.len()
+    ));
+    head.reserve(
+        request
+            .headers
+            .iter()
+            .map(|(name, value)| name.len() + value.len() + 4)
+            .sum::<usize>()
+            + 2,
     );
     for (name, value) in &request.headers {
         // Header injection is a real hazard here: `value` carries a bearer token and, for the
@@ -950,7 +975,10 @@ async fn exchange_reporting<S: AsyncRead + AsyncWrite + Unpin>(
                 ),
             ));
         }
-        head.push_str(&format!("{name}: {value}\r\n"));
+        head.push_str(name);
+        head.push_str(": ");
+        head.push_str(value);
+        head.push_str("\r\n");
     }
     head.push_str("\r\n");
     // **The response is read while the body is still being written** (#1019). A server may answer

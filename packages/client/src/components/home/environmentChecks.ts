@@ -497,7 +497,7 @@ const machineEnvironmentCheck: EnvironmentCheck = {
   id: "environment",
   run({ environment, environmentError, hiddenModels, modelIdentity }) {
     if (environmentError !== undefined) {
-      return [{ id: "environment:read", severity: "warning", message: "environmentReadFailed", detail: environmentError, fix: { kind: "redetect" } }];
+      return [environmentReadFailure(environmentError)];
     }
     if (environment === undefined) return [];
     const out: EnvironmentFinding[] = [];
@@ -592,4 +592,17 @@ export function hasProblems(findings: readonly EnvironmentFinding[]): boolean {
  */
 export function stillSettling(providers: readonly MachineProvider[] | undefined): boolean {
   return providers?.some((row) => row.executable?.state === "checking" || row.probe?.state === "probing") ?? false;
+}
+
+/**
+ * Whether a failed check is worth saying. A daemon that predates `machine.environment.check` answers
+ * nothing and the request times out, or there was no connection to send it on: neither is a fault
+ * of this machine's setup, and the rest of the panel already says when the machine is unreachable.
+ */
+export function reportableEnvironmentError(message: string): boolean {
+  return !/ timeout$/.test(message) && !/was not sent/.test(message);
+}
+
+export function environmentReadFailure(detail: string): EnvironmentFinding {
+  return { id: "environment:read", severity: "warning", message: "environmentReadFailed", detail, fix: { kind: "redetect" } };
 }

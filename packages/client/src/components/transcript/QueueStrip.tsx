@@ -19,23 +19,7 @@ import { Button } from "../ui/button.js";
 import { X } from "lucide-react";
 import { Tooltip } from "../ui/tooltip.js";
 
-/** Longer than a sentence and shorter than a paragraph. Queued text is a person's, so it needs a ceiling. */
-const PREVIEW_LIMIT = 140;
-
-/**
- * `limit` characters at most, ending in an ellipsis when something was cut.
- *
- * Counted in **code points**, matching `activity.ts`'s `clip` and for the same measured reason: a
- * `slice` at a fixed index can land between the halves of a surrogate pair and render as `�`, and
- * emoji in a typed message are routine rather than hostile.
- */
-function clip(text: string, limit: number): string {
-  const collapsed = text.replace(/\s+/gu, " ").trim();
-  if (collapsed.length <= limit) return collapsed;
-  const points = Array.from(collapsed);
-  if (points.length <= limit) return collapsed;
-  return `${points.slice(0, limit - 1).join("")}…`;
-}
+import { queuePreview } from "./queuePreview.js";
 
 export function QueueStrip({
   entries,
@@ -141,7 +125,7 @@ export function QueueStrip({
         className={`mt-1 flex max-h-40 flex-col gap-0.5 overflow-y-auto rounded-sm scrollbar-monaco ${FOCUS_RING}`}
       >
         {entries.map((entry) => {
-          const preview = clip(entry.text, PREVIEW_LIMIT);
+          const preview = queuePreview(entry.text);
           const trimmed = entry.text.trim();
           const truncated = preview !== trimmed || trimmed.includes("\n");
           const expanded = truncated && expandedByEntry.get(entry.id) === entry.text;

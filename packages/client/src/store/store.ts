@@ -81,7 +81,7 @@ import {
 import type { SelectionMemoryState } from "@kax/protocol";
 import { readPluginWidgetPrefs, type PluginWidgetPrefs } from "../workbench/pluginWidgets.js";
 import { migratedPluginId, migratedPluginThemeId } from "../plugins/builtinPluginIds.js";
-import { CORE_PLUGIN_IDS } from "../plugins/corePlugins.js";
+import { CORE_PLUGIN_IDS, DEFAULT_INSTALLED_PLUGINS } from "../plugins/corePlugins.js";
 import { clearWorkbenchProblem, reportWorkbenchProblem } from "../workbench/problems.js";
 import {
   clearDraft,
@@ -590,6 +590,8 @@ export interface SessionState {
   transportMode?: TransportInfo;
   sessions: Map<string, SessionSummary>;
   projects: Map<string, ProjectInfo>;
+  /** Local only. Absent on older daemons that still send unregistered sessions. */
+  localImportableFolders?: Extract<DaemonEventMsg, { type: "project.list.result" }>["importableFolders"];
   worktrees: Map<string, WorktreeInfo[]>;
   worktreeStatuses: Map<string, WorktreeStatus>;
   worktreeFiles: Map<string, FileStatusEntry[]>;
@@ -3173,7 +3175,7 @@ export const GIT_PANEL_PLUGIN_ID = "kax.git-panel";
  * uninstalled comes back. Git and the core set are added once to an existing set by the settings loader
  * (`gitPanelDefaultVersion`, `corePluginDefaultVersion`) for the reasons above.
  */
-export const DEFAULT_INSTALLED_PLUGINS: readonly string[] = ["kax.zero-theme", "kax.desktop-pet", ...CORE_PLUGIN_IDS];
+export { DEFAULT_INSTALLED_PLUGINS };
 
 export function createSessionStore(options: {
   servers?: JoinedServer[];
@@ -5274,12 +5276,18 @@ export function createSessionStore(options: {
           break;
         }
         case "project.list.result": {
+          const local = (contextId ?? get().active.contextId) === LOCAL_CONTEXT_ID;
+          if (local && event.importableFolders) set({ localImportableFolders: event.importableFolders });
           get().patchContext(contextId ?? get().active.contextId, (ctx) => {
             // Merge per machine rather than replacing. `project.list` is broadcast to every pooled
             // client, so under fan-out each machine answers with only its own projects and a
             // wholesale replace left just the last responder's. The incoming batch names the
             // machines it speaks for, so drop only those and insert.
             const machineIds = new Set(event.projects.map((p) => p.machineId));
+            if (local && event.importableFolders) {
+              for (const folder of event.importableFolders) machineIds.add(folder.machineId);
+              if (ctx.machines.size === 1) for (const id of ctx.machines.keys()) machineIds.add(id);
+            }
             for (const [projectId, project] of ctx.projects) {
               if (machineIds.has(project.machineId)) ctx.projects.delete(projectId);
             }

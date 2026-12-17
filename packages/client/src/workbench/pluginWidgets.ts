@@ -167,20 +167,27 @@ export function movePluginWidget(
 ): void {
   const k = key(pluginId, contributionId);
   const current = pluginWidgetPrefs(pluginId, contributionId);
+  save({ ...load(), [k]: movedWidgetPrefs(current, dx, dy, viewport) });
+}
+
+/** Shared with the native widget, which saves only on release. */
+export function movedWidgetPrefs(
+  current: PluginWidgetPrefs,
+  dx: number,
+  dy: number,
+  viewport: PluginWidgetViewport,
+): PluginWidgetPrefs {
   const maxRight = Math.max(0, viewport.width - WIDGET_WIDTH);
   const maxBottom = Math.max(0, viewport.height - WIDGET_HEIGHT);
   const currentDx = between(current.dx, DEFAULT_RIGHT - maxRight, DEFAULT_RIGHT);
   const currentDy = between(current.dy, DEFAULT_BOTTOM - maxBottom, DEFAULT_BOTTOM);
   const moveX = clamp(dx);
   const moveY = clamp(dy);
-  save({
-    ...load(),
-    [k]: {
-      ...current,
-      dx: moveX === 0 ? current.dx : between(currentDx + moveX, DEFAULT_RIGHT - maxRight, DEFAULT_RIGHT),
-      dy: moveY === 0 ? current.dy : between(currentDy + moveY, DEFAULT_BOTTOM - maxBottom, DEFAULT_BOTTOM),
-    },
-  });
+  return {
+    ...current,
+    dx: moveX === 0 ? current.dx : between(currentDx + moveX, DEFAULT_RIGHT - maxRight, DEFAULT_RIGHT),
+    dy: moveY === 0 ? current.dy : between(currentDy + moveY, DEFAULT_BOTTOM - maxBottom, DEFAULT_BOTTOM),
+  };
 }
 
 /** Told after any preference changes; the listener re-reads what it cares about. */

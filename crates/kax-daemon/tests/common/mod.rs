@@ -201,6 +201,7 @@ pub struct Harness {
 
 /// The knobs the ~20 TypeScript harnesses vary between them.
 pub struct HarnessOptions {
+    pub registered_folders: Option<kax_daemon::manager::RegisteredFolders>,
     pub input_observer: Option<Arc<dyn kax_daemon::input_provenance::InputObserver>>,
     pub scripted: Vec<(EventKind, serde_json::Value)>,
     pub keep_open: bool,
@@ -260,6 +261,7 @@ impl Default for HarnessOptions {
     fn default() -> Self {
         Self {
             input_observer: None,
+            registered_folders: None,
             scripted: Vec::new(),
             keep_open: true,
             session_ids: vec!["s-1"],
@@ -321,6 +323,7 @@ impl Harness {
         registry.register(adapter.clone());
         let timers = ManualTimers::new();
         let mut deps = Deps::new(Arc::new(registry));
+        deps.registered_folders = options.registered_folders.clone();
         deps.input_observer = options.input_observer.clone();
         deps.new_id = seq_ids(&options.session_ids);
         deps.now = options.now.clone();

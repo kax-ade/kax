@@ -2,6 +2,8 @@ import { z } from "./zod.js";
 import { MachineId, RequestId, SessionId, Timestamp, Vendor } from "./primitives.js";
 import { type OpenEnum, openEnum } from "./open-enum.js";
 import { EventKind } from "./event-kind.js";
+import { SEARCH_AUTHORS, SEARCH_HAS, SEARCH_LIMIT_MAX } from "./searchVocabulary.js";
+export { SEARCH_AUTHORS, SEARCH_HAS, SEARCH_LIMIT_MAX, SEARCH_LIMIT_DEFAULT } from "./searchVocabulary.js";
 
 /**
  * # `session.search` — searching conversations the client has never opened
@@ -41,7 +43,6 @@ import { EventKind } from "./event-kind.js";
  * the model's own output (`assistant_text`, `agent_thought_chunk`, `plan`) is `agent`, and
  * everything else is `system`. `kinds` remains available for anyone who wants the raw axis.
  */
-export const SEARCH_AUTHORS = ["user", "agent", "tool", "system"] as const;
 export const SearchAuthor = openEnum(SEARCH_AUTHORS);
 export type SearchAuthor = OpenEnum<(typeof SEARCH_AUTHORS)[number]>;
 
@@ -53,17 +54,12 @@ export type SearchAuthor = OpenEnum<(typeof SEARCH_AUTHORS)[number]>;
  * would be invisible there. Open, because the useful list grows — an added member must
  * leave an older peer parsing.
  */
-export const SEARCH_HAS = ["code", "file", "link", "tool", "error"] as const;
 export const SearchHas = openEnum(SEARCH_HAS);
 export type SearchHas = OpenEnum<(typeof SEARCH_HAS)[number]>;
 
 /* ------------------------------------------------------------------ *
  * Command
  * ------------------------------------------------------------------ */
-
-/** The largest `limit` a daemon will honour, and the default when the client names none. */
-export const SEARCH_LIMIT_MAX = 200;
-export const SEARCH_LIMIT_DEFAULT = 50;
 
 /**
  * The most terms one query may carry, and the longest any one of them may be.

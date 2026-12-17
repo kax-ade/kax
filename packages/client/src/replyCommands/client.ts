@@ -1,5 +1,12 @@
 import type { ClientCommandMsg, DaemonEventMsg, ReplyCommandInfo } from "@kax/protocol";
-import type { Engine } from "../engine/engine.js";
+
+interface CommandEngine {
+  status(): string;
+  send(command: ClientCommandMsg): boolean;
+  onEvent(listener: (event: DaemonEventMsg) => void): () => void;
+  onStatusChange?(listener: (status: string) => void): () => void;
+  onReconnect?(listener: () => void): () => void;
+}
 
 export interface CommandRun {
   readonly runId: string;
@@ -26,7 +33,7 @@ export class ReplyCommandClient {
   private readonly awaitingSnapshot = new Set<string>();
   private readonly decoders = new Map<string, TextDecoder>();
   private readonly disposeHandlers: (() => void)[];
-  constructor(private readonly engine: Engine) {
+  constructor(private readonly engine: CommandEngine, private readonly newId: () => string = () => crypto.randomUUID()) {
     this.disposeHandlers = [engine.onEvent((event) => this.receive(event))];
     const status = engine.onStatusChange?.((next) => {
       if (next === "connected") this.reattach();
@@ -47,7 +54,7 @@ export class ReplyCommandClient {
     const previous = this.get(sessionId, sourceId);
     if (previous && (previous.uncertain || previous.info?.status === "running")) return;
     if (!this.hasCapacity()) return;
-    const runId = crypto.randomUUID();
+    const runId = this.newId();
     const run: CommandRun = { runId, sessionId, sourceId, command, output: "", uncertain: true };
     this.runs.set(runId, run);
     this.bySource.set(key(sessionId, sourceId), runId);
@@ -93,7 +100,11 @@ export class ReplyCommandClient {
     this.runs.set(runId, { ...run, ...patch }); this.notify();
   }
   private notify(): void { for (const listener of this.listeners) listener(); }
-  private receive(event: DaemonEventMsg): void {
+  /** Native bridges already route binary frames, without the wire envelope. */
+  terminalData(terminalId: string, dataB64: string, snapshot: boolean): void {
+    this.receive({ type: snapshot ? "shell.snapshot" : "shell.output", terminalId, dataB64 });
+  }
+  private receive(event: DaemonEventMsg | { type: "shell.output" | "shell.snapshot"; terminalId: string; dataB64: string }): void {
     if (event.type === "reply.command.state") {
       const existing = this.runs.get(event.run.runId);
       if (!existing || existing.sessionId !== event.run.sessionId || existing.sourceId !== event.run.sourceId || existing.command !== event.run.command) return;

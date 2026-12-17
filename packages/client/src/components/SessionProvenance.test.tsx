@@ -55,6 +55,8 @@ describe("spawnSourceLine (#977), one fixture per value", () => {
   });
 
   it("renders a source from a newer daemon rather than dropping it, and says nothing when nothing was sent", () => {
+    expect(line({ spawnSource: "constructor", spawnSourceDetail: "Editor" })).toBe("Started from: another program (Editor)");
+    expect(line({ spawnSource: "__proto__" })).toBe("Started from: another program");
     expect(line({ spawnSource: "gemini-app" as SessionSummary["spawnSource"], spawnSourceDetail: "x" })).toBe("Started from: another program (x)");
     expect(line({})).toBeUndefined();
   });

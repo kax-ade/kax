@@ -1993,6 +1993,9 @@ pub struct Account {
     /// `user.json` nothing ever deletes -- resurrecting the identity that was just signed out.
     #[serde(default)]
     pub signed_out: bool,
+    /// A retained key after confirmed relay deletion is not a sign-in suggestion.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted_at_relay: bool,
 }
 
 /// On-disk envelope for `accounts/<id>.json`. Keeps `secret_custody` strictly an on-disk storage
@@ -2110,6 +2113,84 @@ pub fn append_account(config_dir: &Path, account: &Account) -> std::io::Result<P
 /// Propagates directory/file write failures, identity collisions, or vault failures when
 /// `mode == VaultMode::Keychain`.
 pub fn append_account_with_vault(
+    config_dir: &Path,
+    account: &Account,
+    mode: crate::credential_vault::VaultMode,
+    vault: &dyn crate::credential_vault::SecretVault,
+) -> std::io::Result<PathBuf> {
+    let _lock = lock_account_writes(config_dir)?;
+    append_account_locked(config_dir, account, mode, vault)
+}
+
+fn lock_account_writes(config_dir: &Path) -> std::io::Result<std::fs::File> {
+    create_private_dir(&accounts_dir(config_dir))?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(config_dir.join(".accounts.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Keep the identity check and its write in one critical section. Never
+/// hold the lock across a relay request.
+pub(crate) fn save_checked_account(
+    config_dir: &Path,
+    account: &Account,
+    check: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let _lock = lock_account_writes(config_dir).map_err(|e| e.to_string())?;
+    check()?;
+    append_account_locked(
+        config_dir,
+        account,
+        crate::credential_vault::VaultMode::from_env(),
+        &crate::credential_vault::OsSecretVault,
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())?;
+    // Never let an inaccessible pointer prevent saving the retired credential.
+    if account.deleted_at_relay
+        && read_active_account_id(config_dir).as_ref() == Some(&account.account_id)
+    {
+        clear_active_account_id(config_dir).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Change only the named account's ICE policy. Do not hydrate or rewrite vault keys
+/// or replace other settings with a stale snapshot from a desktop window.
+pub fn set_account_relay_only(
+    config_dir: &Path,
+    id: &str,
+    relay_url: &str,
+    user_id: &str,
+    enabled: bool,
+) -> Result<(), String> {
+    if id != account_id_for(relay_url, user_id) {
+        return Err("Relay account changed".into());
+    }
+    let _lock = lock_account_writes(config_dir).map_err(|e| e.to_string())?;
+    let path = account_path(config_dir, id);
+    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    let account: Account = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if account.account_id != id
+        || account.user_id != user_id
+        || account.relay_url != relay_url
+        || account.signed_out
+        || account.deleted_at_relay
+    {
+        return Err("Relay account changed".into());
+    }
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    record["relayOnly"] = enabled.into();
+    write_private_json(&path, &record).map_err(|e| e.to_string())
+}
+
+fn append_account_locked(
     config_dir: &Path,
     account: &Account,
     mode: crate::credential_vault::VaultMode,
@@ -2360,6 +2441,7 @@ pub fn sign_out_account(
     relay_url: &str,
     user_id: &str,
 ) -> std::io::Result<Account> {
+    let _lock = lock_account_writes(config_dir)?;
     let found = read_accounts(config_dir)
         .into_iter()
         .find(|a| same_relay_url(&a.relay_url, relay_url) && a.user_id == user_id);
@@ -3610,7 +3692,11 @@ fn not_an_object(path: &Path) -> std::io::Error {
 /// Write `value` to a scratch file beside `path` and rename it into place -- [`scratch_path`], the
 /// shape [`set_plugin_enabled`] uses. `private` creates the scratch `0o600` where the concept
 /// exists, exactly as [`write_private_json`] does, so the mode rides the rename with the bytes.
-fn publish_json<T: Serialize>(path: &Path, value: &T, private: bool) -> std::io::Result<()> {
+pub(crate) fn publish_json<T: Serialize>(
+    path: &Path,
+    value: &T,
+    private: bool,
+) -> std::io::Result<()> {
     let json = serde_json::to_string_pretty(value)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
     if let Some(dir) = path.parent() {
@@ -4228,6 +4314,27 @@ mod tests {
         assert_ne!(
             account_id_for("http://r", "a"),
             account_id_for("http://r", "b")
+        );
+    }
+
+    #[test]
+    fn relay_only_updates_one_identity_without_touching_vault_custody() {
+        let dir = temp_dir("relay-only");
+        let url = "http://relay.test";
+        let id = account_id_for(url, "u1");
+        let mut a = account(&id, url, "u1");
+        a.secret_key.clear();
+        create_private_dir(&accounts_dir(&dir)).unwrap();
+        let path = account_path(&dir, &id);
+        let mut expected = serde_json::to_value(a).unwrap();
+        expected["secretCustody"] = "keychain".into();
+        write_private_json(&path, &expected).unwrap();
+        assert!(set_account_relay_only(&dir, &id, url, "u2", true).is_err());
+        set_account_relay_only(&dir, &id, url, "u1", true).unwrap();
+        expected["relayOnly"] = true.into();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(path).unwrap()).unwrap(),
+            expected
         );
     }
 

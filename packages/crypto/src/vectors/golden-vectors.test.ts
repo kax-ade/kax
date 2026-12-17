@@ -31,6 +31,7 @@ import {
   convertPublicKey,
   convertSecretKey,
   deriveRecoveryKey,
+  sealRootWithPassword,
   generateRecoveryCode,
   generateSigningKeyPair,
   generateSymmetricKey,
@@ -44,7 +45,19 @@ import {
 } from "../index.js";
 import { GOLDEN_VECTORS as V } from "./golden-vectors.js";
 import { bytesToHex, hexToBytes } from "./hex.js";
-import { withFixedRandomBytes, withFixedRandomBytesAsync } from "./prng.js";
+import { seq, withFixedRandomBytes, withFixedRandomBytesAsync } from "./prng.js";
+
+it("matches the native account password wrap, including hyphens and Unicode", async () => {
+  const root = withFixedRandomBytes(seq(1, 32), generateSigningKeyPair);
+  const wrap = await withFixedRandomBytesAsync(seq(0, 40), () =>
+    sealRootWithPassword(root.secretKey, "test-密码-42"),
+  );
+  expect(wrap).toEqual({
+    salt: "AAECAwQFBgcICQoLDA0ODw==",
+    nonce: "EBESExQVFhcYGRobHB0eHyAhIiMkJSYn",
+    ciphertext: "3Odza3vOYg837sjGYwwEeCOD/jM9UQdUJp789T2EuEFzyTkFA/iSXetw0SrJSlIHOVbr8B7Oy7gzEdqSjyT3tro9vDbDxWLIkOYIOYoptRsUa2ZTQg4M8UaKiuZJhoH68Q3cJXMYWs0=",
+  });
+});
 
 function concatBytes(parts: Uint8Array[]): Uint8Array {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));

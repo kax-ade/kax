@@ -69,6 +69,9 @@ describe("hit names", () => {
 
   it("names a hit by the words around its match, cut on code points", async () => {
     const { hitSnippet } = await import("./SearchResults.js");
+    const prefix = " ".repeat(120) + "🚀" + "x".repeat(19);
+    expect(hitSnippet({ excerpt: prefix + "deploy", ranges: [{ start: prefix.length, len: 6 }] }))
+      .toBe(prefix.trim() + "deploy");
     const long = "x".repeat(200) + " the deploy 🚀 went out";
     const snippet = hitSnippet({ excerpt: long, ranges: [{ start: 205, len: 6 }] });
     expect(snippet).toContain("deploy");

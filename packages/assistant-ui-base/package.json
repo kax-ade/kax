@@ -5,7 +5,7 @@
   "type": "module",
   "license": "MIT",
   "description": "KAX's Base UI rendering integration for the assistant-ui headless runtime.",
-  "exports": { ".": "./src/index.ts" },
+  "exports": { ".": "./src/index.ts", "./messages": "./src/messages.ts" },
   "dependencies": {
     "@assistant-ui/core": "0.3.7",
     "@assistant-ui/store": "0.3.6",

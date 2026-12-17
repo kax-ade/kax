@@ -10,14 +10,13 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../ui/dia
 import { TerminalFocusHint, useTerminalFocusEscape } from "../terminal/focusEscape.js";
 import type { TerminalSink, TerminalSinkFactory } from "../terminal/sink.js";
 import type { ReplyCommandClient, CommandRun } from "../../replyCommands/client.js";
+import { runnableReplyCommand, plainCommandOutput } from "../../replyCommands/text.js";
 
 const ReplyContext = createContext<{ messageId: string; part: number; settled: boolean } | undefined>(undefined);
 export function ReplyCommandProvider({ messageId, part, settled, children }: { messageId: string; part: number; settled: boolean; children: ReactNode }) {
   return <ReplyContext.Provider value={{ messageId, part, settled }}>{children}</ReplyContext.Provider>;
 }
-export function runnableReplyCommand(code: string, language: string): boolean {
-  return ["bash", "sh", "zsh", "shell"].includes(language.toLowerCase()) && code.trim().length > 0 && new TextEncoder().encode(code).length <= 8192 && !/[\r\n\0]/.test(code);
-}
+export { runnableReplyCommand, plainCommandOutput } from "../../replyCommands/text.js";
 const never = () => () => {};
 export function ReplyCommandActions({ code, language, line }: { code: string; language: string; line: number | undefined }) {
   const reply = useContext(ReplyContext);
@@ -65,11 +64,7 @@ export function ReplyCommandActions({ code, language, line }: { code: string; la
     </DialogContent></Dialog> : null}
   </div>;
 }
-/** Inline output is text. OSC links and terminal escapes belong only to the emulator. */
-export function plainCommandOutput(output: string): string {
-  // eslint-disable-next-line no-control-regex -- OSC and CSI terminators are control bytes in terminal output.
-  return output.replace(/\x1b\][\s\S]*?(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-}
+
 const defaultSink: TerminalSinkFactory = async (host, options) => (await import("../terminal/xtermSink.js")).createXtermSink(host, options);
 export function ReplyCommandTerminal({ client, run, createSink = defaultSink }: { client: ReplyCommandClient; run: CommandRun; createSink?: TerminalSinkFactory }) {
   const host = useRef<HTMLDivElement>(null);

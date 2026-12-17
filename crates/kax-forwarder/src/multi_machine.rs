@@ -147,6 +147,7 @@ impl MultiMachineTransportOptions {
 /// One machine's slot in the pool.
 struct Member {
     client: Arc<dyn SessionTransport>,
+    ready: bool,
     /// Held so the member's subscriptions live exactly as long as its membership: dropping this
     /// unsubscribes, which is what `Subscription`'s `Drop` is for.
     subscriptions: Vec<Subscription>,
@@ -291,6 +292,7 @@ impl MultiMachineTransport {
                     machine_id.to_owned(),
                     Member {
                         client: Arc::clone(&client),
+                        ready: false,
                         subscriptions,
                         generation,
                     },
@@ -338,6 +340,16 @@ impl MultiMachineTransport {
                         r#type: kax_protocol::generated::SessionList::TYPE.to_owned(),
                     },
                 ));
+                {
+                    let mut state = self.state.lock().expect("pool mutex poisoned");
+                    let Some(member) = state.members.get_mut(machine_id) else {
+                        return;
+                    };
+                    if member.generation != generation {
+                        return;
+                    }
+                    member.ready = true;
+                }
                 self.announce_cleared_failure(machine_id, cleared);
             }
             Err(err) => {
@@ -785,6 +797,10 @@ fn describe(err: &ClientError) -> String {
 }
 
 impl SessionTransport for MultiMachineTransport {
+    fn try_send_spawn(&self, command: &ClientCommand) -> bool {
+        self.dispatch_spawn(command)
+    }
+
     fn connect(&self) -> BoxFuture<'_, Result<(), ClientError>> {
         // Machines are connected dynamically by `add_machine`.
         Box::pin(async { Ok(()) })
@@ -1048,6 +1064,180 @@ impl SessionTransport for MultiMachineTransport {
 }
 
 impl MultiMachineTransport {
+    /// Reply only to the prompt's source. A later inventory may have changed the
+    /// route learned by session id, and these commands carry no machine id.
+    pub fn decide_permission_on(
+        &self,
+        machine_id: &str,
+        decision: kax_protocol::generated::PermissionDecision,
+    ) -> bool {
+        let Some(client) = self.member(machine_id) else {
+            return false;
+        };
+        client.send(&ClientCommand::PermissionDecision(decision));
+        true
+    }
+
+    /// Recovered input belongs to a specific continuation even when another
+    /// machine announces the same session id while attachments are staging.
+    pub fn send_input_on(
+        &self,
+        machine_id: &str,
+        input: kax_protocol::generated::SessionInput,
+    ) -> bool {
+        let Some(client) = self.member(machine_id) else {
+            return false;
+        };
+        client.send(&ClientCommand::SessionInput(input));
+        true
+    }
+
+    /// The chat list may contain the same vendor id on multiple machines.
+    /// File only the copy the user reviewed.
+    pub fn set_done_on(
+        &self,
+        machine_id: &str,
+        command: kax_protocol::generated::SessionSetDone,
+    ) -> bool {
+        let Some(client) = self.member(machine_id) else {
+            return false;
+        };
+        client.send(&ClientCommand::SessionSetDone(command));
+        true
+    }
+
+    /// As with filing, never fall back to another copy of the session.
+    pub fn rename_session_on(
+        &self,
+        machine_id: &str,
+        command: kax_protocol::generated::SessionRename,
+    ) -> bool {
+        let Some(client) = self.member(machine_id) else {
+            return false;
+        };
+        client.send(&ClientCommand::SessionRename(command));
+        true
+    }
+
+    /// Pin question replies (including free text) to the host that asked.
+    pub fn answer_question_on(
+        &self,
+        machine_id: &str,
+        answer: kax_protocol::generated::QuestionAnswer,
+    ) -> bool {
+        let Some(client) = self.member(machine_id) else {
+            return false;
+        };
+        client.send(&ClientCommand::QuestionAnswer(answer));
+        true
+    }
+
+    /// Remove one registration on a known host. The legacy command has no machine id,
+    /// so using the generic send path would broadcast the removal across the fleet.
+    /// A true result means dispatched; wait for project.lifecycle to confirm removal.
+    pub fn remove_project_on(&self, machine_id: &str, project_id: &str) -> bool {
+        use kax_protocol::generated::ProjectRemoveCmd;
+        let Some(client) = self.member(machine_id) else {
+            return false;
+        };
+        client.send(&ClientCommand::ProjectRemoveCmd(ProjectRemoveCmd {
+            project_id: project_id.to_owned(),
+            r#type: ProjectRemoveCmd::TYPE.to_owned(),
+        }));
+        true
+    }
+
+    /// Worktree commands carry no machine ID on the wire. Pin the inventory
+    /// request and header actions to the machine that owns the current chat.
+    pub fn worktree_on(&self, machine_id: &str, command: &ClientCommand) -> bool {
+        if !matches!(
+            command,
+            ClientCommand::WorktreeListCmd(_)
+                | ClientCommand::WorktreeMergeCmd(_)
+                | ClientCommand::WorktreeRemoveCmd(_)
+                | ClientCommand::WorktreeOpenReviewCmd(_)
+        ) {
+            return false;
+        }
+        let Some(client) = self.member(machine_id) else {
+            return false;
+        };
+        client.send(command);
+        true
+    }
+
+    /// Pin a keyboard handoff to the host whose holder the user saw.
+    pub fn keyboard_on(&self, machine_id: &str, command: &ClientCommand) -> bool {
+        let lease = match command {
+            ClientCommand::TurnAcquire(_) | ClientCommand::TurnRelease(_) => true,
+            ClientCommand::SessionTakeover(t) => t.force && !t.kill,
+            _ => false,
+        };
+        let Some(client) = self.member(machine_id).filter(|_| lease) else {
+            return false;
+        };
+        client.send(command);
+        true
+    }
+
+    /// PTY streams have independent sequence numbers even on hosts with identical session IDs.
+    pub fn agent_terminal_on(&self, machine_id: &str, command: &ClientCommand) -> bool {
+        let Some(client) = self.member(machine_id) else {
+            return false;
+        };
+        match command {
+            ClientCommand::PtyAttach(_)
+            | ClientCommand::PtyDetach(_)
+            | ClientCommand::PtyInput(_)
+            | ClientCommand::PtyResize(_) => {}
+            ClientCommand::SessionRebind(r)
+                if !r.interrupt
+                    && r.accept_tier == kax_protocol::generated::RebindTier::T1
+                    && r.to.mode == Some(kax_protocol::generated::SessionMode::Pty)
+                    && r.to.restart.is_none()
+                    && r.to.model.is_none()
+                    && r.to.profile_id.is_none()
+                    && r.to.mcp_servers.is_none()
+                    && r.to.endpoint.is_none()
+                    && r.to.permission_mode.is_none()
+                    && r.to.vendor.is_none()
+                    && r.to.cols.is_none()
+                    && r.to.rows.is_none() => {}
+            _ => return false,
+        }
+        client.send(command);
+        true
+    }
+
+    /// Hand a new chat to its selected, initialized link. A successful handoff
+    /// still requires a daemon response before the draft can be cleared.
+    pub fn dispatch_spawn(&self, command: &ClientCommand) -> bool {
+        let ClientCommand::SessionSpawn(spawn) = command else {
+            return false;
+        };
+        let client = {
+            let state = self.state.lock().expect("pool mutex poisoned");
+            let Some(member) = state.members.get(&spawn.machine_id).filter(|m| m.ready) else {
+                return false;
+            };
+            Arc::clone(&member.client)
+        };
+        client.try_send_spawn(command)
+    }
+
+    /// Project IDs can collide across hosts. Recheck only the selected checkout.
+    pub fn reconnect_project_on(&self, machine_id: &str, project_id: &str) -> bool {
+        use kax_protocol::generated::ProjectReconnectCmd;
+        let Some(client) = self.member(machine_id) else {
+            return false;
+        };
+        client.send(&ClientCommand::ProjectReconnectCmd(ProjectReconnectCmd {
+            project_id: project_id.to_owned(),
+            r#type: ProjectReconnectCmd::TYPE.to_owned(),
+        }));
+        true
+    }
+
     fn send_to(&self, machine_id: &str, command: &ClientCommand) {
         if let Some(client) = self.member(machine_id) {
             client.send(command);

@@ -44,8 +44,6 @@ import { normalize } from "../fs/sandbox.js";
 import { liveActivity, liveSubagents, subagentsOf } from "../store/subagents.js";
 import { automationOf } from "../components/transcript/automation.js";
 import { joinHistory } from "../components/transcript/joinHistory.js";
-import type { SessionState } from "../store/store.js";
-import type { SessionHistorySlice } from "../store/context.js";
 import type {
   FileStatusEntry,
   PresenceViewer,
@@ -117,7 +115,7 @@ export interface PluginDataSource {
    * hand-built source in a test that never asks for a plan need not carry them; absent reads as
    * "nothing paged in, nothing being read".
    */
-  history?: ReadonlyMap<string, Pick<SessionHistorySlice, "events" | "hasMore" | "capped" | "evicted">>;
+  history?: ReadonlyMap<string, { events: readonly SessionEventMsg[]; hasMore: boolean; capped?: boolean; evicted?: boolean }>;
   historyReading?: ReadonlySet<string>;
 }
 
@@ -135,8 +133,7 @@ export interface PluginMachineRow {
 
 /** Narrow the real store to {@link PluginDataSource}. Passes the maps through by reference. */
 export function pluginDataSourceOf(
-  state: Pick<SessionState, "sessions" | "projects" | "worktrees" | "worktreeStatuses" | "worktreeFiles" | "machines" | "presence" | "turns" | "transcripts" | "active">
-    & Partial<Pick<SessionState, "history" | "historyReading">>,
+  state: PluginDataSource & { active: { contextId?: string } },
 ): PluginDataSource {
   return { ...state, activeContextId: state.active.contextId };
 }

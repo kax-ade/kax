@@ -40,22 +40,10 @@
 //! `kax-relay-client`'s own docs list `KeyGrant`/secretbox unwrapping and machine-key pinning as
 //! "deliberately absent"; this module is where they land.
 //!
-//! # Deliberately absent, and what it costs
+//! # Differences from the browser transport
 //!
-//! **The WebRTC data path.** `relay-client.ts` takes a `peerFactory`, offers a data channel through
-//! relay signaling, prefers it for outbound frames, and re-establishes it under backoff. None of
-//! that is here. The reason it is a supportable omission rather than a hole is §7.13: the relay
-//! socket is the **floor**, and every frame the channel would carry has to be carryable on it
-//! anyway — which is why the chunking below is applied to the floor, with no data path in sight, and
-//! why `sendBinary`'s 1 MiB case works either way. What is lost is a hop of latency and the
-//! `mode: "p2p"` this transport can report, so [`SessionTransport::transport_info`] here always
-//! answers [`TransportMode::Relay`] and says so rather than guessing.
-//!
-//! The eight `relay-client.test.ts` cases that drive a peer are therefore **not** ported, and that
-//! is the honest scope of this module. The machinery to close the gap already exists next door
-//! ([`crate::channel::PeerChannel`], [`crate::channel::mirror_openness`],
-//! [`kax_webrtc::WebRtcDataPath`] as an *offerer*) so the follow-up is an addition here, not a
-//! redesign.
+//! WebRTC is opt-in. Desktop clients offer a channel after joining the machine room.
+//! Short-lived commands keep the socket-only path and need no peer negotiation.
 //!
 //! **The `org` relay event.** `relay-client.ts` delivers it to `onEvent` through
 //! `parsed.data as unknown as DaemonEventMsg` — a cast, because `OrgEvent` is not a member of the
@@ -80,6 +68,8 @@
 //! fenced by killing a relay process and restarting it. Duplicating the set here would be a second
 //! copy to disagree with the first. What *does* have to happen on every reconnect is the grant
 //! re-fetch, and that is [`RelayEvent::Reconnected`]'s job below.
+
+mod peer;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -242,8 +232,9 @@ pub struct RelayTransportClientOptions {
     /// [`Self::pinned_machine_public_key`] wins and is never written here. `relay-client.ts`'s
     /// `machineKeyPins`.
     pub machine_key_pins: Option<Arc<dyn MachineKeyPinStore>>,
-    /// Whether this client is pinned to the relay for IP privacy. Reported by
-    /// [`SessionTransport::transport_info`]; with no data path here, nothing branches on it.
+    /// Offer a data channel when supplied. Defaults to a socket-only client.
+    pub peer_factory: Option<Arc<dyn kax_webrtc::PeerFactory>>,
+    /// Whether this client requires TURN-only candidates for IP privacy.
     pub relay_only: bool,
     /// Structured telemetry sink. Defaults to `eprintln!`, as `relay-client.ts` defaults to
     /// `console.error`.
@@ -259,6 +250,9 @@ pub struct RelayTransportClientOptions {
     /// turned **on** — this token source mints a fresh credential per attempt, which is the
     /// condition that client's own docs name for making it safe.
     pub relay_client: Option<RelayClientOptions>,
+    /// One fresh channel per fleet. The first permanent verify refusal stops
+    /// further mints for that key and wakes the owner to close the whole pool.
+    pub credential_refusal: Option<tokio::sync::watch::Sender<Option<crate::rest::RelayRestError>>>,
 }
 
 impl std::fmt::Debug for RelayTransportClientOptions {
@@ -279,6 +273,11 @@ impl std::fmt::Debug for RelayTransportClientOptions {
 }
 
 impl RelayTransportClientOptions {
+    /// Enable the desktop data path with the native WebRTC backend.
+    pub fn enable_webrtc(&mut self) {
+        self.peer_factory = Some(Arc::new(kax_webrtc::WebRtcRsPeerFactory));
+    }
+
     /// Use a single connection. A replay consumer can then observe a drop and explicitly attach
     /// from its saved cursor; a transparent relay room rejoin does not replay daemon history.
     #[must_use]
@@ -308,9 +307,11 @@ impl RelayTransportClientOptions {
             trusted_relay_public_key: None,
             allow_relay_key: true,
             machine_key_pins: None,
+            peer_factory: None,
             relay_only: false,
             log: None,
             relay_client: None,
+            credential_refusal: None,
         }
     }
 }
@@ -544,6 +545,9 @@ struct Inner {
     /// Offered keys whose mismatch has been announced, so a substituted batch warns once per key.
     reported_key_changes: Mutex<std::collections::HashSet<String>>,
     relay_only: bool,
+    peer_factory: Option<Arc<dyn kax_webrtc::PeerFactory>>,
+    link: Mutex<Option<peer::Link>>,
+    generation: AtomicU64,
     log: LogSink,
     rest: RelayRest,
     relay_client_options: RelayClientOptions,
@@ -645,13 +649,14 @@ impl RelayTransportClient {
     /// Build a client. Nothing is dialled until [`SessionTransport::connect`].
     #[must_use]
     pub fn new(options: RelayTransportClientOptions) -> Arc<Self> {
-        let rest = RelayRest::new(
+        let mut rest = RelayRest::new(
             options.relay_url.clone(),
             options.machine_id.clone(),
             options.identity.public_key.clone(),
             options.identity.secret_key.clone(),
             Arc::clone(&options.http),
         );
+        rest.credential_refusal = options.credential_refusal;
         let relay_client_options = options.relay_client.unwrap_or_else(|| {
             let mut defaults = RelayClientOptions::new(rest.websocket_url());
             // The token source below mints a fresh credential per attempt, which is exactly the
@@ -688,6 +693,9 @@ impl RelayTransportClient {
                 relay_key_generation: std::sync::atomic::AtomicU64::new(0),
                 reported_key_changes: Mutex::new(std::collections::HashSet::new()),
                 relay_only: options.relay_only,
+                peer_factory: options.peer_factory,
+                link: Mutex::new(None),
+                generation: AtomicU64::new(0),
                 log,
                 rest,
                 relay_client_options,
@@ -917,6 +925,7 @@ impl RelayTransportClient {
             ));
         }
         if held.leave_after_flush {
+            self.forget_admission(session_id);
             // The detach that arrived mid-join. Its frame has just gone out; the room membership it
             // ends goes with it, and only now — a leave sent earlier would have been a no-op against
             // a room the join below it had not yet entered.
@@ -1016,7 +1025,36 @@ impl RelayTransportClient {
         if self.hold_until_joined(value) {
             return true;
         }
+        if let Some(id) = value.get("sessionId").and_then(Value::as_str) {
+            if self
+                .inner
+                .link
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|link| link.sessions.get(id) == Some(&peer::Admission::Denied))
+            {
+                self.join_error(id, value);
+                return false;
+            }
+        }
         self.emit_frame_now(value)
+    }
+
+    fn join_error(&self, id: &str, value: &Value) {
+        use kax_protocol::generated::{EventKind, SessionEvent, SessionEventEvent};
+        self.emit_event(&DaemonEvent::SessionEvent(SessionEvent{
+            session_id:id.into(),seq:-1,r#type:SessionEvent::TYPE.into(),vendor_timestamp:None,
+            ts:time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap_or_default(),
+            request_id:value.get("clientMsgId").and_then(Value::as_str).map(str::to_owned),
+            event:SessionEventEvent{kind:EventKind::Error,data:Some(serde_json::json!({"message":"Could not join this session. Reopen the chat to try again."}))},
+        }));
+    }
+
+    fn forget_admission(&self, id: &str) {
+        if let Some(link) = self.inner.link.lock().unwrap().as_mut() {
+            link.sessions.remove(id);
+        }
     }
 
     /// [`Self::emit_frame`] with the join gate already answered — the path the flush takes.
@@ -1094,8 +1132,8 @@ impl RelayTransportClient {
                 self.refetch_once();
                 return true;
             }
-            // **Said out loud, and issue #177 is why.** The `true` below is pre-§7.13 behaviour and
-            // is kept — a key still in flight is a race, not a refusal, and a caller with a text
+            // **Said out loud, and issue #177 is why.** Keep pre-§7.13 behaviour for callers
+            // with fallbacks — a key still in flight is a race, and a caller with a text
             // fallback would only send the fallback into the same missing key. What is *not* kept is
             // the silence: a caller told "sent" about a discarded command has no evidence at all,
             // and `kax spawn --machine` is exactly the case where the discarded command is the
@@ -1124,7 +1162,9 @@ impl RelayTransportClient {
                 ));
             }
             self.refetch_once();
-            return true;
+            // A machine-scoped spawn is not held for a grant. Its caller
+            // needs to keep the draft rather than wait for a reply.
+            return value["type"] != "session.spawn";
         };
         drop(awaiting);
         self.emit_sealed(&client, value, &key)
@@ -1321,6 +1361,24 @@ impl RelayTransportClient {
                 }
             }
         }
+        // Keep session mutations on the same ordered socket as attach/detach
+        // and leave. Read requests can take the channel after admission.
+        let frame = if let Some(link) = self.inner.link.lock().unwrap().as_ref() {
+            if session_id.as_ref().is_some_and(|id| {
+                link.sessions.get(id) != Some(&peer::Admission::Admitted)
+                    || !(value["type"] == "session.rounds"
+                        || (value["type"] == "session.context" && value["action"] == "read"))
+            }) {
+                frame
+            } else {
+                match link.outbound.try_enqueue(frame, link.outbound.is_open()) {
+                    crate::channel::Enqueued::Queued => return true,
+                    crate::channel::Enqueued::Overflowed(frame) => frame,
+                }
+            }
+        } else {
+            frame
+        };
         if let Err(err) = client.send_frame(&frame) {
             // `send_frame`'s own size refusal is unreachable from here — the branch above already
             // measured against the same budget — so this is a closed driver, which is the one case
@@ -1535,6 +1593,21 @@ impl RelayTransportClient {
             reassembler.accept(binary)
         };
         let Some(complete) = complete else { return };
+        if complete.header.r#type == "transport.peer.admitted" {
+            if let Some(id) = complete
+                .header
+                .session_id
+                .as_ref()
+                .filter(|id| Some(*id) == frame.session_id.as_ref())
+            {
+                if let Some(link) = self.inner.link.lock().unwrap().as_mut() {
+                    if link.sessions.get(id) == Some(&peer::Admission::Joined) {
+                        link.sessions.insert(id.clone(), peer::Admission::Admitted);
+                    }
+                }
+            }
+            return;
+        }
         // §7.14: a group that rebuilds into a text wrapper is a message, not a payload. It is
         // re-validated here exactly as an ordinary frame is — the bytes came from the same untrusted
         // place — and a `binary.frame` inside one is refused rather than unwrapped, so a text
@@ -2203,37 +2276,67 @@ impl RelayTransportClient {
 
     // ------------------------------------------------------------------ the event loop
 
-    async fn serve(self: RelayTransportClient, mut events: RelayEvents) {
+    async fn stop_link(&self) {
+        let link = self.inner.link.lock().unwrap().take();
+        if let Some(link) = link {
+            link.stop().await;
+        }
+    }
+
+    async fn serve(self: RelayTransportClient, mut events: RelayEvents, generation: u64) {
         while let Some(event) = events.recv().await {
+            if generation != self.inner.generation.load(Ordering::SeqCst) {
+                return;
+            }
             match event {
                 RelayEvent::Frame(frame) => self.on_frame(&frame),
                 RelayEvent::Event { name, data } => self.on_named_event(&name, data).await,
                 // The room replay for a *later* connection has finished. Room membership is the
                 // relay client's to restore; the grants are this layer's, and a machine that
                 // rotated a session key while this client was away has published a new one.
-                RelayEvent::Reconnected { .. } => {
+                RelayEvent::Reconnected { rejoined, .. } => {
+                    if let Some(link) = self.inner.link.lock().unwrap().as_ref() {
+                        link.set_online(
+                            rejoined.contains(&format!("machine:{}", self.inner.machine_id)),
+                        );
+                    }
                     if self.fetch_grants().await {
                         self.refetch_once();
                     }
                 }
                 RelayEvent::Closed(cause) => {
+                    self.stop_link().await;
+                    if generation != self.inner.generation.load(Ordering::SeqCst) {
+                        return;
+                    }
                     self.on_closed(&cause);
                     return;
                 }
-                // `Ready` is followed by `Reconnected` on every connection but the first, whose
-                // grants `connect` fetched. `Disconnected` with `retrying` is the self-healing blip
-                // `relay-client.ts` deliberately stays quiet about; a terminal one is followed by
-                // `Closed`. `Signal` needs a data path, which this transport has none of.
-                RelayEvent::Ready(_)
-                | RelayEvent::Disconnected { .. }
-                | RelayEvent::Terminal { .. }
-                | RelayEvent::Signal(_) => {}
+                RelayEvent::Ready(_) => {}
+                RelayEvent::Disconnected { .. } | RelayEvent::Terminal { .. } => {
+                    if let Some(link) = self.inner.link.lock().unwrap().as_mut() {
+                        link.sessions.retain(|_, v| *v == peer::Admission::Denied);
+                        link.set_online(false);
+                    }
+                }
+                RelayEvent::Signal(signal) => {
+                    if let Some(link) = self.inner.link.lock().unwrap().as_ref() {
+                        link.signal(*signal);
+                    }
+                }
                 RelayEvent::Malformed { name } => {
                     self.log(&format!(
                         "[kax:relay] dropped a malformed `{name}` from the relay"
                     ));
                 }
             }
+        }
+        if generation != self.inner.generation.load(Ordering::SeqCst) {
+            return;
+        }
+        self.stop_link().await;
+        if generation != self.inner.generation.load(Ordering::SeqCst) {
+            return;
         }
         // The driver's channel closed without a `Closed` event — it was dropped rather than shut
         // down. Nothing further can arrive, so a caller waiting on `on_close` has to hear it here
@@ -2507,16 +2610,29 @@ impl SessionTransport for RelayTransportClient {
                     self.inner.machine_id,
                 ));
             }
-            tokio::spawn(self.clone().serve(events));
+            let generation = self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
+            self.stop_link().await;
+            if self.inner.peer_factory.is_some() {
+                *self.inner.link.lock().unwrap() = Some(peer::Link::start(&self.inner, client));
+            }
+            tokio::spawn(self.clone().serve(events, generation));
             Ok(())
         })
     }
 
+    fn try_send_spawn(&self, command: &ClientCommand) -> bool {
+        matches!(command, ClientCommand::SessionSpawn(s) if s.machine_id == self.inner.machine_id)
+            && serde_json::to_value(command).is_ok_and(|value| self.emit_frame(&value))
+    }
+
     fn send(&self, command: &ClientCommand) {
-        let Ok(value) = serde_json::to_value(command) else {
+        let Ok(mut value) = serde_json::to_value(command) else {
             return;
         };
         if let ClientCommand::SessionAttach(attach) = command {
+            if self.inner.peer_factory.is_some() {
+                value["peerLive"] = Value::Bool(true);
+            }
             let Some(client) = self.client() else { return };
             let me = self.clone();
             let session_id = attach.session_id.clone();
@@ -2536,7 +2652,7 @@ impl SessionTransport for RelayTransportClient {
             // precede the frame. `relay-client.ts` gets this ordering from an ack callback; here it
             // is an awaited join in a spawned task, which is the same ordering.
             tokio::spawn(async move {
-                // A denial is not a reason to withhold the attach: the relay answers `false` for
+                // Socket-only clients retain the legacy behavior: the relay answers `false` for
                 // "no such machine", "not yours" and "the database blinked" alike, and the frame is
                 // this client's only way to find out which. `relay-client.ts` ignores the ack's
                 // value for the same reason — it uses the callback only for its timing.
@@ -2551,7 +2667,33 @@ impl SessionTransport for RelayTransportClient {
                 // forward it from, so without this line the release is the same silent loss #183 is
                 // about, merely moved. (Raised by an independent review.)
                 let joined = client.join_session(session_id.clone()).await;
+                if let Some(link) = me.inner.link.lock().unwrap().as_mut() {
+                    link.sessions.insert(
+                        session_id.clone(),
+                        if matches!(joined, Ok(true)) {
+                            peer::Admission::Joined
+                        } else {
+                            peer::Admission::Denied
+                        },
+                    );
+                }
                 if !matches!(joined, Ok(true)) {
+                    if me.inner.peer_factory.is_some() {
+                        let held = me.inner.joining.lock().unwrap().remove(&session_id);
+                        if held.as_ref().is_some_and(|h| h.leave_after_flush) {
+                            me.forget_admission(&session_id);
+                        }
+                        me.join_error(&session_id, &value);
+                        if let Some(held) = held {
+                            for frame in held.frames {
+                                if frame.get("clientMsgId").is_some() {
+                                    me.join_error(&session_id, &frame);
+                                }
+                            }
+                        }
+                        me.log(&format!("[kax:relay] session={session_id} join failed; dropping attach and pending commands"));
+                        return;
+                    }
                     me.log(&format!(
                         "[kax:relay] the relay did not admit this client to session={session_id}'s \
                          room ({outcome}). The attach and anything typed before it settled are sent \
@@ -2585,6 +2727,9 @@ impl SessionTransport for RelayTransportClient {
                     None => false,
                 }
             };
+            if !deferred {
+                self.forget_admission(&session_id);
+            }
             self.emit_frame(&value);
             if deferred {
                 return;
@@ -2643,10 +2788,19 @@ impl SessionTransport for RelayTransportClient {
     }
 
     fn transport_info(&self) -> TransportInfo {
-        // Always `Relay`: this transport has no data path, so there is no state in which `P2p`
-        // would be true. See the module docs.
         TransportInfo {
-            mode: TransportMode::Relay,
+            mode: if self
+                .inner
+                .link
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|link| link.outbound.is_open())
+            {
+                TransportMode::P2p
+            } else {
+                TransportMode::Relay
+            },
             relay_only: self.inner.relay_only,
         }
     }
@@ -2681,6 +2835,8 @@ impl SessionTransport for RelayTransportClient {
             self.drain_joins().await;
             // From here on a disconnect is the answer to this call, not news.
             self.inner.close_announced.store(true, Ordering::SeqCst);
+            self.inner.generation.fetch_add(1, Ordering::SeqCst);
+            self.stop_link().await;
             // Half-assembled transfers must not outlive the transport: a group id is unique only
             // within one sender, and the next connection's sender numbers from zero.
             self.inner

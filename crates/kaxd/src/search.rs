@@ -351,14 +351,17 @@ impl SearchService {
         // Seeded with what the caller asked to leave out (#977), so neither pass below adds it.
         let mut seen: HashSet<String> = excluded_automated(cmd, roster);
 
-        // (1) The mirror's index. A tracked transcript whose session is not on the roster yet is
-        // still searched: discovery tracks the file before it registers the session, and "adopted a
-        // moment ago" is not a reason to be unfindable.
+        // (1) Discovery tracks files independently of project registration. Where folders
+        // scope the roster, the index may supply a path but never confer visibility.
+        let scoped = self.manager.requires_registered_folders();
         for tracked in self.index.transcripts() {
+            let entry = by_id.get(tracked.session_id.as_str()).copied();
+            if scoped && entry.is_none() {
+                continue;
+            }
             if !seen.insert(tracked.session_id.clone()) {
                 continue;
             }
-            let entry = by_id.get(tracked.session_id.as_str()).copied();
             targets.push(SearchTarget {
                 cwd: entry.map(|e| e.cwd.clone()),
                 machine_id: machine_id.to_owned(),
@@ -864,6 +867,10 @@ mod tests {
 
     /// Register `session_id` as a mirror bound to `binding` (or to none), the way discovery does.
     fn register(manager: &SessionManager, session_id: &str, binding: Option<&str>) {
+        register_at(manager, session_id, binding, "C:/work");
+    }
+
+    fn register_at(manager: &SessionManager, session_id: &str, binding: Option<&str>, cwd: &str) {
         let factory: kax_daemon::MirrorFactory = Arc::new(|_start_offset| {
             Box::pin(async {
                 Err(kax_daemon::adapter::AgentError::new(
@@ -875,7 +882,7 @@ mod tests {
             session_id,
             "m1",
             Vendor::Claude,
-            "C:/work",
+            cwd,
             factory,
             None,
             binding.map(str::to_owned),
@@ -946,6 +953,43 @@ mod tests {
             r#type: SessionSearchCmd::TYPE.to_owned(),
             exclude_automated: None,
         }
+    }
+
+    #[tokio::test]
+    async fn indexed_transcripts_follow_project_registration_even_for_local_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = Arc::new(Mutex::new(Vec::new()));
+        let mut deps = kax_daemon::Deps::new(Arc::new(crate::adapters::create_adapter_registry()));
+        deps.registered_folders = Some(Arc::new({
+            let roots = Arc::clone(&roots);
+            move || roots.lock().unwrap().clone()
+        }));
+        let manager = SessionManager::new(deps);
+        let service = service(&manager, claude_transcript(dir.path(), "deploy"));
+        let cwd = dir.path().to_str().unwrap();
+        let all = cmd("deploy");
+        let hidden = service.search(&all, "m1").await;
+        assert!(hidden.hits.is_empty());
+        assert_eq!(hidden.scanned_sessions, 0);
+        register_at(&manager, "s-mirrored", None, cwd);
+        let mut query = cmd("deploy");
+        query.session_ids = Some(vec!["s-mirrored".to_owned()]);
+
+        let hidden = service.search(&query, "m1").await;
+        assert!(hidden.hits.is_empty());
+        assert_eq!(hidden.scanned_sessions, 0);
+        roots.lock().unwrap().push((
+            dir.path().join("another").to_string_lossy().into_owned(),
+            "other".to_owned(),
+        ));
+        assert_eq!(service.search(&all, "m1").await.scanned_sessions, 0);
+        roots.lock().unwrap().push((cwd.to_owned(), "p".to_owned()));
+        assert_eq!(service.search(&query, "m1").await.hits.len(), 1);
+        assert_eq!(service.search(&all, "m1").await.hits.len(), 1);
+        roots.lock().unwrap().clear();
+        let removed = service.search(&query, "m1").await;
+        assert!(removed.hits.is_empty());
+        assert_eq!(removed.scanned_sessions, 0);
     }
 
     /// **A hit is stamped with the machine that answered, not the one the caller named.** #517.

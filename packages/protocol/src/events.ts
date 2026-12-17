@@ -1995,7 +1995,18 @@ export const ProjectInspectResult = z.object({
 });
 export type ProjectInspectResultMsg = z.infer<typeof ProjectInspectResult>;
 
-export const ProjectListResult = z.object({ type: z.literal("project.list.result"), projects: z.array(ProjectInfo) });
+export const ProjectListResult = z.object({
+  type: z.literal("project.list.result"),
+  projects: z.array(ProjectInfo),
+  /** Local import picker only. Never send unregistered session summaries or advertise these paths over relay. */
+  importableFolders: z.array(z.object({
+    machineId: z.string(),
+    path: z.string(),
+    name: z.string(),
+    sessionCount: z.number().int().positive(),
+    lastActiveAt: z.string(),
+  })).optional(),
+});
 export type ProjectListResultMsg = z.infer<typeof ProjectListResult>;
 
 /**

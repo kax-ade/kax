@@ -1,6 +1,4 @@
 import { z } from '../zod.js';
-import type { PluginIdentity } from './pluginClient.js';
-import type { PluginHostRuntime } from './hostRuntime.js';
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const uuid = z.string().uuid();
@@ -56,7 +54,11 @@ export function blenderValue<T>(reply: unknown): T {
   return answer.value as T;
 }
 /** Never combine pages from different generations or let a response choose another chat. */
-export async function readBlenderSaveFeed(runtime: Pick<PluginHostRuntime, 'call'>, identity: PluginIdentity, signal: AbortSignal): Promise<BlenderSaveFeed> {
+export async function readBlenderSaveFeed<T extends { sessionId?: string }>(
+  runtime: { call(identity: T, method: string, params: unknown): Promise<unknown> },
+  identity: T,
+  signal: AbortSignal,
+): Promise<BlenderSaveFeed> {
   for (let attempt = 0; attempt < 3; attempt++) {
     let generation: string | undefined, total: number | undefined, older = 0, offset = 0;
     const rows: BlenderSaveRow[] = [], ids = new Set<string>();

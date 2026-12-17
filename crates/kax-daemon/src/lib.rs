@@ -169,6 +169,7 @@ pub mod plugin_prompts;
 pub mod pty;
 pub mod reattach;
 pub mod registry;
+mod roster;
 pub mod testing;
 pub mod writer_fence;
 

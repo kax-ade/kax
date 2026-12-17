@@ -944,6 +944,245 @@ fn process_occupant() -> SessionOccupant {
     }
 }
 
+#[tokio::test]
+async fn importable_folders_count_one_repository_without_publishing_unregistered_worktrees() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("Blue Sky");
+    let sub = repo.join("src");
+    let external = temp.path().join("linked");
+    let gitdir = repo.join(".git").join("worktrees").join("linked");
+    for folder in [&gitdir, &sub, &external] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::fs::write(gitdir.join("commondir"), "../..\n").unwrap();
+    std::fs::write(
+        external.join(".git"),
+        format!("gitdir: {}\n", gitdir.display()),
+    )
+    .unwrap();
+    let roots = Arc::new(Mutex::new(Vec::new()));
+    let registry = roots.clone();
+    let h = Harness::build(HarnessOptions {
+        registered_folders: Some(Arc::new(move || registry.lock().unwrap().clone())),
+        ..HarnessOptions::default()
+    });
+    for (id, cwd) in [("root", &repo), ("sub", &sub), ("linked", &external)] {
+        h.manager.register_deferred_mirror(
+            id,
+            "local",
+            Vendor::Claude,
+            &cwd.to_string_lossy(),
+            factory(h.adapter.clone()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            SessionStatus::Running,
+        );
+    }
+    let folders = h.manager.importable_folders();
+    assert_eq!(folders.len(), 1);
+    assert_eq!(folders[0].path, repo.display().to_string());
+    assert_eq!(folders[0].name, "Blue Sky");
+    assert_eq!(folders[0].session_count, 3);
+    let listed = || async {
+        let replies = Sink::new();
+        h.manager
+            .handle(
+                ClientCommand::SessionList(kax_protocol::generated::SessionList {
+                    r#type: "session.list".into(),
+                }),
+                &ctx("desktop", None, &replies),
+            )
+            .await;
+        let events = replies.events();
+        let [DaemonEvent::SessionListResult(result)] = events.as_slice() else {
+            panic!("expected session list");
+        };
+        let mut ids = result
+            .sessions
+            .iter()
+            .map(|s| s.session_id.clone())
+            .collect::<Vec<_>>();
+        ids.sort();
+        ids
+    };
+    assert!(listed().await.is_empty());
+    assert!(h.manager.search_roster().is_empty());
+    roots
+        .lock()
+        .unwrap()
+        .push((repo.display().to_string(), "project".into()));
+    assert!(h.manager.importable_folders().is_empty());
+    assert_eq!(listed().await, ["root", "sub"]);
+    assert_eq!(h.manager.search_roster().len(), 2);
+    // The daemon adds known worktree paths with their existing project's id.
+    roots
+        .lock()
+        .unwrap()
+        .push((external.display().to_string(), "project".into()));
+    assert_eq!(listed().await, ["linked", "root", "sub"]);
+    assert_eq!(h.manager.search_roster().len(), 3);
+}
+
+#[tokio::test]
+async fn only_registered_folders_are_listed() {
+    let roots = Arc::new(Mutex::new(Vec::new()));
+    let registry = roots.clone();
+    let h = Harness::build(HarnessOptions {
+        registered_folders: Some(Arc::new(move || registry.lock().unwrap().clone())),
+        ..HarnessOptions::default()
+    });
+    for (id, cwd) in [
+        ("private", "/work/other"),
+        ("sibling", "/work/repotwo"),
+        ("escape", "/work/repo/../other"),
+        ("root", "/work/repo"),
+        ("child", "/work/repo/src"),
+    ] {
+        h.manager.register_deferred_mirror(
+            id,
+            "local",
+            Vendor::Claude,
+            cwd,
+            factory(h.adapter.clone()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            SessionStatus::Running,
+        );
+    }
+    assert_eq!(h.manager.importable_folders().len(), 4);
+    for (folders, expected) in [
+        (vec![], vec![]),
+        (
+            vec![("/work/repo".to_string(), "p".to_string())],
+            vec!["root", "child"],
+        ),
+        (vec![], vec![]),
+    ] {
+        *roots.lock().unwrap() = folders;
+        let replies = Sink::new();
+        h.manager
+            .handle(
+                ClientCommand::SessionList(kax_protocol::generated::SessionList {
+                    r#type: "session.list".into(),
+                }),
+                &ctx("desktop", None, &replies),
+            )
+            .await;
+        let events = replies.events();
+        let [DaemonEvent::SessionListResult(result)] = events.as_slice() else {
+            panic!("expected session list");
+        };
+        assert_eq!(
+            result
+                .sessions
+                .iter()
+                .map(|s| s.session_id.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(h.manager.search_roster().len(), expected.len());
+        assert!(result
+            .sessions
+            .iter()
+            .all(|s| s.project_id.as_deref() == Some("p")));
+        assert_eq!(h.manager.importable_folders().len(), 4 - expected.len());
+    }
+}
+
+#[tokio::test]
+async fn mirror_updates_follow_the_current_registered_project() {
+    let roots = Arc::new(Mutex::new(Vec::new()));
+    let registry = roots.clone();
+    let h = Harness::build(HarnessOptions {
+        registered_folders: Some(Arc::new(move || registry.lock().unwrap().clone())),
+        liveness: Some(FixedProbe::reporting(Some(process_occupant()))),
+        ..HarnessOptions::default()
+    });
+    h.manager.register_deferred_mirror(
+        "mirror",
+        "local",
+        Vendor::Claude,
+        "/work/repo/src",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        Some("2026-06-20T00:00:00.000Z".into()),
+        None,
+        None,
+        SessionStatus::Running,
+    );
+    assert!(h.out.events().is_empty());
+    for (minute, expected) in [(1, Some("first")), (2, Some("second")), (3, None)] {
+        *roots.lock().unwrap() = expected
+            .map(|id| ("/work/repo".to_string(), id.to_string()))
+            .into_iter()
+            .collect();
+        h.out.clear();
+        h.manager
+            .mark_modified("mirror", &format!("2026-06-20T00:0{minute}:00.000Z"));
+        let events = h.out.events();
+        if let Some(id) = expected {
+            let [DaemonEvent::SessionLifecycle(update)] = events.as_slice() else {
+                panic!("expected a roster update");
+            };
+            assert_eq!(update.summary.project_id.as_deref(), Some(id));
+            if minute == 1 {
+                h.manager
+                    .handle(attach("mirror"), &quiet_ctx("c-1", Some(("u-1", "Alice"))))
+                    .await;
+                assert!(!h.manager.is_deferred_mirror("mirror"));
+            }
+        } else {
+            assert!(events.is_empty());
+        }
+        assert!(h.manager.list_session_summaries()[0].project_id.is_none());
+    }
+}
+
+#[tokio::test]
+async fn registered_project_is_stamped_on_spawn_without_gating_the_acknowledgement() {
+    for registered in [true, false] {
+        let h = Harness::build(HarnessOptions {
+            registered_folders: Some(Arc::new(move || {
+                if registered {
+                    vec![("/work/repo".into(), "project".into())]
+                } else {
+                    Vec::new()
+                }
+            })),
+            ..HarnessOptions::default()
+        });
+        let ClientCommand::SessionSpawn(mut spawn) = spawn_command() else {
+            unreachable!()
+        };
+        spawn.cwd = Some("/work/repo/src".into());
+        spawn.request_id = Some("request".into());
+        h.manager
+            .handle(ClientCommand::SessionSpawn(spawn), &quiet_ctx("c", None))
+            .await;
+        let ack = h
+            .out
+            .events()
+            .into_iter()
+            .find_map(|event| match event {
+                DaemonEvent::SessionLifecycle(update) => Some(update),
+                _ => None,
+            })
+            .expect("spawn acknowledged");
+        assert_eq!(ack.request_id.as_deref(), Some("request"));
+        assert_eq!(
+            ack.summary.project_id.as_deref(),
+            registered.then_some("project")
+        );
+    }
+}
+
 /// A deferred mirror is on the roster immediately and costs no tailer until the first attach.
 #[tokio::test]
 async fn a_deferred_mirror_is_listed_before_it_is_materialised() {

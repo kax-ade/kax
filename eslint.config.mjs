@@ -28,6 +28,8 @@ export default defineConfig(
       '**/playwright-report/**',
       '**/test-results/**',
       '**/.vite/**',
+      // The NSH compiler generates the native SDK declarations and bundled app here.
+      'nsh-client/.nsh/**',
       '**/dist-*/**',
       // UI Studio's compiled plugin, written by `pnpm build`; its source is `editor/src`.
       'plugins/ui-studio/editor/lib/**',

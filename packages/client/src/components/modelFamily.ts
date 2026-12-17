@@ -1,6 +1,6 @@
 import type { Vendor } from "@kax/protocol";
 import { DEFAULT_MODEL_ID } from "./modelIdentity.js";
-import type { ModelOption } from "./useAvailableModels.js";
+import type { ModelOption } from "./modelOptions.js";
 
 /**
  * **The model family an id names, as far as its spelling says** (#1373).

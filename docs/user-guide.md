@@ -17,7 +17,8 @@ The history-dot rail and scrollbar space stay reserved across sessions, keeping 
 composer widths consistent whether a conversation is empty, short, or scrollable.
 History dots highlight every round currently visible in the chat viewport. A round stays highlighted
 when its agent response is visible even if its user message has scrolled out of view. Scrolling and
-resizing update the highlighted range together.
+resizing update the highlighted range together. In long chats the rail follows
+the newest visible round. Using the mouse wheel over the dots scrolls the chat.
 Long user messages initially show about 20 lines. Select **Show more** to read the full message
 or **Show less** to fold it again. Attachments remain visible either way.
 
@@ -45,7 +46,26 @@ Settings: no server button, no **+**, and no relay accounts under **Settings > A
 it on brings all of that back, and everything in [Working with other people](#3-working-with-other-people)
 assumes it is on. Switching it off again takes the window back to this machine and hides your
 servers; it does not sign you out or forget them. The browser build is a relay client and has no
-such switch.
+such switch. In NSH, enable this setting even if you saved a server in an earlier build.
+Turning it off disconnects the relay. To reconnect, turn it back on and choose your saved
+account under **Settings > Account**.
+
+If the relay says this device was revoked, sign in again to the named account.
+If the account was suspended, ask the relay operator to restore it. NSH stops
+retrying either refusal, including during automatic reconnects, and keeps the
+saved keys for reading archives.
+
+If the selected machine disconnects or its encryption key is still unavailable,
+NSH keeps the draft open. Check the connection and send again once the machine is ready.
+
+If a remote machine comes back online while NSH is open, choose **Connect** on
+the workspace’s **Machines** page. NSH requests that machine’s registered folders,
+sessions, models and plugins without disconnecting your other machines. While
+the relay stays connected, NSH automatically retries failed connections to
+machines listed as online. When a refresh shows a machine offline, its
+previous error and retry delay clear. Its sessions and live folder registrations
+leave the list until the machine returns. Shared workspace folders remain listed,
+and unsent text stays with the original chat.
 
 Set your local display name in **Settings > Account > Local workspace > Display name**.
 Saving updates the name shown in local session presence immediately and keeps it for the next
@@ -146,7 +166,8 @@ folder, KAX's own install folder, a system folder such as `C:\Windows\System32`,
 agent app made for a chat with no project (Codex's `Documents/Codex/<date>/...`) are listed at the
 bottom with a label saying which, and start unticked; Auto register skips them, and you can still
 tick one by hand. Auto register also waits for that check, so a folder it cannot get an answer about
-yet is not added until it can. Every other folder starts ticked in the setup.
+yet is not added until it can. In NSH, a folder the machine couldn't check stays unticked
+with a warning. You can still select it manually. Every other folder starts ticked in the setup.
 Daemon, Node runtime and Agents show their information first, followed by source choices and
 other settings. Borderless Item rows keep the same height when selected, and the runtime details
 reserve the same space for errors and download feedback; the bundled runtime's Download or Update
@@ -168,6 +189,41 @@ General is the first and default tab. **Basics** contains General and Permission
 Providers, Prompt enhancement and Computer use; **System** contains Daemon, Node runtime and Sandbox
 (the local process controls appear only for this machine). Permissions also appears in a local
 workspace, with your local user as the sole owner with full access.
+
+On a fresh NSH installation, Quick setup opens automatically on an idle local
+workspace. To start it manually, choose **Set up this machine** on local Home
+or under **Machine settings → Daemon**.
+In **Appearance**, choose **System** to follow the computer’s preferred language,
+or select English, 简体中文 or 日本語. This changes the appearance controls and
+Quick setup navigation. Some embedded panels and other NSH screens still use English.
+
+If NSH can’t open your saved settings at startup, it keeps changes in this window
+and leaves the saved copy alone. If a save fails, choose **Retry** to save your
+current settings. The warning clears after a successful save.
+
+In **Settings → Appearance**, use **Agent reply language** to request a language
+with every message, follow the app language, or choose **Not set**. The request
+travels separately from the text you see in the chat.
+The **Daemon URL** field is also available under **Connection settings** in Quick setup.
+Edits apply on the next connection. Use the local daemon's `ws://127.0.0.1:<port>`
+address or clear the field to discover its port automatically.
+In **Agents**, select a provider to configure its executable, authentication
+and models on the local machine. **Test** sends a real message and updates
+the agent status. Switching agents discards unsaved connection details.
+**Set up later** saves your step and agent choice. **Resume setup** checks the local machine
+again before returning to that step. On Import sessions, use **Import selected folders**
+to register the checked folders, or **Open workspace** to finish without importing them.
+
+On Windows, check **Machine settings → System → Sandbox** or the **Daemon** step in
+Quick setup. **Enable sandbox** opens Windows setup. If it fails, choose **Show detailed
+logs** for diagnostics and **Check again** to refresh. Stop running agents before
+uninstalling: the Windows sandbox account and network filters are shared with other apps.
+
+In NSH, **Machine settings → Agents → Computer use** shows the selected machine's
+driver and access status. The owner can download or update the driver and choose
+whether new chats can use it. On macOS, use **Grant access** to open the driver's
+permission flow, then **Check again** after changing System Settings.
+
 The default machine name, Prompt enhancement, and Computer use controls unlock when their update
 finishes, even if the app refreshes the machine's settings during the update.
 
@@ -221,6 +277,10 @@ roots, roles and protected roots; the OS sandbox adds a boundary around the agen
 
 Daemon shows state, version, process and storage details; its small connection
 settings button opens the WebSocket address. Node runtime shows status, version and executable.
+In NSH, open **Machine settings → System → Node runtime** for the selected machine.
+Choose **Auto-detect** to clear a saved path, or choose **Path**, browse or type the
+executable on that machine, then select **Use this path**. **Download** or **Update**
+installs a copy for KAX. Choose **Bundled** to prefer it over the system copy.
 Agents selection and connection settings share
 one page, with installed versions beside each agent. The final page lets you select local
 session folders to import. Import is optional, and setup does not ask you to create a project.
@@ -248,6 +308,15 @@ This machine's page (the home page KAX opens on) runs an **environment check** e
 opens, so a setup problem shows up before a chat fails on it. It lists what it found, problems
 first, each with the engine's or the agent's own words beneath it and at most one button. An agent
 you simply have not installed is not reported while another one is installed.
+
+In NSH, **This machine** shows setup until the local engine, Node.js, an agent
+and a registered folder are ready. **Check again** refreshes diagnostics.
+**Test again** sends a test message through the affected agent only. The
+engine checks agent configuration, MCP servers, unreachable endpoints and
+unavailable models. Review the file, setting
+and proposed value before choosing **Change it**. Home then shows the backup
+path and **Undo**. Hiding unavailable models affects only Kax's menus. The
+Projects controls appear when the local engine is connected.
 
 | What it finds | The button |
 |---|---|
@@ -340,10 +409,30 @@ Choose it in **Settings > Appearance > Theme** for charcoal-teal surfaces and cy
 accents in dark mode, or white panels on a soft blue-gray window with bright cyan buttons in light
 mode. The theme follows the Alaya Studio design system: hairline-outlined panels, light
 Geologica text, 8px corners and comfortable controls.
+
+In both desktop clients, **Settings > Appearance > Fonts** lets you choose **Display** for
+headings, **Body** for everyday text and **Mono** for code independently. In Alaya Lab,
 **Use theme fonts** applies its bundled Geologica heading and body fonts without changing your
 monospace choice. Selecting a theme alone preserves your font preferences; all fonts work offline.
 
+**Export theme** saves the active theme to `~/.kax/gui/themes/<id>.json`.
+Exporting it again replaces that file. The exported theme keeps its own font recommendations.
+To make a custom palette, give the JSON a new ID and filename and reopen the app.
+Built-in IDs take precedence.
+
+In NSH builds with the bundled **Gear Zero** plugin, **Apply** in the plugin store
+selects both the palette and its fonts. Choosing the palette in Appearance keeps
+your fonts. Disabling the app plugin hides its palette and falls back to Alaya Lab
+until you enable it again. A theme exported to a local file remains available after
+restart, even when the plugin is disabled. Disconnecting a machine doesn't change the palette.
+
 ### Installing an app update
+
+In NSH builds configured with an update feed, the app checks at launch and
+hourly. **Always install at launch** installs the offered version now and opts
+you in for future launches. An hourly check can show an offer but won’t restart
+the app. Change the preference or check manually in **Settings → About**.
+**Download manually** opens the download address supplied by the NSH feed.
 
 When a new version is out, a banner in the side column offers **Install and restart**. While the
 installer downloads, the banner shows a progress bar, how much has arrived out of the total size,
@@ -369,6 +458,10 @@ wait until it closes.
 To read them again, open **Settings › About › What's new** for the full history of every release.
 The same changelog is on the download page, under the download buttons and on its **Full
 changelog** page. The notes are in English.
+
+In the native NSH client, **What's new** and **Show third-party notices** both work offline.
+Builds configured with an official relay also link to known issues, beta terms and the privacy
+notice for that host. If the browser cannot open a link, About displays its URL.
 
 ### Resizing and hiding the session list
 
@@ -403,6 +496,22 @@ sidebar. The machine selector is the second row, with a search button on its rig
 Search, the **Plugin Store** and **Workspace settings** open as dialogs over whatever you were
 looking at. **Archived** opens in the main panel, like **Projects**.
 Press **Esc** or the **×** to close one, and you are back where you were.
+For example, if you open Search while creating a project, closing Search keeps the name and
+folders you have entered. Choosing a search result instead takes you to that chat.
+
+In NSH, typing previews matches from the current chat list and loaded messages.
+Press **Ctrl+Shift+F** (macOS: **Cmd+Shift+F**) again to select the current query and replace it.
+Pick a filter and a suggested value, or use the arrow keys and **Enter**. Remove
+an individual filter with its **×**. **Escape** dismisses suggestions, then clears
+the query, then closes search. Press **Enter**
+or **Search** to include history from registered chats you haven't opened. For example,
+`"blue sky" from:me` finds that phrase in your own messages. The dialog reports machines
+that were offline or could only search part of their history. **Stop** keeps results already received.
+Use **Narrow by** to add a machine, conversation or sender filter. The counts reflect the
+results shown, and choosing a conversation uses its ID even when two chats share a title.
+Use the arrow keys to move between results and **Enter** to open the selected chat.
+The ten most recent queries are saved in local settings. Select a query to run it again,
+or choose **Clear** beside **Recent searches** to remove them. Results are not saved.
 
 You can move the window by dragging the empty part of the list's top row (the logo included) or
 any empty part of the workspace rail on the far left.
@@ -432,6 +541,8 @@ On Windows and Linux, the desktop app's own top rows serve as the title bar:
 - **To move the window**, drag the empty stretch of any top row: after the tabs, after the chat's
   title in buddy mode, or beside the window buttons. There is always at least a little of it, even
   with many tabs open or a very long title. Double-click it to maximize or restore the window.
+  In NSH, chat, reference, project and engine recovery headers reserve at least 56 pixels for dragging.
+  Hover over Minimize or Maximize to see its name; Maximize changes to Restore when maximized.
 - The chat's title is only as wide as its name, so a short title leaves plenty to drag. A long one
   is cut off with an ellipsis while you are not editing it.
 
@@ -439,6 +550,17 @@ On Windows and Linux, the desktop app's own top rows serve as the title bar:
 
 A **session** is one agent conversation: a `claude` or `codex` process, in one folder, on one
 machine, with a transcript everyone allowed to see it can read.
+
+When you switch chats in NSH, Git changes and `@` file suggestions follow the
+selected machine, even when another machine uses the same folder path.
+With the Git plugin enabled on that machine, expand **Git** in the chat
+summary to check for local changes. Use the
+refresh button to read the checkout again, **Diff** to see the full diff,
+or select a file to open its changes. The summary lists up to 256 files.
+
+In NSH, if the target machine reports that it cannot run the chosen provider,
+the draft shows the reason and disables Send. Pick another provider or machine
+to continue. Older machines may report a missing CLI only after you send.
 
 In the desktop app, opening a conversation you have opened before shows the copy this computer
 kept of it last time straight away, then brings it up to date as the machine answers, usually
@@ -452,6 +574,14 @@ continuation instructions do not become the title; a name you choose yourself ta
 Session activity, including session summaries and compaction notices, uses the same compact
 rows as tool calls. Open a row to read its details. Warnings and errors keep visible severity
 labels; **Settings > Appearance > Transcript detail** controls which activity levels are shown.
+At **debug** or **trace**, expand **full input sent to the model** below a prompt to inspect
+the extra instructions sent with it. This appears only when the session recorded the full input.
+In NSH, screen readers receive the latest message after a short pause. When a reply
+continues, only the new words are announced.
+
+In NSH, choose **trace** to inspect raw transcript lines. Expand a line to
+read the payload. It stays separate from the assistant's answer, including
+in the preview you see when hovering over a history dot.
 
 Codex calls containing several operations appear under a summary such as **Ran 3 commands**,
 with independently expandable cards for each operation. An expanded command's header says
@@ -461,7 +591,10 @@ exit status in the right-hand **Changes** tab. Current Codex sessions use native
 exit code, and duration attached to its actual command, even when parallel commands finish out of
 order or their wrapper does not print the results. When individual results
 cannot be identified, the first operation retains the original batch input and clearly labelled
-combined output.
+combined output. NSH folds a completed Codex helper into its command rows
+when they account for every command and all its output, including helpers with
+an `@exec` timing directive. Extra output and errors
+keep the helper visible.
 Polling and input sent to an already running command are folded into that command's single
 activity and output card. Open the command row to inspect the accumulated output.
 
@@ -842,9 +975,13 @@ Project-only or older editors keep unbound evidence in the studio until you expl
 **Bind save cards to this exact chat** from an authorized game chat. A project-only window cannot
 choose a chat on your behalf.
 
+In NSH, these cards appear below the transcript in a writable local chat with 3D Asset Studio
+enabled. Use **Show 40 earlier saves** for older observations. Switching chats closes any
+pending confirmation. Export and put-back also require Game Design on that machine.
+
 In a chat, **Review current retained document** separately confirms an export. Check and remember
 your Blender program in the studio first. The card distinguishes the observed save digest from
-the current document and the digest captured for review: Kax does not archive historical
+the current document and the digest captured for review. Each new card retains a private
 `.blend` byte snapshot with its exact size and SHA-256, so review exports the selected save even
 after the live document moves on. Cards written by older daemons may have no snapshot; they remain
 readable and dismissible, while an older card without bytes is refused rather than exported under a
@@ -1056,11 +1193,30 @@ atomically on import. Deleting a snapshot deletes its report.
 
 ### Opening a plugin from the Plugin Store
 
+In NSH, select the machine first. **Enable** and **Disable** change a machine
+plugin only on that machine. **Uninstall** removes a non-bundled plugin from
+this client's installed list across machines; it leaves the package on disk.
+Choose **Install** to offer it again. App-only switches are saved in this client.
+
+With **Desktop Pet** installed, NSH displays the companion when a connected
+machine supplies its artwork. Drag it to move it, or hover and choose **Hide
+the pet**. Use **Desktop Pet** in the chat’s **⋯** menu or the Plugin Store
+to bring it back. Hiding it keeps the position and the installation.
+
+NSH shows built-in provider logos and named plugin icons directly. For other
+plugins it loads a PNG or simple SVG from the selected machine or the catalog.
+If the image is unavailable or unsupported, the card shows the plugin type
+or a puzzle piece.
+
 **Remote File Manager** adds list and grid browsing to file and folder pickers, and a **Files**
 button in the chat header opens a right-panel tab at that chat's working directory. Use the
 Plugin Store to install the plugin and enable it on the machine you want to browse. Without
 the plugin, desktop pickers for this machine use the operating system dialog; remote machines
 and browser clients keep KAX's simpler directory tree.
+
+In NSH’s remote picker, click a row to select it and the arrow beside a
+folder to expand it. Double-click or press **Enter** to confirm. When picking
+a file, Enter on a folder expands or collapses it instead.
 
 The Store shows local and registry plugins in one list, with each plugin appearing once.
 **Official** and **Installed** are tags and independent filters: combine either or both with one
@@ -1068,6 +1224,21 @@ contribution-type filter, such as **Editor** or **Agent**. With those filters of
 selected, the list includes every plugin returned by your registry. A newer compatible registry
 release offers **Update** on the existing row, including for bundled packages. Built-in providers
 update with KAX; sideloaded packages stay under your control.
+
+In NSH, choose a machine in **Plugins** to browse its packages alongside the registry.
+Searching and switching machines reuse the current catalog. Choose **Refresh** to retry a
+failed read. To change the source, edit **Registry URL** in the local machine’s **Daemon**
+settings. Choose **Get** or **Update** to review a registry release, **Add from URL** for a
+package link, or **Add from file** for an archive on this computer. Check the machine and
+source before choosing **Add**. If an update changes permissions, the new version is already
+installed but switched off. Choose **Turn it on** or **Leave it off** for that machine.
+
+In NSH, **UI Studio** opens a read-only tab for a registered folder of the
+current project. Choose the folder beside **Open** if the project has several.
+Changing projects or disabling the plugin ends that tab's access. To send a
+task to an agent, choose a writable chat in that folder, review the message
+and destination, then select **Allow once**. The chat identifies UI Studio as
+the sender. Saving files and runtime capture still require the Tauri client.
 
 Bundled plugins offer **Disable** while enabled and **Enable** while disabled; they cannot be
 uninstalled. Other installed plugins offer **Disable** and **Uninstall** separately. Disabling a
@@ -1222,6 +1393,10 @@ The chat list shows **All time** by default, ordered by recent activity. In the 
 switcher menu, choose **Last 7 days** or **Last month** to narrow the list; each machine remembers
 your choice. Projects initially show ten chats (adjustable in that menu). Press the three-dot icon
 below a project to reveal the next batch; hover over it to see how many more chats remain.
+Restoring an older chat does not expand the list to reveal it. In NSH, focus moves to
+the first newly revealed chat when you expand the list. If date filters hide every
+chat, **Show all** clears the date filters for the affected machines. Hover over
+a chat to see its folder, machine, and provider endpoint when available.
 
 ### Starting one
 
@@ -1241,6 +1416,10 @@ To start one inside a project instead, press the **+** on that project's heading
 | **Plan only** | The agent writes a plan instead of acting on it. |
 
 When a new chat draft is restored after a restart, it keeps the approval mode you selected.
+In NSH, open the shield menu to see what each mode allows. Unavailable modes
+explain why they are disabled. A red shield means **Full access**. If a newer
+daemon reports a mode NSH doesn't recognize, the shield shows a question mark
+and the menu displays the mode's name.
 
 **Approve for me** uses the agent's own reviewer: Claude's auto mode, or Codex's automatic review
 (`approvalsReviewer: auto_review`). It is greyed out for Gemini, which has none. Like **Full access**,
@@ -1297,6 +1476,23 @@ Use `codex` instead of `claude` for a Codex login. Login opens the vendor's inte
 this machine; KAX does not copy an existing login or receive its tokens. Your usual CLI home
 and configuration are left alone. The commands use `KAX_CONFIG_DIR`, or an explicit
 `provider-accounts --state-dir <path>`, to choose the same KAX state directory as the engine.
+
+In NSH, open **Machine settings → Providers** and choose Claude or Codex. The machine owner
+can create and retire accounts, refresh quota, and choose the login for future chats.
+Follow the login instruction on the named machine. **Use ambient CLI login** clears the
+explicit choice. To select a different executable, choose **Path**, then press Enter or
+browse for a file. **Restart Codex app-server daemon** asks before interrupting active turns.
+
+For a writable machine with Claude or Codex installed, **Update** first lists the command,
+affected chats and running processes. Review the list and save your work before choosing
+**Close and update**. The dialog shows output and reports processes left running. If the
+machine has no CLI or you cannot update it here, the button opens the vendor’s install page.
+
+In **Providers → Models**, use **Refresh** to ask the selected machine for the vendor’s
+current list. A machine writer can add an ID and optional display name or set the
+**Default model** for new chats on that machine. **Remove** changes the machine’s custom
+list, while **Hide** affects only this device. Choosing **Let Claude decide** (or the
+equivalent for another provider) clears the machine default without removing custom IDs.
 
 Managed-account chats and provider tests currently require the standalone CLI engine without the
 process sandbox. Desktop launches enable that sandbox by default and refuse managed accounts
@@ -1407,9 +1603,25 @@ if you selected Plan only, the approved message still runs in that native mode.
 
 ### Reading what the agent did
 
+In NSH, open **Split Editor** to see the chat’s subagents, including those
+that have finished. Choose a file on the chat’s machine to open it beside
+the conversation. **Search all chats** works even before you open a chat.
+
+Markdown files open in **Preview**. Choose **Source** to edit, then return
+to **Preview** to check changes before saving. Links to a specific line open
+the source. The two-column layout uses the same tab for both views.
+
+In NSH, hover over a GitHub issue, pull request or commit link in a reply to
+preview it when the chat machine has the GitHub preview service enabled.
+The preview uses the item URL without query parameters or fragments. Clicking
+opens the original link. If a link label names a different site, NSH shows the
+destination beside the label.
+
 Code blocks in chat replies and Markdown documents have a **Copy** button. It copies the
 block's plain code, including indentation and blank lines. **Copied** appears only after the
 clipboard accepts it; if copying fails, select the code and copy it yourself.
+The copy status clears when the agent changes that block. NSH shows **Copy requested**
+when the platform cannot confirm a clipboard write.
 
 ![A code block with its Copy button](images/markdown-code-copy/light.png)
 
@@ -1426,6 +1638,10 @@ on macOS/Linux or the command's Windows job, **Run again**
 starts a new run, and **Command output** unfolds the retained output. **Open terminal** opens
 that same command, with keyboard input while it is running; closing the view leaves it running.
 The Copy button still copies the original command.
+
+In NSH, the controls appear below a top-level code block once the reply settles.
+If a connection drops before the engine replies, use **Check status** to
+reconnect to the original command. Reconnecting does not run it again.
 
 ![Reply commands on a Windows host, with completed output and Stop for a running command](images/windows-reply-commands/light-1280.png)
 
@@ -1451,13 +1667,24 @@ In Codex chats, commands with a matching native record appear once, with their o
 on the command row. The full count is shown by default, with the number highlighted. Expand the
 group to browse a long list without scrolling the chat.
 
+NSH skips the extra **Used exec** row when it can match a successful Codex
+batch to the commands and output already on screen. This includes batches that pass the
+commands as a list. If a command fails, a result
+is missing or the batch prints additional text, the wrapper stays available.
+Changing the app language updates the composer, approval menu, command labels
+and history previews in place.
+Commands and their output stay in the original language.
+
 Completed rounds stop animating tool calls even if their final result wasn't recorded. JavaScript
 tools count as commands and show their activity title; expand a row to inspect the script and output.
 Completed Codex rounds use the duration Codex recorded when available.
 Hovering a session row replaces its status dot with the provider's logo. The logo animates
 while that session works; moving away restores the status dot.
-Thinking appears only at the bottom of the conversation while the agent is reasoning. It disappears when reasoning stops and is not saved as a transcript row. Tool group headers describe the work performed. New replies reveal progressively; saved replies and reduced motion settings skip the animation.
+The logo keeps spinning between tools in a running turn and stops while the
+agent waits for approval. In provider settings, it reflects work on the selected machine.
+In both Tauri and NSH, thinking appears only at the bottom of the conversation while the agent is reasoning. It disappears when reasoning stops and is not saved as a transcript row. Tool group headers describe the work performed. New replies reveal progressively. Reopening a chat shows saved replies immediately. Turn on reduced motion to skip the animation for new replies too.
 Opening a file edit shows a framed diff with its project-relative path and line counts.
+In supported languages, syntax highlighting follows multiline comments and strings across visible lines in the diff and its hover preview.
 
 #### When a step gets stuck
 
@@ -1481,9 +1708,18 @@ the tool call that finished last if the agent went quiet after it. Two buttons:
 Set the threshold, or turn this off, in **Settings › Notifications › Warn when a step makes no
 progress**. It works for Claude and Codex alike, and is per device.
 
+A time divider appears between prompts more than an hour apart or on different local dates.
 The history rail shows one dot per prompt, including a session with only one round, with a minimum
 gap between the dots and the chat. A transcript loaded mid-reply also has a dot for its opening work.
+When the original question is missing, the preview says **No prompt loaded**.
+For a dated prompt, the preview includes the elapsed time if the end time is known.
 Space for the rail stays reserved while history loads, keeping the chat and composer width stable.
+In NSH, open **Show the work** on an earlier round to load its original messages and tool
+results from the selected machine. The control stays at the top as you scroll through a
+long reply. Expand a group of tool calls, then select an individual command to see its
+input and output. You can copy code blocks from either the preview or the expanded answer.
+If the read fails, choose **Retry**. Earlier rounds are
+read-only: old approval requests cannot authorize new work.
 Opening a session shows its newest rounds and their final replies first, then fills in the
 older history dots. The rail includes rounds outside the initial replay window, even when a single
 round contains thousands of tool calls. If the transcript changes while older rounds are loading,
@@ -1527,7 +1763,8 @@ original link. The machine looks up details using its GitHub CLI credentials and
 sharing settings.
 
 The card counts and lists the files in the chat's **workspace**: its folder, plus every worktree of
-its project. Each path is shown from the top of its own checkout. When a turn edits several
+its project. A chat started in a subfolder also includes the rest of that repository.
+Each path is shown from the top of its own checkout. When a turn edits several
 checkouts, their files are grouped by location. Hover the card or preview header to reveal its
 location badge. With the Git plugin enabled, the badge distinguishes branches and linked
 worktrees and shows the actual branch when known. Only linked worktree badges have a tooltip,
@@ -1556,6 +1793,11 @@ that started it, with a link back, and says whether it is running, completed, fa
 cancelled, and for how long. While one runs, its header offers **Stop** and, when the agent supports
 it, **Send to background** (so the parent's turn carries on without waiting). Observers of the chat
 do not get either.
+
+In NSH, the open icon appears when the machine lists the child session. Opening the tab
+keeps the tool's details expanded or collapsed as you left them. **Refresh** reattaches
+to the child. **Ask the parent** adds the addressed request before any text already
+in your draft, ready for you to edit.
 
 When an open subagent's provider accepts direct child input (advertised via `canInput: true`, such
 as Codex multi-agent v1 — including between turns while the child thread remains open),
@@ -1629,7 +1871,10 @@ that turn's end notifies as usual.
 Paste a video file, drop it onto the message field, or choose it with the paperclip in a new or
 existing chat. Each file is limited to 32 MiB. The card shows a local player, the original filename
 and byte size. Playback depends on the browser's codecs; an unavailable preview does not prevent
-sending. Remove the card to discard it before sending. Attachments do not survive closing the tab.
+sending. In NSH, choose a folder before dropping a file into a new chat. The composer
+accepts drops only while you can attach files. Send stays disabled
+until the files finish loading. Discarding the draft also cancels pending attachments. Remove a card to
+discard an individual file before sending. Attachments do not survive closing the tab.
 
 Send saves the original bytes under `.kax/attachments` in the chat's working folder on its
 machine, then includes that path, the original filename and size in the prompt. The original file
@@ -1637,6 +1882,14 @@ on your computer is unchanged. KAX sends a file reference, with no native video 
 extracted frames, to every agent, including Claude and Codex. Ask the agent to use its available
 tools to inspect the clip or extract frames. A playable preview does not mean the agent can watch
 the video. Video URLs pasted as text remain links; download a clip to attach its bytes.
+
+In NSH, use the paperclip to choose a clip. The native player uses a temporary local copy
+while the preview is open. Removing the clip or sending the message releases that copy.
+If your system cannot play the format, you can still send the file.
+
+In NSH, messages containing only attachments still appear in the transcript. Click a
+file with retained bytes to choose where to save it, or click a path to open the file
+on the chat's machine. When an attachment wasn't kept, its label explains why.
 
 ### Images in the chat
 
@@ -1650,6 +1903,18 @@ between the images in that row (or the turn's thumbnails), and Esc or a click ou
 Choose **Open in new tab** on an image or in the larger view to keep it open in a Kax tab.
 The larger view places its toolbar below the desktop window controls.
 
+In NSH, hover over a thumbnail or open the larger view to find **Open in new tab**.
+Click the picture in the tab to switch between **Actual size** and **Fit to window**.
+The tab keeps the version you saw, even if the agent replaces the file. Image tabs
+are not restored after you quit the app.
+
+In NSH, open a PNG, JPEG or WebP file from a writable chat in a registered
+folder and choose **Comment** in its image tab. Write your request and review
+the image and destination. **Stage for review** saves a PNG under
+`.kax/attachments`. Cancelling after that can leave the PNG on disk.
+**Prepare unsent draft** places the reviewed text and path in the empty
+composer of the original chat. You can edit the draft before pressing Send.
+
 An image stored on the machine is read from that machine with your own access. If your role on a
 shared machine does not let you read that file, you see "No permission to read this image" in its
 place. If the file is not there, the tile shows the full path it looked for. An image hosted on a
@@ -1658,10 +1923,18 @@ site on its own.
 
 ### Links and file paths in the chat
 
+In NSH, right-click a reply or code block to copy selected text. With nothing selected,
+**Copy** takes the reply or just the code block you clicked. Text fields also offer
+**Paste** and **Select All**. Masked fields disable **Copy**.
+
 A web address in a reply opens in your browser. The link ends at the first space, Chinese
 character or Chinese punctuation mark, or `*`, so `**http://127.0.0.1:56885/**，方向键走` links only
 `http://127.0.0.1:56885/`. To link an address that contains Chinese, the agent must write it as
 `<https://…>` or `[label](https://…)`.
+
+If a Markdown link names a different file from the one it opens, NSH shows the destination
+beside the label. For example, `[README.md](docs/actual.ts#L42)` appears as
+**README.md (docs/actual.ts#L42)**. A matching filename can still stand in for its full path.
 
 A file path in a reply is underlined once the session's machine confirms the file exists. A
 relative path is looked up first in the chat's working folder, then in the project's folders. A
@@ -1679,6 +1952,18 @@ Hover a path, or tab to it, and a small toolbar appears above it with four butto
 - **Open with default app** opens the file in the program your system uses for it.
 - **Copy path** copies the full path.
 
+In NSH replies, right-clicking a verified file name also opens this toolbar.
+On relay connections you can open the file in Kax or copy the path; the two
+actions that launch a local application are unavailable.
+
+In NSH, `~/` in a reply file link means the home directory **on the chat’s machine**.
+If that machine returns only shared folders, the path stays plain text. An arrow (↗)
+marks a verified file outside the working folder and known projects and worktrees.
+If the machine then refuses to open it because it is outside the allowed folders,
+the machine owner can choose **Register folder as project**. Check the folder shown
+first: this registers the whole folder on that machine, then retries the same file
+and line.
+
 Video tiles backed by a file also offer a file toolbar on hover. For images, use the right-click
 menu for file actions such as **Open in Explorer** when the original is on this computer.
 
@@ -1695,10 +1980,19 @@ An animated GIF plays in the chat with controls like a video's: play and pause, 
 steps one frame at a time with the arrow keys, a loop button, and a button that opens it larger.
 The loop button starts on if the GIF itself loops. If your system is set to reduce motion, GIFs
 start paused on their first frame. A GIF that is a single still picture is shown as a plain image.
+
+In NSH, use the controls under a GIF thumbnail to pause, seek to a frame or change
+looping. Select the picture to open the original GIF in the larger image viewer.
+
 A video the agent puts in its answer the same way, as `![playtest](out/playtest.mp4)`, plays in place: MP4, WebM, MOV, M4V and OGV files are
 recognised, the player has the usual play, pause, seek, volume and full-screen controls, and the
 loop button on the video repeats it. Nothing plays until you press play. A video whose format
 your system cannot decode says so in its place.
+
+In NSH, an embedded video plays from a temporary local copy of the file read from the
+chat’s machine. Use **Loop** on the player to repeat it. Available playback controls
+depend on your desktop. External media appear as links. Videos are limited to 64 MiB and
+images to 16 MiB. Each embedded image opens in its own viewer.
 
 The agent does not have to embed a video for you to watch it. When a message just names a video
 file, as a path in a sentence ("saved to out/playtest.mp4"), a path in inline code, or a link
@@ -1715,6 +2009,9 @@ the file explorer instead. If the engine on that machine is busy or stuck, the t
 did not answer in time, and **Retry** reads it again once it responds.
 
 ### Branching a chat into a new one
+
+In NSH, hover over a prompt to see its actions. Hover over the time beside
+those actions to see the full date and time in your local time zone.
 
 Hover your message or its action area to reveal its sent time, **Copy**, and **Branch in new chat**.
 Keyboard focus also reveals the actions; on touch devices they remain visible. Response actions
@@ -1746,12 +2043,26 @@ the controls tells you what will happen:
 
 The new chat's header says **Branched from** and names the chat it came from; click it to go back.
 
+In a new NSH chat, hover over an unavailable provider in the model menu
+to see why it cannot be selected. The explanation follows the app language.
+Any diagnostic from the machine appears in its original language.
+In the effort panel, hover over the model to read its full name. Reset
+returns to the model's default effort. Screen readers announce the
+selected effort and its explanation as you adjust the dial.
+
 To switch a KAX-managed chat to another provider, open its model and effort popup, click the
 provider and model button, choose a provider, then choose its model. Confirming the warning opens
 a **fork draft**. No destination agent or provider session starts until the first message is sent.
 The draft stays subscribed to the original chat, including new replies and history, until Send.
 Closing an unsent draft discards it without affecting the original. Mirrored sessions cannot change
 model or provider; take over the conversation first if you need to manage it in KAX.
+
+In NSH, the fork draft replaces the composer beneath the original conversation.
+If the machine stops listing the draft’s model before you send, the picker
+returns to **Default**. Once the machine receives a launch request, retries
+of that request keep the same model choice.
+Choose **Send** or press Ctrl+Enter (Cmd+Enter on macOS) to create the fork. To change
+credentials without forking, pick a configured profile under the current provider.
 
 On Send, KAX stops the original agent, reads its latest history, and creates the new provider
 session in the same folder with the chosen model. The original is marked **Suspended**, with the
@@ -1842,6 +2153,9 @@ as context, while a resubmitted message is sent by you. **Finish recovery** disc
 recovery after you have reviewed every input.
 
 Recoveries are saved by the machine and survive reconnecting or restarting the app or engine.
+In NSH, reopen **Recovered rewind draft** above the original chat's composer.
+Use **Retry recovery** to retrieve the saved conversation and media from that machine.
+Choose **Open created chat** to check a continuation before resending an uncertain input.
 Retry a lost reply using the saved draft. If a send's outcome is uncertain, inspect the created
 chat. Choose **Mark input delivered** if it arrived, or **Prepare another send** to enable an
 explicit retry that may repeat the message. A recovery reference saved before a cancelled
@@ -1909,7 +2223,9 @@ them. Sessions KAX started, sessions you take over, and sessions KAX cannot clas
 listed. Hiding automated sessions does not close their open tabs.
 
 Hovering a session in the list shows what started it (for example *Started from: Codex CLI (exec)*
-or *Started in KAX by Ann*), when it began, and when it was last active. The last-active time
+or *Started in KAX by Ann*), when it began, and when it was last active. A branch names the
+original chat when available. Unrecognized programs appear as *another program* with any
+detail supplied by the daemon. The dates and elapsed times follow the app language. The last-active time
 updates as a mirrored conversation continues, even when its transcript is not open. Opening a
 mirror does not count reading old records as new activity. Move into the panel to select and copy
 its title, folder path, or other details. With keyboard focus on the session row,
@@ -2047,6 +2363,8 @@ gives the chat the whole height back.
 
 Hover a session row to see its provider, recorded model and endpoint (when available), machine,
 folder and timing. Endpoints are shown without URL credentials.
+Hover over the provider icon for its name. If **Archive** or **Rename** is unavailable,
+focus or hover over the action in the session menu to see why.
 
 When the agent process behind a session exits, the session stays in the list with its transcript
 and normal composer.
@@ -2110,9 +2428,16 @@ To stop offering a model your endpoint lists, press **Hide** on its row in the m
 list. That hides it from that agent's menus for that machine, on this computer only. It stays
 hidden when you refresh the list, and the **Hidden** list under the models has a **Restore** button
 for each one. A model a chat is already using stays in that chat's menu.
+In an existing chat, the model menu shows the provider's own models and
+custom IDs with no recognized family. A new draft can also list other
+model families served by the same gateway.
 
-There is no separate 1M-context switch. When the CLI offers a 1M version of a model, such as
-**Sonnet (1M context)**, it is a row of its own in the menu.
+When a model offers both standard and 1M context, choose its name for standard
+context or its **1M** chip for the longer window. With the row focused, press
+**Left** for standard or **Right** for 1M. Moving the pointer over the row
+returns keyboard focus to it. A model available only in 1M has a fixed **1M** label.
+Hover over the switch to see which model it changes. The selected switch
+is filled, and the model ID tooltip shows the exact ID sent to the machine.
 
 ### Reasoning effort
 
@@ -2123,15 +2448,32 @@ model list, or use the list's back arrow to return. Access mode sits at the left
 model selection at the right. The provider icon and model name form one button in the popup.
 Its narrow left rail shows provider icons. Hover or keyboard focus widens only that provider's
 cell to reveal its name. The model list scrolls independently, keeping the provider icons fixed.
+The list shortens when you resize the window so you can still reach the back arrow and
+provider settings.
+In NSH, saved connections appear below the current provider. Hover or focus
+a connection for its name. Choosing it switches the existing chat in place.
 Selecting another provider browses that provider's models. Picking a model opens the confirmation
 to create a live fork draft; the real fork is deferred until its first prompt.
+In a new NSH draft, picking a model sets both the provider and model for that
+draft. Press Escape before picking to keep your previous selection. **Configure
+providers…** opens the selected machine’s provider settings.
+Providers marked **Testing…** are unavailable until their check finishes. If a
+check fails, the draft shows the provider’s reason so you can change the
+configuration or choose another provider.
 The list shows the current provider's models and
 keeps the current session model selected, including custom or proxied models. Models without
 effort levels keep the effort panel visible without a dial.
+If the agent needs to finish its turn before switching models, the model list
+explains the wait. You can still adjust effort for your next message.
 Effort sets how much the agent thinks before answering, for Claude and Codex:
 the selected level appears above a dial with one stop per reported level. Click or drag the dial,
 or use the arrow keys, Home and End, to choose a level. The dial's light and animation grow with
 effort; reduced-motion settings turn the animation off. The reset arrow returns to **Default**.
+At **Ultra**, a light moves around the edge of the effort panel. With reduced motion,
+the border stays still.
+Clicking the dial at the model's default level explicitly selects that level.
+If you switch to another model from the same provider, that choice carries
+over when supported.
 The level travels with your next message:
 a message you type while the agent is busy waits, and so does its level. It then stays until you
 change it.
@@ -2189,7 +2531,9 @@ only if you can write to it. Archiving is shared: everyone who can see the machi
 leave the list.
 
 The sidebar then shows **N archived** under the list. Click it to open the **Archived** page for the
-machine you have selected. It lists the archived chats as ordinary one-line rows, newest first:
+machine you have selected. In NSH, the page and count follow the sidebar's machine even
+when the open chat belongs to another machine. The page lists the archived chats as ordinary
+one-line rows, newest first:
 
 - **Click a row** to open the chat and read it. Opening it does not unarchive it.
 - **Unarchive** (on the row when you hover it, or in its **⋯** menu) puts it back in the sidebar.
@@ -2204,15 +2548,35 @@ folders, and a workspace **project** can have a folder on several machines. When
 under a workspace project, its path on that machine is registered on the relay, so that other
 people in the project can see where it lives (see [§6](#6-what-the-relay-can-see)).
 
-The sidebar groups conversations under the project each one belongs to.
+The workspace sidebar groups conversations on the selected machine by project.
+Switching machines updates the chat rows, counts and bulk archive preview. Project
+settings still list folders on every machine. With a relay that reports workspace
+assignments, NSH offers only machines in the project’s workspace when adding
+a folder. A direct machine share alone does not grant workspace membership.
+When the client receives a workspace
+update that moves a folder between machines, it refreshes the session list
+even if the folder path is the same on both machines.
 Choose **Projects › ⋯ › Open projects list** in the session sidebar to see and edit all projects
 in the active workspace, including projects with no folders. Use **Hide projects with no local folder**
 to hide projects that have no folder on this machine. The filter applies when this machine is
 linked to the workspace. The full Projects page and pinned chats are unaffected.
-Hover over a project heading or its actions to see its details. The **New chat** icon beside
-the actions menu starts a chat in that project. Projects without a folder on this machine show
-**No local folder** and a shortcut to **Folders** in project settings instead. Changing a project
-folder updates the session list automatically.
+
+Pinned chats appear at the top of their project or folder and in the pinned section.
+The pinned section always shows the most recently active chat first. Within a group,
+pinned chats follow your selected sort order.
+
+Hover over a project heading or its actions to see its details. Move into the card
+to pin or edit the project. An **offline** or **sign in** mark on the heading means a
+checkout needs attention. Use **Reconnect** or **Sign in** in the card for that machine.
+The card counts all chats, while a folded heading counts the ones it would reveal.
+Press **Esc** to dismiss a project or chat card. The **New chat** icon beside
+the actions menu opens a draft in this computer's first linked folder for the project,
+even while you browse another machine. Without a local machine binding, the shortcut uses
+the selected machine. Projects without a folder on the target machine show
+**No local folder** and a shortcut to **Folders** in project settings instead.
+The editor starts on this computer's linked machine. If it's offline, choose another
+online machine explicitly to manage its folders. Changing a project folder updates
+the session list automatically.
 To add a project, press **+** beside the **Projects** heading. The **New project**
 panel opens in the editor area, where a new chat opens, rather than in a dialog. Press **Escape** or
 **<** to close it.
@@ -2228,18 +2592,447 @@ using Kax from a browser, still uses Kax's in-app picker. Picking a path does no
 daemon's access checks.
 
 - In the **local workspace**, a project's folders are all on one machine. The first folder in the
-  list names the project, and the others are filed under it.
+  list names the project by default, and the others are filed under it. In NSH, if the first
+  folder already belongs to a project, leave the name blank to add the other folders to that
+  project. A standalone folder joins directly. Moving a folder out of a multi-folder project
+  asks for confirmation, whether you start from a new project, project settings or a chat
+  draft. Declining stops the batch and keeps the folders already added.
 - In a **shared workspace**, a project needs a name. Folders are optional and can be on different
   machines: choose the machine before you add each one. Each folder becomes a checkout of the
   project. The **Projects** section lists only projects created in that workspace. Registering a
   folder locally does not make it a shared project or list its chats under a project there.
+  When a folder moves, NSH lists its chats under the most specific shared folder on that
+  machine. A nested folder assigned to another workspace stays out of this list.
+
+In the **NSH client**, open **Servers** near the bottom of the rail to switch
+between saved accounts or open the current server’s web dashboard. When two
+accounts have the same name on the same server, the menu also shows their user IDs.
+If a shared workspace shows **Sign in to continue**, choose **Sign in** to check
+its saved server address. You can correct the address or switch back to Local.
+
+The NSH sign-in, phone approval and recovery dialogs follow the app language.
+On a server with password sign-in, focus **Sign in** or **Create account**
+and use Left or Right to switch between them.
+
+To add a server, choose **Join a server...**. NSH checks the official or saved
+server automatically. If the check fails, press Enter to try again. Choose
+**Use a custom relay** to enter a different address or paste a server invite.
+The sign-in options depend on the server. For password
+sign-in, check the server name, enter your email and password, and choose **Sign in**.
+For an AlayaLab account, continue in the browser and check that the code matches
+the one shown in NSH before approving. If your browser didn’t open, choose
+**Open browser**. Choose **Start again** to cancel the current request.
+To use **Sign in with your phone**, scan the QR code in the signed-in KAX phone
+app or enter the sign-in code. Compare the six digits on both devices before
+approving. If the request expires or is denied, choose **Get a new code** to retry.
+You can also approve from another signed-in desktop. On that desktop, open
+**Settings → Account → Approve a sign-in** for the same server. Paste the
+verification link or type the sign-in code, then choose **Review request**.
+Check the device details and compare the verification digits if shown.
+Choose **Approve sign-in** or **Deny**. Sharing your account key is a separate
+step described below.
+If the server supports email sign-in, choose **Create account**, enter your email
+and display name, and confirm a password of at least eight characters. Wait for
+the verification check if shown. If asked, confirm your email using the link the
+server sends, then return to **Sign in**. Otherwise NSH signs you in automatically.
+On first sign-in, NSH sets up recovery. If your account key could not be backed
+up using a password, save the recovery code shown and choose **I saved it**.
+If you close the dialog first, sign in again on this device to see the code.
+NSH keeps an encrypted copy on this device until you acknowledge it.
+When you sign in on another machine, NSH tries to unlock the account key with
+your password. If it needs approval, compare the six digits with the ones on
+an already signed-in machine. On that machine, open **Settings → Account** and
+find **Machines waiting to be added** under the same server account. Choose
+**Approve** only if the digits match. If the machine appeared after you opened
+Settings, reopen Account to refresh the list. You can also enter your recovery
+code or paste an exported recovery key. **Continue without recovery** leaves
+the device without the account key and may prevent access to session data.
+In **Settings → Account → Local workspace**, edit **Display name** and choose
+**Save name** to update your local presence. This keeps your server profiles separate.
+Under a signed-in server, choose **Upload a picture**, **Replace** or **Remove**.
+NSH crops the center of your PNG, JPEG or WebP to a square and uploads a
+128 × 128 PNG. People who share sessions with you can see the picture.
+
+Under **Settings → Account**, **Download my data** saves the server’s JSON
+export. **Export recovery key** saves a separate file that can unlock the
+account. Keep it in a password manager and remove the original file. Changing
+your recovery code does not revoke that key.
+
+If you lost your recovery code, choose **Regenerate recovery code** on a
+device that holds the account key. The new code replaces the old one. Choose
+**Save to file** to keep a recovery kit, then **I saved it**. If you close
+Settings first, reopen Account and choose **Show unsaved recovery code**.
+Regeneration keeps the same account key, so it cannot revoke access for
+someone who already used a leaked code. NSH requires a server with conditional
+recovery updates. If another device changes the code or resets the account key
+first, reopen Account to review the current state.
+
+**Reset recovery identity** in NSH is a last resort when you have lost the key.
+Check backups, guardians and other devices first. Confirming replaces the key, revokes
+other devices, and requires you to enroll machines again. Existing encrypted archives become
+permanently unreadable. Save the new code before leaving Account. If the response is
+interrupted, reopen Account on the same device and check for an unsaved code.
+
+NSH keeps each account’s cached chats and unsent drafts separate in memory until you close the app.
+**Sign out** clears the selected account’s cached chats and drafts on this device.
+It keeps your archive keys, machine connections and running sessions. If the server
+cannot confirm revocation, the menu reports that local sign-out succeeded.
+After connecting, select a workspace by its
+initials on the left rail. Hover to see its full name. Each workspace appears once,
+even if it spans several machines. Use the sidebar to choose a machine.
+**Start** offers **Search all chats** and, if your role allows it,
+**Create project**. You can also choose a workspace on **New project**.
+Select an online machine, then type a path or use **Browse…**
+to choose a folder on that machine. To add a checkout later, open **Projects → Edit → Folders**.
+If NSH cannot confirm access, choose **Check again**. Adding a folder requires
+write access to its machine. If a machine disconnects during creation, the
+failed folder shows the reason. Reconnect or remove that row, then choose
+**Create** again. NSH skips folders already marked as added.
+If the machine registers a repository root instead of the subfolder you entered,
+NSH shows both paths. Choose **Done** to continue without submitting the folder again.
+Press **Enter** in the name field to create the project. Each machine has its
+own folder input. Press **Enter** there or **Add to list** to stage a typed
+path before switching machines. If no machine was connected when you
+started, choose one explicitly when it comes online. **Browse…** stages the selected folder
+immediately and clears the typed path. If you change destinations while the picker is open, pick again
+for the new destination. For local projects, select a suggested folder again
+to remove it from the list before creating the project.
+Under **General**, managers can rename or delete a shared project and owners can transfer it.
+Under **Permissions**, choose a project role or restore the inherited workspace role.
+In **Folders**, select the machine first. **Take out of the project** removes the shared
+checkout and keeps the folder registered on the machine. **Remove folder** also unregisters
+it there. For older checkouts that have no recorded registration ID, **Remove folder**
+requires a single matching registration on that machine. If another visible checkout
+uses the same folder, choose **Take out of the project** instead.
+Adding a folder that belongs to another project in this workspace asks you to
+confirm the move. The files stay in place.
+For local projects, **Name** is optional and changes only the display name; **Browse…** opens
+the system folder picker.
+
+Open **Projects** to see location and chat counts. Selecting a project opens **General**.
+If a teammate renames a project, the name updates here unless you have started editing it.
+In narrow windows, use the menu at the top of project, machine or app settings to switch sections.
+Workspace viewers can inspect projects but cannot add one. **Import projects** on
+the local Home page lists folders on this machine; shared workspaces do not show that list.
+
+Hover a chat title or project name to preview its details. You can move
+diagonally across other rows to reach the card. Pause on a chat button to
+see its own tooltip instead. Clicking the title hides the card for one
+second. Leave and return to see it immediately. Click a project name to
+fold or expand its chats. NSH remembers which projects you folded.
+Changing the app language updates sidebar menus, preview labels and
+the number of remaining chats. Project names and chat titles stay as entered.
+
+In NSH, open the **…** menu beside **Projects** and choose **Mark old chats done…**.
+Choose **7 days** or **30 days** and review the list before confirming. Running,
+renamed and open chats are excluded. **Undo** restores chats confirmed by their
+machines. Switching workspaces or machines clears this undo action.
+**Hide projects with no local folder** hides shared projects without a checkout
+on this computer when its workspace binding can be identified.
+
+In a chat row’s **…** menu, choose **Rename**. Press Enter to save or Escape
+to cancel. In the project’s **…** menu, select a machine to open its permissions.
+If a checkout is unreachable or requires credentials, the project card and menu
+offer **Reconnect** or **Sign in** for that checkout.
+
+In NSH, **New chat** lets you choose the project, then a registered folder on the selected
+machine. Clearing the folder keeps the project selected. Up to four shortcuts below the
+composer show other recently used folders on this machine.
+Choose **Add project** from the project menu to create one and return to the draft.
+**Add folder…** in the folder menu registers a folder and selects it for the chat.
+Both actions keep the prompt you typed.
+
+In a fresh NSH draft, open **Model**, pick a provider and select one of its
+models to enable Send. Browsing a provider and closing the menu leaves the draft
+unchanged. Open the selected model again to adjust effort or switch models.
+Use Up and Down or type a model name, including version dots and hyphens,
+to highlight a model. Press Enter
+to select it. In a new chat, Tab moves from the model list to **Configure
+providers** and Shift+Tab returns to the highlighted model.
+
+The model menu groups models by family when a provider offers more
+than one family. Hover over an ID beside a model name to see the exact value
+the chat sends and, when available, the model the provider resolved it to.
+If the active profile has a saved model list, the tooltip also says whether
+the endpoint listed the ID. Opening the menu doesn't run a test prompt.
+Under **Machine settings → Providers & Models**, select a provider. The **Show**
+filters apply to that provider across machines on this device. Use **Hide** on
+an upstream-only model to hide it for just this machine, or **Restore** under
+**Hidden** to bring it back. Your current selection stays available in the menu.
+
+Under **Authentication**, choose the command-line login, credentials from
+the provider’s settings file, or **Base URL + API key**. **Add a profile**
+saves a connection on the selected machine. Select it and choose the profile
+mode to use it. **Ask the endpoint** sends a request from that machine using
+the stored key and replaces only that profile’s list of model IDs. **Test**
+sends a real message to the selected provider and may cost money. Claude’s
+optional **Subagent progress summaries** also use extra calls and apply to
+new sessions.
+
+In NSH the new chat header names the machine. Its close button discards that
+draft and its attachments. If the machine refuses to start a chat, the sidebar
+keeps the reason visible until you dismiss it or try starting another chat.
+
+In NSH, select **+** on the left rail. With a tab focused, use Left or Right
+to switch between **Create** and **Join**. On **Create**, name the workspace and
+choose **Trusted relay** or **Private** with the arrow keys. On **Join**, paste an invite code or
+link for the connected server, accept or decline an invitation, or request
+access to a public workspace. You can also paste a machine auth key here to
+enroll this computer. A trusted workspace requires your consent before
+enrollment. Editing the key clears that consent.
+
+You can also open the workspace switcher above **New chat** and select **New
+workspace…** to create one on the connected relay. Enter the name and press
+Enter or **Create**. To invite someone to the selected shared workspace,
+choose **Invite people…** from the same menu.
+
+If a relay disconnects while you’re in a shared workspace, NSH keeps the last
+workspace visible and shows when it last fetched the machine list. In **Machines**,
+hover over **cached** to see the age of the list. A hollow dot means reachability
+is unknown. The **no access** badge appears only for an explicit refusal. Choose
+**Retry** to reconnect the same account. Local views stay available.
+
+When a machine offers an agent terminal, select **Terminal** in the NSH session
+pane. Entering terminal mode restarts the agent in the same conversation. A
+busy agent may refuse the switch. **Chat** returns to the transcript, which
+updates as whole messages and tools finish. The separate workspace shell
+remains available in the reference column.
+
+For a session with a worktree that reports file status, switch between **Chat**
+and **Diff** in the same NSH pane. Diff lists changed paths and their status.
+Until the machine reports file status, the pane says it is unknown. If the
+worktree goes away, **Chat** takes you back to the transcript.
+
+In NSH, **Settings → Experiments → Turn lock** shows who holds the keyboard
+in a shared running session and how long the turn has left. Select **Release** to
+hand it back. Taking it from a collaborator requires confirmation. The control
+is off by default.
+
+In NSH, the machine owner can open **Machine settings → Prompt enhancement**
+to choose a provider, model and optional instructions. Rewrites use that machine’s
+provider credentials and credits. Press **Ctrl+Shift+E** (**Cmd+Shift+E** on Mac)
+to rewrite a draft. Review it or restore the original before sending.
+
+For a one-message plan review, select the lightbulb before sending. On a machine
+configured for Claude plan review, Send generates a plan from the written request.
+While the plan is being prepared or reviewed, the prompt and attachments stay fixed.
+In a new chat, cancel the review before changing the project, folder, approval mode,
+provider, model or effort.
+Choose **Make changes** to request a revision or **Approve and start** to send the
+task and approved plan to the working agent.
+
+In NSH, open the model button in a draft or chat to adjust **Reasoning effort** for
+the next message. Drag the dial or use the arrow keys while it has focus.
+Press Shift+Tab to reach the model name and Enter to browse providers and
+models. **Reset to default** uses
+the model's reported default, or the agent's setting if none is reported. A chat
+keeps its choice. A draft keeps its own choice on that machine until the chat
+starts, when it becomes the preference for new chats with that provider.
+If a model doesn't support a saved level, the picker warns you and the message
+uses the model's default instead.
+
+Choose the model name inside the picker to change models. Type the beginning
+of a model name to find it. When the provider offers both context sizes, choose
+**1M** or press Right for the larger window and Left for standard context.
+Models offered only at 1M have a fixed badge.
+
+Choose a folder before attaching files. NSH holds the files in memory until you send,
+then uploads them to `.kax/attachments` in the chat's working folder on the selected
+machine. Each file can be up to 32 MB. If a write fails, your message stays in the
+composer. Files already written may remain in that folder.
+
+If another program is running the conversation, close it there and choose **Retry**.
+**Take over** asks you to confirm before requesting that the program stop. If that
+fails, **Force stop** may be offered for the same process. It can interrupt a write
+and lose the last reply, so it requires a separate confirmation.
+
+To continue independently, choose **Fork** on an occupied chat or **Branch from here**
+in the chat menu. Branching from a reply keeps that turn; branching from a prompt
+opens it for editing before sending. Choose the destination machine, provider, model
+and folder. On another machine the new chat receives a transcript, which may be
+shortened to fit. Branching leaves the original chat running.
+
+The new chat’s header links back to the original when it’s available. A warning
+appears if older messages were shortened. If the original was suspended by a
+provider switch or rewind, click the suspension notice and confirm **Resume chat**
+to continue there. Resuming does not send a message or change the other chat.
+
+Unsent messages and staged files stay with their chat while the app is open.
+Choose a workspace in the rail, then use the machine switcher to select where
+**New chat** opens. You can draft for an offline machine. If the workspace has
+no machines, **New chat** is unavailable until a machine appears.
+
+New-chat drafts are separate for each workspace and machine. A project's **New chat**
+shortcut brings an existing draft on that machine to the front. It keeps your
+current folder and attachments. To move the draft, use its folder picker.
+In NSH, choosing or
+explicitly clearing the folder saves the draft locally, including its provider,
+model and approval mode. Leaving the suggested folder untouched does not save
+the draft. NSH restores up to 131,072 characters of each saved prompt. You can
+still send the full text before closing. Reattach files after a restart.
+
+If the relay disconnects,
+remote conversations become read-only. If starting a chat times out, check the machine's
+chat list before retrying: it may have created the chat without receiving the first message.
+If the daemon refuses a message, NSH shows the reason and the original prompt. Choose
+**Send again** after resolving the problem, or **Dismiss**. Retrying leaves newer text
+in the composer untouched.
+
+In NSH, tool requests appear above the composer. **Allow** applies once and becomes
+available after a short delay; **Deny** works immediately. Agent questions appear
+above tool requests. Select answers, add notes where offered, or choose **Skip**.
+If several questions are open, the newest appears first. You can type a normal
+message again once all questions have been answered, skipped or withdrawn.
+
+In NSH, sent images appear beside your message. Images from completed tools
+appear together below the reply, even when the work is folded. You can also
+expand an image-producing tool call to see its thumbnails. Select an
+image to enlarge it, use Left and Right to step through the images, and press
+Escape to close the viewer. **Save image** opens a local save dialog.
+Hover or focus an image backed by a file to copy its path. In local mode,
+**Show in folder** and **Open with default app** use the chat machine’s desktop.
+If opening the file would run it, you can cancel or show it in its folder instead.
+
+In NSH, expand a file in an edit step to see the proposed lines. Pending and
+refused changes are labeled. Once the tool confirms an edit, its collapsed row
+shows the number of lines added and removed. **Open diff** opens that tool call
+in Review, with the selected file first. Review follows the result if it arrives
+while the panel is open.
+
+The badge beside the chat title shows **Chat** or **Terminal + chat**.
+Select it to see what that interface supports and, when applicable, why
+Terminal is unavailable on this machine. Choose the model and approval
+mode in the composer. For a running Codex or Gemini session, switching models
+requires **Restart and switch**. Wait for the current turn to finish first.
+In an NSH chat, the `/` command and `@` people menus follow the input when you resize the window.
+Use the arrow keys to highlight a command or person, Tab or Enter to choose, and Escape to
+dismiss the menu without interrupting a running turn.
+
+In **New chat**, type `/` to see commands for the current machine, folder and provider.
+Sending `/model` with a model ID updates the draft without starting a chat. A timed
+`/loop` starts after the new chat opens. Remove attachments first. Commands that
+need an existing chat, such as `/diff`, stay in the draft with an explanation.
+
+Where the agent offers `/model`, type it to open the picker or add a model ID
+to request the same change. A resting session uses the selection on resume.
+
+After a turn finishes, **View changes** opens its applied edits. Use the menu
+in **Changes** to switch turns or see the **Whole session**. Hover a filename
+on the turn summary for a preview, or select it to review that file first.
+When a turn also edits files outside the workspace, expand **other files**
+to see them, including temporary files.
+
+When messages are waiting for the agent, NSH shows their authors and text above
+the composer. **Discard mine** withdraws your messages. **Stop and send** interrupts
+the current turn to send the queue. On agents that support steering, choose
+**Steer now** to send your message during the turn or **Send after this turn**
+to put it back in the queue. If disconnected, check the conversation before
+resending a recovered message.
+
+Click a viewer’s initials in the chat header to see their ID, session access,
+relay verification and outstanding mentions. **+N** opens the remaining viewers.
+Session owners can change another viewer’s role from **Access**.
+
+In NSH, click a name above a message to see the sender’s ID when available.
+Mirrored prompts without a sender use the machine owner’s name if known, or
+**Unknown user**. Your own prompts say **You**. An extra line identifies turns
+composed by a goal, loop, command or plugin.
+Long prompts have **Show more** and **Show less** controls. Open **Command result
+sent to agent** to read the original output, including any code fences, as plain text.
+
+In NSH, type `@` and choose a person to address a message to them. The composer
+shows who will receive it before you send. The transcript marks messages held
+for a human reply. Click a mention to see the person’s profile or why the name
+cannot be resolved on this relay. In NSH, author and mention profiles show live
+access, verification and unanswered chats when available. You can also click a
+name in **Workspace Members** or **Machine Permissions** to see a read-only
+profile on the selected server, even without an open chat. To change a viewer’s
+role, open their profile from the chat header. Each chat in the sidebar shows your unanswered
+mentions. Counts above nine appear as **9+**; hover over the badge for the exact count.
+
+Select the plug beside Attach to see the agent’s MCP servers. The badge counts
+servers that failed or need sign-in. If there’s no plug, use **Show the MCP
+servers** in the command palette to see whether the agent reported any servers.
+**Refresh** checks the whole list. **Reconnect** requires a confirmed agent restart.
+
+Open the gauge beside Send or type `/status` to check context and provider limits.
+**Refresh limits** asks the provider for a reading. If it fails, the previous
+reading stays visible with a stale warning. **Compact now** or `/compact`
+asks an idle agent to summarize its context while keeping the transcript.
+Check the transcript for the outcome after the request is acknowledged.
+
+Expand **Background tasks** to see background shell commands and plugin jobs.
+The list starts open. Completed jobs disappear at the next message. A plugin
+job with no updates for ten minutes is marked **stuck**. Change this interval
+or select **Never** in **Settings → Notifications**.
+
+While the agent controls the screen, **Using this machine's screen** shows
+the current action. The indicator clears when the call finishes or the turn
+returns to idle.
+
+In NSH, type `/` at the start of the composer to see the chat’s commands.
+Use the arrow keys and Enter or Tab, or click a suggestion, to fill the draft.
+While you compose text with an input method, the arrow keys stay with its candidate list.
+For `/model`, type part of the model name to narrow the list. Press Escape to
+dismiss suggestions. Screen readers can announce the number of matching
+commands or people and the highlighted option while focus stays in the composer.
+Commands unavailable in this chat show the reason.
+In an existing chat, `/new` opens a draft with the same folder and provider.
+`/init` asks the provider to write its project instructions, and `/1m on` or
+`/1m off` switches between context sizes when the model offers both.
+For a chat in a worktree, `/diff` opens its file status and `/review` requests
+a review. In a shared workspace, `/share` opens **Workspace settings → Machines**.
+
+In a chat that offers `/loop`, send `/loop 10m check the build` to repeat
+that prompt every ten minutes. **Summary → Loop** shows the schedule, fire
+count and prompt. Pause, resume or stop a Kax loop from the section header,
+even when folded. Loops managed by another provider are read-only.
+
+In **Summary**, expand **Core** for tasks, subagents and outputs. Select a
+changed text file to see its edits in Review, or a server under **Sources**
+to open the MCP panel. Lists show five items at first. Folded sections stay
+folded when you reopen Summary.
+
+**Subagents** shows running work first, including activity and token counts
+when available. Expand the running and completed lists separately. Select an
+agent once its child chat is available to inspect it beside the parent.
+
+Select a command under **Summary → Background commands** to follow its
+output in a read-only panel. Scroll up to pause following the latest text,
+or scroll back to the bottom to resume. Use the chat link below the log to
+return to the conversation.
+
+On a completed shell step, **Open command in the right panel** shows the command,
+full recorded output and exit code when available. NSH matches numbered results
+to their commands even when they arrive out of order. When the results can't be
+matched reliably, look on the first operation for the combined output.
+
+If Claude is about to delete a resting conversation, **Keep a copy** saves
+the transcript in the owning machine’s vault. The warning clears when that
+machine reports the copy. Dismissing the warning hides it for the rest of
+this app session without saving anything.
+
+Hover a chat in the sidebar to check which program started it and when it
+was last active. When the agent reports context usage, the composer shows the
+percentage and token counts. At 60% it suggests a new chat. Dismissing the
+suggestion hides it until usage increases by another ten percentage points.
+
+While a background agent works, expand **Waiting for …** in the parent chat
+to see each agent's status. **Open** inspects an available child transcript.
+**Stop** targets just that agent when the provider supports it and you can
+write to the running parent chat.
+
+While the agent works, the current plan and activity appear at the end of the transcript.
+Collapse the plan to see just the current step and completion count. In the NSH
+composer, **Esc** closes an open command or mention menu first. With no menu open,
+it interrupts the running turn.
 
 If a folder cannot be added, the panel stops at that folder and shows why. The folders added before
 it stay added. Press **Create** again to add the rest to the same project.
 
 With **Auto register** on (the setup's Import sessions step, or the switch under Projects on this
-machine's page; on for a new install), every folder a local
-session ran in becomes a project by itself once setup has been offered. With it off, your **local
+machine's page), eligible folders where local sessions ran become individual projects. In the
+native client this starts off; folders marked for review require manual selection. With it off, your **local
 workspace** starts with no projects, and the **Projects** page says so. A conversation
 KAX finds on disk (a mirrored session) does not create one: it is listed once its folder is in a
 project. The sidebar does not show a project-specific empty message when there is no project on
@@ -2257,12 +3050,26 @@ and machine. Canceling a draft doesn't change that default. The model control us
 provider, model and effort picker as a running chat. Sending starts in the selected
 folder without creating a Git branch or worktree.
 
+In NSH, a new chat uses the selected folder's registration on the chosen machine.
+Two machines can have the same path. In a shared workspace, the chat belongs to
+that folder's checkout. If the checkout changes while files are uploading, NSH
+keeps the draft so you can review the destination before sending again.
+When you switch machines, NSH keeps any folder you explicitly picked or cleared
+with the unsent draft. When the same chat is available locally and through a shared
+workspace, NSH keeps the drafts and approval requests separate. If you lose access
+to the workspace, NSH clears the selection. After a restart, **New chat** defaults to the last folder
+where you successfully started a chat on that machine in that workspace.
+
 When nothing is open, the editor area shows this machine's page, which offers **Create
 project** and **Import projects**. Import projects opens a page of its own with the same choices as
 the setup's Import sessions step: the Auto register switch, then every folder your local sessions ran
 in that no project holds, labelled and filtered as in the setup. None is ticked to start with: tick
 the ones you want, or **Select all**, then **Import selected folders**, which stays at the bottom of
-the page. Turning Auto register on here
+the page. **Select all** includes folders discovered later on that machine. You can
+untick individual folders to exclude them. NSH shows why some folders cannot be registered and keeps failed imports
+selected so you can retry them. Two selected folders that resolve to the
+same project count once in the result. Switching workspaces stops the batch after the current
+folder. Turning Auto register on here
 registers nothing until you leave the page, so you can switch it on and off without losing your
 ticks. A worktree is counted under its repository. A folder that is already in a project stays where
 it is, so importing again adds nothing. Import projects is for your **local workspace** only: a
@@ -2271,10 +3078,14 @@ workspace the machine is shared with, which is why you may want Auto register of
 machine: then none is added until you ask. A chat you start in
 KAX registers its folder as a project, so it is always listed.
 
-If you used KAX before this change, your local workspace keeps listing every folder a conversation
-had run in before you updated, including older ones the engine finds after it starts. Each is listed
-as a project of its own in the sidebar. A folder whose
-first conversation comes after the update is not added until you import it or add it.
+The engine lists sessions only in registered folders and their known worktrees. With no projects
+registered, the chat list, search results and `kax ps` are empty. **Import projects** can still show local folder
+paths, session counts and last activity without loading the sessions. The engine groups Git
+subdirectories and linked worktrees under one main checkout in the import list. Removing a folder from the
+registry hides its chats without deleting the conversations or files. Import it again to see them.
+
+When you group chats by folder, a chat in a linked worktree appears under its registered folder
+as soon as that machine reports its checkouts. You don’t have to open the chat first.
 
 In a shared workspace, the editor area shows a **Start** page when nothing is open, with **Create
 project** and **Search all chats**.
@@ -2287,13 +3098,53 @@ closes the view: the agent keeps running, the chat stays in the sidebar, and cli
 again. If another chat is open in a tab, that one is shown instead of the start page. Cmd+W never
 closes the window: on macOS, **Window › Close Window** is **Cmd+Shift+W**.
 
+In NSH, choose **Settings › Keybindings**, select a shortcut and press its
+replacement. Use Ctrl, Alt or Command with a key, or a function key on its own.
+Escape cancels capture. **Reset to defaults** under the seven editable actions
+restores just the shortcuts. Back and Forward visit previously opened chats
+in the current workspace. While typing in the composer, you can still
+navigate Back and Forward, open Search, and toggle the sidebar or rail.
+Close chat leaves the text field in control.
+
 File and folder pickers use a compact tree. Click a row to select it, and use its chevron
 to expand a folder. Arrow keys move through the tree; Enter confirms the selection.
 You can also type a path in the bar and press Enter to reveal it, including a hidden folder.
 The picker browses the selected machine, so it works for remote machines too.
 
+In NSH, open a folder or click a file in the machine browser, check the path
+beside **Select**, then choose **Select** to confirm. To jump to a path, type it
+and press Enter or choose **Go**. Switching accounts or losing the connection
+closes the picker.
+
+With Remote File Manager enabled on the chat's machine, choose **Workspace files**
+in the NSH chat header (under **⋯** in a narrow chat). The Files tab starts in
+the chat's working directory and keeps navigation inside it. Search filters
+the current folder. Double-click an entry or select it and press Enter to
+open it. Files open in a separate tab on the same machine.
+
+To keep browsing across chats, open **Plugins**, select the machine and choose
+**Open** on Remote File Manager. If the active project has several folders on
+that machine, choose one. This tab stays with the chosen folder when you
+switch chats. If there is no matching project checkout, the Store can still
+open the current chat's working directory on that machine as a chat tab.
+
+In NSH, choose **Pin plugin** on Remote File Manager to keep **Files** above
+the chats for that machine. The shortcut opens the machine's only registered
+folder directly or lets you choose from all its registered folders. To remove
+it, hover over or focus the shortcut and choose **Unpin plugin**.
+
+While the machine is offline, Files waits and resumes when it reconnects.
+If the plugin is turned off, choose **Open Plugin Store** in the tab to
+manage it on that machine.
+If the chat ends or disappears, **Reopen for** followed by its directory
+opens that directory as a project tab. The folder must still be within a
+registered checkout on the same machine. If reopening fails, you can retry
+from the original tab.
+
 Open **Edit project** from **Projects**, the project's **⋯** menu, or its hover card. The settings
 dialog leaves your current page open. **General** holds the project's name and delete action. For
+local projects, deletion unregisters the child folders before the main folder and clears
+the saved name. If the folder list changes during deletion, check it again before retrying. For
 shared projects it also shows the owner. The owner can transfer ownership to a workspace member;
 the former explicit owner goes back to their workspace role. Older projects without an explicit
 owner use workspace ownership until the first transfer.
@@ -2309,9 +3160,17 @@ project and does not bring its history into the workspace.
 
 - **On this machine**: type a path or use **Browse…** to add a folder on this computer. In the
   local workspace, **Choose from detected folders…** lists the
-  folders sessions have run in and the folders of other projects.
+  folders sessions have run in and the folders of other projects. Filter by name or
+  path, then group by location or parent folder. Use **Add** for each folder
+  you want to include and **Done** when you finish. You can keep adding other folders
+  while one is pending. **Escape** dismisses a move prompt without moving the folder.
+  Close the picker to return to the path you typed in **Folders**.
 - **On other machines**: the project's folders on every other machine, under each machine's name,
   so you can see the whole project. A machine that is offline is marked. These lists are read-only.
+
+In NSH, use **Machine** to choose which online machine to edit in a shared workspace.
+If two machines both have `/app`, removing one leaves the other registered. If the selected
+machine disconnects, its folders stay visible and a typed path won't carry over to another machine.
 
 Each folder on this machine has two ways to leave the project:
 
@@ -2344,6 +3203,11 @@ folder of its own. Adding a worktree folder adds its repository.
 The header of a chat in a worktree has **Merge**, **Discard** (not on the repository's main
 checkout) and **Open Review**. When the chat is too narrow to fit them beside its title, they move
 into the chat's **⋯** menu.
+
+In NSH, each action goes to the machine that hosts the chat. **Discard** asks that
+machine to remove the checkout while keeping the branch. If the checkout is dirty
+or still in use, the header shows the machine's reason for refusing. If you
+switch chats while waiting, the reason appears when you return to that checkout.
 
 ### Managing a repository's worktrees
 
@@ -2546,6 +3410,32 @@ There are three ways to bring people into a workspace:
 
 Only the workspace owner and admins can create invites, send invitations, or review join requests.
 A workspace has one owner, so an invite can never grant ownership.
+NSH shows the recipient and role after an email invitation succeeds. Approving
+a public join request grants viewer access.
+
+In NSH, copy a single-use code or link before leaving **Invite**. The page does not keep
+those codes. If **Copy** fails, select the value and copy it manually. **copy requested**
+means the system accepted the request without confirming the clipboard contents.
+Reusable links show usage, expiry, and who redeemed them. Choose **Revoke**
+to stop further use.
+
+### Changing the workspace chat list in NSH
+
+Open the machine switcher and choose **Workspace settings → Chat list**. Choose a machine
+to group its chats by project or folder, sort by last response or creation date, and load
+10, 25 or 50 chats at a time. Use Tab to move between groups and the arrow keys to
+change the selected option. The date filter always uses recent activity. Pinned chats
+and the selected chat stay visible even outside that range. The switch for chats started
+by scripts and agents applies across machines.
+
+**Connection** shows the endpoint for the context you opened. If you disconnect from a
+relay, **Connect** uses that same account. If the account is unavailable or another account
+is active, use **Choose account**.
+
+In a shared workspace, settings open on **General**. Check your role, the workspace's
+trust mode and its visibility here. Owners and admins can rename the workspace or edit its
+description and visibility. **Public** lets signed-in users request access. A workspace
+marked private for end-to-end encryption cannot be made public.
 
 ### Seeing who is in a workspace
 
@@ -2555,9 +3445,46 @@ and shared with workspace members: **General**, **Invite**, **Machines**, and **
 **Members** to see who is in the workspace, their roles, and which of your machines they can reach.
 Workspace owners and admins can change roles or remove members there.
 
+In NSH, **Members** also lets owners and admins add someone from the server directory.
+The machines listed under each person come from permission reports you can read. If a
+machine belongs to someone else or a report could not be loaded, the page tells you how
+many were omitted.
+
+### Adding this machine in NSH
+
+Select a shared workspace. If this computer is not already connected to that
+workspace, choose **Add this machine** in the sidebar or in **Workspace settings
+→ Machines**. For a trusted workspace, first confirm that the server can read and
+drive sessions here. Adding a machine this way requires an owner or admin.
+
+If an admin gave you a machine key, paste the key or its join link into the
+**Join** tab of the workspace dialog. The key chooses the workspace. If the
+server requires trusted access, review the consent prompt and submit again.
+
+The sidebar’s **Add this machine** button opens a new chat draft on the added
+machine. Settings and Join refresh the list without opening a draft.
+An eligible stopped engine starts automatically; a running
+engine picks up the new connection without interrupting chats.
+
+### Naming a machine in NSH
+
+Open **Machine settings → General**. **Machine's own name** sets the daemon's
+default for workspaces that follow it. Clear the field and save to stop
+advertising a default. Existing workspace names stay in place.
+
+In the machine settings dialog, open **General** to change **Name in this workspace**.
+Only the owner and workspace admins can rename a machine. **Reset to default**
+restores the machine's own name and follows future changes to that name.
+
 ### Sharing a machine
 
 Being in a workspace does not, by itself, let somebody use your machines. Sharing is explicit:
+
+In NSH, open **Workspace settings → Machines**. On a machine you own, select
+the lock to share it or the people icon to make it private. The icon follows the
+relay’s saved state. Choose **permissions** to manage roles and individual grants.
+Private workspaces require an owner-signed share list. NSH shows these permissions
+read-only; use the Tauri desktop client with the account root key to change them.
 
 1. Open the machine's settings and go to **Permissions**.
 2. Turn on **Share this machine**. Until you do, it says **Not shared. Only you can see this
@@ -2653,6 +3580,11 @@ The inbox keeps up to 200 entries per device, including read state across restar
 of the OS notification mode. It records only sessions/events this window receives, and does not
 connect to extra workspaces. Remote entries are hidden while remote features are disabled or their account is signed out.
 
+NSH saves completion and error activity and read markers. It rebuilds questions,
+approvals, plans and background tasks from received transcripts. Only sessions
+listed for the current account and registered folders appear in the NSH inbox.
+If a chat fails to open, the inbox stays open so you can select the same entry to try again.
+
 KAX can also put a notification on your desktop when a session needs you:
 
 - an agent **finished** its turn, or **stopped** before finishing;
@@ -2683,6 +3615,11 @@ from KAX (on macOS, System Settings › Notifications; the first notification as
 tab, the browser asks for permission when you pick a mode that notifies. Only the workspace the window is showing
 can notify, and over a relay only the sessions you have open, except for mentions; see
 [known limitations](./known-limitations.md#notifications-cover-the-workspace-you-are-in).
+
+In NSH, **Never** still leaves requests and activity in the inbox. Switching
+accounts or disconnecting a machine makes its old desktop alerts inactive.
+If you previously turned off approval alerts, desktop notifications stay off
+when you upgrade.
 
 ## 5. Where things are stored
 
@@ -2822,6 +3759,31 @@ Workspace owners and admins configure session durability under **Workspace setti
   from `raw` to `encrypted` is non-retroactive (earlier raw chunks remain plaintext; new turns
   are encrypted). Once a workspace uses encrypted archives, switching back to `raw` is disabled.
 
+In NSH, open **Workspace settings → Archives** to review archive usage and storage mode.
+Owners and admins can change retention and quota there. If the archive list cannot be
+read, refresh it before choosing raw storage. NSH shows each archive’s storage mode,
+status, size, chunk count and last update. On your own archives, choose **Delete**,
+check the session ID and confirm **Delete permanently** to remove the relay copy.
+
+Choose **View** to read the conversation. NSH first looks for a portable transcript.
+For Claude and Codex it can also read recent messages directly from archived chunks.
+Choose **Load earlier messages** to expand the window up to 32 MiB. The viewer
+is read-only and shows warnings for plaintext, mixed and partial archives.
+For archives with a portable ATIF document, **Export as ATIF** saves a decrypted
+ZIP containing `trajectory.json` and the retained images and files. Choose where
+to save it in the system dialog.
+
+If an encrypted archive offers **Recover with org key**, enter the opened
+recovery shares for that archive and choose **Reconstruct**. Start with three
+shares and use **Add share** if the organisation requires more. If the key has
+rotated, you may need shares from an earlier generation. Close the viewer to
+clear the entered shares.
+
+Choose **Fork** to request a new session from an archive. Pick a target machine
+and optionally enter a working directory on that machine. For encrypted or mixed
+archives, connect to the target first so Kax can verify its saved key. A successful
+request shows the new session ID. The target still has to restore the transcript.
+
 Owners can permanently delete any of their own archived sessions (including frozen archives) from
 **Workspace settings › Archives** or the archive viewer, and can set per-workspace retention
 (`archiveRetentionDays`) and byte quotas (`archiveQuotaBytes`). Decommissioning a machine seals
@@ -2832,6 +3794,17 @@ handles it is in the [privacy notice](./legal/privacy-notice.md) (served at `/pr
 relay); the rules for using it are the [beta terms](./legal/beta-terms.md) (`/terms`).
 
 ### Relay-only mode
+
+In NSH, **Workspace settings → Connection** shows **Direct** for the local daemon,
+**P2P** when every connected remote machine has an open WebRTC channel, and
+**Relay** otherwise. The encrypted relay socket still handles session admission
+and ordered chat inputs. **P2P** can include a TURN channel.
+
+While viewing a remote workspace, use **Machine settings → Daemon** on the local
+machine to change relay-only mode for that account. Enabling it on a live
+connection asks before reconnecting. Disabling it allows direct connections
+the next time you connect. Without TURN, relay-only mode uses the encrypted
+socket and skips direct negotiation.
 
 A direct peer-to-peer connection is faster, but it reveals your IP address to the other peer.
 That matters when the people watching a session are not all trusted with each other's network
@@ -2887,6 +3860,9 @@ password. Clerk users choose **Open account in browser** from the desktop's dele
 or visit `/account` directly, sign in, and choose **Confirm with AlayaLab account** before
 deleting. Confirm with the same account; choosing another account leaves the original account
 signed in and refuses deletion.
+In NSH, select **Delete account...** under the server you intend to leave. If another member
+depends on a workspace you own, NSH lists the blocking workspaces. After deletion, NSH
+removes the membership from the account list and keeps its local decryption keys.
 The browser confirmation expires after five minutes. Deleting the KAX account does not delete
 your AlayaLab/Clerk account. Deleting removes, on that relay:
 
@@ -2954,6 +3930,24 @@ cannot exclude, is DESIGN.md §10.
 
 ## 8. Useful places
 
+On launch, NSH tries once to start the default local engine if it is stopped
+and safe to start. While it starts, the local workspace shows the address
+and waits. If the connection fails, choose **Retry** or **Open settings**
+to check the address. Custom addresses never trigger an automatic start.
+
+In NSH, the sidebar checks the default local engine even while you use a
+shared workspace. Select **Start engine** when it is stopped. If its version
+differs from the app or its build is older, **Restart engine** shows how many
+running sessions would end and asks you to confirm. A dismissed update notice
+stays hidden until that engine restarts. Custom daemon addresses use **Connect**.
+
+In NSH, **Machine settings → Daemon** also lets you start, stop or restart
+the default local engine. **Disconnect** only closes this window’s connection.
+**Stop daemon** ends running sessions. The confirmation resets if the daemon
+or the number of running sessions changes. Use **Show full log** for up to
+200 recent lines or **Open log folder** for the file. Changes to **Mirror
+sessions started outside KAX** take effect at the next daemon start.
+
 | To | Go to |
 | --- | --- |
 | See which path your connection takes | The transport chip beside the daemon address: **Direct** (the local engine), **P2P** (a WebRTC channel is open) or **Relay** (the relay is forwarding) |
@@ -2991,11 +3985,16 @@ computer. **Review report** shows the redacted text; changing any field or attac
 another review. Screenshots are decoded and saved as PNG without the original filename or
 metadata, but their visible contents are not redacted. Check the image before sharing it.
 PNG, JPEG and WebP inputs are limited to 5 MiB and 16 million pixels.
+In NSH, selecting **Include redacted diagnostics** reads the local log.
+Wait for that read to finish before choosing **Review report**.
 
 **Save report (.json)** exports the reviewed text and selected image locally. **Open issue
 tracker** opens GitHub without sending the report; attach the saved file yourself. Nothing is
 uploaded automatically. Closing the dialog discards its draft. Diagnostics arriving after review
 are included only if you press **Review report** again.
+
+If an NSH pane fails to render, use **Try again** to reopen that pane. You
+can preview and edit diagnostics even if the engine is unavailable.
 
 When you report a problem, include the diagnostics bundle: **Settings → About → Copy
 diagnostics**, or the same button on an error screen. It shows you everything it will copy, and
@@ -3004,6 +4003,10 @@ home directory are masked — but masking is not perfect, and the error screen d
 home directory at all, so read it and remove anything you would rather not share. KAX sends no
 crash reports of its own. From the command line, `kax --version` and
 `kax daemon logs --lines 50` cover most of the same ground.
+In NSH, opening the preview starts a read of the local daemon log. Choose
+**Refresh: newer details arrived** to replace the preview with the updated
+report, including up to 50 recent lines. Refresh also replaces any edits,
+so make your final edits before pressing **Copy**.
 Issues go to <https://github.com/kax-ade/kax/issues>.
 
 ### Native writer custody during Git operations
@@ -3098,6 +4101,16 @@ The Gear Zero plugins offer Production (`https://gearzero.ai`), Legacy productio
 (`https://zero.alayalab.ai`), Staging and local development. Credentials stay separate for each
 origin; switching to Production does not reuse a legacy token.
 
+In NSH, open a local project's **…** menu and choose **Asset Library** for
+the folder you want to use. This requires the Gear Zero Assets plugin on
+the local machine. Removing that folder or disabling the plugin closes
+access to the library. Before buying an asset, review the account, environment,
+price and balance in the desktop dialog. Buying does not import the asset.
+To set a finite allowance, select a native build under **Generation budget**
+and review its total, spending, holds and remaining coins. These dialogs
+always ask, even with general plugin confirmations turned off. This project
+editor cannot set a chat allowance or submit generation jobs.
+
 From a local macOS connection, open **Asset Library** on the machine to browse, or on a project
 to import. Gear Zero decides whether the account may browse/search the shared library. An account
 with generation access can also enter a known **Asset ID** and open its own generated assets;
@@ -3123,6 +4136,19 @@ to 256 local purchase intents permanently, including successful purchases, acros
 environments. There is no cleanup UI; new purchases are refused if storage is full or unreadable.
 General plugin approval settings never skip purchase confirmation. Coin-balance purchases remain separate from library purchases. Finite generation allowances apply to chats and native builds; message funding and automatic spending use their own reviewed controls.
 
+On the local desktop, go to **Settings → Account → Gear Zero automatic spending**
+to inspect the selected environment. The machine owner can review the account,
+balance and environment before enabling spending without a total coin limit.
+The decision survives restarts for that login. Disabling it stops new spending;
+requests already accepted may still charge.
+
+In a local NSH chat with Gear Zero Assets enabled, open **Message coins** to
+review a proposed 0–200 coins per message. Each nonzero amount requires
+approval. Zero records the accepted text for a later grant using exact words
+from the message. Cancelling keeps the text available for an ordinary send.
+If the result is uncertain, check the chat and receipt before trying again.
+Attachments, mentions and terminal input use ordinary Send.
+
 ## Gear Zero generation allowances
 
 Open Asset Library from the target chat or project on the local macOS desktop and connect your existing Gear Zero account. The server must advertise asset generation and coin billing. For a chat, expand **Generation allowance**, set a finite total from 0 to 200 coins, and choose **Review allowance** or **Review +50 coins**. A native build can be selected from its project under **Generation budget**. The host confirmation names the native chat, account, environment, existing spending, pending holds and resulting remainder. This grants a local spending limit; it does not buy coins or submit a job. The default is zero.
@@ -3134,6 +4160,11 @@ Limits count prior spending and pending holds across restarts, lower limits and 
 A purse belongs to one server, account and selected chat, build or message scope. Requests from a stopped/rebound agent registration cannot be newly admitted. The native journal retains up to 64 purses and 512 permanent request records (8 MiB); exhaustion stops new admission while keeping existing reconciliation and revocation available. There is no history eviction or reset button. Keep the daemon state when moving machines; deleting it loses the local limit and request history.
 
 ### Publish an uploaded game and review remix permission
+
+In NSH, open **Gear Zero Sync** from the Plugin Store for a registered local
+folder. You can close the editor while a sync runs. In the same project,
+choose **View result** on a completed download or **View sync** on a banner
+to return to that operation. Dismissing a notice leaves the files alone.
 
 Open **Gear Zero Arcade** from the Gear Zero Sync plugin's Store entry. Select the game folder within your current project and refresh. Connect your account and upload a private playable version in Sync first; Arcade displays the checked account, environment, game, uploaded version, public version and remix setting.
 
@@ -3151,7 +4182,9 @@ close the session in that program to continue here. **Take over** keeps the stop
 confirmation (and the separate force-stop warning if needed). **Fork chat** opens
 the branch confirmation to create a separate conversation without stopping the
 original. The locked model picker shows reasoning from the session transcript, or
-“Default” when the transcript does not provide it.
+“Default” when the transcript does not provide it. NSH also shows the outside
+program's recorded approval policy or permission mode when available. These
+settings are read-only while the other program controls the chat.
 
 The reasoning selector marks a catalog-provided default with **(default)**.
 **Reset to default** selects that level. When the catalog supplies no default,

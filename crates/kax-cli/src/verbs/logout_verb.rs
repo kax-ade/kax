@@ -18,19 +18,7 @@
 //! own keypair, and other people's use of this machine must not depend on one human signing out.
 //! So the verb prints both halves — what it changed and what it deliberately did not.
 
-use kax_archive::{HttpRequest, HttpTransport};
-
-/// What sign-out did remotely, so the printed report cannot claim more than happened.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Revocation {
-    /// `POST /auth/logout` returned 2xx.
-    Revoked,
-    /// No refresh token was stored, so there was nothing to revoke — the state a `kax login`
-    /// account is always in, because the device flow never issues one (C14).
-    NothingToRevoke,
-    /// The call was attempted and failed. Sign-out still happened locally (C15).
-    Failed(String),
-}
+pub use kaxd::sign_out::{revoke_refresh_token, Revocation};
 
 /// The lines the verb prints, derived from the outcome rather than interleaved with the I/O.
 ///
@@ -78,41 +66,6 @@ pub fn logout_lines(relay_url: &str, user_id: &str, revocation: &Revocation) -> 
     lines.push("    running sessions — the daemon owns them, and clients attach".to_string());
     lines.push("  sign in again:  kax login <relay-url>".to_string());
     lines
-}
-
-/// Revoke the refresh token, if there is one.
-///
-/// `POST /auth/logout` is unauthenticated and takes `{refreshToken}`; it answers `{ok:true}`
-/// whether or not the token was live, because "logging out a token that was already revoked is not
-/// an error a client should handle" (`services/api/internal/server/accounts_writes.go:797-804`). It
-/// does 400 an invalid *body*, which is why an absent token skips the call rather than sending an
-/// empty string.
-pub async fn revoke_refresh_token(
-    http: &dyn HttpTransport,
-    relay_url: &str,
-    refresh_token: Option<&str>,
-) -> Revocation {
-    let Some(token) = refresh_token.filter(|token| !token.is_empty()) else {
-        return Revocation::NothingToRevoke;
-    };
-    let base = relay_url.strip_suffix('/').unwrap_or(relay_url);
-    let body = match serde_json::to_vec(&serde_json::json!({ "refreshToken": token })) {
-        Ok(body) => body,
-        Err(err) => return Revocation::Failed(err.to_string()),
-    };
-    let response = http
-        .send(HttpRequest {
-            method: "POST",
-            url: format!("{base}/auth/logout"),
-            headers: vec![("content-type".to_string(), "application/json".to_string())],
-            body: Some(body),
-        })
-        .await;
-    match response {
-        Ok(response) if response.ok() => Revocation::Revoked,
-        Ok(response) => Revocation::Failed(format!("status {}", response.status)),
-        Err(err) => Revocation::Failed(err.to_string()),
-    }
 }
 
 /// Which account to sign out, given an optional relay and an optional user.
@@ -226,15 +179,14 @@ pub async fn run_logout(relay_url: Option<&str>, user_id: Option<&str>) -> u8 {
      * record says signed out and the warning says the token could not be revoked -- and the token is
      * off this disk regardless, so it cannot be spent from here.
      */
-    let token = account.refresh_token.clone();
-    if let Err(err) =
-        kaxd::paths::sign_out_account(&config_dir, &account.relay_url, &account.user_id)
-    {
-        eprintln!("error: the account could not be signed out on disk ({err})");
-        return 1;
-    }
     let http = kaxd::http::DaemonHttpTransport::default();
-    let revocation = revoke_refresh_token(&http, relay, token.as_deref()).await;
+    let revocation = match kaxd::sign_out::sign_out(&config_dir, &account, &http).await {
+        Ok(result) => result,
+        Err(err) => {
+            eprintln!("error: the account could not be signed out on disk ({err})");
+            return 1;
+        }
+    };
 
     for line in logout_lines(relay, &account.user_id, &revocation) {
         println!("{line}");
@@ -245,6 +197,7 @@ pub async fn run_logout(relay_url: Option<&str>, user_id: Option<&str>) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kax_archive::HttpTransport;
 
     fn report(revocation: &Revocation) -> String {
         logout_lines("https://relay.test", "dee", revocation).join("\n")
@@ -500,15 +453,13 @@ mod tests {
         // Sign out Alice (explicit --user because two accounts share `relay`).
         let selected = select_account(&dir, Some(relay), Some("u-alice")).expect("select alice");
         assert_eq!(selected.account_id, alice_id);
-        let token = selected.refresh_token.clone();
-        kaxd::paths::sign_out_account(&dir, &selected.relay_url, &selected.user_id)
-            .expect("sign out alice");
-
         let calls = Arc::new(Mutex::new(Vec::new()));
         let http = RecordingHttp {
             calls: Arc::clone(&calls),
         };
-        let rev = revoke_refresh_token(&http, relay, token.as_deref()).await;
+        let rev = kaxd::sign_out::sign_out(&dir, &selected, &http)
+            .await
+            .expect("sign out alice");
         assert_eq!(rev, Revocation::Revoked);
 
         // 1. Refresh token revocation posted to Alice's relay with Alice's token.

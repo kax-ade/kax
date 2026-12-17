@@ -5015,6 +5015,17 @@
         "permission": {
           "$ref": "#/$defs/MachinePermission"
         },
+        "projectWorkspaceId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "shared": {
           "type": "boolean"
         },
@@ -10614,6 +10625,39 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/ProjectInfo"
+          }
+        },
+        "importableFolders": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "machineId": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "sessionCount": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "lastActiveAt": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "machineId",
+              "path",
+              "name",
+              "sessionCount",
+              "lastActiveAt"
+            ],
+            "additionalProperties": true
           }
         }
       },

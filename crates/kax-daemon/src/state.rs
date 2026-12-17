@@ -1723,18 +1723,26 @@ impl State {
         out
     }
 
-    pub fn publishable_for_binding(&mut self, binding_id: &str) -> Vec<SessionSummary> {
+    pub fn listed_summaries(&mut self, binding_id: Option<&str>) -> Vec<SessionSummary> {
+        let scope = self.deps.roster_scope();
         let keys: Vec<String> = self
             .summaries
             .values()
             .filter(|s| {
-                self.session_bindings.get(&s.session_id).map(String::as_str) == Some(binding_id)
+                binding_id.is_none_or(|id| {
+                    self.session_bindings.get(&s.session_id).map(String::as_str) == Some(id)
+                }) && scope.contains(&s.cwd)
             })
             .map(|s| s.session_id.clone())
             .collect();
         let mut out = Vec::with_capacity(keys.len());
         for session_id in keys {
-            if let Some(row) = self.publishable(&session_id) {
+            if let Some(mut row) = self.publishable(&session_id) {
+                // Discovery doesn't know the project id of a sibling worktree. Only the
+                // public copy gets its current registration; never persist it on the mirror.
+                if let Some(id) = scope.project(&row.cwd) {
+                    row.project_id = Some(id.to_owned());
+                }
                 out.push(row);
             }
         }
@@ -1785,9 +1793,29 @@ impl State {
         change: SessionLifecycleChange,
         request_id: Option<String>,
     ) {
-        let Some(summary) = self.publishable(session_id) else {
+        // Discovery can race the first list. Don't leak an unlisted mirror as a one-row
+        // update. Explicit spawn acknowledgements and running CLI jobs still need their events.
+        let scoped = request_id.is_none()
+            && !self.closing.contains_key(session_id)
+            && (self.deferred_mirrors.contains_key(session_id)
+                || self.live_mirrors.contains_key(session_id)
+                || !self.sessions.contains_key(session_id));
+        // Resolve visibility and filing from the same snapshot. A mirror can
+        // outlive several registrations; only stamp the public copy.
+        let scope = self.deps.roster_scope();
+        let project = self
+            .summaries
+            .get(session_id)
+            .and_then(|s| scope.project(&s.cwd));
+        if scoped && self.deps.registered_folders.is_some() && project.is_none() {
+            return;
+        }
+        let Some(mut summary) = self.publishable(session_id) else {
             return;
         };
+        if let Some(id) = project {
+            summary.project_id = Some(id.to_owned());
+        }
         self.emit(DaemonEvent::SessionLifecycle(SessionLifecycle {
             r#type: SessionLifecycle::TYPE.to_string(),
             session_id: session_id.to_string(),

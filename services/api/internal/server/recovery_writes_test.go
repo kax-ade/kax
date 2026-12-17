@@ -3,6 +3,7 @@ package server
 import (
 	"database/sql"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -209,6 +210,43 @@ func TestProvisionSkipsWrapsForRevokedDevices(t *testing.T) {
 }
 
 // --- PUT /auth/recovery/code-wrap -------------------------------------------------------------
+
+func TestConditionalCodeWrapRequiresTheReviewedIdentityAndWrap(t *testing.T) {
+	h := newWritableHarness(t, "w_cas")
+	seedWriteFixtures(t, h)
+	token := h.token(t, tokens.KindUser, "u-1")
+	if got := h.send(t, http.MethodPost, "/auth/recovery/provision", token, provisionBody("d-1")); got.Code != 200 {
+		t.Fatalf("provision: %d", got.Code)
+	}
+	const path = "/auth/recovery/code-wrap"
+	current := func() string {
+		return decode[map[string]string](t, h.get(t, path, token), 200)["recoveryCodeWrap"]
+	}
+	put := func(tag, replacement string, want int) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPut, path+"/conditional", strings.NewReader(`{"recoveryCodeWrap":"`+replacement+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		if tag != "" {
+			req.Header.Set("If-Match", tag)
+		}
+		got := httptest.NewRecorder()
+		h.handler.ServeHTTP(got, req)
+		if got.Code != want {
+			t.Fatalf("conditional replacement: status %d, want %d", got.Code, want)
+		}
+	}
+	// SHA256("UPK" + NUL + "WRAP"), quoted as a strong entity tag.
+	const reviewed = `"7a5ab8c76c5de0f0d37cd9b63f4ce6e77b1ba067aa8d90dcc85662d14a6d3997"`
+	put("", "bad", 400)
+	put("*", "bad", 412)
+	put(reviewed, "winner", 204)
+	put(reviewed, "stale", 412)
+	if current() != "winner" {
+		t.Fatal("stale update clobbered a concurrent rotation")
+	}
+}
+
 //
 // The one route in this group with no relay counterpart, so there is no mirrored test to name: what
 // follows is the design's §2 and §7, not `app.test.ts`.

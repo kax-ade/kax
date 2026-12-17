@@ -67,6 +67,16 @@ pub trait SessionTransport: Send + Sync {
     /// Queue a command. Synchronous and infallible by signature; see the module docs.
     fn send(&self, command: &ClientCommand);
 
+    /// Hand off a new chat. A relay link may still be waiting for its
+    /// machine key after connect. False means the request was never queued.
+    fn try_send_spawn(&self, command: &ClientCommand) -> bool {
+        if !matches!(command, ClientCommand::SessionSpawn(_)) {
+            return false;
+        }
+        self.send(command);
+        true
+    }
+
     /// Subscribe to inbound daemon events.
     fn on_event(&self, handler: crate::host::EventHandler) -> Subscription;
 

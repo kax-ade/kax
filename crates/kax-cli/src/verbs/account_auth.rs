@@ -21,15 +21,11 @@
 //! | the relay revoked this account's device | `error: account <id> was revoked on this device by <relay>` |
 //! | the relay suspended the account | `error: account <id> is suspended on <relay>` |
 //!
-//! # Known limit: a revocation between two sign-ins
+//! # Known limit: revocation between sign-ins
 //!
-//! The wording above covers the sign-in each verb makes **first**. `attach`, `spawn --machine` and
-//! `ps` then dial machines through `RelayTransportClient`, which signs in again on its own without
-//! this module's witness. A device revoked in the gap between the two is reported by the dial in
-//! its old words (a connect refusal naming the status), and `ps` -- which has always treated a
-//! machine that does not answer as an empty row -- still exits 0. Closing that needs the forwarder's
-//! error type to carry the refusal body, which is #980's file in flight; recorded rather than
-//! widened here. (Raised by an independent review.)
+//! The table covers initial authentication. A separate transport sign-in for `attach`,
+//! `spawn --machine` or `ps` can identify a refusal without naming the account and relay.
+//! `ps` can still exit 0 when a machine never answers.
 //!
 //! # Resolved once
 //!
@@ -37,9 +33,9 @@
 //! threaded through the verb. Nothing below re-reads `active-account.json`, so the desktop app
 //! switching accounts while `kax ps` is running does not move `ps` to the other account halfway.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use kax_archive::{HttpRequest, HttpResponse, HttpTransport};
+use kax_archive::HttpTransport;
 use kax_forwarder::rest::{RelayRest, RelayRestError};
 use kaxd::paths::{Account, AccountRefusal};
 
@@ -124,95 +120,39 @@ impl AccountAuthError {
 
 /// Mint a user token for `account` at `relay_url`, telling a revoked or suspended account apart
 /// from every other failure.
-///
-/// [`RelayRestError::Status`] carries the status and not the body, and on `POST /auth/verify` a
-/// `403` is two different facts (revoked device, suspended account) with two different remedies.
-/// So the transport is wrapped for the one exchange and the refusal body read from what passed
-/// through it, rather than widening `kax-forwarder`'s error type for a distinction only a human
-/// reading a terminal needs.
 pub(crate) async fn authenticate_account(
     account: &Account,
     relay_url: &str,
     http: Arc<dyn HttpTransport>,
 ) -> Result<String, AccountAuthError> {
-    let witness = Arc::new(VerifyWitness {
-        inner: http,
-        refusal: Mutex::new(None),
-    });
     let result = RelayRest::new(
         relay_url.to_string(),
         account.user_id.clone(),
         account.public_key.clone(),
         account.secret_key.clone(),
-        Arc::clone(&witness) as Arc<dyn HttpTransport>,
+        http,
     )
     .authenticate()
     .await;
-    match result {
-        Ok(token) => Ok(token),
-        Err(RelayRestError::Status { status: 403, route }) if route.ends_with("/auth/verify") => {
-            let refusal = witness
-                .refusal
-                .lock()
-                .expect("verify witness poisoned")
-                .clone();
-            let named = |make: fn(String, String, String) -> AccountAuthError| {
-                make(
-                    account.account_id.clone(),
-                    account.display_name.clone(),
-                    relay_url.to_string(),
-                )
-            };
-            match refusal.as_deref() {
-                Some("device revoked") => Err(named(|account_id, display_name, relay_url| {
-                    AccountAuthError::Revoked {
-                        account_id,
-                        display_name,
-                        relay_url,
-                    }
-                })),
-                Some("account suspended") => Err(named(|account_id, display_name, relay_url| {
-                    AccountAuthError::Suspended {
-                        account_id,
-                        display_name,
-                        relay_url,
-                    }
-                })),
-                _ => Err(AccountAuthError::Other(RelayRestError::Status {
-                    status: 403,
-                    route,
-                })),
-            }
-        }
-        Err(err) => Err(AccountAuthError::Other(err)),
-    }
-}
-
-/// An [`HttpTransport`] that remembers the `error` of a refused `/auth/verify`, and changes
-/// nothing else about the exchange.
-struct VerifyWitness {
-    inner: Arc<dyn HttpTransport>,
-    refusal: Mutex<Option<String>>,
-}
-
-#[async_trait::async_trait]
-impl HttpTransport for VerifyWitness {
-    async fn send(&self, request: HttpRequest) -> kax_archive::Result<HttpResponse> {
-        let is_verify = request.url.ends_with("/auth/verify");
-        let response = self.inner.send(request).await?;
-        if is_verify && response.status == 403 {
-            let error = serde_json::from_slice::<serde_json::Value>(&response.body)
-                .ok()
-                .and_then(|body| body.get("error")?.as_str().map(str::to_owned));
-            *self.refusal.lock().expect("verify witness poisoned") = error;
-        }
-        Ok(response)
-    }
+    result.map_err(|err| match err {
+        RelayRestError::DeviceRevoked => AccountAuthError::Revoked {
+            account_id: account.account_id.clone(),
+            display_name: account.display_name.clone(),
+            relay_url: relay_url.to_string(),
+        },
+        RelayRestError::AccountSuspended => AccountAuthError::Suspended {
+            account_id: account.account_id.clone(),
+            display_name: account.display_name.clone(),
+            relay_url: relay_url.to_string(),
+        },
+        other => AccountAuthError::Other(other),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kax_archive::{HttpRequest, HttpResponse};
 
     /// A relay that answers the challenge and then refuses the verify with `verify`.
     struct Relay {

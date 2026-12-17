@@ -270,8 +270,173 @@ fn binary_frame(header: BinaryFrameHeader, payload: &[u8]) -> BinaryFrameMessage
 // Routing
 // ---------------------------------------------------------------------------------------------
 
-/// A command that names a machine goes to that machine, and to no other.
-///
+/// A newer list from a different host can overwrite the route learned by session id.
+/// An approval or question answer must still go only to the host that asked.
+#[tokio::test]
+async fn prompt_replies_are_pinned_even_when_another_machine_claims_the_session() {
+    use kax_protocol::generated::{
+        PermissionDecision, PermissionDecisionDecision, PermissionDecisionScope, QuestionAnswer,
+        QuestionAnswerOutcome,
+    };
+    let a = FakeTransport::new("m-a");
+    let b = FakeTransport::new("m-b");
+    let pool = pool_over(vec![Arc::clone(&a), Arc::clone(&b)]);
+    pool.add_machine("m-a").await;
+    pool.add_machine("m-b").await;
+    a.emit(&list_result_for("chat"));
+    b.emit(&list_result_for("chat"));
+    let before_a = a.sent().len();
+    let before_b = b.sent().len();
+    let decision = PermissionDecision {
+        decision: PermissionDecisionDecision::Allow,
+        request_id: "approval".into(),
+        scope: PermissionDecisionScope::Once,
+        session_id: "chat".into(),
+        r#type: PermissionDecision::TYPE.into(),
+        user_id: "me".into(),
+    };
+    let answer = QuestionAnswer {
+        answers: vec![],
+        notes: Some("test".into()),
+        outcome: QuestionAnswerOutcome::Answered,
+        request_id: "question".into(),
+        session_id: "chat".into(),
+        r#type: QuestionAnswer::TYPE.into(),
+        user_id: "me".into(),
+    };
+    assert!(pool.decide_permission_on("m-a", decision.clone()));
+    assert!(pool.answer_question_on("m-a", answer.clone()));
+    let input: kax_protocol::generated::SessionInput = serde_json::from_value(serde_json::json!({
+        "type":"session.input","sessionId":"chat","userId":"me","text":"recovered","clientMsgId":"i"
+    }))
+    .unwrap();
+    assert!(pool.send_input_on("m-a", input.clone()));
+    let done = kax_protocol::generated::SessionSetDone {
+        done: true,
+        request_id: Some("file".into()),
+        session_id: "chat".into(),
+        r#type: "session.setDone".into(),
+    };
+    let rename = kax_protocol::generated::SessionRename {
+        name: "New name".into(),
+        request_id: Some("rename".into()),
+        session_id: "chat".into(),
+        r#type: "session.rename".into(),
+    };
+    assert!(pool.set_done_on("m-a", done.clone()));
+    assert!(pool.rename_session_on("m-a", rename.clone()));
+    let acquire = ClientCommand::TurnAcquire(kax_protocol::generated::TurnAcquire {
+        session_id: "chat".into(),
+        r#type: "turn.acquire".into(),
+    });
+    assert!(pool.keyboard_on("m-a", &acquire));
+    assert!(!pool.keyboard_on("missing", &acquire));
+    assert!(!pool.keyboard_on("m-a", &ClientCommand::SessionRename(rename.clone())));
+    let release = ClientCommand::TurnRelease(kax_protocol::generated::TurnRelease {
+        session_id: "chat".into(),
+        r#type: "turn.release".into(),
+    });
+    let takeover = |force, kill| {
+        ClientCommand::SessionTakeover(kax_protocol::generated::SessionTakeover {
+            session_id: "chat".into(),
+            client_msg_id: "confirm".into(),
+            user_id: "me".into(),
+            r#type: "session.takeover".into(),
+            force,
+            kill,
+        })
+    };
+    assert!(pool.keyboard_on("m-a", &release));
+    assert!(pool.keyboard_on("m-a", &takeover(true, false)));
+    assert!(!pool.keyboard_on("m-a", &takeover(true, true)));
+    assert!(!pool.keyboard_on("m-a", &takeover(false, false)));
+    let keys = ClientCommand::PtyInput(kax_protocol::generated::PtyInput {
+        data_b64: "eA==".into(),
+        session_id: "chat".into(),
+        r#type: "pty.input".into(),
+    });
+    assert!(pool.agent_terminal_on("m-a", &keys));
+    assert!(!pool.agent_terminal_on("missing", &keys));
+    assert!(!pool.agent_terminal_on("m-a", &takeover(true, false)));
+    assert!(!pool.set_done_on("missing", done.clone()));
+    assert!(!pool.rename_session_on("missing", rename.clone()));
+    assert!(!pool.send_input_on("missing", input.clone()));
+    assert!(!pool.decide_permission_on("missing", decision.clone()));
+    assert!(!pool.answer_question_on("missing", answer.clone()));
+    assert_eq!(b.sent().len(), before_b);
+    assert_eq!(
+        a.sent()[before_a..],
+        [
+            ClientCommand::PermissionDecision(decision),
+            ClientCommand::QuestionAnswer(answer),
+            ClientCommand::SessionInput(input),
+            ClientCommand::SessionSetDone(done),
+            ClientCommand::SessionRename(rename),
+            acquire,
+            release,
+            takeover(true, false),
+            keys,
+        ]
+    );
+}
+
+#[tokio::test]
+async fn worktree_actions_are_pinned_even_for_identical_worktree_ids() {
+    let a = FakeTransport::new("m-a");
+    let b = FakeTransport::new("m-b");
+    let pool = pool_over(vec![Arc::clone(&a), Arc::clone(&b)]);
+    pool.add_machine("m-a").await;
+    pool.add_machine("m-b").await;
+    let before_a = a.sent().len();
+    let before_b = b.sent().len();
+    for kind in ["worktree.merge", "worktree.remove", "worktree.openReview"] {
+        let command: ClientCommand = serde_json::from_value(serde_json::json!({
+            "type": kind, "worktreeId":"shared"
+        }))
+        .unwrap();
+        assert!(pool.worktree_on("m-b", &command));
+        assert!(!pool.worktree_on("offline", &command));
+    }
+    let list: ClientCommand = serde_json::from_value(serde_json::json!({
+        "type":"worktree.list", "projectId":"project"
+    }))
+    .unwrap();
+    assert!(pool.worktree_on("m-b", &list));
+    let unrelated: ClientCommand = serde_json::from_value(serde_json::json!({
+        "type":"project.remove", "projectId":"project"
+    }))
+    .unwrap();
+    assert!(!pool.worktree_on("m-b", &unrelated));
+    assert_eq!(a.sent().len(), before_a);
+    assert_eq!(b.sent().len(), before_b + 4);
+}
+
+#[tokio::test]
+async fn removing_a_registration_reaches_only_the_selected_machine() {
+    let a = FakeTransport::new("m-a");
+    let b = FakeTransport::new("m-b");
+    let pool = pool_over(vec![Arc::clone(&a), Arc::clone(&b)]);
+    pool.add_machine("m-a").await;
+    pool.add_machine("m-b").await;
+    let before_a = a.sent().len();
+    let before_b = b.sent().len();
+
+    assert!(pool.remove_project_on("m-b", "project-1"));
+    assert!(pool.reconnect_project_on("m-b", "project-1"));
+    assert!(!pool.reconnect_project_on("missing", "project-1"));
+    assert!(!pool.remove_project_on("missing", "project-1"));
+    assert_eq!(a.sent().len(), before_a);
+    assert_eq!(b.sent().len(), before_b + 2);
+    assert!(matches!(
+        b.sent().last(),
+        Some(ClientCommand::ProjectReconnectCmd(cmd)) if cmd.project_id == "project-1"
+    ));
+    assert!(matches!(
+        b.sent().get(before_b),
+        Some(ClientCommand::ProjectRemoveCmd(cmd)) if cmd.project_id == "project-1"
+    ));
+}
+
 /// The two-member pool is the point: with one member, "routed" and "broadcast" are the same
 /// observation, which is how a routing bug survives a test suite.
 #[tokio::test]

@@ -1,0 +1,15 @@
+// The native image's onLoad event enables staging. This fixture records requests locally.
+await app.setViewport(900,880);
+await app.press("id:image-comment");
+await app.type("id:evidence-request","Review the original.");
+await app.press("id:evidence-next");
+await app.waitFor("text:Stage for review");
+await app.waitUntil(()=>app.enabled("id:evidence-next"));
+const caption=app.texts().find(t=>t.startsWith("Evidence 1") && t.includes("SHA-256"));
+if(!caption || !caption.includes("Image art/tile.png")) throw Error("Missing evidence caption");
+await app.press("id:evidence-next");
+await app.waitFor("text:Prepare unsent draft");
+if(!app.texts().includes(caption) || !app.texts().includes("Empty composer")) throw Error("Evidence or draft changed before approval");
+await app.press("id:evidence-next");
+await app.waitUntil(()=>app.texts().some(t=>t.includes("Review the original.") && t.includes("sample.png")));
+if(!app.texts().includes("Uploads 1 · Sends 0")) throw Error("Expected one attachment and no message");

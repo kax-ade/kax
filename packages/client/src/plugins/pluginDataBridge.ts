@@ -51,8 +51,6 @@ import {
   type PluginDataSource,
   type PluginSessionPlan,
 } from "./pluginData.js";
-import type { PluginBridgeCallRequest, PluginBridgeMethodRegistration, PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
-import type { SessionState } from "../store/store.js";
 import type { SessionHistoryResultMsg } from "@kax/protocol";
 
 /**
@@ -150,6 +148,9 @@ export interface PluginDataRedaction {
   readonly prompts: boolean;
 }
 
+type PluginDataIdentity = PluginDataAnchors & { pluginId: string; instanceId: string; contributionId: string };
+type PluginMachineBridgeIdentity = PluginDataIdentity & { machineId: string };
+
 /**
  * The store seam and the daemon readers the family needs.
  *
@@ -159,8 +160,7 @@ export interface PluginDataRedaction {
  */
 export interface PluginDataDeps {
   /** Read **live**, on every call, exactly as `canWrite` is — a stale snapshot answers stale data. */
-  getState(): Pick<SessionState, "active" | "sessions" | "projects" | "worktrees" | "worktreeStatuses" | "worktreeFiles" | "machines" | "presence" | "turns" | "transcripts">
-    & Partial<Pick<SessionState, "history" | "historyReading">>;
+  getState(): PluginDataSource & { active: { contextId?: string } };
   /**
    * The controller's own git readers.
    *
@@ -204,9 +204,9 @@ export interface PluginDataDeps {
  * inputs are the validated identity and `params`.
  */
 export function pluginDataRegistration(
-  request: PluginBridgeCallRequest,
+  request: { method: string; machineId?: string },
   deps: PluginDataDeps,
-): PluginBridgeMethodRegistration | undefined {
+): { handler(params: unknown, identity: PluginDataIdentity, context?: unknown): Promise<unknown> } | undefined {
   const method = request.method;
   if (!isPluginDataMethod(method)) return undefined;
   // No machine, no data: an `app` frame falls through to the ordinary refusal rather than reaching a

@@ -89,6 +89,12 @@ const REFRESH_AFTER_DEN: u32 = 5;
 /// What a REST call can fail with.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RelayRestError {
+    /// The relay verified the signature but this device was signed out.
+    #[error("this device was revoked")]
+    DeviceRevoked,
+    /// Only the operator can restore this account.
+    #[error("this account is suspended")]
+    AccountSuspended,
     /// The exchange did not happen: DNS, TCP, TLS, a proxy.
     #[error("relay {route} failed to reach the relay: {detail}")]
     Transport {
@@ -130,6 +136,7 @@ pub struct RelayRest {
     secret_key: String,
     http: Arc<dyn HttpTransport>,
     tokens: Arc<TokenCache>,
+    pub(crate) credential_refusal: Option<tokio::sync::watch::Sender<Option<RelayRestError>>>,
 }
 
 /// The one bearer token every call on a [`RelayRest`] (and its clones) presents. See the module
@@ -250,7 +257,19 @@ impl RelayRest {
             secret_key: secret_key.into(),
             http,
             tokens: Arc::new(TokenCache::default()),
+            credential_refusal: None,
         }
+    }
+
+    /// Share the permanent refusal of a saved credential with every machine
+    /// using that credential. A new connection must use a fresh channel.
+    #[must_use]
+    pub fn with_credential_refusal(
+        mut self,
+        channel: tokio::sync::watch::Sender<Option<RelayRestError>>,
+    ) -> Self {
+        self.credential_refusal = Some(channel);
+        self
     }
 
     /// The origin REST calls are made against.
@@ -278,10 +297,8 @@ impl RelayRest {
     ///
     /// # Errors
     ///
-    /// [`RelayRestError`] for any leg. Every one is retryable from the caller's point of view: the
-    /// relay being unreachable and the relay refusing a signature look the same to a redial policy,
-    /// which is why `kax-relay-client`'s `ReconnectPolicy::retry_unauthorized` exists and why the
-    /// forwarder turns it on — this token source genuinely mints a new credential per call.
+    /// [`RelayRestError`] for any leg. Unlike an expired token, a suspended account or
+    /// revoked key cannot be repaired by minting again for the same pool.
     pub async fn authenticate(&self) -> Result<String, RelayRestError> {
         let _minting = self.tokens.minting.lock().await;
         Ok(self.mint().await?.0)
@@ -313,6 +330,14 @@ impl RelayRest {
 
     /// The challenge/verify exchange itself, storing its result. Callers hold `tokens.minting`.
     async fn mint(&self) -> Result<Bearer, RelayRestError> {
+        // A fleet shares one key, including the background WebSocket token sources.
+        if let Some(error) = self
+            .credential_refusal
+            .as_ref()
+            .and_then(|channel| channel.borrow().clone())
+        {
+            return Err(error);
+        }
         const CHALLENGE: &str = "POST /auth/challenge";
         const VERIFY: &str = "POST /auth/verify";
         let started = Instant::now();
@@ -683,6 +708,28 @@ impl RelayRest {
                 detail: err.to_string(),
             })?;
         if !response.ok() {
+            // Only the two documented verify responses are terminal.
+            // Never promote a proxy error or another route's 403.
+            if route == "POST /auth/verify" && response.status == 403 {
+                let body = serde_json::from_slice::<serde_json::Value>(&response.body).ok();
+                let refusal = match body.as_ref().and_then(|v| v.get("error")?.as_str()) {
+                    Some("device revoked") => Some(RelayRestError::DeviceRevoked),
+                    Some("account suspended") => Some(RelayRestError::AccountSuspended),
+                    _ => None,
+                };
+                if let Some(error) = refusal {
+                    if let Some(channel) = &self.credential_refusal {
+                        channel.send_if_modified(|held| {
+                            if held.is_some() {
+                                return false;
+                            }
+                            *held = Some(error.clone());
+                            true
+                        });
+                    }
+                    return Err(error);
+                }
+            }
             return Err(RelayRestError::Status {
                 route,
                 status: response.status,
@@ -746,6 +793,7 @@ mod tests {
         identical: AtomicBool,
         /// When non-zero, `/shares` answers this status.
         shares_status: std::sync::atomic::AtomicU16,
+        verify_error: Mutex<Option<&'static str>>,
         refuse: AtomicBool,
         issued: Mutex<Vec<(String, Instant)>>,
         verifies: AtomicUsize,
@@ -760,6 +808,7 @@ mod tests {
                 opaque,
                 identical: AtomicBool::new(false),
                 shares_status: std::sync::atomic::AtomicU16::new(0),
+                verify_error: Mutex::new(None),
                 refuse: AtomicBool::new(false),
                 issued: Mutex::new(Vec::new()),
                 verifies: AtomicUsize::new(0),
@@ -847,6 +896,10 @@ mod tests {
                 );
             }
             if request.url.ends_with("/auth/verify") {
+                if let Some(error) = *self.verify_error.lock().unwrap() {
+                    self.verifies.fetch_add(1, Ordering::SeqCst);
+                    return reply(403, serde_json::json!({ "error": error }));
+                }
                 // A real round trip's worth of suspension, so concurrent callers genuinely overlap
                 // a mint instead of running one after another on a single-threaded test runtime.
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -878,6 +931,35 @@ mod tests {
             }
             panic!("unexpected request {}", request.url);
         }
+    }
+
+    #[tokio::test]
+    async fn only_a_permanent_refusal_stops_other_machine_mints_for_this_fleet() {
+        let relay = ExpiringRelay::new(300, false);
+        let (channel, rx) = tokio::sync::watch::channel(None);
+        let mut east = relay.rest();
+        let mut west = relay.rest();
+        east.credential_refusal = Some(channel.clone());
+        west.credential_refusal = Some(channel);
+        *relay.verify_error.lock().unwrap() = Some("forbidden");
+        assert!(matches!(
+            east.authenticate().await,
+            Err(RelayRestError::Status { status: 403, .. })
+        ));
+        assert!(!rx.has_changed().unwrap());
+        *relay.verify_error.lock().unwrap() = Some("device revoked");
+        assert_eq!(
+            east.authenticate().await,
+            Err(RelayRestError::DeviceRevoked)
+        );
+        assert!(rx.has_changed().unwrap());
+        *relay.verify_error.lock().unwrap() = None;
+        assert_eq!(
+            west.authenticate().await,
+            Err(RelayRestError::DeviceRevoked)
+        );
+        assert_eq!(relay.verifies(), 2);
+        assert!(relay.rest().authenticate().await.is_ok());
     }
 
     /// The lifetime is `exp - iat`, and anything unreadable is "unknown" rather than "zero".

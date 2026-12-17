@@ -944,6 +944,9 @@ export type MachineUserPermission = z.infer<typeof MachineUserPermission>;
 export const MachineAccess = z.object({
   machineId: MachineId,
   permission: MachinePermission,
+  /** Owning workspace for members only. Null means no eligible project
+   * workspace for this caller; older relays omit the field. */
+  projectWorkspaceId: z.string().min(1).nullable().optional(),
   /**
    * **The sharing switch — absent for anybody but the machine's owner.**
    *

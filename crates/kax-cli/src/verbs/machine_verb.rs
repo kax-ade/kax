@@ -121,6 +121,7 @@ pub struct AddOptions<'a> {
     /// An id or a name, as [`select_workspace`] reads it. `None` means "the one you manage", which
     /// is the only unambiguous default — and the one the GUI never needs, because it knows the id.
     pub workspace: Option<&'a str>,
+    pub exact_id: bool,
     pub name: String,
     /// `Some` for the `--key-stdin` path: redeem this instead of minting one.
     pub auth_key: Option<String>,
@@ -208,6 +209,9 @@ pub async fn add_this_machine(options: &AddOptions<'_>) -> Result<MachineAdded, 
         }
         None => {
             let workspace = select_workspace(&list_workspaces(&session).await?, options.workspace)?;
+            if options.exact_id && options.workspace != Some(workspace.workspace_id.as_str()) {
+                return Err("The selected workspace changed. Refresh and try again.".into());
+            }
             if let Some(binding) = existing_binding(
                 &options.config_dir,
                 &options.relay_url,
@@ -378,7 +382,8 @@ pub async fn run_machine_add(args: &crate::cli::MachineAddArgs) -> u8 {
         .unwrap_or_else(super::login_verb::default_machine_name);
     let added = add_this_machine(&AddOptions {
         relay_url,
-        workspace: args.workspace.as_deref(),
+        workspace: args.workspace_id.as_deref().or(args.workspace.as_deref()),
+        exact_id: args.workspace_id.is_some(),
         name,
         auth_key,
         account_id: user.account_id.clone(),
@@ -540,6 +545,7 @@ mod tests {
         AddOptions {
             relay_url: "http://relay.test".to_string(),
             workspace,
+            exact_id: false,
             name: "laptop".to_string(),
             auth_key,
             account_id: account_id.to_string(),
@@ -549,6 +555,17 @@ mod tests {
             allow_prompt: false,
             http,
         }
+    }
+
+    #[tokio::test]
+    async fn exact_id_refuses_a_different_workspace_named_after_the_missing_id() {
+        let dir = temp_dir("exact-id");
+        let http = Canned::new(vec![(200, workspaces("owner"))]);
+        let mut opts = options(&dir, http.clone(), Some("Dev"), None);
+        opts.exact_id = true;
+        let result = add_this_machine(&opts).await;
+        assert!(matches!(result, Err(message) if message.contains("workspace changed")));
+        assert_eq!(http.seen.lock().unwrap().len(), 1);
     }
 
     /// The whole verb in one pass: list, mint, enrol — and the user token on the enrolment, which is

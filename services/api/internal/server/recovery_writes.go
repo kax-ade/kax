@@ -147,6 +147,7 @@ func writeOK(w http.ResponseWriter) {
 // "the relay would have answered 403 here" and "nothing was written" are the same statement.
 var (
 	errRouteBadRequest         = errors.New("bad request")
+	errCodeWrapChanged         = errors.New("recovery code changed")
 	errRouteForbidden          = errors.New("forbidden")
 	errRouteNotFound           = errors.New("not found")
 	errRouteAlreadyProvisioned = errors.New("recovery already provisioned")
@@ -528,6 +529,15 @@ func (h *recoveryWriteHandlers) provision(w http.ResponseWriter, r *http.Request
 	})
 }
 
+// A separate route fails closed against older servers that ignore If-Match.
+func (h *recoveryWriteHandlers) replaceCodeWrapConditional(w http.ResponseWriter, r *http.Request) {
+	if len(r.Header.Values("If-Match")) != 1 || r.Header.Get("If-Match") == "" {
+		writeBadRequest(w)
+		return
+	}
+	h.replaceCodeWrap(w, r)
+}
+
 // replaceCodeWrap serves `PUT /auth/recovery/code-wrap`: re-seal the existing recovery secret
 // under a freshly generated code.
 //
@@ -555,12 +565,25 @@ func (h *recoveryWriteHandlers) provision(w http.ResponseWriter, r *http.Request
 // Session.ReplaceUserRecoveryCodeWrap, which also records why two concurrent rotations are
 // allowed to race.
 func (h *recoveryWriteHandlers) replaceCodeWrap(w http.ResponseWriter, r *http.Request) {
+	if tags := r.Header.Values("If-Match"); len(tags) > 1 || (len(tags) == 1 && tags[0] == "") {
+		writeBadRequest(w)
+		return
+	}
 	principal, _ := auth.PrincipalFrom(r.Context())
 	body, parseErr := decodeBody(r, decodeReplaceCodeWrapRequest)
 
 	h.writeNoContent(w, r, func(ctx context.Context, session *recovery.Session) error {
 		if parseErr != nil || !body.valid() {
 			return errRouteBadRequest
+		}
+		if tag := r.Header.Get("If-Match"); tag != "" {
+			match, err := session.LockCodeWrap(ctx, principal.ID, tag)
+			if err != nil {
+				return err
+			}
+			if !match {
+				return errCodeWrapChanged
+			}
 		}
 		err := session.ReplaceUserRecoveryCodeWrap(ctx, principal.ID, body.RecoveryCodeWrap)
 		if errors.Is(err, recovery.ErrNotFound) {
@@ -926,6 +949,8 @@ func (h *recoveryWriteHandlers) writeThen(w http.ResponseWriter, r *http.Request
 		success(w)
 	case errors.Is(err, errRouteBadRequest):
 		writeBadRequest(w)
+	case errors.Is(err, errCodeWrapChanged):
+		writeJSON(w, http.StatusPreconditionFailed, map[string]string{"error": errCodeWrapChanged.Error()})
 	case errors.Is(err, errRouteForbidden):
 		writeForbidden(w)
 	case errors.Is(err, errRouteNotFound):
