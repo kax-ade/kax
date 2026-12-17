@@ -6088,6 +6088,17 @@ test("workspace rail scrolls long rosters without losing Add or Settings",async(
   await app.waitFor("id:admission-name");
 });
 
+test("workspace rail keeps keyboard focus when settings refresh between Tab and Enter",async()=>{
+  const app=await open("./Inbox.fixture.tsx",{platform:"windows",width:1000,height:740});
+  await app.press("id:fail-attach");
+  await app.keyboard.press("shift+tab");
+  const before=app.accessibility("id:rail-settings-btn")?.name;
+  await app.keyboard.press("f6");
+  expect(app.accessibility("id:rail-settings-btn")?.name).not.toBe(before);
+  await app.keyboard.press("enter");
+  expect(app.texts()).toContain("Settings opened");
+});
+
 test("workspace rail overlays without reflow, respects leave grace and holds an open dialog",async()=>{
   const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1000,height:740});
   const x=()=>app.layout("id:fixture-sidebar")!.x;

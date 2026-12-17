@@ -1,4 +1,4 @@
-import { mount, View, Text } from "nsh";
+import { keymap, mount, View, Text } from "nsh";
 import { Button } from "nsh/base";
 import type { KaxClient } from "kax-native";
 import { createKaxStore } from "./src/store";
@@ -20,9 +20,11 @@ mount(()=>{
   event("agent_question",{requestId:"ask",questions:[{prompt:"Ship today?"}]});
   event("permission_request",{requestId:"run",tool:"Read"});
   event("plan",{entries:[{content:"Prepare notes",status:"pending"}]});
+  keymap.bind("f6",()=>store.updateSettings({locale:"zh-CN"}));
   return <View class="flex-1 flex-row bg-background">
     <WorkspaceRail store={store}/>
     <View class="flex-1 items-end p-4 gap-3">
+      {store.settingsOpen()?<Text>Settings opened</Text>:null}
       <Text>{"Selected: "+(store.selectedSessionId()??"none")}</Text>
       <Button testID="fail-attach" onPress={()=>{store.selectSession("previous");refuse=true;}}><Text>Fail once</Text></Button>
       <Button testID="resolve" onPress={()=>{

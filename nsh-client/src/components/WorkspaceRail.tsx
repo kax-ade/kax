@@ -1,4 +1,4 @@
-import { effect, keymap, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, keymap, Scroll, signal, Text, View } from "nsh";
 import { holdWorkspaceShortcuts, keyLabel, shortcut, workspaceShortcutsBlocked } from "../keybindings";
 import { currentWindow } from "nsh/desktop";
 import { Button, Dialog, Tooltip } from "nsh/base";
@@ -25,13 +25,16 @@ export function WorkspaceRail(props: { store: KaxStore }) {
   const failed=signal<string|null>(null);
   const inboxOpen = signal<boolean>(false);
   const adding = signal(false);
-  const autoHide = () => store.settings().railAutoHide;
+  // Startup publishes settings several times. Keep pressed and focused rail
+  // controls mounted unless the rail's own visibility changes.
+  const autoHide = computed(() => store.settings().railAutoHide);
   const revealed = signal(false);
   const hovered = signal(false);
   const focused = signal(false);
   const serversOpen = signal(false);
   const held = () => inboxOpen() || adding() || serversOpen();
   effect(()=>{if (held()) return holdWorkspaceShortcuts(store);});
+  const visible = computed(() => !autoHide() || revealed() || held());
   const hide = () => {
     revealed.set(false);
     hovered.set(false);
@@ -83,12 +86,7 @@ export function WorkspaceRail(props: { store: KaxStore }) {
     inboxOpen.set(true);
   };
 
-  return <>
-    {autoHide() ? (
-      <View testID="rail-edge" class="absolute left-0 top-10 bottom-0 w-1.5"
-        style={{ zIndex: 30 }} onMouseEnter={enter} onMouseLeave={leave} />
-    ) : null}
-    {!autoHide() || revealed() || held() ? (
+  const content=computed(()=>visible() ? (
     <View
       testID="workspace-rail" role="navigation" accessibilityLabel={rail().navAria}
       class={autoHide()
@@ -253,6 +251,12 @@ export function WorkspaceRail(props: { store: KaxStore }) {
         </Button>
       </View>
     </View>
+    ) : null);
+  return <>
+    {autoHide() ? (
+      <View testID="rail-edge" class="absolute left-0 top-10 bottom-0 w-1.5"
+        style={{ zIndex: 30 }} onMouseEnter={enter} onMouseLeave={leave} />
     ) : null}
+    {content()}
   </>;
 }
