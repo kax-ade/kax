@@ -17,6 +17,13 @@ pub(super) async fn reconcile(pool: &Arc<MultiMachineTransport>, machines: &[Mac
             pool.remove_machine(id);
         }
     }
+    // A failed dial never joined connected_machines. Forget its error and
+    // backoff too when the registry stops reporting the machine online.
+    for failure in pool.machine_dial_failures() {
+        if !online.contains(failure.machine_id.as_str()) {
+            pool.remove_machine(&failure.machine_id);
+        }
+    }
     // Keep explicit refresh for surviving connections. New dials below get
     // their own list from add_machine, so don't broadcast a duplicate to them.
     if existing.iter().any(|id| online.contains(id.as_str())) {
@@ -46,11 +53,19 @@ mod tests {
     use kax_transport::{ClientError, host::EventHandler, session_transport::BoxFuture};
 
     #[derive(Default)]
-    struct Link(Mutex<Vec<ClientCommand>>);
+    struct Link(Mutex<Vec<ClientCommand>>, bool);
 
     impl SessionTransport for Link {
         fn connect(&self) -> BoxFuture<'_, Result<(), ClientError>> {
-            Box::pin(async { Ok(()) })
+            Box::pin(async move {
+                if self.1 {
+                    return Err(ClientError::Timeout {
+                        url: "test".into(),
+                        timeout_ms: 1,
+                    });
+                }
+                Ok(())
+            })
         }
         fn send(&self, command: &ClientCommand) {
             self.0.lock().unwrap().push(command.clone());
@@ -68,6 +83,26 @@ mod tests {
             "machineId":id, "name":id, "online":online, "lastSeenAt":"2026-01-01T00:00:00Z"
         }))
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn returning_machine_does_not_inherit_a_failed_dial() {
+        let first = std::sync::atomic::AtomicBool::new(true);
+        let mut options = MultiMachineTransportOptions::new(move |id| {
+            let refuse = id == "east" && first.swap(false, std::sync::atomic::Ordering::Relaxed);
+            Arc::new(Link(Mutex::default(), refuse))
+        });
+        options.now = Some(Arc::new(|| 1000));
+        let pool = MultiMachineTransport::new(options);
+        let roster = |online| [machine("west", true), machine("east", online)];
+        reconcile(&pool, &roster(true)).await;
+        assert!(pool.machine_dial_failure("east").is_some());
+        reconcile(&pool, &roster(true)).await;
+        assert_eq!(pool.connected_machines(), ["west"]);
+        reconcile(&pool, &roster(false)).await;
+        assert!(pool.machine_dial_failure("east").is_none());
+        reconcile(&pool, &roster(true)).await;
+        assert_eq!(pool.connected_machines(), ["east", "west"]);
     }
 
     #[tokio::test]

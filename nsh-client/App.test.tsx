@@ -5429,6 +5429,58 @@ test("plugin package local file cancellation, URL refusal and remote permission 
   expect(app.texts()).toContain("relay:worker:q1:true");
 });
 
+test("relay dial retries an online host once per failure and cancels cleared and replaced attempts",async()=>{
+  const {store,relay}=connectedStore();
+  const attempts:string[]=[];
+  const roster=JSON.stringify({machines:store.remoteMachines()});
+  Object.assign(relay,{
+    refreshMachines:async()=>{attempts.push("refresh");return roster;},
+    connectAccount:async()=>roster,
+    orgTree:async()=>JSON.stringify({workspaces:[]}),
+    machineAccess:async()=>"[]",
+  });
+  const fail=()=>relay.emit({type:"nsh.relay.dial",machineId:"a",
+    failure:{attempts:1,reason:"Timeout",retryAfter:Date.now()+40}});
+  const settle=()=>new Promise(resolve=>setTimeout(resolve,120));
+  fail();
+  await settle();
+  expect(attempts).toEqual(["refresh"]);
+  fail();
+  relay.emit({type:"nsh.relay.dial",machineId:"a",failure:null});
+  await settle();
+  expect(attempts).toEqual(["refresh"]);
+  fail();
+  await store.connectRelay("different");
+  await settle();
+  expect(store.dialFailures().a).toBeUndefined();
+  expect(attempts).toEqual(["refresh"]);
+  fail();
+  relay.emit({type:"nsh.relay.state",state:"disconnected"});
+  expect(store.dialFailures().a).toBeUndefined();
+});
+
+test("relay dial backs off on roster errors but still accepts manual Connect",async()=>{
+  const {store,relay}=connectedStore();
+  let count=0;
+  Object.assign(relay,{
+    refreshMachines:async()=>{
+      if(++count===1) throw Error("Roster unavailable");
+      relay.emit({type:"nsh.relay.dial",machineId:"a",failure:null});
+      return JSON.stringify({machines:store.remoteMachines()});
+    },
+    orgTree:async()=>JSON.stringify({workspaces:[]}),
+    machineAccess:async()=>"[]",
+  });
+  relay.emit({type:"nsh.relay.dial",machineId:"a",failure:{attempts:1,reason:"Timeout",retryAfter:Date.now()}});
+  await new Promise(resolve=>setTimeout(resolve,100));
+  expect(count).toBe(1);
+  expect(store.relayError()).toBe("Roster unavailable");
+  await store.refreshRelayMachines();
+  expect(count).toBe(2);
+  expect(store.relayError()).toBeNull();
+  expect(store.dialFailures().a).toBeUndefined();
+});
+
 test("relay plugin replies can arrive immediately on first connection and when a host joins",async()=>{
   const {store,relay}=connectedStore();
   const roster=(joined:boolean)=>JSON.stringify({accountId:"one",relayUrl:"https://work.invalid",

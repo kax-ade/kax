@@ -1632,6 +1632,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
           selfPicture.set(null);
           batch(() => {
             shared.clear(true);
+            dialFailures.set({});
             relayLost.set(true);
             relayState.set("disconnected");
             const reason = typeof msg.reason === "string" ? msg.reason : "";
@@ -2251,6 +2252,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (pending?.origin === "relay") finishSpawn("Connection changed. Your message was not sent.");
     batch(() => {
       clearCatalogs("relay");
+      dialFailures.set({});
       relayState.set("connecting");
       relayAccountId.set(accountId ?? null);
       if (!retry) {
@@ -2426,22 +2428,69 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     }
   }
 
+  // The pool supplies the backoff. One fresh roster covers every due dial,
+  // including failures that arrived before connectAccount finished.
+  const retryAt=new WeakMap<MachineDialFailure,number>();
+  const refreshingRoster=signal<number|null>(null);
+  let rosterError:{revision:number;message:string}|undefined;
+  effect(()=>{
+    if(relayState()!=="connected" || relayBusy() || refreshingRoster()===relayRevision) return;
+    const failures=dialFailures();
+    let earliest=Infinity;
+    for(const machine of remoteMachines()) {
+      const failure=failures[machine.machineId];
+      if(machine.online && failure && Number.isFinite(failure.retryAfter))
+        earliest=Math.min(earliest,retryAt.get(failure) ?? failure.retryAfter);
+    }
+    if(!Number.isFinite(earliest)) return;
+    let timer:ReturnType<typeof setTimeout>;
+    const wake=()=>{
+      const remaining=earliest-Date.now();
+      if(remaining>0) timer=setTimeout(wake,remaining);
+      else void refreshRelayMachines();
+    };
+    timer=setTimeout(wake,Math.max(0,earliest-Date.now()));
+    return ()=>clearTimeout(timer);
+  });
   async function refreshRelayMachines() {
     if (relayState() !== "connected") return;
     const revision=relayRevision;
+    if(refreshingRoster()===revision) return;
+    refreshingRoster.set(revision);
+    const failures=Object.values(dialFailures());
+    const started=Date.now();
     try {
       const raw = await relayClient.refreshMachines();
       if (revision!==relayRevision) return;
+      // Allow time for the dial result to arrive, but recover if the clock
+      // changed or the pool skipped a dial. Newly emitted failures have
+      // their own deadlines and are not in this snapshot.
+      const finished=Date.now();
+      for(const failure of failures) {
+        if(failure.retryAfter<=started) retryAt.set(failure,finished+30_000);
+        else if(failure.retryAfter<=finished) retryAt.set(failure,finished+250);
+      }
       await Promise.all([shared.refresh(), shared.loadAccess()]);
       if (revision!==relayRevision) return;
       const res = JSON.parse(raw) as { machines?: RemoteMachineInfo[] };
       if (Array.isArray(res.machines)) {
         remoteMachines.set(res.machines);
         lastRoster.set(Date.now());
+        if(rosterError?.revision===revision && relayError()===rosterError.message) relayError.set(null);
+        rosterError=undefined;
         refreshRelayPlugins();
       }
     } catch (err) {
-      if (revision===relayRevision) relayError.set(err instanceof Error ? err.message : String(err));
+      if (revision===relayRevision) {
+        // A failed roster fetch never reached the pool. Delay the next
+        // automatic attempt; manual Connect remains available immediately.
+        const now=Date.now();
+        for(const failure of failures) if(failure.retryAfter<=now) retryAt.set(failure,now+30_000);
+        rosterError={revision,message:err instanceof Error ? err.message : String(err)};
+        relayError.set(rosterError.message);
+      }
+    } finally {
+      if(refreshingRoster()===revision) refreshingRoster.set(null);
     }
   }
 
