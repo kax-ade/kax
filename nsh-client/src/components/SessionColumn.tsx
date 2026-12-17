@@ -4,7 +4,7 @@ import { PermissionPrompt } from "./transcript/PermissionPrompt";
 import { resolveLocale } from "../../../packages/client/src/i18n/locale";
 import { AgentTerminal, DiffSummary, SessionViewSwitch } from "./SessionViews";
 import { AgentQuestionCard } from "./transcript/AgentQuestionCard";
-import { Clipboard, computed, effect, List, keymap, localeSettings, reduceMotion, windowSize, Scroll, signal, Text, View, type ListRef, type ViewRef } from "nsh";
+import { Animated, Clipboard, computed, createMotion, effect, List, keymap, localeSettings, reduceMotion, windowSize, Scroll, signal, Text, View, type ListRef, type ViewRef } from "nsh";
 import { terminalAvailability } from "../../../packages/client/src/components/terminalAvailability";
 import { spawn } from "../../../packages/client/src/i18n/catalogs/en/spawn";
 import { elapsedLabel, formatTurnTimestamp, messageTimestamp, sessionCatalog, sessionCommands, sidebarCatalog, spawnCatalog } from "../locale";
@@ -232,7 +232,73 @@ function MessageActions(props:{store:KaxStore;entry:TranscriptEntry}) {
   </View>;
 }
 
-function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem }) {
+// As in Tauri responseReveal.ts, attach replay and the current roster are
+// already seen. Only newly appended live replies may enter the reveal window.
+function liveReplies(store: KaxStore) {
+  let owner:string|undefined;
+  let high=0;
+  const recent=signal(new Map<TranscriptEntry,{until:number;started:boolean}>());
+  effect(()=>{
+    const session=store.activeSession();
+    const key=session?.state==="alive" && !store.draftMode() && !store.roundHistory.opening() &&
+      store.sessionView.kind()==="chat" && !reduceMotion() ? store.chatKey() : undefined;
+    const state=store.activeTranscript();
+    const next=Math.max(session?.lastSeq??0,state.lastSeq);
+    if (!key && !owner) return;
+    if (!key || key!==owner) {
+      owner=key;
+      high=next;
+      recent.set(new Map());
+      return;
+    }
+    // The reducer replaces a streamed entry on append but retains its
+    // original branch point. Never re-cover previously delivered words.
+    const additions:TranscriptEntry[]=[];
+    for(let i=state.entries.length-1;i>=0;i--){
+      const entry=state.entries[i];
+      if(entry.seq<=high)break;
+      if(entry.kind==="assistant" && entry.branchPoint?.space==="live" &&
+        entry.branchPoint.seq===entry.seq) additions.push(entry);
+    }
+    high=Math.max(high,next);
+    if(additions.length)recent.update(previous=>{
+      const next=new Map(previous);
+      const until=performance.now()+800;
+      for(const entry of additions) next.set(entry,{until,started:false});
+      return next;
+    });
+  });
+  effect(()=>{
+    const rows=recent();
+    if(!rows.size)return;
+    const deadline=Math.min(...Array.from(rows.values(),row=>row.until));
+    const timer=setTimeout(()=>recent.set(new Map([...rows].filter(([,row])=>row.until>deadline))),Math.max(0,deadline-performance.now()));
+    return ()=>clearTimeout(timer);
+  });
+  return (entry:TranscriptEntry)=>recent().get(entry);
+}
+
+// Sweep a noninteractive cover over a single, fully laid-out Markdown view.
+// Invert Tauri's 250% mask: its 45–55% fade travels 150% of the row height.
+function ReplyReveal(props:{ticket:{until:number;started:boolean}}) {
+  // A virtualized row can remount during its own animation.
+  const ticket=props.ticket;
+  if(ticket.started)return null;
+  ticket.started=true;
+  const height=signal(0);
+  const motion=createMotion({initial:{translateY:-0.375}});
+  const offset=computed(()=>Animated.multiply(motion.translateY,height()));
+  const duration=Math.min(550,ticket.until-performance.now()-250);
+  if(duration<=0)return null;
+  void motion.play({keyframes:{translateY:[-0.375,1.125]},duration,easing:"easeOut"});
+  return <View testID="reply-reveal" class="absolute inset-0 overflow-hidden pointer-events-none"
+    accessibilityElementsHidden onLayout={e=>height.set(e.bounds.size.height)}>
+    <View class="absolute left-0 right-0 top-0 bg-background" style={{height:"150%",
+      transform:[{translateY:offset()}],maskImage:height()?"linear-gradient(180deg, transparent 0%, white 16.667%)":undefined}}/>
+  </View>;
+}
+
+function DisplayRow(props: { reveal:ReturnType<typeof liveReplies>; store: KaxStore; item: () => TranscriptDisplayItem }) {
   const { store, item } = props;
   const host=computed(()=>!!store.activeSession()?.origin);
 
@@ -328,9 +394,13 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
           }
 
           if (entry.kind === "assistant") {
+            const ticket=computed(()=>props.reveal(entry));
             return (
               <View class="px-1 py-1.5 gap-1">
-                <ReplyMarkdown store={store} text={entry.text} entry={entry}/>
+                <View class="relative">
+                  <ReplyMarkdown store={store} text={entry.text} entry={entry}/>
+                  {ticket()?<ReplyReveal ticket={ticket()!}/>:null}
+                </View>
                 <MessageActions store={store} entry={entry}/>
               </View>
             );
@@ -397,6 +467,7 @@ export function SessionColumn(props: { store: KaxStore }) {
   const copy=()=>sessionCatalog(store.settings().locale);
   const commands=()=>sessionCommands(store.settings().locale);
   const rail=()=>sidebarCatalog(store.settings().locale).project.workspaceRail;
+  const reveal=liveReplies(store);
   const visibleRows = signal<number[]>([]);
   const visibleRounds = computed(() => {
     const { items, roundDisplayIndices } = store.activeTranscriptDisplay();
@@ -892,7 +963,7 @@ export function SessionColumn(props: { store: KaxStore }) {
                   </View>
                 }
               >
-                {(item) => <DisplayRow store={store} item={item} />}
+                {(item) => <DisplayRow store={store} reveal={reveal} item={item} />}
               </List>
               {pinnedResponse() ? (
                 <View class="absolute top-0 left-0 right-0 px-4 py-1 items-center bg-background">

@@ -538,6 +538,21 @@ mount(() => {
         store.connectionState.set("connected");
         push("assistant_text",{text:"![Recording](out/my%20clip.mp4)\n\n![Poster](out.png)\n\n![Remote](https://example.invalid/clip.mp4) ![Second](out.png)\n\nCaption.\n\n![After](.kax/attachments/sample.png)"});
       }}><Text>Media</Text></Button>
+      <Button testID="replay-reply" onPress={()=>{
+        const snapshot=JSON.parse(roster);
+        snapshot.sessions[0].lastSeq=seq+2;
+        roster=JSON.stringify(snapshot);
+        emit(roster);
+        setTimeout(()=>{
+          push("user_message",{text:"Show results"});
+          push("assistant_text",{text:"Saved results."});
+        },100);
+      }}><Text>Replay</Text></Button>
+      <Button testID="live-reply" onPress={()=>{
+        push("user_message",{text:"Any updates?"});
+        push("assistant_text",{text:"Build completed.\n\nAll tests passed.\n\nReady to review."});
+      }}><Text>Reply</Text></Button>
+      <Button testID="append-reply" onPress={()=>push("assistant_text",{delta:" More details."})}><Text>Append</Text></Button>
       <Button testID="fragment" onPress={() => push("assistant_text", { text: "Partial answer.\n\n".repeat(28) })}><Text>Fragment</Text></Button>
       <Button testID="essay" onPress={() => {
         push("user_message", { text: "Explain" });

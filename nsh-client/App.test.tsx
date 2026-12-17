@@ -581,6 +581,30 @@ test("Phase 5 settings normalization, theme cycling, and notification migration"
   expect(shouldNotify(true,{...front,minimized:true})).toBe(true);
 });
 
+test("reply reveal skips session replay and reduced motion and keeps the complete answer laid out",async()=>{
+  for(const reducedMotion of [false,true]){
+    const app=await open("./ToolRun.fixture.tsx",{platform:"windows",width:1040,height:1100,reducedMotion});
+    await app.press("id:replay-reply");
+    await app.waitFor("text:Saved results.");
+    expect(app.layout("id:reply-reveal")).toBeNull();
+    await app.press("id:live-reply");
+    await app.waitFor("text:Ready to review.");
+    expect(!!app.layout("id:reply-reveal")).toBe(!reducedMotion);
+    await app.press("id:append-reply");
+    await app.waitFor("text:Ready to review. More details.");
+    expect(app.layout("id:reply-reveal")).toBeNull();
+    await app.press("id:live-reply");
+    await app.waitFor("text:Ready to review.");
+    const end=app.layout("text:Ready to review.")!;
+    await app.wait(900);
+    expect(app.layout("id:reply-reveal")).toBeNull();
+    expect(app.layout("text:Ready to review.")!.height).toBe(end.height);
+    await app.press("id:append-reply");
+    await app.waitFor("text:Ready to review. More details.");
+    expect(app.layout("id:reply-reveal")).toBeNull();
+  }
+});
+
 test("live reasoning stays in activity without breaking tool groups or returning in replay",()=>{
   const session={sessionId:"live",machineId:"local",vendor:"codex",cwd:"/repo",state:"alive",lastSeq:0};
   let state=emptyTranscriptState();
