@@ -3501,6 +3501,20 @@ test("sidebar date filters explain hidden registered chats and Show all restores
   expect(app.texts()).toContain("Old remote");
 });
 
+test("sidebar hover prioritizes the branch origin and handles unknown programs",async()=>{
+  const app=await open("./View.fixture.tsx",{platform:"windows",width:1100,height:920});
+  for (const [id,line] of [
+    "Branched in KAX from Fix Login",
+    "Branched in KAX from another chat",
+    "Started from: another program (Editor)",
+    "Started from: another program",
+  ].entries()) {
+    await app.hover("id:session-row-id"+id);
+    await app.waitFor("id:session-card-id"+id);
+    expect(app.texts()).toContain(line);
+  }
+});
+
 test("sidebar hover strips provider credentials, query and fragment",async()=>{
   const app=await open("./Controls.fixture.tsx",{platform:"windows",width:1100,height:900});
   await app.hover("id:session-row-fixture");

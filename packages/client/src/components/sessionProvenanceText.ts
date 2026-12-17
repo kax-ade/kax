@@ -42,7 +42,8 @@ export function spawnSourceLine(
       ? t("session.chatList.cardStartedInKax")
       : t("session.chatList.cardStartedInKaxBy", { name: detail });
   }
-  const key = (SOURCE_KEYS as Partial<Record<string, MessageKey>>)[source];
+  // Open enum values can also name inherited properties, e.g. "constructor".
+  const key = Object.hasOwn(SOURCE_KEYS, source) ? SOURCE_KEYS[source] : undefined;
   const label = key !== undefined
     ? t(key)
     : detail === undefined

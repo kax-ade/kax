@@ -44,7 +44,15 @@ mount(()=>{
     {machineId:"m",projectId:"two",parentProjectId:"one",name:"Backend",path:"/code/Server"},
     {machineId:"b",projectId:"three",name:"Remote project",path:"/Remote"},
   ];
+  const origin = {sessionId:"parent",machineId:"m",vendor:"claude",method:"seeded"} as const;
+  const sources:Partial<import("./src/types").SessionSummary>[] = [
+    {spawnSource:"kax",spawnSourceDetail:"Ann",branchedFrom:{...origin,title:"Fix Login"}},
+    {spawnSource:"kax",branchedFrom:origin},
+    {spawnSource:"constructor",spawnSourceDetail:"Editor"},
+    {spawnSource:"__proto__"},
+  ];
   const rows = Array.from({length:12},(_,i)=>({
+    ...sources[i],
     sessionId:"id"+i,machineId:"m",vendor:"codex",projectId:"one",cwd:i===11?"/code/Server/src":"/code/Client/src",
     title:"Session "+(i+1),lastSeq:0,startedAt:new Date(Date.now()-i*86400000).toISOString(),
     modifiedAt:i===8 ? new Date(Date.now()+1000).toISOString() : undefined,
