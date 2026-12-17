@@ -20,7 +20,7 @@ use kax_forwarder::multi_machine::{MultiMachineTransport, MultiMachineTransportO
 use kax_forwarder::relay_transport::{
     FileMachineKeyPins, RelayIdentity, RelayTransportClient, RelayTransportClientOptions,
 };
-use kax_forwarder::rest::RelayRest;
+use kax_forwarder::rest::{RelayRest, RelayRestError};
 use kax_protocol::generated::{
     ClientCommand, ClientHello, DaemonEvent, FsListDirCmd, FsReadFileCmd,
     MachineInfo, MachinePluginsReadCmd, PermissionDecision,
@@ -103,12 +103,40 @@ struct ActiveRelayFleet {
     http: Arc<DaemonHttpTransport>,
     rest: RelayRest,
     relay_url: String,
+    account_id: String,
+    display_name: String,
     user_id: String,
     _event_sub: Subscription,
     _binary_sub: Option<Subscription>,
     _close_sub: Subscription,
     _dial_sub: Subscription,
     _pump_task: Spawned<()>,
+}
+
+// Keep terminal credential refusals distinct from transient transport errors.
+// Only public account identifiers and the relay address cross the native boundary.
+fn auth_failure(
+    err: RelayRestError,
+    context: &str,
+    relay_url: &str,
+    account_id: &str,
+    display_name: &str,
+    user_id: &str,
+) -> Result<String, String> {
+    let reason = match err {
+        RelayRestError::DeviceRevoked => "device-revoked",
+        RelayRestError::AccountSuspended => "account-suspended",
+        other => return Err(format!("{context}: {other}")),
+    };
+    Ok(serde_json::json!({
+        "connected": false,
+        "credentialRefusal": reason,
+        "relayUrl": relay_url,
+        "accountId": account_id,
+        "displayName": display_name,
+        "userId": user_id,
+    })
+    .to_string())
 }
 
 fn shell_target(terminal_id: String) -> ShellPtyTarget {
@@ -1028,10 +1056,19 @@ impl RelayFleetClient {
             Arc::clone(&http) as Arc<dyn HttpTransport>,
         );
 
-        let token = rest
-            .authenticate()
-            .await
-            .map_err(|err| format!("relay authentication failed: {err}"))?;
+        let token = match rest.authenticate().await {
+            Ok(token) => token,
+            Err(err) => {
+                return auth_failure(
+                    err,
+                    "relay authentication failed",
+                    &account.relay_url,
+                    &account.account_id,
+                    &account.display_name,
+                    &account.user_id,
+                );
+            }
+        };
 
         let machines = fetch_relay_machines(http.as_ref(), &account.relay_url, &token).await?;
 
@@ -1305,11 +1342,14 @@ impl RelayFleetClient {
         this.with_mut(|c| {
             c.active = Some(ActiveRelayFleet {
                 archive: Arc::new(archive::Identity::new(&dir, &account)),
-                enrol_account: (dir == kaxd::paths::default_config_dir()).then_some(account.account_id),
+                enrol_account: (dir == kaxd::paths::default_config_dir())
+                    .then(|| account.account_id.clone()),
+                account_id: account.account_id,
                 pool,
                 http,
                 rest,
                 relay_url: account.relay_url,
+                display_name: account.display_name,
                 user_id: account.user_id,
                 _event_sub: event_sub,
                 _binary_sub: binary_sub,
@@ -1390,10 +1430,31 @@ impl RelayFleetClient {
             ))
         })?;
 
-        let token = rest
-            .authenticate()
-            .await
-            .map_err(|err| format!("relay token refresh failed: {err}"))?;
+        let token = match rest.authenticate().await {
+            Ok(token) => token,
+            Err(err) => {
+                // A slow refresh must never invalidate a replacement connection.
+                let reply = this.with_mut(|c| {
+                    let active = c
+                        .active
+                        .as_ref()
+                        .filter(|a| Arc::ptr_eq(&a.pool, &pool))
+                        .ok_or_else(|| "Relay connection changed.".to_owned())?;
+                    let reply = auth_failure(
+                        err,
+                        "relay token refresh failed",
+                        &relay_url,
+                        &active.account_id,
+                        &active.display_name,
+                        &active.user_id,
+                    )?;
+                    c.active = None;
+                    Ok::<_, String>(reply)
+                })?;
+                SessionTransport::close(pool.as_ref()).await;
+                return Ok(reply);
+            }
+        };
         let machines = fetch_relay_machines(http.as_ref(), &relay_url, &token).await?;
 
         roster::reconcile(&pool, &machines).await;

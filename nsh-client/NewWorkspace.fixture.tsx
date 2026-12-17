@@ -1,4 +1,4 @@
-import { mount, signal, Text, View } from "nsh";
+import { keymap, mount, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { KaxClient, RelayFleetClient } from "kax-native";
 import { createKaxStore } from "./src/store";
@@ -12,8 +12,10 @@ mount(()=>{
   const requests=signal<string[]>([]);
   const north={workspaceId:"studio",name:"North",role:"owner" as const,projects:[]};
   let created="";
+  let reason="";
   const store=createKaxStore({onEvent:()=>{}} as unknown as KaxClient,{
     onEvent:()=>{},cancelLogin:()=>{},relayUserId:"me",relayUrl:"https://workspace.invalid",
+    refreshMachines:async()=>JSON.stringify({credentialRefusal:reason,displayName:"Alex",userId:"user-one",relayUrl:"https://workspace.invalid"}),
     enrolMachine:async(a:string,url:string,w:string|null,trust:boolean,key:string)=>{
       if (a!=="one" || url!=="https://workspace.invalid" || w!==null || !key) throw Error("Wrong target");
       if (!trust) throw Error("This trusted workspace requires consent.");
@@ -73,6 +75,9 @@ mount(()=>{
     latest:{version:"2.0.0",engines:manifest.engines,publishedAt}}]});
   store.shared.workspaces.set([north]);
   store.shared.selected.set("studio");
+  for(const [key,refusal] of [["f7","device-revoked"],["f6","account-suspended"]] as const) {
+    keymap.bind(key,()=>{reason=refusal;void store.refreshRelayMachines();},{when:"always",forFocus:true});
+  }
   store.updateSettings = patch => {
     store.settings.set({...store.settings(), ...patch});
     return store.settings();

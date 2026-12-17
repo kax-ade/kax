@@ -89,6 +89,12 @@ const REFRESH_AFTER_DEN: u32 = 5;
 /// What a REST call can fail with.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RelayRestError {
+    /// The relay verified the signature but this device was signed out.
+    #[error("this device was revoked")]
+    DeviceRevoked,
+    /// Only the operator can restore this account.
+    #[error("this account is suspended")]
+    AccountSuspended,
     /// The exchange did not happen: DNS, TCP, TLS, a proxy.
     #[error("relay {route} failed to reach the relay: {detail}")]
     Transport {
@@ -683,6 +689,16 @@ impl RelayRest {
                 detail: err.to_string(),
             })?;
         if !response.ok() {
+            // Only the two documented verify responses are terminal.
+            // Never promote a proxy error or another route's 403.
+            if route == "POST /auth/verify" && response.status == 403 {
+                let body = serde_json::from_slice::<serde_json::Value>(&response.body).ok();
+                match body.as_ref().and_then(|v| v.get("error")?.as_str()) {
+                    Some("device revoked") => return Err(RelayRestError::DeviceRevoked),
+                    Some("account suspended") => return Err(RelayRestError::AccountSuspended),
+                    _ => {}
+                }
+            }
             return Err(RelayRestError::Status {
                 route,
                 status: response.status,

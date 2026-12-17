@@ -7,6 +7,7 @@ import { JoinServer } from "./JoinServer";
 
 export function RelayAuthRequired(props:{store:KaxStore;fetchImpl?:typeof fetch}) {
   const t=connection.relayAuthRequired;
+  const problem=props.store.credentialProblem;
   const url=()=>props.store.relayUrl() || "";
   function explanation(){
     if (!url()) return t.bodyNoRelay;
@@ -16,12 +17,12 @@ export function RelayAuthRequired(props:{store:KaxStore;fetchImpl?:typeof fetch}
   return <View class="flex-1 justify-center items-center">
     <Scroll class="w-full max-w-md shrink" accessibilityLabel={t.sectionAria}>
     <View class="py-10 px-6 gap-3 items-center">
-      <Text style={{fontFamily:displayFamily()}} class="text-xl font-semibold text-foreground">{t.title}</Text>
-      <Text class="text-sm text-center text-muted-foreground">{explanation()}</Text>
-      <Button testID="relay-sign-in" class="mt-2 px-4 h-9 justify-center rounded-md bg-primary hover:bg-primary/90"
+      <Text style={{fontFamily:displayFamily()}} class="text-xl font-semibold text-foreground">{problem()?.what ?? t.title}</Text>
+      <Text class="text-sm text-center text-muted-foreground">{problem()?.detail ?? explanation()}</Text>
+      {problem()?.suspended?null:<Button testID="relay-sign-in" class="mt-2 px-4 h-9 justify-center rounded-md bg-primary hover:bg-primary/90"
         onPress={()=>props.store.beginReauthentication()}>
         <Text class="text-sm text-primary-foreground">{t.signIn}</Text>
-      </Button>
+      </Button>}
     </View>
     </Scroll>
     {props.store.reauthenticating()?<JoinServer store={props.store} fetchImpl={props.fetchImpl}

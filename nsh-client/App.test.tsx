@@ -4490,6 +4490,39 @@ test("workspace archive settings require raw consent, preserve exact quota and b
   expect(app.texts()).toContain("Recovery posture");
 });
 
+test("relay authentication names the refused account and stops retrying a suspended membership",async()=>{
+  const {store,relay}=connectedStore();
+  const account={accountId:"one",userId:"me",relayUrl:"https://workspace.invalid",displayName:"Alex",hasSecretKey:true,signedOut:false};
+  store.relayAccounts.set([account]);
+  const response=(reason:string)=>JSON.stringify({...account,credentialRefusal:reason});
+  Object.assign(relay,{connectAccount:async()=>response("device-revoked"),disconnect:async()=>{}});
+  await store.connectRelay();
+  expect(store.relayAccountId()).toBe("one");
+  expect(store.relayState()).toBe("error");
+  expect(store.relayError()?.includes("Alex on workspace.invalid")).toBe(true);
+  expect(store.relayError()?.includes("Sign in again")).toBe(true);
+  store.relayState.set("connected");
+  store.shared.selected.set("studio");
+  Object.assign(relay,{refreshMachines:async()=>response("account-suspended")});
+  await store.refreshRelayMachines();
+  expect(store.relayState()).toBe("error");
+  expect(store.relayError()?.includes("Ask them to restore it")).toBe(true);
+  expect(store.outage.visible()).toBe(false);
+  expect(store.shared.writableMachine("a")).toBe(false);
+  Object.assign(relay,{connectAccount:async()=>{throw Error("Network unavailable");}});
+  await store.connectRelay("one");
+  expect(store.credentialProblem()).toBeNull();
+  expect(store.relayError()).toBe("Network unavailable");
+});
+
+for(const [key,title,signIn] of [["f7","This account was revoked on this device",true],["f6","This account is suspended",false]] as const)
+  test("relay membership gate shows the appropriate remedy: "+title,async()=>{
+    const app=await open("./NewWorkspace.fixture.tsx",{platform:"windows",width:1000,height:850});
+    await app.keyboard.press(key);
+    await app.waitFor("text:"+title);
+    expect(!!app.layout("id:relay-sign-in")).toBe(signIn);
+  });
+
 test("relay membership gate stays through refreshed credentials and forgets a previous account",()=>{
   const {store}=connectedStore();
   const account={accountId:"one",userId:"me",relayUrl:"https://workspace.invalid",displayName:"Alex",hasSecretKey:true,signedOut:false};

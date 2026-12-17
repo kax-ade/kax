@@ -1,4 +1,5 @@
 import { SessionHistoryResult } from "../../packages/protocol/src/history";
+import { credentialRefusalText, type RefusedAccount } from "../../packages/client/src/relay/credentialRefusalText";
 import { VcsRemoteResult, VcsDiffResult, VcsSummaryResult, type VcsSummaryResultMsg } from "../../packages/protocol/src/vcs";
 import { batch, computed, effect, localeSettings, openUrl, signal, untracked } from "nsh";
 import { activityLabel, notificationCatalog, sessionCatalog, setupActions, spawnCatalog } from "./locale";
@@ -2166,6 +2167,29 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const viewingRelay=()=>!!shared.selected() || (machineFilter()!=="local" &&
     (machineFilter()!=="all" || (!activeWorkspacePage() && (draftMode()?spawnOrigin():activeSession()?.origin)==="relay")));
   const reauthenticating=signal<string|null>(null);
+  const refusal=signal<{identity:string;what:string;detail:string;suspended:boolean}|null>(null);
+  const credentialProblem=()=>refusal()?.identity===relayIdentity()?refusal():null;
+  type RelayAnswer=Partial<RefusedAccount> & {credentialRefusal?:string;machines?:RemoteMachineInfo[];accountId?:string};
+  function refuseCredential(answer:RelayAnswer) {
+    const {credentialRefusal:reason,relayUrl:url,userId,displayName}=answer;
+    if(!url || !userId || (reason!=="account-suspended" && reason!=="device-revoked"))
+      throw Error("Invalid relay authentication response.");
+    const problem=credentialRefusalText(reason,{relayUrl:url,userId,displayName});
+    relayRevision++;
+    resumeAfterDial=undefined;
+    if (pending?.origin==="relay") finishSpawn(problem.detail);
+    batch(()=>{
+      relayUrl.set(url);
+      if (answer.accountId) relayAccountId.set(answer.accountId);
+      refusal.set({...problem,identity:relayIdentity(),suspended:reason==="account-suspended"});
+      relayState.set("error");
+      relayLost.set(false);
+      relayError.set(problem.detail);
+      shared.clear(true);
+      dialFailures.set({});
+      clearCatalogs("relay");
+    });
+  }
   function serverAddress(value:string|null){
     if (!value) return "";
     try { return new URL(value).href.replace(/\/$/,""); } catch {return value;}
@@ -2189,7 +2213,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       reauthenticating.set(null);
   });
   const requiresRelayAuth=computed(()=>{
-    return viewingRelay() && (reauthenticating()===relayIdentity() || !relayAccounts().some(a=>
+    return viewingRelay() && (!!credentialProblem() || reauthenticating()===relayIdentity() || !relayAccounts().some(a=>
       a.accountId===relayAccountId() && serverAddress(a.relayUrl)===serverAddress(relayUrl()) &&
       !a.signedOut && a.hasSecretKey));
   });
@@ -2263,6 +2287,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       clearCatalogs("relay");
       dialFailures.set({});
       relayState.set("connecting");
+      refusal.set(null);
       relayAccountId.set(accountId ?? null);
       if (!retry) {
         if (shared.selected() || (machineFilter() !== "local" && machineFilter() !== "all") ||
@@ -2287,12 +2312,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         await relayClient.disconnect();
         return;
       }
-      const res = JSON.parse(raw) as {
-        relayUrl?: string;
-        displayName?: string;
-        accountId?: string;
-        machines?: RemoteMachineInfo[];
-      };
+      const res = JSON.parse(raw) as RelayAnswer;
+      if(res.credentialRefusal) return refuseCredential(res);
       if (retry) {
         if (res.accountId!==accountId || res.relayUrl!==relayUrl()) {
           throw Error("Relay account changed. Select it again in Settings.");
@@ -2347,6 +2368,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     publishEvents();
     batch(() => {
       shared.clear();
+      refusal.set(null);
       relayState.set("disconnected");
       relayLost.set(false);
       lastRoster.set(null);
@@ -2501,6 +2523,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     try {
       const raw = await relayClient.refreshMachines();
       if (revision!==relayRevision) return;
+      const res = JSON.parse(raw) as RelayAnswer;
+      if(res.credentialRefusal) return refuseCredential(res);
       // Allow time for the dial result to arrive, but recover if the clock
       // changed or the pool skipped a dial. Newly emitted failures have
       // their own deadlines and are not in this snapshot.
@@ -2509,7 +2533,6 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         if(failure.retryAfter<=started) retryAt.set(failure,finished+30_000);
         else if(failure.retryAfter<=finished) retryAt.set(failure,finished+250);
       }
-      const res = JSON.parse(raw) as { machines?: RemoteMachineInfo[] };
       earlyInventory=undefined;
       if (Array.isArray(res.machines)) {
         publishRelayRoster(res.machines);
@@ -4961,7 +4984,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     liveRelayOnly:()=>relayClient.relayOnly,
     peerConnected:()=>relayClient.peerConnected,
     outage,
-    requiresRelayAuth,
+    requiresRelayAuth,credentialProblem,
     reauthenticating:()=>reauthenticating()===relayIdentity(),
     beginReauthentication:()=>reauthenticating.set(relayIdentity()),
     cancelReauthentication:()=>reauthenticating.set(null),
@@ -5338,7 +5361,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
           throw Error("The saved server could not be loaded.");
         await connectRelay(accountId,true,true);
         if (relayState()!=="connected" || relayAccountId()!==accountId)
-          throw Error("Could not connect to the saved server.");
+          throw Error(credentialProblem()?.detail ?? "Could not connect to the saved server.");
       },
     },
     connectRelay,

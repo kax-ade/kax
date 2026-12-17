@@ -50,6 +50,10 @@ such switch. In NSH, enable this setting even if you saved a server in an earlie
 Turning it off disconnects the relay. To reconnect, turn it back on and choose your saved
 account under **Settings > Account**.
 
+If the relay says this device was revoked, sign in again to the named account.
+If the account was suspended, ask the relay operator to restore it. NSH stops
+retrying either refusal and keeps the saved keys for reading archives.
+
 If a remote machine comes back online while NSH is open, choose **Connect** on
 the workspace’s **Machines** page. NSH requests that machine’s registered folders,
 sessions, models and plugins without disconnecting your other machines. While

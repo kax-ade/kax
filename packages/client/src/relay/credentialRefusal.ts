@@ -17,16 +17,8 @@ import { RelayCredentialRefusedError } from "@kax/transport/client";
 import { clearWorkbenchProblem, reportWorkbenchProblem } from "../workbench/problems.js";
 import { MACHINE_LIST_UNAVAILABLE } from "./registry.js";
 
-/** Problem title for a device whose access to the account was revoked elsewhere. Keyed on. */
-export const ACCOUNT_REVOKED = "This account was revoked on this device";
-/** Problem title for an account the relay's operator suspended. Keyed on. */
-export const ACCOUNT_SUSPENDED = "This account is suspended";
-
-export interface RefusedAccount {
-  relayUrl: string;
-  userId: string;
-  displayName?: string;
-}
+import { ACCOUNT_REVOKED, ACCOUNT_SUSPENDED, credentialRefusalText, type RefusedAccount } from "./credentialRefusalText.js";
+export { ACCOUNT_REVOKED, ACCOUNT_SUSPENDED, type RefusedAccount };
 
 /**
  * The title and sentence for a refusal, or `undefined` when `error` is anything else - which the
@@ -37,28 +29,7 @@ export function describeCredentialRefusal(
   account: RefusedAccount,
 ): { what: string; detail: string } | undefined {
   if (!(error instanceof RelayCredentialRefusedError)) return undefined;
-  const who = account.displayName?.trim() || account.userId;
-  const where = hostOf(account.relayUrl);
-  if (error.reason === "device-revoked") {
-    return {
-      what: ACCOUNT_REVOKED,
-      detail:
-        `${who} on ${where} was signed out of this device from somewhere else, so this app can no ` +
-        "longer act for it. Sign in again to use this account here.",
-    };
-  }
-  return {
-    what: ACCOUNT_SUSPENDED,
-    detail: `${who} on ${where} has been suspended by the relay's operator. Ask them to restore it.`,
-  };
-}
-
-function hostOf(relayUrl: string): string {
-  try {
-    return new URL(relayUrl).host;
-  } catch {
-    return relayUrl;
-  }
+  return credentialRefusalText(error.reason, account);
 }
 
 /**
