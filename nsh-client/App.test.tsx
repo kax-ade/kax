@@ -4490,6 +4490,31 @@ test("workspace archive settings require raw consent, preserve exact quota and b
   expect(app.texts()).toContain("Recovery posture");
 });
 
+test("relay authentication handles a live refusal only from the current connection",async()=>{
+  const {store,relay}=connectedStore();
+  const account={accountId:"one",userId:"me",relayUrl:"https://workspace.invalid",displayName:"Alex"};
+  const refused=(connectionId:string)=>relay.emit({type:"nsh.relay.refused",...account,connectionId,credentialRefusal:"device-revoked"});
+  Object.assign(relay,{
+    connectAccount:async()=>JSON.stringify({...account,connectionId:"current",machines:store.remoteMachines()}),
+    orgTree:async()=>JSON.stringify({workspaces:[]}),
+    machineAccess:async()=>"[]",
+  });
+  await store.connectRelay("one");
+  store.shared.selected.set("studio");
+  refused("old");
+  expect(store.relayState()).toBe("connected");
+  refused("current");
+  expect(store.relayState()).toBe("error");
+  expect(store.requiresRelayAuth()).toBe(true);
+  expect(store.credentialProblem()?.detail.includes("Sign in again")).toBe(true);
+  Object.assign(relay,{connectAccount:async()=>{
+    refused("next");
+    return JSON.stringify({...account,connectionId:"next",machines:[]});
+  }});
+  await store.connectRelay("one");
+  expect(store.relayState()).toBe("error");
+});
+
 test("relay authentication names the refused account and stops retrying a suspended membership",async()=>{
   const {store,relay}=connectedStore();
   const account={accountId:"one",userId:"me",relayUrl:"https://workspace.invalid",displayName:"Alex",hasSecretKey:true,signedOut:false};

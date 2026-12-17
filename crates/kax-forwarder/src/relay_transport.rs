@@ -250,6 +250,9 @@ pub struct RelayTransportClientOptions {
     /// turned **on** — this token source mints a fresh credential per attempt, which is the
     /// condition that client's own docs name for making it safe.
     pub relay_client: Option<RelayClientOptions>,
+    /// One fresh channel per fleet. The first permanent verify refusal stops
+    /// further mints for that key and wakes the owner to close the whole pool.
+    pub credential_refusal: Option<tokio::sync::watch::Sender<Option<crate::rest::RelayRestError>>>,
 }
 
 impl std::fmt::Debug for RelayTransportClientOptions {
@@ -308,6 +311,7 @@ impl RelayTransportClientOptions {
             relay_only: false,
             log: None,
             relay_client: None,
+            credential_refusal: None,
         }
     }
 }
@@ -645,13 +649,14 @@ impl RelayTransportClient {
     /// Build a client. Nothing is dialled until [`SessionTransport::connect`].
     #[must_use]
     pub fn new(options: RelayTransportClientOptions) -> Arc<Self> {
-        let rest = RelayRest::new(
+        let mut rest = RelayRest::new(
             options.relay_url.clone(),
             options.machine_id.clone(),
             options.identity.public_key.clone(),
             options.identity.secret_key.clone(),
             Arc::clone(&options.http),
         );
+        rest.credential_refusal = options.credential_refusal;
         let relay_client_options = options.relay_client.unwrap_or_else(|| {
             let mut defaults = RelayClientOptions::new(rest.websocket_url());
             // The token source below mints a fresh credential per attempt, which is exactly the

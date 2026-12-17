@@ -111,6 +111,7 @@ struct ActiveRelayFleet {
     _close_sub: Subscription,
     _dial_sub: Subscription,
     _pump_task: Spawned<()>,
+    _credential_task: Spawned<()>,
 }
 
 // Keep terminal credential refusals distinct from transient transport errors.
@@ -122,7 +123,7 @@ fn auth_failure(
     account_id: &str,
     display_name: &str,
     user_id: &str,
-) -> Result<String, String> {
+) -> Result<serde_json::Value, String> {
     let reason = match err {
         RelayRestError::DeviceRevoked => "device-revoked",
         RelayRestError::AccountSuspended => "account-suspended",
@@ -135,8 +136,7 @@ fn auth_failure(
         "accountId": account_id,
         "displayName": display_name,
         "userId": user_id,
-    })
-    .to_string())
+    }))
 }
 
 fn shell_target(terminal_id: String) -> ShellPtyTarget {
@@ -1066,7 +1066,8 @@ impl RelayFleetClient {
                     &account.account_id,
                     &account.display_name,
                     &account.user_id,
-                );
+                )
+                .map(|value| value.to_string());
             }
         };
 
@@ -1082,6 +1083,8 @@ impl RelayFleetClient {
         let pins_path = dir.join("known_machines.json");
 
         let relay_only = account.relay_only;
+        let (refusal, mut refused) = tokio::sync::watch::channel(None);
+        let rest = rest.with_credential_refusal(refusal.clone());
         let mut pool_opts = MultiMachineTransportOptions::new(move |machine_id: &str| {
             let mut opts = RelayTransportClientOptions::new(
                 relay_url_for_factory.clone(),
@@ -1090,6 +1093,7 @@ impl RelayFleetClient {
                 Arc::clone(&http_for_factory),
             );
             opts.relay_only = relay_only;
+            opts.credential_refusal = Some(refusal.clone());
             opts.enable_webrtc();
             opts.machine_key_pins = Some(Arc::new(FileMachineKeyPins::new(
                 pins_path.clone(),
@@ -1294,6 +1298,8 @@ impl RelayFleetClient {
         );
 
         let this_pump = this.clone();
+        let pump_pool = Arc::downgrade(&pool);
+        let pump_refused = refused.clone();
         let pump_task = spawn(async move {
             while let Some(sig) = rx.recv().await {
                 if this_pump.is_disposed() {
@@ -1307,7 +1313,14 @@ impl RelayFleetClient {
                         }
                     }
                     RelaySignal::Closed { code, reason } => {
+                        if pump_refused.borrow().is_some() {
+                            break;
+                        }
                         let cb = this_pump.with_mut(|c| {
+                            let pool = pump_pool.upgrade()?;
+                            if !Arc::ptr_eq(&c.active.as_ref()?.pool, &pool) {
+                                return None;
+                            }
                             c.active = None;
                             c.on_event_cb.clone()
                         });
@@ -1329,8 +1342,27 @@ impl RelayFleetClient {
 
         roster::reconcile(&pool, &machines).await;
 
+        // The per-machine sign-ins run after the account's initial verify.
+        let initial_refusal = refused.borrow().clone();
+        if let Some(error) = initial_refusal {
+            pump_task.cancel();
+            drop((close_sub, dial_sub));
+            SessionTransport::close(pool.as_ref()).await;
+            return auth_failure(
+                error,
+                "relay machine authentication failed",
+                &account.relay_url,
+                &account.account_id,
+                &account.display_name,
+                &account.user_id,
+            )
+            .map(|value| value.to_string());
+        }
+
+        let connection_id = uuid::Uuid::new_v4().to_string();
         let summary = serde_json::json!({
             "connected": true,
+            "connectionId": connection_id,
             "accountId": account.account_id,
             "userId": account.user_id,
             "displayName": account.display_name,
@@ -1340,6 +1372,48 @@ impl RelayFleetClient {
         .to_string();
 
         this.with_mut(|c| {
+            // Automatic socket retries mint independently of roster refresh.
+            // A posted callback can outlive its connection, even for the same account.
+            let owner = this.clone();
+            let watched = Arc::downgrade(&pool);
+            let credential_task = spawn(async move {
+                if refused.changed().await.is_err() || owner.is_disposed() {
+                    return;
+                }
+                let Some(error) = refused.borrow().clone() else {
+                    return;
+                };
+                let Some(pool) = watched.upgrade() else {
+                    return;
+                };
+                let Some((fleet, cb)) = owner.with_mut(|c| {
+                    let active = c.active.as_ref()?;
+                    if !Arc::ptr_eq(&active.pool, &pool) {
+                        return None;
+                    }
+                    Some((c.active.take()?, c.on_event_cb.clone()))
+                }) else {
+                    return;
+                };
+                // Do not forward late events or a generic disconnect while closing.
+                fleet._pump_task.cancel();
+                drop((fleet._close_sub, fleet._dial_sub));
+                if let Some(cb) = cb {
+                    if let Ok(mut value) = auth_failure(
+                        error,
+                        "relay reconnect failed",
+                        &fleet.relay_url,
+                        &fleet.account_id,
+                        &fleet.display_name,
+                        &fleet.user_id,
+                    ) {
+                        value["type"] = "nsh.relay.refused".into();
+                        value["connectionId"] = connection_id.into();
+                        cb.post(value.to_string());
+                    }
+                }
+                SessionTransport::close(pool.as_ref()).await;
+            });
             c.active = Some(ActiveRelayFleet {
                 archive: Arc::new(archive::Identity::new(&dir, &account)),
                 enrol_account: (dir == kaxd::paths::default_config_dir())
@@ -1356,6 +1430,7 @@ impl RelayFleetClient {
                 _close_sub: close_sub,
                 _dial_sub: dial_sub,
                 _pump_task: pump_task,
+                _credential_task: credential_task,
             });
         });
 
@@ -1452,11 +1527,14 @@ impl RelayFleetClient {
                     Ok::<_, String>(reply)
                 })?;
                 SessionTransport::close(pool.as_ref()).await;
-                return Ok(reply);
+                return Ok(reply.to_string());
             }
         };
         let machines = fetch_relay_machines(http.as_ref(), &relay_url, &token).await?;
 
+        if !this.with(|c| c.active.as_ref().is_some_and(|a| Arc::ptr_eq(&a.pool, &pool))) {
+            return Err("Relay connection changed.".to_owned());
+        }
         roster::reconcile(&pool, &machines).await;
 
         Ok(serde_json::json!({

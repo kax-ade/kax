@@ -52,7 +52,8 @@ account under **Settings > Account**.
 
 If the relay says this device was revoked, sign in again to the named account.
 If the account was suspended, ask the relay operator to restore it. NSH stops
-retrying either refusal and keeps the saved keys for reading archives.
+retrying either refusal, including during automatic reconnects, and keeps the
+saved keys for reading archives.
 
 If a remote machine comes back online while NSH is open, choose **Connect** on
 the workspace’s **Machines** page. NSH requests that machine’s registered folders,
