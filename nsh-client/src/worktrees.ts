@@ -1,7 +1,7 @@
 import { computed, signal } from "nsh";
 import type { KaxClient } from "kax-native";
 import type { WorktreeInfo, WorktreeStatus } from "../../packages/protocol/src/vcs";
-import type { SessionState } from "../../packages/protocol/src/events";
+import { WorktreeListResult, WorktreeLifecycle, type SessionState } from "../../packages/protocol/src/events";
 import { stillIdle } from "../../packages/client/src/components/project/idleWorktrees";
 import type { ProjectInfo, SessionSummary } from "./types";
 
@@ -22,6 +22,28 @@ export function localWorktrees(
     return projects().flatMap(project => (rows()[project.projectId ?? ""] ?? []).filter(w =>
       stillIdle(w,status()[w.worktreeId],chats)).map(worktree => ({project,worktree})));
   });
+
+  function registered(id:string) {
+    return projects().some(p=>p.projectId===id && p.vcs && p.vcs.capabilities.isolation!=="none");
+  }
+  function prune(next:ProjectInfo[]) {
+    const registrations=new Map(next.filter(p=>p.vcs && p.vcs.capabilities.isolation!=="none").map(p=>[p.projectId,p]));
+    const prior=new Map(projects().map(p=>[p.projectId,p]));
+    const stale=Object.keys(rows()).filter(id=>{
+      const before=prior.get(id);
+      const after=registrations.get(id);
+      return !before || !after || before.machineId!==after.machineId || before.path!==after.path;
+    });
+    if (!stale.length) return;
+    const kept={...rows()};
+    const live={...status()};
+    for (const id of stale) {
+      for (const w of kept[id]) delete live[w.worktreeId];
+      delete kept[id];
+    }
+    rows.set(kept);
+    status.set(live);
+  }
 
   function list(sizes=false) {
     error.set("");
@@ -53,8 +75,10 @@ export function localWorktrees(
     const job = pending.get(String(msg.requestId));
     switch (msg.type) {
       case "worktree.list.result": {
-        const list = msg.worktrees as WorktreeInfo[];
-        const id = String(msg.projectId);
+        const result=WorktreeListResult.safeParse(msg);
+        if (!result.success || !registered(result.data.projectId)) break;
+        const id=result.data.projectId;
+        const list=result.data.worktrees.filter(w=>w.projectId===id);
         const previous = new Map((rows()[id] ?? []).map(w => [w.worktreeId,w.diskBytes]));
         status.update(current => {
           const next = {...current};
@@ -72,8 +96,12 @@ export function localWorktrees(
         status.update(prev => ({...prev,[String(msg.worktreeId)]:msg.status as WorktreeStatus}));
         break;
       case "worktree.lifecycle": {
-        const w = msg.worktree as WorktreeInfo;
-        const removed = msg.change === "removed";
+        const event=WorktreeLifecycle.safeParse(msg);
+        if (!event.success) break;
+        const w = event.data.worktree;
+        const removed = event.data.change === "removed";
+        if (removed && job?.id === w.worktreeId) job.finish();
+        if (!registered(w.projectId)) break;
         status.update(current => {
           const next = {...current};
           delete next[w.worktreeId];
@@ -83,7 +111,6 @@ export function localWorktrees(
           const rest = (prev[w.projectId] ?? []).filter(row => row.worktreeId !== w.worktreeId);
           return {...prev,[w.projectId]:removed ? rest : [...rest,w]};
         });
-        if (removed && job?.id === w.worktreeId) job.finish();
         break;
       }
       case "session.event": {
@@ -103,5 +130,5 @@ export function localWorktrees(
     }
     return false;
   }
-  return {idle,list,remove,handle,error,rows,status};
+  return {idle,list,prune,remove,handle,error,rows,status};
 }

@@ -1,4 +1,4 @@
-import { computed, effect, signal } from "nsh";
+import { computed, effect, signal, untracked } from "nsh";
 import { WorktreeLifecycle, WorktreeListResult } from "../../packages/protocol/src/events";
 import type { WorktreeInfo } from "../../packages/protocol/src/vcs";
 import type { sessionCatalog } from "./locale";
@@ -15,11 +15,46 @@ export function sessionWorktree(deps:{
   context:(origin:Origin)=>string;
   offline:(origin:Origin,machine:string)=>string|null;
   blocked:(chat:SessionSummary)=>string|null;
-  list:(origin:Origin,machine:string,project:string)=>void;
+  relayIdentity:()=>string;
+  localRows:(project:string)=>WorktreeInfo[];
+  list:(machine:string,project:string)=>void;
   send:(origin:Origin,machine:string,id:string,action:Action)=>string;
 }) {
-  const tree = signal<WorktreeInfo|null>(null);
-  const siblings = signal<WorktreeInfo[]>([]);
+  // The sidebar and file links need sibling checkouts before any chat is open.
+  // Keep registrations separate per relay account and host, even for equal IDs.
+  const inventory=signal(new Map<string,WorktreeInfo[]>());
+  const relayKey=(machine:string,id:string)=>JSON.stringify([deps.relayIdentity(),machine,id]);
+  const eligible=computed(()=>new Map(deps.projects("relay").flatMap(project=>{
+    const {machineId,projectId,vcs}=project;
+    if (!projectId || !machineId || !vcs?.capabilities.isolation || vcs.capabilities.isolation==="none" ||
+        deps.offline("relay",machineId)) return [];
+    return [[relayKey(machineId,projectId),project] as const];
+  })));
+  let requested=new Map<string,ProjectInfo>();
+  effect(()=>{
+    const projects=eligible();
+    untracked(()=>{
+      const previous=requested;
+      requested=new Map(projects);
+      const stale=[...inventory().keys()].filter(key=>!projects.has(key) || projects.get(key)?.path!==previous.get(key)?.path);
+      if (stale.length) {
+        const kept=new Map(inventory());
+        for (const key of stale) kept.delete(key);
+        inventory.set(kept);
+      }
+      for (const [key,project] of projects) {
+        // A health update replaces the row but retains the VCS descriptor.
+        // A fresh list or registration supplies a new descriptor.
+        const prior=previous.get(key);
+        if (prior && prior.vcs===project.vcs && prior.path===project.path) continue;
+        try { deps.list(project.machineId!,project.projectId!); }
+        catch { requested.delete(key); }
+      }
+    });
+  });
+  function relayRows(machine:string,project:string) {
+    return inventory().get(relayKey(machine,project))??[];
+  }
   const immediateError = signal("");
   const notices=signal(new Map<string,DiscardNotice>());
   function setNotice(key:string,message?:DiscardNotice) {
@@ -41,6 +76,12 @@ export function sessionWorktree(deps:{
     const key=JSON.stringify([origin,deps.context(origin),machineId,projectId,worktreeId]);
     return {origin,machineId,projectId,worktreeId,sessionId,vcs,key};
   },{equals:(a,b)=>JSON.stringify(a)===JSON.stringify(b)});
+  const tree=computed(()=>{
+    const t=target();
+    if (!t) return;
+    const rows=t.origin==="relay"?relayRows(t.machineId,t.projectId):deps.localRows(t.projectId);
+    return rows.find(w=>w.worktreeId===t.worktreeId && w.projectId===t.projectId);
+  });
   const error=computed(()=>{
     if (immediateError()) return immediateError();
     const notice=notices().get(target()?.key??"");
@@ -67,15 +108,47 @@ export function sessionWorktree(deps:{
   }
   effect(()=>{
     const t=target();
-    tree.set(null);
-    siblings.set([]);
     immediateError.set("");
-    if (t) {
-      try { deps.list(t.origin,t.machineId,t.projectId); }
-      catch(e) { immediateError.set(String(e)); }
+    if (t?.origin!=="relay") return;
+    const key=relayKey(t.machineId,t.projectId);
+    const project=untracked(()=>eligible().get(key));
+    if (project && !requested.has(key)) {
+      try {
+        deps.list(t.machineId,t.projectId);
+        requested.set(key,project);
+      } catch(e) { immediateError.set(String(e)); }
     }
   });
   function receive(origin:Origin,msg:Record<string,unknown>) {
+    const machine=origin==="relay" && typeof msg.sourceMachineId==="string"?msg.sourceMachineId:undefined;
+    const t=target();
+    const active=t && t.origin===origin && (origin==="local" || machine===t.machineId)?t:undefined;
+    if (msg.type==="worktree.list.result") {
+      if (origin==="local" && active?.projectId!==msg.projectId) return;
+      const result=WorktreeListResult.safeParse(msg);
+      if (!result.success) return;
+      const {projectId,worktrees}=result.data;
+      const rows=worktrees.filter(w=>w.projectId===projectId);
+      if (machine) {
+        const key=relayKey(machine,projectId);
+        if (eligible().has(key)) inventory.update(prev=>new Map(prev).set(key,rows));
+      }
+      if (active?.projectId===projectId && !rows.some(w=>w.worktreeId===active.worktreeId)) finish(active.key);
+      return;
+    }
+    const event=msg.type==="worktree.lifecycle"?WorktreeLifecycle.safeParse(msg).data:undefined;
+    if (event) {
+      const {worktree,change}=event;
+      if (machine) {
+        const key=relayKey(machine,worktree.projectId);
+        if (eligible().has(key)) inventory.update(rows=>{
+          const rest=(rows.get(key)??[]).filter(w=>w.worktreeId!==worktree.worktreeId);
+          return new Map(rows).set(key,change==="removed"?rest:[...rest,worktree]);
+        });
+      }
+      if (change==="removed" && active?.projectId===worktree.projectId && active.worktreeId===worktree.worktreeId)
+        finish(active.key);
+    }
     // The response can arrive after a tab or checkout change. Resolve it
     // independently of the visible inventory, using the original host.
     if (msg.requestId && (msg.type==="worktree.lifecycle" || (msg.type==="session.event" && msg.sessionId==="vcs"))) {
@@ -85,35 +158,13 @@ export function sessionWorktree(deps:{
           const event=msg.event as {kind?:string;data?:{message?:string}}|undefined;
           if (event?.kind==="error") finish(key,{kind:"refused",reason:event.data?.message || "Removal refused."});
         } else {
-          const event=WorktreeLifecycle.safeParse(msg);
-          if (event.success && event.data.change==="removed" && event.data.worktree.projectId===job.projectId &&
-              event.data.worktree.worktreeId===job.worktreeId) finish(key);
+          if (event?.change==="removed" && event.worktree.projectId===job.projectId &&
+              event.worktree.worktreeId===job.worktreeId) finish(key);
         }
         break;
       }
     }
-    const t=target();
-    if (!t || t.origin!==origin || (origin==="relay" && msg.sourceMachineId!==t.machineId)) return;
-    if (msg.type==="worktree.list.result" && msg.projectId===t.projectId) {
-      const result=WorktreeListResult.safeParse(msg);
-      if (!result.success) return;
-      siblings.set(result.data.worktrees.filter(w=>w.projectId===t.projectId));
-      const row=result.data.worktrees.find(w=>w.projectId===t.projectId && w.worktreeId===t.worktreeId);
-      tree.set(row ?? null);
-      if (!row) finish(t.key);
-    } else if (msg.type==="worktree.lifecycle") {
-      const event=WorktreeLifecycle.safeParse(msg);
-      if (!event.success) return;
-      const {worktree,change}=event.data;
-      if (worktree.projectId!==t.projectId) return;
-      siblings.update(rows=>{
-        const rest=rows.filter(w=>w.worktreeId!==worktree.worktreeId);
-        return change==="removed"?rest:[...rest,worktree];
-      });
-      if (worktree.worktreeId!==t.worktreeId) return;
-      tree.set(change==="removed"?null:worktree);
-      if (change==="removed") finish(t.key);
-    } else if (msg.type==="session.event" && msg.sessionId==="vcs") {
+    if (active && msg.type==="session.event" && msg.sessionId==="vcs") {
       const event=msg.event as {kind?:string;data?:{message?:string}}|undefined;
       if (event?.kind!=="error") return;
       if (!msg.requestId && event.data?.message) {
@@ -153,10 +204,6 @@ export function sessionWorktree(deps:{
     ];
   });
   const ref = computed(()=>tree() && target() ? target()!.vcs.refKind+" "+tree()!.ref : "");
-  function relayRows(machine:string,project:string) {
-    const t=target();
-    return t?.origin==="relay" && t.machineId===machine && t.projectId===project?siblings():[];
-  }
   const paths=(machine:string,project:string)=>relayRows(machine,project).map(w=>w.path);
   return {receive,ref,actions,busy,error,dismiss,reason,paths,relayRows};
 }

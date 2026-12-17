@@ -3054,6 +3054,9 @@ paths, session counts and last activity without loading the sessions. The engine
 subdirectories and linked worktrees under one main checkout in the import list. Removing a folder from the
 registry hides its chats without deleting the conversations or files. Import it again to see them.
 
+When you group chats by folder, a chat in a linked worktree appears under its registered folder
+as soon as that machine reports its checkouts. You don’t have to open the chat first.
+
 In a shared workspace, the editor area shows a **Start** page when nothing is open, with **Create
 project** and **Search all chats**.
 

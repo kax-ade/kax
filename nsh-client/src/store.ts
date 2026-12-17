@@ -1786,10 +1786,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
             }
           }
         }
-        localProjects.update(prev => {
-          const others = prev.filter(p => p.projectId !== project.projectId);
-          return removed ? others : [...others, project];
-        });
+        const others=localProjects().filter(p=>p.projectId!==project.projectId);
+        const next=removed?others:[...others,project];
+        worktrees.prune(next);
+        localProjects.set(next);
         if (pendingProject && (removed
           ? pendingProject.removing === project.projectId
           : pendingProject.requestId && pendingProject.requestId === msg.requestId)) {
@@ -1819,8 +1819,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
           .map(p=>({...p,origin})) : [];
         if (origin === "local") {
           registryReady = true;
+          worktrees.prune(list);
           localProjects.set(list);
-          if (activeWorkspacePage() === "home" && !shared.selected()) worktrees.list();
+          worktrees.list();
           if (pendingProject?.removed && !list.some(p => p.projectId === pendingProject?.removing)) {
             pendingProject.finish(pendingProject.removed);
           }
@@ -2158,6 +2159,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
   const relayIdentity=()=>JSON.stringify([relayAccountId(),serverAddress(relayUrl())]);
   const headerTree=sessionWorktree({
+    relayIdentity,
     copy:()=>sessionCatalog(settingsStore.settings().locale),
     chat:()=>draftMode()?null:activeSession(),
     projects:origin=>origin==="relay"?relayProjects():localProjects(),
@@ -2165,7 +2167,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       JSON.stringify([daemonInfo()?.machineId,daemonInfo()?.pid,daemonUrl()]),
     blocked:chat=>writeBlock(chat,false,"machine"),
     offline:machineOffline,
-    list:(origin,machine,project)=>origin==="relay"?relayClient.listWorktrees(machine,project):localClient.listWorktrees(project,false),
+    localRows:project=>worktrees.rows()[project]??[],
+    list:(machine,project)=>relayClient.listWorktrees(machine,project),
     send:(origin,machine,id,action)=>origin==="relay"?relayClient.worktreeAction(machine,id,action):localClient.worktreeAction(id,action),
   });
   effect(()=>{

@@ -409,8 +409,8 @@ mount(() => {
         emit(JSON.stringify({type:"project.list.result",projects:[{projectId:"repo",machineId:"local",name:"Repo",path:"/repo",
           vcs:{kind:"git",capabilities:{isolation:"worktree"}}}]}));
         emit(JSON.stringify({type:"worktree.list.result",projectId:"repo",worktrees:[
-          {worktreeId:"main",projectId:"repo",path:"/repo",isPrimary:true,ref:"refs/heads/main"},
-          {worktreeId:"side",projectId:"repo",path:"/linked",isPrimary:false,ref:"refs/heads/FixTests"},
+          {worktreeId:"main",projectId:"repo",path:"/repo",isPrimary:true,ref:"refs/heads/main",status:{state:"clean",changedFiles:0}},
+          {worktreeId:"side",projectId:"repo",path:"/linked",isPrimary:false,ref:"refs/heads/FixTests",status:{state:"clean",changedFiles:0}},
         ]}));
         store.machinePlugins.set({local:[{enabled:true,blocked:[],manifest:{id:"kax.git-panel",name:"Git",version:"1"}}]});
         push("user_message",{text:"Linked checkout"});

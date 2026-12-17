@@ -8410,7 +8410,6 @@ test("worktree header rejects a sibling machine, a stale selection, read-only ch
     {machineId:"a",name:"A",path:"/repo",projectId,vcs},
   ]});
   store.draftMode.set(false);
-  roster({projectId,worktreeId});
   const inventory=(sourceMachineId:string)=>relay.emit({sourceMachineId,type:"worktree.list.result",projectId,worktrees:[
     {worktreeId,projectId,path:"/repo",ref:"main",isPrimary:true,status:{state:"clean",changedFiles:0}},
   ]});
@@ -8419,6 +8418,7 @@ test("worktree header rejects a sibling machine, a stale selection, read-only ch
   expect(tree.actions().length).toBe(0);
   expect(tree.paths("a",projectId)).toEqual([]);
   inventory("a");
+  roster({projectId,worktreeId});
   expect(tree.paths("a",projectId)).toEqual(["/repo"]);
   expect(tree.paths("b",projectId)).toEqual([]);
   expect(tree.relayRows("a",projectId)[0]?.ref).toBe("main");
@@ -8432,9 +8432,13 @@ test("worktree header rejects a sibling machine, a stale selection, read-only ch
   review.run();
   expect(calls).toEqual(["a:alpha","a:tree:review"]);
   store.selectedSessionId.set("different");
-  expect(tree.paths("a",projectId)).toEqual([]);
+  expect(tree.actions()).toEqual([]);
+  expect(tree.paths("a",projectId)).toEqual(["/repo"]);
   review.run();
   expect(calls.length).toBe(2);
+  store.remoteMachines.set([]);
+  inventory("a");
+  expect(tree.paths("a",projectId)).toEqual([]);
 });
 
 test("same sidebar row returns from a draft to the previous terminal or chat and keeps unsent text",async()=>{
@@ -12837,12 +12841,18 @@ test("sidebar folder grouping resolves nested and linked checkouts within the re
   const {store,local,summary}=connectedStore();
   store.machineFilter.set("local");
   store.settings.update(s=>({...s,machineSessionViews:{local:{groupBy:"folder",sort:"created",pageSize:10,window:"all"}}}));
-  store.localProjects.set([
+  const requests:string[]=[];
+  Object.assign(local,{listWorktrees(id:string){requests.push(id);}});
+  const vcs={kind:"git",refKind:"branch",capabilities:{isolation:"worktree",merge:true}};
+  const projects=[
     {projectId:"root",machineId:"local",name:"App",path:"/repo"},
-    {projectId:"docs",parentProjectId:"root",machineId:"local",name:"Docs",path:"/repo/docs"},
+    {projectId:"docs",parentProjectId:"root",machineId:"local",name:"Docs",path:"/repo/docs",vcs},
     {projectId:"other",machineId:"local",name:"Other",path:"/repo/docs/private"},
-  ]);
-  store.worktrees.rows.set({docs:[{projectId:"docs",path:"/side",ref:"feature",worktreeId:"branch",isPrimary:false,status:{state:"clean",changedFiles:0}}]});
+  ];
+  local.emit({type:"project.list.result",projects});
+  expect(requests).toEqual(["docs"]);
+  const inventory=()=>local.emit({type:"worktree.list.result",projectId:"docs",worktrees:[{projectId:"docs",path:"/side",ref:"feature",worktreeId:"branch",isPrimary:false,status:{state:"clean",changedFiles:0}}]});
+  inventory();
   local.emit({type:"session.list.result",sessions:[
     {sessionId:"nested",cwd:"/repo/docs/private/src"},
     {sessionId:"sibling",cwd:"/repo/docs-other"},
@@ -12853,6 +12863,45 @@ test("sidebar folder grouping resolves nested and linked checkouts within the re
   expect(chats("docs")).toEqual(["linked","listed","nested"]);
   expect(chats("repo")).toEqual(["sibling"]);
   expect(chats("private")).toEqual([]);
+  local.emit({type:"project.list.result",projects:[...projects,projects[1]]});
+  local.emit({type:"project.list.result",projects:[projects[0],{...projects[1],path:"/replacement"}]});
+  expect(store.worktrees.rows().docs).toBe(undefined);
+  local.emit({type:"project.list.result",projects:[projects[0]]});
+  inventory();
+  expect(store.worktrees.rows().docs).toBe(undefined);
+});
+
+test("sidebar folder grouping follows a linked checkout before its chat opens and forgets removed registrations",()=>{
+  const {store,relay,summary,calls}=sharedDraft();
+  Object.assign(relay,{listWorktrees(machine:string,id:string){calls.push(machine+":"+id);}});
+  store.machineFilter.set("a");
+  store.shared.workspaces.update(ws=>ws.map(w=>({...w,projects:w.projects.map(p=>({...p,checkouts:[
+    ...p.checkouts,{...p.checkouts[0],checkoutId:"docs",daemonProjectId:"docs",path:"/docs"},
+  ]}))})));
+  const view={groupBy:"folder",sort:"created",pageSize:10,window:"all"} as const;
+  store.settings.update(s=>({...s,machineSessionViews:{a:view,b:view}}));
+  const vcs={kind:"git",refKind:"branch",capabilities:{isolation:"worktree",merge:true}};
+  const project=(machineId:string)=>({projectId:"docs",name:"Docs",machineId,path:"/docs",vcs});
+  for(const id of ["a","b"]) relay.emit({type:"project.list.result",sourceMachineId:id,projects:[
+    {machineId:id,name:"Repo",projectId:"alpha",path:"/repo"},project(id),
+  ]});
+  relay.emit({type:"project.lifecycle",sourceMachineId:"a",change:"health",project:project("a")});
+  expect(calls).toEqual(["a:docs","b:docs"]);
+  relay.emit({type:"session.list.result",sourceMachineId:"a",sessions:[{...summary,projectId:"alpha",cwd:"/linked/src"}]});
+  const row={projectId:"docs",worktreeId:"w",path:"/linked",ref:"feat",isPrimary:false,status:{state:"clean",changedFiles:0}};
+  const inventory=(sourceMachineId:string)=>relay.emit({sourceMachineId,type:"worktree.list.result",projectId:"docs",worktrees:[row]});
+  const grouped=()=>sessionList(store,{}).groups.find(g=>g.label==="docs")?.sessions.map(s=>s.sessionId);
+  inventory("b");
+  expect(grouped()).toEqual([]);
+  inventory("a");
+  expect(grouped()).toEqual(["chat"]);
+  relay.emit({type:"worktree.lifecycle",sourceMachineId:"a",change:"removed",worktree:row});
+  expect(grouped()).toEqual([]);
+  relay.emit({type:"worktree.lifecycle",sourceMachineId:"a",change:"created",worktree:row});
+  expect(grouped()).toEqual(["chat"]);
+  relay.emit({type:"project.lifecycle",sourceMachineId:"a",change:"removed",project:project("a")});
+  inventory("a");
+  expect(grouped()).toEqual([]);
 });
 
 test("sidebar folder grouping never assigns a same-path remote row to the current host",()=>{
