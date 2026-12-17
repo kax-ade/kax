@@ -7,7 +7,6 @@ import { elapsedLabel, sessionCatalog } from "../../locale";
 import type { KaxStore } from "../../store";
 import type { Preview } from "../../roundIndex";
 import { providerLabel, ProviderIcon } from "../../ui/ProviderIcon";
-import { formatTurnTimestamp } from "../../ui/tokens";
 import { describeToolCall } from "./ToolRun";
 import { TranscriptLog } from "./TranscriptLog";
 import { SentInput } from "./PromptBubble";
@@ -46,7 +45,6 @@ export function HistoryRound(props:{store:KaxStore;preview:Preview;part:"prompt"
     if(open())void history.expand(preview);
   }
   if (props.part==="prompt") return <View class="gap-2 pt-2">
-    <Text class="text-center text-muted-foreground text-[11px]">{formatTurnTimestamp(row.startedAt)}</Text>
     <View selectable class="self-end max-w-[85%] bg-muted rounded-xl px-3 py-2">
       <Text class="text-foreground text-sm">{question()}</Text>
     </View>

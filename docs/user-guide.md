@@ -1695,6 +1695,7 @@ the tool call that finished last if the agent went quiet after it. Two buttons:
 Set the threshold, or turn this off, in **Settings › Notifications › Warn when a step makes no
 progress**. It works for Claude and Codex alike, and is per device.
 
+A time divider appears between prompts more than an hour apart or on different local dates.
 The history rail shows one dot per prompt, including a session with only one round, with a minimum
 gap between the dots and the chat. A transcript loaded mid-reply also has a dot for its opening work.
 When the original question is missing, the preview says **No prompt loaded**.

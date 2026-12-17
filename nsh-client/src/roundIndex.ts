@@ -2,7 +2,7 @@ import { computed, effect, signal, untracked } from "nsh";
 import { DEFAULT_LOG_LEVEL, type LogLevel } from "../../packages/client/src/components/transcript/levels";
 import { SessionRoundsResult, type SessionRoundsResultMsg as Page, type SessionRoundSummaryMsg as Round } from "../../packages/protocol/src/round-history";
 import { summaryText, SUMMARY_ANSWER_LIMIT, SUMMARY_PROMPT_LIMIT } from "../../packages/client/src/components/transcript/rounds";
-import { buildTranscriptDisplay, emptyTranscriptState, reduceSessionEvent, type TranscriptDisplayItem, type TranscriptRound } from "./transcript";
+import { buildTranscriptDisplay, emptyTranscriptState, promptClock, reduceSessionEvent, type TranscriptDisplayItem, type TranscriptRound } from "./transcript";
 
 type Address={key:string;machineId:string;sessionId:string;origin:"local"|"relay"};
 type Frame=Round["head"];
@@ -95,18 +95,37 @@ export function withEarlierRounds(live:Display,older:Preview[]):Display {
   const items:TranscriptDisplayItem[]=[];
   const rounds:TranscriptRound[]=[];
   const roundDisplayIndices:number[]=[];
+  // Historical summaries precede eventsToMessages, so include their gaps and
+  // the first live prompt in the same prompt-to-prompt timeline.
+  const separate=promptClock();
   for(const preview of older){
+    const prompt=preview.row.prompt;
+    if(prompt && separate(prompt.ts,preview.prompt)){
+      items.push({kind:"time_divider",id:"td-"+preview.dot.id,at:prompt.ts});
+    }
     roundDisplayIndices.push(items.length);
     for (const part of ["prompt","header","answer"] as const) {
       items.push({kind:"history",id:preview.dot.id+":"+part,part,preview});
     }
     rounds.push({...preview.dot,index:rounds.length});
   }
-  const offset=items.length;
-  for(const item of live.items)items.push(item.kind==="entry" && item.roundIndex!==undefined?
-    {...item,roundIndex:item.roundIndex+older.length}:item);
+  let joining=true;
+  let next=0;
+  for(const [i,item] of live.items.entries()){
+    if(item.kind==="time_divider") joining=false;
+    if(joining && item.kind==="entry" && item.entry.kind==="user"){
+      const boundary=separate(item.entry.ts,item.entry.text);
+      if(boundary) items.push({kind:"time_divider",id:"td-"+item.entry.id,at:item.entry.ts});
+      joining=boundary===undefined;
+    }
+    if(i===live.roundDisplayIndices[next]){
+      roundDisplayIndices.push(items.length);
+      next++;
+    }
+    items.push(item.kind==="entry" && item.roundIndex!==undefined?
+      {...item,roundIndex:item.roundIndex+older.length}:item);
+  }
   for(const row of live.rounds)rounds.push({...row,index:rounds.length});
-  for(const position of live.roundDisplayIndices)roundDisplayIndices.push(position+offset);
   return {...live,items,rounds,roundDisplayIndices};
 }
 

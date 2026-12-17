@@ -7,7 +7,7 @@ import { AgentQuestionCard } from "./transcript/AgentQuestionCard";
 import { Clipboard, computed, effect, List, keymap, localeSettings, reduceMotion, windowSize, Scroll, signal, Text, View, type ListRef, type ViewRef } from "nsh";
 import { terminalAvailability } from "../../../packages/client/src/components/terminalAvailability";
 import { spawn } from "../../../packages/client/src/i18n/catalogs/en/spawn";
-import { elapsedLabel, messageTimestamp, sessionCatalog, sessionCommands, sidebarCatalog, spawnCatalog } from "../locale";
+import { elapsedLabel, formatTurnTimestamp, messageTimestamp, sessionCatalog, sessionCommands, sidebarCatalog, spawnCatalog } from "../locale";
 import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
 import { BranchDialog } from "./transcript/BranchDialog";
 import { RewindDialog } from "./transcript/RewindDialog";
@@ -289,7 +289,7 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
           if (cur.kind === "time_divider") {
             return (
               <View class="py-2 items-center">
-                <Text class="text-muted-foreground text-[11px]">{cur.label}</Text>
+                <Text class="text-muted-foreground text-[11px]">{formatTurnTimestamp(cur.at,store.settings().locale)}</Text>
               </View>
             );
           }

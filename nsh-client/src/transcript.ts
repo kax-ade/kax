@@ -16,9 +16,8 @@ import type {
   SessionOutputItem,
   TranscriptEntry,
 } from "./types";
-import { formatTurnTimestamp } from "./ui/tokens";
 import { DEFAULT_LOG_LEVEL, type LogLevel } from "../../packages/client/src/components/transcript/levels";
-import { attachmentsOf, DATA_PART, eventsToMessages, turnOrigin, type KaxLogData, type KaxRoundSpan, type KaxSentPayload } from "../../packages/client/src/components/transcript/convert";
+import { attachmentsOf, DATA_PART, TIME_DIVIDER_GAP_MS, eventsToMessages, turnOrigin, type KaxLogData, type KaxRoundSpan, type KaxSentPayload } from "../../packages/client/src/components/transcript/convert";
 import { lifecycleKnown, sessionActivity } from "../../packages/client/src/components/transcript/activity";
 import { runningPlan } from "../../packages/client/src/components/transcript/board";
 import { screenInUse } from "../../packages/client/src/components/transcript/screen-in-use";
@@ -99,7 +98,7 @@ export interface TranscriptRound {
 export type TranscriptDisplayItem =
   | {kind:"history";id:string;preview:import("./roundIndex").Preview;part:"prompt"|"header"|"answer"}
   | { kind:"activity"; id:string }
-  | { kind: "time_divider"; id: string; label: string }
+  | { kind: "time_divider"; id: string; at: string }
   | { kind: "waiting"; id: string; agents: BackgroundAgents }
   | { kind: "tasks"; id: string; tasks: BackgroundTask[] }
   | { kind: "screen"; id: string; tool: string }
@@ -708,13 +707,34 @@ function repeatedHelpers(events:WireEvent[],entries:TranscriptEntry[],results:Re
   return hidden;
 }
 
+// Summary pages and hydrated entry-only snapshots lack the wire events
+// needed by eventsToMessages. Measure from the last dated, nonempty prompt.
+export function promptClock() {
+  let previous:number|undefined;
+  return (ts:string,text:string)=>{
+    const at=Date.parse(ts);
+    if (!text.trim() || !Number.isFinite(at)) return undefined;
+    const separate=previous!==undefined && (at-previous>TIME_DIVIDER_GAP_MS ||
+      new Date(at).toDateString()!==new Date(previous).toDateString());
+    previous=at;
+    return separate;
+  };
+}
+
 // Use the same wire-to-tool projection as the Tauri client. A single displayed
 // call can span several wire events (native commands, polls, and task results).
 // Keep the native prompt/markdown rows and their stable disclosure identities.
 function projectRows(state: SessionTranscriptState, roundEnds: string[], events: WireEvent[], level:LogLevel) {
   const sentInputs=new Map<number,KaxSentPayload>();
   const spans=new Map<number,KaxRoundSpan>();
-  if (!state.history) return {entries:state.entries,toolResults:state.toolResults,sentInputs,spans};
+  const dividers=new Set<number>();
+  if (!state.history) {
+    const separate=promptClock();
+    for(const row of state.entries) {
+      if(row.kind==="user" && separate(row.ts,row.text)) dividers.add(row.seq);
+    }
+    return {entries:state.entries,toolResults:state.toolResults,sentInputs,spans,dividers};
+  }
   let round = -1;
   for (const { event, ts } of events) {
     const data=(event.data ?? {}) as Record<string, unknown>;
@@ -751,6 +771,12 @@ function projectRows(state: SessionTranscriptState, roundEnds: string[], events:
       continue;
     }
     if (message.role !== "assistant" || !Array.isArray(message.content) || !message.id) continue;
+    // Divider ids use kax-time:<session>:<prompt seq>. The shared converter
+    // owns the gap, day-boundary, steer and invalid-time rules.
+    if (message.content.some(part=>part.type===DATA_PART.timeDivider)) {
+      dividers.add(Number(message.id.split(":").at(-1)));
+      continue;
+    }
     const seq = Number(message.id.split(":")[1]);
     const event = frames.get(seq);
     if (!event) continue;
@@ -789,7 +815,7 @@ function projectRows(state: SessionTranscriptState, roundEnds: string[], events:
   }
   entries.sort((a, b) => a.seq - b.seq);
   const repeated=repeatedHelpers(events,entries,toolResults);
-  return {entries:repeated.size?entries.filter(e=>!repeated.has(e.seq)):entries,toolResults,sentInputs,spans};
+  return {entries:repeated.size?entries.filter(e=>!repeated.has(e.seq)):entries,toolResults,sentInputs,spans,dividers};
 }
 
 /**
@@ -905,9 +931,8 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
     flushTools();
 
     if (entry.kind === "user") {
-      const stamp = formatTurnTimestamp(entry.ts);
-      if (stamp) {
-        items.push({ kind: "time_divider", id: `td-${entry.id}`, label: stamp });
+      if (projection.dividers.has(entry.seq)) {
+        items.push({ kind: "time_divider", id: `td-${entry.id}`, at: entry.ts });
       }
       const roundIdx = rounds.length;
       rounds.push({

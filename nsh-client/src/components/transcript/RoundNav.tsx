@@ -1,7 +1,6 @@
 import { computed, createMotion, effect, inputModality, reduceMotion, signal, Text, View } from "nsh";
-import { elapsedLabel, sessionCatalog } from "../../locale";
+import { elapsedLabel, formatTurnTimestamp, sessionCatalog } from "../../locale";
 import { Button, Tooltip } from "nsh/base";
-import { formatTurnTimestamp } from "../../ui/tokens";
 import { elapsedMs } from "../../../../packages/client/src/components/transcript/elapsed";
 import type { TranscriptRound } from "../../transcript";
 
@@ -9,8 +8,8 @@ export function railWheelDelta(y:number,mode:"points"|"lines",control:boolean) {
   return control?0:y*(mode==="lines"?16:1);
 }
 
-function roundWhen(round:TranscriptRound,running:boolean,session:ReturnType<typeof sessionCatalog>) {
-  const when=formatTurnTimestamp(round.ts);
+function roundWhen(round:TranscriptRound,running:boolean,locale:Parameters<typeof sessionCatalog>[0],session:ReturnType<typeof sessionCatalog>) {
+  const when=formatTurnTimestamp(round.ts,locale,true);
   const span=running || round.ts===round.endedAt?undefined:elapsedMs(round.ts,round.endedAt);
   if(!when || span===undefined)return when;
   return when+" \u00b7 "+elapsedLabel(span,session);
@@ -31,7 +30,8 @@ export function RoundNav(props: {
   onWheel: (delta:number) => void;
 }) {
   const { rounds, visibleRounds, running, onSelectRound } = props;
-  const session=()=>sessionCatalog(props.locale??'en');
+  const locale=()=>props.locale??"system";
+  const session=computed(()=>sessionCatalog(locale()));
   const height=signal(0);
   const focus=signal<string|null>(null);
   const top=computed(()=>{
@@ -94,7 +94,7 @@ export function RoundNav(props: {
                   testID={`round-dot-${round.index}`}
                   accessibilityLabel={round.prompt?session().round.jumpTo.replace("{{prompt}}",()=>round.prompt!):session().round.jumpToUntitled}
                   tooltip={<Tooltip placement="right" class="w-80 px-3 py-2 gap-1.5 rounded-md bg-popover border border-border shadow-md">
-                    {round.ts ? <Text class="text-xs text-muted-foreground">{roundWhen(round,isLast && running(),session())}</Text> : null}
+                    {round.ts ? <Text class="text-xs text-muted-foreground">{roundWhen(round,isLast && running(),locale(),session())}</Text> : null}
                     <View>
                       <Text class="text-[11px] text-muted-foreground font-medium">{session().round.summaryQuestion}</Text>
                       <Text class="text-popover-foreground text-xs leading-4 max-h-12 overflow-hidden">{round.prompt || session().round.summaryUntitled}</Text>

@@ -149,6 +149,37 @@ export function messageTimestamp(date:Date,language:string,full:boolean) {
   return year+"-"+pad(month)+"-"+pad(day)+" "+time;
 }
 
+// History dot previews always include the month/day on older rounds. The
+// transcript instead labels yesterday and the last week by name.
+export function formatTurnTimestamp(iso:string|undefined,setting:LocaleSetting,preview=false,nowMs=Date.now()) {
+  if (!iso) return "";
+  const date=new Date(iso);
+  if (!Number.isFinite(date.getTime())) return "";
+  const language=resolveLocale(setting,localeSettings().languages);
+  const time=messageTimestamp(date,language,false);
+  const midnight=(d:Date)=>new Date(d.getFullYear(),d.getMonth(),d.getDate()).getTime();
+  const back=Math.round((midnight(new Date(nowMs))-midnight(date))/86400000);
+  if (!back) return time;
+  if (!preview && back===1) return sessionCatalog(setting).transcript.timeYesterday+" "+time;
+  const weekday=!preview && back>1 && back<7;
+  try {
+    if (typeof Intl!=="undefined" && Intl.DateTimeFormat?.supportedLocalesOf?.(language).length) {
+      if (preview) return new Intl.DateTimeFormat(language,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}).format(date);
+      return new Intl.DateTimeFormat(language,weekday?{weekday:"long"}:{month:"short",day:"numeric"}).format(date)+" "+time;
+    }
+  } catch { /* Some hosts expose only basic date formatting. */ }
+  const index=date.getDay();
+  if (weekday) {
+    const name=language==="zh-CN"?"星期"+"日一二三四五六"[index]:language==="ja"?"日月火水木金土"[index]+"曜日":
+      ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"][index];
+    return name+" "+time;
+  }
+  const month=date.getMonth()+1;
+  const day=date.getDate();
+  if(language==="zh-CN" || language==="ja")return month+"月"+day+"日 "+time;
+  return "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[month-1]+" "+day+(preview?", ":" ")+time;
+}
+
 // Same thresholds as session-list.relativeTime. Short dates use the
 // machine's regional preferences, elapsed labels use the UI language.
 export function activityLabel(at:number,labels:ReturnType<typeof sidebarCatalog>["session"]["sessionList"]){

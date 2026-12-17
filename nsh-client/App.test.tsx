@@ -33,7 +33,7 @@ import {
   reduceSessionEvent,
 } from "./src/transcript";
 import { railWheelDelta } from "./src/components/transcript/RoundNav";
-import { formatTurnTimestamp } from "./src/ui/tokens";
+import { formatTurnTimestamp } from "./src/locale";
 import {
   capSessionReferences,
   closeReferenceTab,
@@ -699,8 +699,9 @@ test("1:1 Visual Parity pure helpers: ToolRun grouping, RunningPlan, Outputs, Ro
   const now = new Date(2026, 11, 12, 16, 0, 0).getTime();
   const todayIso = new Date(2026, 11, 12, 14, 32, 0).toISOString();
   const yestIso = new Date(2026, 11, 11, 9, 5, 0).toISOString();
-  expect(formatTurnTimestamp(todayIso, now)).toBe("14:32");
-  expect(formatTurnTimestamp(yestIso, now)).toBe("Yesterday 09:05");
+  expect(formatTurnTimestamp(todayIso,"zh-CN",false,now)).toBe("14:32");
+  expect(formatTurnTimestamp(yestIso,"ja",false,now)).toBe("昨日 9:05");
+  expect(formatTurnTimestamp(yestIso,"zh-CN",true,now)).toBe("12月11日 09:05");
 
   // Attachment staging preserves binary payloads & disambiguates duplicate basenames
   const pngHeader = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -1463,6 +1464,20 @@ test("history shows the opening reply without inventing its missing prompt",asyn
   expect(app.accessibility("id:round-dot-0")?.name).toBe("Jump to this prompt");
   await app.press("id:round");
   expect(app.accessibility("id:round-dot-1")?.name).toBe("Jump to: Explain the change");
+});
+
+test("transcript dividers separate gaps over one hour and local day changes without shifting prompt targets",()=>{
+  let state=emptyTranscriptState();
+  const times=[[12,20,0],[12,21,0],[12,22,1],[12,23,0],[13,0,0]];
+  for (const [i,[day,hour,minute]] of times.entries()) {
+    const ts=new Date(2026,0,day,hour,minute).toISOString();
+    state=reduceSessionEvent(state,{type:"session.event",sessionId:"s",seq:i+1,ts,
+      event:{kind:"user_message",data:{text:"Question "+i}}});
+  }
+  const display=buildTranscriptDisplay(state,{has:()=>false});
+  expect(display.items.map(row=>row.kind)).toEqual(["entry","entry","time_divider","entry","entry","time_divider","entry"]);
+  expect(display.roundDisplayIndices).toEqual([0,1,3,4,6]);
+  expect(buildTranscriptDisplay({...state,history:undefined}).roundDisplayIndices).toEqual(display.roundDisplayIndices);
 });
 
 test("history marks every visible round, including a reply with its question above the viewport", async () => {
@@ -7869,6 +7884,28 @@ test("checkout filing follows nested folder claims without crossing a workspace 
       startedAt:createdAt,endedAt:createdAt,toolCalls:0,complete:true,truncated:false}],events:[],count:1});
   await new Promise(done=>setTimeout(done,10));
   expect(store.roundHistory.index()).toEqual([]);
+});
+
+test("older round index separates a long gap before live replay and preserves prompt navigation",async()=>{
+  const {store,relay}=connectedStore();
+  store.draftMode.set(false);
+  function prompt(hour:number,text:string) {
+    return {seq:1,ts:new Date(2026,3,10,hour).toISOString(),event:{kind:"user_message",data:{text}}};
+  }
+  relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",...prompt(15,"Live")});
+  await new Promise(done=>setTimeout(done,10));
+  const rounds=[prompt(9,"First"),prompt(12,"Second"),prompt(13,"Third")].map(head=>({
+    id:head.event.data.text,head,tail:head,prompt:head,startedAt:head.ts,endedAt:head.ts,toolCalls:0,complete:true,truncated:false,
+  }));
+  relay.emit({type:"session.rounds.result",sessionId:"chat",machineId:"a",sourceMachineId:"a",requestId:"page-1",
+    rounds,events:[],hasMore:false,count:3});
+  await new Promise(done=>setTimeout(done,10));
+  const {items,roundDisplayIndices}=store.activeTranscriptDisplay();
+  expect(items.filter(row=>row.kind==="time_divider").map(row=>row.at)).toEqual([rounds[1].startedAt,prompt(15,"Live").ts]);
+  expect(roundDisplayIndices.map(i=>{
+    const row=items[i];
+    return row.kind==="history" && row.part==="prompt"?row.preview.prompt:row.kind==="entry"?row.entry.text:"";
+  })).toEqual(["First","Second","Third","Live"]);
 });
 
 test("older round index binds pages to the active host, skips repeated replay and keeps tools out of live state",async()=>{
