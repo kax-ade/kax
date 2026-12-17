@@ -58,6 +58,7 @@ mod tests {
     impl SessionTransport for Link {
         fn connect(&self) -> BoxFuture<'_, Result<(), ClientError>> {
             Box::pin(async move {
+                tokio::task::yield_now().await;
                 if self.1 {
                     return Err(ClientError::Timeout {
                         url: "test".into(),
@@ -83,6 +84,45 @@ mod tests {
             "machineId":id, "name":id, "online":online, "lastSeenAt":"2026-01-01T00:00:00Z"
         }))
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn draft_dispatch_rejects_a_missing_host_without_falling_back_to_another_checkout() {
+        let west = Arc::new(Link::default());
+        let east = Arc::new(Link::default());
+        let (w, e) = (west.clone(), east.clone());
+        let pool = MultiMachineTransport::new(MultiMachineTransportOptions::new(move |id| {
+            if id == "west" { w.clone() } else { e.clone() }
+        }));
+        let draft = r#"{"machineId":"east","projectId":"shared","vendor":"codex","checkoutId":"second","orgProjectId":"org"}"#;
+        reconcile(&pool, &[machine("west", true), machine("east", true)]).await;
+        pool.remove_machine("east");
+        assert!(dispatch_draft(&pool, draft).is_err());
+        let dial = pool.add_machine("east");
+        tokio::pin!(dial);
+        tokio::select! {
+            biased;
+            _ = &mut dial => panic!("dial must yield before it becomes ready"),
+            _ = std::future::ready(()) => assert!(dispatch_draft(&pool, draft).is_err()),
+        }
+        dial.await;
+        let request = dispatch_draft(&pool, draft).unwrap();
+        let spawns = |link: &Link| {
+            link.0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    ClientCommand::SessionSpawn(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(spawns(&west).is_empty());
+        let sent = spawns(&east);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].request_id.as_ref(), Some(&request));
+        assert_eq!(sent[0].args.extra["checkoutId"], "second");
     }
 
     #[tokio::test]

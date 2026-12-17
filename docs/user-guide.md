@@ -55,6 +55,9 @@ If the account was suspended, ask the relay operator to restore it. NSH stops
 retrying either refusal, including during automatic reconnects, and keeps the
 saved keys for reading archives.
 
+If the selected machine disconnects before NSH can send a new chat, the draft
+stays open. Reconnect that machine and send again.
+
 If a remote machine comes back online while NSH is open, choose **Connect** on
 the workspace’s **Machines** page. NSH requests that machine’s registered folders,
 sessions, models and plugins without disconnecting your other machines. While

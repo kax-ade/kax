@@ -13604,6 +13604,19 @@ test("draft target keeps the selected project when a recent path has two checkou
   store.cancelDraft();
 });
 
+test("draft target keeps the prompt and selected checkout when the host drops before dispatch",async()=>{
+  const {store,relay,starts}=sharedDraft();
+  const send=relay.spawnSession;
+  Object.assign(relay,{spawnSession(){throw Error("The selected machine is not connected.");}});
+  await store.spawnNewSession();
+  expect(store.draftError()).toBe("The selected machine is not connected.");
+  expect(store.draftText()).toBe("hello");
+  Object.assign(relay,{spawnSession:send});
+  await store.spawnNewSession();
+  expect(starts.map(s=>[s.machineId,s.projectId,s.checkoutId])).toEqual([["b","beta","second"]]);
+  store.cancelDraft();
+});
+
 test("draft target carries the selected machine's project and checkout for identical paths",async()=>{
   const {store,starts}=sharedDraft();
   await store.spawnNewSession();

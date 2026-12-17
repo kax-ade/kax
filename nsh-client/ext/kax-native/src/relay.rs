@@ -96,6 +96,14 @@ enum RelaySignal {
 mod archive;
 mod roster;
 
+fn dispatch_draft(pool: &MultiMachineTransport, options: &str) -> Result<String, String> {
+    let (id, command) = crate::draft::command(options)?;
+    if !pool.dispatch_spawn(&command) {
+        return Err("The selected machine is not connected. Reconnect and try again.".into());
+    }
+    Ok(id)
+}
+
 struct ActiveRelayFleet {
     archive: Arc<archive::Identity>,
     enrol_account: Option<String>,
@@ -2028,9 +2036,7 @@ impl RelayFleetClient {
     /// Spawns a new session on a remote machine.
     pub fn spawn_session(&self, options: String) -> Result<String, String> {
         let (pool, _) = self.pool()?;
-        let (id, command) = crate::draft::command(&options)?;
-        SessionTransport::send(pool.as_ref(), &command);
-        Ok(id)
+        dispatch_draft(&pool, &options)
     }
 
     /// Answers a permission request on a remote session.

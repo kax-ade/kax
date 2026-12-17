@@ -147,6 +147,7 @@ impl MultiMachineTransportOptions {
 /// One machine's slot in the pool.
 struct Member {
     client: Arc<dyn SessionTransport>,
+    ready: bool,
     /// Held so the member's subscriptions live exactly as long as its membership: dropping this
     /// unsubscribes, which is what `Subscription`'s `Drop` is for.
     subscriptions: Vec<Subscription>,
@@ -291,6 +292,7 @@ impl MultiMachineTransport {
                     machine_id.to_owned(),
                     Member {
                         client: Arc::clone(&client),
+                        ready: false,
                         subscriptions,
                         generation,
                     },
@@ -338,6 +340,16 @@ impl MultiMachineTransport {
                         r#type: kax_protocol::generated::SessionList::TYPE.to_owned(),
                     },
                 ));
+                {
+                    let mut state = self.state.lock().expect("pool mutex poisoned");
+                    let Some(member) = state.members.get_mut(machine_id) else {
+                        return;
+                    };
+                    if member.generation != generation {
+                        return;
+                    }
+                    member.ready = true;
+                }
                 self.announce_cleared_failure(machine_id, cleared);
             }
             Err(err) => {
@@ -1189,6 +1201,23 @@ impl MultiMachineTransport {
                     && r.to.rows.is_none() => {}
             _ => return false,
         }
+        client.send(command);
+        true
+    }
+
+    /// Hand a new chat to its selected, initialized link. A successful handoff
+    /// still requires a daemon response before the draft can be cleared.
+    pub fn dispatch_spawn(&self, command: &ClientCommand) -> bool {
+        let ClientCommand::SessionSpawn(spawn) = command else {
+            return false;
+        };
+        let client = {
+            let state = self.state.lock().expect("pool mutex poisoned");
+            let Some(member) = state.members.get(&spawn.machine_id).filter(|m| m.ready) else {
+                return false;
+            };
+            Arc::clone(&member.client)
+        };
         client.send(command);
         true
     }
